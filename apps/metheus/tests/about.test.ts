@@ -63,6 +63,10 @@ test.each([
   "self_update_disabled", "self_update_unsupported_platform", "self_update_managed", "self_update_not_writable", "self_update_unconfigured",
 ])("About shows manual Agent Daemon instructions (%s)", reason => exerciseAbout(`daemon-update-${reason}`));
 
+test("Agent Desktop waits for a new pairing's own compatibility probe at the same origin", async () => {
+  await exerciseAbout("readiness-generation");
+});
+
 test("a delayed daemon update response cannot offer an update on a new pairing at the same origin", async () => {
   await exerciseAbout("daemon-update-switch");
 });
@@ -93,6 +97,14 @@ test("the combined banner installs the App only after the target Agent Daemon is
 
 test("the combined install finishes when the new daemon rejects the current App protocol", async () => {
   await exerciseAbout("combined-update-app-too-old");
+});
+
+test("the combined install verifies the restart when the daemon POST never responds", async () => {
+  await exerciseAbout("combined-update-no-response");
+});
+
+test("the combined install requires confirmation if the restarted daemon is below the App minimum", async () => {
+  await exerciseAbout("combined-update-incompatible");
 });
 
 test.each(["rejected", "timeout", "switch"])("the combined install stops before installing the App (%s)", outcome =>

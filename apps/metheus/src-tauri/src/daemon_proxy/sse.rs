@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use reqwest::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE};
 use reqwest::{Method, Response};
 use serde::{Deserialize, Serialize};
@@ -6,9 +8,9 @@ use tauri::{ipc::Channel, Runtime, State, Webview};
 use tokio::sync::oneshot;
 
 use super::{
-    daemon_request_error, decode_json_outcome, immediate_outcome, paired_request, read_body,
-    request_cancelled, request_denied, require_main, valid_segment, CurrentProxy, JsonOutcome,
-    JsonResponse, Proxy, MAX_PROBLEM_BYTES,
+    app_protocol_conflict, daemon_request_error, decode_json_outcome, immediate_outcome,
+    paired_request, read_body, request_cancelled, request_denied, require_main, valid_segment,
+    CurrentProxy, JsonOutcome, JsonResponse, Proxy, MAX_PROBLEM_BYTES,
 };
 use crate::connection_ipc::{CancellationHandle, ConnectionGeneration};
 use crate::http::{SseDecoder, SseFrame};
@@ -85,11 +87,18 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
         .run(&handle.scope, Some(handle.cancellation_id), async {
             let connection = proxy.paired_connection(&handle.scope)?;
             request.validate()?;
-            let mut outgoing =
-                paired_request(&webview, &proxy, connection, Method::GET, &request.path)
+            let outgoing =
+                match paired_request(&webview, &proxy, connection, Method::GET, &request.path)
                     .await?
-                    .header(ACCEPT, "text/event-stream")
-                    .header(CACHE_CONTROL, "no-store");
+                {
+                    ControlFlow::Continue(outgoing) => outgoing,
+                    ControlFlow::Break(version) => {
+                        return Ok(app_protocol_conflict(&handle.scope, version))
+                    }
+                };
+            let mut outgoing = outgoing
+                .header(ACCEPT, "text/event-stream")
+                .header(CACHE_CONTROL, "no-store");
             if let Some(cursor) = request.last_event_id {
                 outgoing = outgoing.header("last-event-id", cursor);
             }
@@ -107,6 +116,9 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
                 .await?;
                 decode_json_outcome(status, &body)
             };
+            if let JsonOutcome::ProtocolMismatch { protocol_version } = &outcome {
+                proxy.remember_protocol_conflict(*protocol_version);
+            }
             Ok(JsonResponse {
                 connection_generation: handle.scope.connection_generation,
                 status: status.as_u16(),

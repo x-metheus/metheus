@@ -242,17 +242,25 @@ test.each([
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
   const delivered: unknown[] = [];
-  const acknowledgments = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const messages: StreamFrame["payload"][] = [{ kind: "connected" }];
+  if (name === "Conversation Sync") messages.push({ kind: "event", id: null, event: "error",
+    data: JSON.stringify({ code: "future_daemon_problem", message: "A newer daemon problem" }) });
+  messages.push(payload);
+  const acknowledgments = messages.map(() => Promise.withResolvers<void>());
+  const cancel = spyOn(commands, "cancelDaemonRequest").mockImplementation(async () => {
+    acknowledgments.forEach(({ resolve }) => resolve());
+    return { status: "ok", data: null };
+  });
   const stream = spyOn(commands, "streamDaemonEvents").mockImplementation(async (_, request, channel) => {
     expect(request).toEqual({ path, lastEventId });
-    for (const [sequence, message] of ([{ kind: "connected" }, payload] satisfies StreamFrame["payload"][]).entries()) {
+    for (const [sequence, message] of messages.entries()) {
       channel.onmessage({ connectionGeneration: "12", sequence, payload: message });
       await acknowledgments[sequence]!.promise;
     }
     return { status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "empty" } } };
   });
   const acknowledge = spyOn(commands, "acknowledgeDaemonStream").mockImplementation(async (_, sequence) => {
-    if (sequence === 1) expect(delivered).toEqual([expected]);
+    expect(delivered).toEqual(sequence === messages.length - 1 ? [expected] : []);
     acknowledgments[sequence]!.resolve();
     return { status: "ok", data: null };
   });
@@ -265,7 +273,8 @@ test.each([
     }
     const handle = { ...scope, cancellationId: expect.any(String) };
     expect(register).toHaveBeenCalledWith(handle);
-    expect(acknowledge.mock.calls).toEqual([[handle, 0], [handle, 1]]);
+    expect(acknowledge.mock.calls).toEqual(messages.map((_, sequence) => [handle, sequence]));
+    expect(cancel).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();
   } finally {
     bootstrap.mockRestore();
@@ -273,6 +282,7 @@ test.each([
     register.mockRestore();
     stream.mockRestore();
     acknowledge.mockRestore();
+    cancel.mockRestore();
     fetcher.mockRestore();
   }
 });

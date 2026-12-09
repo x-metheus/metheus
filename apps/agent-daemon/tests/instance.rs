@@ -93,16 +93,28 @@ fn configured_home(profile: &Path) -> PathBuf {
     home
 }
 
-async fn listening(mut command: Command) -> (ChildGuard, String) {
+async fn listening(command: Command) -> (ChildGuard, String) {
+    let (child, endpoint, _) = listening_with_output(command).await;
+    (child, endpoint)
+}
+
+async fn listening_with_output(
+    mut command: Command,
+) -> (ChildGuard, String, BufReader<std::process::ChildStdout>) {
     let mut child = ChildGuard(command.stdout(Stdio::piped()).spawn().unwrap());
-    let stdout = child.0.stdout.take().unwrap();
-    let line = timeout(
+    let (endpoint, stdout) = read_listener(BufReader::new(child.0.stdout.take().unwrap())).await;
+    (child, endpoint, stdout)
+}
+
+async fn read_listener(
+    mut stdout: BufReader<std::process::ChildStdout>,
+) -> (String, BufReader<std::process::ChildStdout>) {
+    let (line, stdout) = timeout(
         DEADLINE,
         tokio::task::spawn_blocking(move || {
-            let mut stdout = BufReader::new(stdout);
             let mut line = String::new();
             stdout.read_line(&mut line)?;
-            Ok::<_, io::Error>(line)
+            Ok::<_, io::Error>((line, stdout))
         }),
     )
     .await
@@ -114,7 +126,7 @@ async fn listening(mut command: Command) -> (ChildGuard, String) {
         .strip_prefix("LISTENING ")
         .expect("daemon listener endpoint");
     assert!(endpoint.starts_with("http://127.0.0.1:"));
-    (child, endpoint.to_owned())
+    (endpoint.to_owned(), stdout)
 }
 
 #[tokio::test]
@@ -145,6 +157,176 @@ async fn version_exits_without_creating_or_locking_a_daemon_home() {
         .unwrap();
     assert!(locked.status.success(), "{:?}", locked.stderr);
     assert_eq!(locked.stdout, pristine.stdout);
+}
+
+// Build an archive containing a daemon compiled with METHEUS_DAEMON_BUILD_VERSION=2.0.0.
+// Sign metheus-agent-daemon_2.0.0_<target>.tar.gz using `tauri signer sign --app-version 2.0.0`.
+// Set METHEUS_TEST_DAEMON_UPDATE_ARCHIVE to its path and build the test with the matching
+// TAURI_UPDATER_PUBKEY and TAURI_UPDATER_ENDPOINT=http://127.0.0.1:<port>/app-latest/latest.json.
+// Run this test with `cargo test --locked -p metheus-agent-daemon --test instance standalone_update_execs -- --ignored`.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a locally signed target binary and compile-time updater configuration"]
+async fn standalone_update_execs_in_place_and_reopens_its_daemon_home_and_listener() {
+    use metheus_daemon_instance::DaemonHome;
+    use tokio::io::{AsyncBufReadExt, BufReader as AsyncBufReader};
+    use tokio::net::TcpListener;
+
+    let target = "2.0.0";
+    let archive_path =
+        PathBuf::from(std::env::var_os("METHEUS_TEST_DAEMON_UPDATE_ARCHIVE").unwrap());
+    let filename = archive_path.file_name().unwrap().to_str().unwrap();
+    let archive = fs::read(&archive_path).unwrap();
+    let signature = fs::read(archive_path.with_file_name(format!("{filename}.sig"))).unwrap();
+    let Some(feed) = option_env!("TAURI_UPDATER_ENDPOINT") else {
+        panic!("compile the test with TAURI_UPDATER_ENDPOINT set to the local release feed");
+    };
+    let feed = reqwest::Url::parse(feed).unwrap();
+    assert_eq!(feed.scheme(), "http");
+    assert_eq!(feed.host_str(), Some("127.0.0.1"));
+    let listener = TcpListener::bind(("127.0.0.1", feed.port().unwrap()))
+        .await
+        .unwrap();
+    let release = json!({"version": target}).to_string();
+    let archive_route = format!("/app-v{target}/{filename}");
+    let announce = async {
+        for (path, body) in [
+            (feed.path(), release.as_bytes()),
+            (&archive_route, archive.as_slice()),
+            (&format!("{archive_route}.sig"), signature.as_slice()),
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = AsyncBufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+            loop {
+                line.clear();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut socket = socket.into_inner();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(body).await.unwrap();
+        }
+    };
+
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    // Reserve a specific port so the restarted daemon must bind the same listener address.
+    drop(occupied_daemon_port(&home));
+    let executable = profile.path().join("standalone-daemon");
+    fs::copy(env!("CARGO_BIN_EXE_metheus-agent-daemon"), &executable).unwrap();
+    let mut command = configure_daemon_command(Command::new(&executable), profile.path());
+    command.env("NO_PROXY", "127.0.0.1");
+    let (mut child, endpoint, stdout) = listening_with_output(command).await;
+    let pid = child.0.id();
+    let locked = || assert!(DaemonHome::at(&home).unwrap().lock().is_err());
+    locked();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap();
+    let operator = fs::read_to_string(home.join("settings-token")).unwrap();
+    let code: Value = client
+        .post(format!("{endpoint}/api/pairing/codes"))
+        .bearer_auth(operator)
+        .json(&json!({"name": "Update test desktop"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device: Value = client
+        .post(format!("{endpoint}/api/pairing/exchange"))
+        .json(&json!({"code": code["code"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bearer = device["token"].as_str().unwrap();
+    let status = || {
+        client
+            .get(format!("{endpoint}/update"))
+            .timeout(Duration::from_secs(1))
+            .bearer_auth(bearer)
+            .send()
+    };
+    let wait_for_status = |expected: Value| {
+        let status = &status;
+        async move {
+            timeout(DEADLINE, async {
+                loop {
+                    if let Ok(response) = status().await
+                        && response.status().is_success()
+                        && response.json::<Value>().await.unwrap() == expected
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    let running = option_env!("METHEUS_DAEMON_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        status()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        json!({"version": running, "state": {"kind": "idle"}})
+    );
+    // The production checker waits 15 seconds before its first feed request.
+    timeout(Duration::from_secs(30), announce).await.unwrap();
+    wait_for_status(json!({"version": running, "state": {"kind": "ready", "version": target}}))
+        .await;
+    let accepted = client
+        .post(format!("{endpoint}/update/install"))
+        .bearer_auth(bearer)
+        .json(&json!({"version": target}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        accepted.json::<Value>().await.unwrap(),
+        json!({"version": target})
+    );
+    let (rebound, _stdout) = read_listener(stdout).await;
+    assert_eq!(rebound, endpoint);
+    wait_for_status(json!({"version": target, "state": {"kind": "idle"}})).await;
+    // The new image can serve only after it acquires the same exclusive lock and binds the port.
+    assert_eq!(child.0.id(), pid);
+    assert!(child.0.try_wait().unwrap().is_none());
+    locked();
+    assert!(profile.path().join("standalone-daemon.old").is_file());
+    child.terminate().await;
+    assert!(DaemonHome::at(&home).unwrap().lock().is_ok());
 }
 
 async fn startup_failure(command: Command) -> std::process::Output {

@@ -80,7 +80,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const { check, checking } = local;
   const [toolsProblem, setToolsProblem] = useState<ShellNotice>();
   const compatibility = useQuery({
-    queryKey: ["daemon-protocol", baseUrl],
+    queryKey: ["daemon-protocol", baseUrl, connectionGeneration],
     queryFn: ({ signal }) => probeDaemonProtocol(baseUrl, { signal, pairedScope: scope }),
     enabled: paired && !daemon.paired && !mismatch,
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),

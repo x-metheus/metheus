@@ -973,6 +973,61 @@ fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
 }
 
 #[test]
+fn a_daemon_protocol_conflict_blocks_later_ordinary_requests_but_allows_updates() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.reply(
+        "GET /bots HTTP/1.1",
+        "409 Conflict",
+        r#"{"code":"protocol_version_mismatch","protocolVersion":9}"#,
+    );
+    let bots = || {
+        json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": "GET", "path": "/bots"}),
+        )
+    };
+    let mismatch = bots().expect("structured conflict from the daemon");
+    server.join().expect("daemon served the initial request");
+    assert_eq!(mismatch["status"], 409);
+    assert_eq!(
+        mismatch["outcome"],
+        json!({"kind": "protocol_mismatch", "protocolVersion": 9})
+    );
+
+    for (method, path, request_line, line, status) in [
+        ("GET", "/update", "GET /update HTTP/1.1", "200 OK", 200),
+        (
+            "POST",
+            "/update/install",
+            "POST /update/install HTTP/1.1",
+            "202 Accepted",
+            202,
+        ),
+    ] {
+        let server = fixture.reply(request_line, line, r#"{"version":"2.0.0"}"#);
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": method, "path": path}),
+        )
+        .expect("the paired update operation is still allowed");
+        assert_eq!(response["status"], status);
+        server.join().expect("daemon served the update operation");
+    }
+
+    assert_eq!(
+        bots().expect("the proxy returns the cached protocol conflict"),
+        mismatch
+    );
+    fixture.listener.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(fixture.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
 fn json_proxy_forwards_future_daemon_problems_and_rejects_invalid_problems() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
@@ -1296,7 +1351,7 @@ fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
         ),
     ] {
         let fixture = LocalFixture::new();
-        let (_app, window, frames) = fixture.streaming_app();
+        let (_app, window, _) = fixture.streaming_app();
         let server = fixture.serve_request("GET /conversations/events HTTP/1.1", move |request| {
             write_response(&mut request.wire, status, body);
         });
@@ -1309,6 +1364,9 @@ fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
         assert_eq!(current["outcome"]["kind"], kind);
         server.join().expect("serve current response");
 
+        // A fresh pairing can dispatch before it receives any protocol conflict.
+        let fixture = LocalFixture::new();
+        let (_app, window, frames) = fixture.streaming_app();
         let (started, in_flight) = mpsc::channel();
         let (retired, release) = mpsc::channel();
         let server = fixture.serve_request("GET /conversations/events HTTP/1.1", move |request| {

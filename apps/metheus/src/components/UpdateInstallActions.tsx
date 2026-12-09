@@ -7,6 +7,7 @@ import { daemonHealthProtocol, subscribeDaemonHealthProtocol } from "../lib/daem
 import type { ConnectionScope, ReadyUpdate } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { Locale } from "../lib/i18n/locale.ts";
 
 type RemoteUpdateWarning = { text: string; confirmationKey: string };
 
@@ -14,7 +15,12 @@ export function useRemoteUpdateWarning(scope: ConnectionScope | undefined, updat
   const { locale } = useDisplayLanguage();
   const getProtocol = () => scope && daemonHealthProtocol(scope);
   const protocol = useSyncExternalStore(subscribeDaemonHealthProtocol, getProtocol, getProtocol);
-  if (!update || !isAppUpdateIncompatible(update, protocol)) return;
+  return remoteUpdateWarning(scope, update, protocol, locale);
+}
+
+export function remoteUpdateWarning(scope: ConnectionScope | undefined, update: ReadyUpdate | null | undefined,
+  protocol: number | undefined, locale: Locale): RemoteUpdateWarning | undefined {
+  if (!scope || !update || !isAppUpdateIncompatible(update, protocol)) return;
   return {
     text: translate(locale, "update.remoteProtocolWarning", { version: update.version }),
     confirmationKey: JSON.stringify([scope, protocol, update.version, update.minDaemonProtocol]),
@@ -48,16 +54,20 @@ export function UpdateInstallActions({ version, warning, label, disabled, instal
   </> : <>{installButton}{showReleaseNotes && releaseButton}</>;
 }
 
-function RemoteInstallConfirmation({ trigger, label, warning, install }: {
-  trigger: ReactElement;
+export function RemoteInstallConfirmation({ trigger, label, warning, install, onDismiss }: {
+  trigger?: ReactElement;
   label: string;
   warning: string;
   install: () => void;
+  onDismiss?: () => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const [open, setOpen] = useState(false);
-  return <AlertDialog open={open} onOpenChange={setOpen}>
-    <AlertDialogTrigger render={trigger} />
+  const [open, setOpen] = useState(trigger === undefined);
+  return <AlertDialog open={open} onOpenChange={next => {
+    setOpen(next);
+    if (!next) onDismiss?.();
+  }}>
+    {trigger && <AlertDialogTrigger render={trigger} />}
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>{label}</AlertDialogTitle>

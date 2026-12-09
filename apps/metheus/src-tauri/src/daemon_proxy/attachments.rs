@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 
@@ -182,8 +183,17 @@ async fn fetch_attachment<R: Runtime, T, F: Future<Output = Result<T, ShellError
 ) -> Result<AttachmentResponse<T>, ShellError> {
     let connection = proxy.paired_connection(scope)?;
     validate_path(path)?;
-    let response = paired_request(webview, proxy, connection, Method::GET, path)
-        .await?
+    let outgoing = match paired_request(webview, proxy, connection, Method::GET, path).await? {
+        ControlFlow::Continue(outgoing) => outgoing,
+        ControlFlow::Break(protocol_version) => {
+            return Ok(AttachmentResponse {
+                connection_generation: scope.connection_generation,
+                status: StatusCode::CONFLICT.as_u16(),
+                outcome: AttachmentOutcome::ProtocolMismatch { protocol_version },
+            })
+        }
+    };
+    let response = outgoing
         .header(CACHE_CONTROL, "no-store")
         .send()
         .await
@@ -196,6 +206,9 @@ async fn fetch_attachment<R: Runtime, T, F: Future<Output = Result<T, ShellError
     } else {
         attachment_failure(response).await?
     };
+    if let AttachmentOutcome::ProtocolMismatch { protocol_version } = &outcome {
+        proxy.remember_protocol_conflict(*protocol_version);
+    }
     Ok(AttachmentResponse {
         connection_generation: scope.connection_generation,
         status: status.as_u16(),

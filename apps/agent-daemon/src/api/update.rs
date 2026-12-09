@@ -60,7 +60,7 @@ impl From<InstallError> for ApiError {
                 DaemonProblem::UpdatePreflightFailed,
                 "the Agent Daemon update did not report the expected version",
             ),
-            InstallError::Failed(_) => Self::coded(
+            InstallError::CacheRejected(_) | InstallError::Failed(_) => Self::coded(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 DaemonProblem::UpdateInstallFailed,
                 "the Agent Daemon could not install the update",
