@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub(super) use metheus_logging::install_panic_hook;
+use metheus_logging::Diagnostics;
 
 pub(super) fn directory(identifier: &str) -> Option<PathBuf> {
     #[cfg(windows)]
@@ -16,7 +16,7 @@ pub(super) fn directory(identifier: &str) -> Option<PathBuf> {
     dirs::data_local_dir().map(|data| data.join(identifier).join("logs"))
 }
 
-pub(super) fn init(directory: Option<&Path>) -> fn() {
+pub(super) fn init(directory: Option<&Path>, diagnostics: &Diagnostics) -> fn() {
     #[cfg(unix)]
     if let Some(directory) = directory {
         use std::os::unix::fs::PermissionsExt;
@@ -34,6 +34,7 @@ pub(super) fn init(directory: Option<&Path>) -> fn() {
             file: file.as_deref(),
             always_stderr: true,
         },
+        diagnostics,
     );
     if directory.is_none() {
         tracing::warn!(
@@ -59,7 +60,7 @@ mod tests {
         command.args(["--exact", TEST, "--nocapture"]);
 
         if let Some(directory) = std::env::var_os(LOG_DIRECTORY) {
-            let close_file = init(Some(Path::new(&directory)));
+            let close_file = init(Some(Path::new(&directory)), &Diagnostics::default());
             if std::env::var_os(REPLACEMENT).is_some() {
                 tracing::info!("replacement startup");
                 return;

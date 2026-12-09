@@ -42,7 +42,10 @@ try {
   $config = "$lane/build-config.json"
   $overlay | ConvertTo-Json -Depth 10 | Set-Content $config -Encoding utf8
   Push-Location apps/metheus
-  try { & bun run tauri build --bundles nsis --config $config -- --locked; if ($LASTEXITCODE) { throw 'Tauri NSIS build failed' } }
+  try {
+    & bun ../../tools/release/release-rustflags.ts bun run tauri build --bundles nsis --config $config -- --locked
+    if ($LASTEXITCODE) { throw 'Tauri NSIS build failed' }
+  }
   finally { Pop-Location }
   $installers = @(Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis/*-setup.exe")
   if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS installer.' }

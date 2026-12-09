@@ -295,6 +295,11 @@ impl LockedDaemonHome {
         })
     }
 
+    /// Returns the path of the locked Daemon Home.
+    pub fn path(&self) -> &Path {
+        &self.home.path
+    }
+
     /// Returns the directory handle used to acquire the Daemon Home lock.
     pub fn directory(&self) -> &Dir {
         &self.directory

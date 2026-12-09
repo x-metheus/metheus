@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { copyFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
 
+import { releaseRustflags } from "./release-rustflags";
+
 const root = path.resolve(import.meta.dirname, "../..");
 const version = process.env.APP_VERSION || "0.1.0";
 assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
@@ -10,7 +12,12 @@ const dist = path.join(root, ".lane/dist");
 const binaries = path.join(root, "apps/metheus/src-tauri/binaries");
 const name = `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`;
 const executable = path.join(target, "release", name);
-const env = { ...process.env, CARGO_TARGET_DIR: target, METHEUS_DAEMON_BUILD_VERSION: version };
+const env = {
+  ...process.env,
+  CARGO_ENCODED_RUSTFLAGS: releaseRustflags(),
+  CARGO_TARGET_DIR: target,
+  METHEUS_DAEMON_BUILD_VERSION: version,
+};
 
 async function run(command: string[]) {
   const child = Bun.spawn(command, { cwd: root, env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });

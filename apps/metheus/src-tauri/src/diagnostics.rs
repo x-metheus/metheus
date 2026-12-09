@@ -4,7 +4,7 @@ use std::env::consts;
 
 use metheus_daemon_instance::{os_version, PROTOCOL_VERSION};
 use metheus_protocol::diagnostics::DesktopDiagnostics;
-use tauri::{Manager, Runtime, Webview};
+use tauri::{Manager, Runtime, State, Webview};
 
 use crate::{daemon_proxy, shell_error::ShellError};
 
@@ -13,6 +13,7 @@ use crate::{daemon_proxy, shell_error::ShellError};
 #[specta::specta]
 pub(super) fn desktop_diagnostics<R: Runtime>(
     webview: Webview<R>,
+    diagnostics: State<'_, metheus_logging::Diagnostics>,
 ) -> Result<DesktopDiagnostics, ShellError> {
     daemon_proxy::require_main(&webview)?;
     Ok(DesktopDiagnostics {
@@ -21,7 +22,7 @@ pub(super) fn desktop_diagnostics<R: Runtime>(
         os: consts::OS.into(),
         os_version: os_version(),
         arch: consts::ARCH.into(),
-        recent_errors: Vec::new(),
-        last_panic: None,
+        recent_errors: diagnostics.recent_errors(),
+        last_panic: diagnostics.last_panic(),
     })
 }
