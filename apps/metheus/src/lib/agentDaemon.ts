@@ -13,7 +13,7 @@ import type {
   Item as ConversationItem, Message as AgentMessage, ReplyFragment,
   ScheduledRunFailure, SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
-import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
+import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export type {
@@ -21,6 +21,13 @@ export type {
   ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
   Question as BotQuestionPrompt, ScheduledRunFailure, ScheduledTaskSettingsShortcut, Work as AgentWork,
 } from "./generated/daemonApi.ts";
+
+// Future items still have positions and settlement state for paging and caching.
+export type WireTimelineItem = ConversationItem | { kind: string; position: string; settled: boolean };
+export type WireTimelinePage = Omit<ConversationTimelinePage, "items"> & { items: WireTimelineItem[] };
+export type WireConversationSnapshot = Omit<ConversationSnapshot, "items" | "unsettled"> & WireTimelinePage & {
+  unsettled: WireTimelineItem[];
+};
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
@@ -231,6 +238,11 @@ async function checkedResponse<T extends JsonResponse | AttachmentResponse<unkno
     if (status === 401 && outcome.problem.code === "device_pairing_required") deviceRevoked(scope);
     throw new DaemonError(status, outcome.problem);
   }
+  if (outcome.kind === "unknown_daemon_problem") {
+    throw new DaemonError(status, {
+      code: "desktop_unknown_daemon_problem", daemonCode: outcome.code, message: outcome.message,
+    });
+  }
   if (outcome.kind === "protocol_mismatch") {
     if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocolVersion, scope.connectionGeneration);
     throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
@@ -283,12 +295,12 @@ export const agentDaemon = {
   create: (name: string, scope?: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
   async conversation(id: string, signal?: AbortSignal, expectedScope?: ConnectionScope) {
     const scope = expectedScope ?? await pairedScope();
-    const snapshot = await json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
+    const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
     if (snapshot.work?.some(workNeedsProvider)) reportProviderUnconfigured(scope);
     return snapshot;
   },
   timelinePage: (id: string, before: string, limit: number, signal: AbortSignal, scope?: ConnectionScope) =>
-    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
+    json<WireTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
   updateBot: (id: string, update: BotUpdate, scope?: ConnectionScope) =>
     json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope),
   async remove(id: string, scope?: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
@@ -458,7 +470,7 @@ export async function followConversation(
       if (event === "item") {
         const item = payload as ConversationItem;
         if (item?.kind === "message" && workNeedsProvider(item.work)) reportProviderUnconfigured(scope);
-      } else if (event === "error" && decodeProblem(payload)?.code === "provider_unconfigured") {
+      } else if (event === "error" && decodeDaemonProblem(payload)?.code === "provider_unconfigured") {
         reportProviderUnconfigured(scope);
       }
       received({ id, event, data: payload });
@@ -494,7 +506,10 @@ export async function followConversationSync(
     if (event === "caught_up") received({ event });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
-    else if (event === "error") readStreamError(data, scope);
+    else if (event === "error") {
+      const problem = decodeDaemonProblem(readStreamError(data, scope));
+      if (problem?.code === "desktop_unknown_daemon_problem") throw new DaemonError(undefined, problem);
+    }
   });
 }
 
@@ -505,7 +520,7 @@ function readEventData<T>(data: string): T {
 
 function readStreamError(data: string, scope: ConnectionScope): unknown {
   const payload = readEventData<unknown>(data);
-  const problem = decodeProblem(payload);
+  const problem = decodeDaemonProblem(payload);
   if (problem?.code === "provider_unconfigured") reportProviderUnconfigured(scope);
   if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
   return payload;

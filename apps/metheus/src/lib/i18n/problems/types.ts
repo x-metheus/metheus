@@ -3,6 +3,7 @@ import type { PlaceholderNames } from "../catalogs.ts";
 
 type DesktopLocalProblem =
   | { code: "desktop_not_agent_daemon" }
+  | { code: "desktop_unknown_daemon_problem"; daemonCode: string }
   | { code: "desktop_remote_daemon_address_invalid" }
   | { code: "desktop_pairing_protocol_mismatch" }
   | { code: "desktop_connection_changed" }

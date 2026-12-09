@@ -236,6 +236,7 @@ export const zhHansProblems = problemMessages({
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址，不要包含路径或凭据。",
   desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",
+  desktop_unknown_daemon_problem: "Agent Daemon 报告了错误。",
   desktop_pairing_protocol_mismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
   desktop_connection_changed: "Agent Daemon 连接已更改。请重新打开此界面后重试。",
   desktop_attachment_filename_too_long: "文件名「{name}」太长。请缩短文件名，然后重新选择文件。",

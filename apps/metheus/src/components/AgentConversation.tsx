@@ -21,7 +21,7 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import type { Locale } from "../lib/i18n/locale.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import { problemField } from "../lib/problems.ts";
+import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
@@ -205,7 +205,7 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
       }} />
       {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
       {turnError && !visibleWorkNotice && <ProblemDisplay problem={turnError.problem} busy={connection !== "connected"}
-        {...(retryMessage !== undefined && { retry: () => void session.retry(retryMessage) })} />}
+        {...(retryMessage !== undefined && isRetryableInfrastructure(turnError.problem) && { retry: () => void session.retry(retryMessage) })} />}
       <InputGroup className="overflow-hidden">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
@@ -282,7 +282,7 @@ export function ConversationMessage({ message, children, attachmentContext }: {
 function WorkNotice({ work, retry, disabled }: { work: AgentWork; retry: () => void; disabled: boolean }) {
   const problem = getWorkNoticeProblem(work);
   if (!problem) return null;
-  return <ProblemDisplay problem={problem} busy={disabled} {...(work.status !== "queued" && { retry })} />;
+  return <ProblemDisplay problem={problem} busy={disabled} {...(isRetryableInfrastructure(problem) && { retry })} />;
 }
 
 const approvalLabel = {

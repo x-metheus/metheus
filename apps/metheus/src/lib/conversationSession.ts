@@ -21,17 +21,18 @@ import {
   type ConversationFrame,
   type ConversationItem,
   type ConversationSnapshot,
-  type ConversationTimelinePage,
   type ReplyCard,
+  type WireConversationSnapshot,
+  type WireTimelineItem,
+  type WireTimelinePage,
 } from "./agentDaemon.ts";
 import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { waitFor } from "./daemonIpc.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
-import type { ProblemBody } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import { decodeProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
+import { decodeDaemonProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
 export type ConversationConnection = "connecting" | "connected" | "offline";
@@ -66,8 +67,8 @@ type ConversationTimelinePart =
   | { kind: "credential_request"; request: CredentialRequest };
 
 type ItemPlacement = { position: bigint; outsidePage?: true };
-type FetchTimelinePage = (before: string, limit: number, signal: AbortSignal) => Promise<ConversationTimelinePage>;
-type TimelineRequest = { controller: AbortController; items: Map<string, ConversationItem> };
+type FetchTimelinePage = (before: string, limit: number, signal: AbortSignal) => Promise<WireTimelinePage>;
+type TimelineRequest = { controller: AbortController; items: Map<string, WireTimelineItem> };
 type ProvisionalReply = ConversationSnapshot["provisional"][number];
 const replyKey = ({ turnId, segment }: ProvisionalReply) => `${turnId}:${segment}`;
 
@@ -88,7 +89,7 @@ export interface ConversationFeed {
   activityStatus: ActivityStatus | null;
   nativeDesktopConsentPending: boolean;
   settledTurns: Set<string>;
-  error: { problem: ProblemBody; messageId?: number } | undefined;
+  error: { problem: DisplayProblem; messageId?: number } | undefined;
   draft: string;
   attachments: DraftAttachment[];
   failure: "" | DisplayProblem;
@@ -101,8 +102,8 @@ export interface ConversationFeed {
 
 export interface ConversationTransport {
   verifyConnection?: (signal: AbortSignal) => Promise<true>;
-  conversation: (botId: string, signal?: AbortSignal) => Promise<ConversationSnapshot>;
-  timelinePage: (botId: string, before: string, limit: number, signal: AbortSignal) => Promise<ConversationTimelinePage>;
+  conversation: (botId: string, signal?: AbortSignal) => Promise<WireConversationSnapshot>;
+  timelinePage: (botId: string, before: string, limit: number, signal: AbortSignal) => Promise<WireTimelinePage>;
   follow: (
     botId: string,
     cursor: string,
@@ -200,13 +201,13 @@ function settleProvisionalReply(feed: ConversationFeed, data: unknown): boolean 
 }
 
 export function applyConversationFrame(
-  feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: ConversationItem) => void,
+  feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: WireTimelineItem) => void,
 ): boolean {
   if (frame.id === undefined) {
     if (frame.event === "error") {
-      const problem = decodeProblem(frame.data);
-      if (problem?.code !== "turn_result_unsaved") return false;
-      // A storage failure can have no durable item to restore or retry.
+      const problem = decodeDaemonProblem(frame.data);
+      if (problem?.code !== "turn_result_unsaved" && problem?.code !== "desktop_unknown_daemon_problem") return false;
+      // An unnumbered failure can have no durable item to restore or retry.
       settleProvisionalReply(feed, frame.data);
       feed.error = { problem };
       return true;
@@ -234,14 +235,17 @@ export function applyConversationFrame(
   feed.cursor = frame.id;
   switch (frame.event) {
     case "item": {
-      const item = frame.data as ConversationItem;
-      if (item?.kind !== "message" && item?.kind !== "approval" && item?.kind !== "credential_request") return false;
-      recordItem?.(item);
+      const wireItem = frame.data as WireTimelineItem | null;
+      if (!wireItem || typeof wireItem.kind !== "string" || typeof wireItem.position !== "string"
+        || !/^\d+$/.test(wireItem.position) || typeof wireItem.settled !== "boolean") return false;
+      recordItem?.(wireItem);
+      const outsidePage = feed.before !== undefined && BigInt(wireItem.position) < BigInt(feed.before);
+      if (outsidePage) feed.timelineRequest?.items.set(wireItem.position, wireItem);
+      const item = decodeTimelineItem(wireItem);
+      if (!item) return false;
       const clearedError = feed.error?.messageId !== undefined && item.kind === "message" && item.message.id === feed.error.messageId
         && (!item.work || !getWorkNoticeProblem(item.work) || workNeedsProvider(item.work));
       if (clearedError) feed.error = undefined;
-      const outsidePage = feed.before !== undefined && BigInt(item.position) < BigInt(feed.before);
-      if (outsidePage) feed.timelineRequest?.items.set(item.position, item);
       // Updates for an unsettled item outside the page keep it in the pending area.
       // A settled item outside the page will be shown in its place when paged in.
       if (outsidePage && item.settled && !feed.placements.has(timelineItemId(item))) return clearedError;
@@ -262,8 +266,10 @@ export function applyConversationFrame(
     case "error": {
       const cleared = settleProvisionalReply(feed, frame.data);
       const body = frame.data && typeof frame.data === "object" ? frame.data as Record<string, unknown> : undefined;
-      const problem = decodeProblem(body);
-      if (!problem || !isRetryableInfrastructure(problem)) return cleared;
+      // Old Conversations can replay this retired code for an ordinary Bot failure.
+      if (body?.code === "turn_failed") return cleared;
+      const problem = decodeDaemonProblem(body);
+      if (!isTurnNotice(problem)) return cleared;
       const id = body?.messageId;
       feed.error = typeof id === "number" && Number.isSafeInteger(id) && id > 0
         ? { problem, messageId: id }
@@ -275,11 +281,31 @@ export function applyConversationFrame(
   }
 }
 
+function isTurnNotice(problem: DisplayProblem | undefined): problem is DisplayProblem {
+  return problem !== undefined && (problem.code === "desktop_unknown_daemon_problem" || isRetryableInfrastructure(problem));
+}
+
 export function getWorkNoticeProblem(work: AgentWork): DisplayProblem | undefined {
   if (work.status === "queued" && work.reason === "provider_unconfigured") return { code: "provider_unconfigured" };
   if (work.status !== "interrupted" && work.status !== "failed") return;
-  if (work.problem) return isRetryableInfrastructure(work.problem) ? work.problem : undefined;
-  if (work.status === "interrupted") return { code: "turn_daemon_interrupted" };
+  if (work.problem) {
+    const problem = decodeDaemonProblem(work.problem);
+    if (isTurnNotice(problem)) return problem;
+  } else if (work.status === "interrupted") return { code: "turn_daemon_interrupted" };
+}
+
+function decodeTimelineItem(wire: WireTimelineItem): ConversationItem | undefined {
+  const item = wire as ConversationItem;
+  switch (item.kind) {
+    case "message": {
+      const { cards } = item.message;
+      const known = cards?.filter(card => card?.kind === "question" || card?.kind === "bot_card");
+      return known && known.length !== cards?.length ? { ...item, message: { ...item.message, cards: known } } : item;
+    }
+    case "approval":
+    case "credential_request":
+      return item;
+  }
 }
 
 function timelineItemId(item: ConversationItem): number | string {
@@ -322,7 +348,7 @@ function placeTimelineItem(
 }
 
 export function reconcileConversationSnapshot(
-  feed: ConversationFeed, snapshot: ConversationSnapshot, cache?: CachedConversationTimeline,
+  feed: ConversationFeed, snapshot: WireConversationSnapshot, cache?: CachedConversationTimeline,
 ): void {
   feed.timelineRequest?.controller.abort();
   void cache?.saveSnapshot(snapshot);
@@ -346,8 +372,14 @@ export function reconcileConversationSnapshot(
   feed.bot = snapshot.bot;
   feed.cursor = snapshot.cursor;
   for (const work of snapshot.work) feed.work.set(work.messageId, work);
-  for (const item of snapshot.items) placeTimelineItem(feed, item);
-  for (const item of snapshot.unsettled) placeTimelineItem(feed, item, { outsidePage: true });
+  for (const wire of snapshot.items) {
+    const item = decodeTimelineItem(wire);
+    if (item) placeTimelineItem(feed, item);
+  }
+  for (const wire of snapshot.unsettled) {
+    const item = decodeTimelineItem(wire);
+    if (item) placeTimelineItem(feed, item, { outsidePage: true });
+  }
 }
 
 export async function loadEarlierTimelinePage(
@@ -367,8 +399,11 @@ export async function loadEarlierTimelinePage(
     // Keep item updates delivered while the older page was in flight.
     const items = page.items.map(item => request.items.get(item.position) ?? item);
     if (!cached) void cache?.savePage(before, { ...page, items });
-    for (const item of items) placeTimelineItem(feed, item);
-    if (page.hasEarlier && items[0]) feed.before = items[0].position;
+    for (const wire of items) {
+      const item = decodeTimelineItem(wire);
+      if (item) placeTimelineItem(feed, item);
+    }
+    if (page.hasEarlier && page.items[0]) feed.before = page.items[0].position;
     else delete feed.before;
   } catch (error) {
     if (!request.controller.signal.aborted) {
@@ -557,7 +592,7 @@ export function useConversationSession(
           onBotChanged?.(result.bot);
           notify();
           let latest = result.items.at(-1)?.position ?? "0";
-          const recordItem = cache && ((item: ConversationItem) => {
+          const recordItem = cache && ((item: WireTimelineItem) => {
             void cache.saveLive(latest, item);
             if (BigInt(item.position) > BigInt(latest)) latest = item.position;
           });

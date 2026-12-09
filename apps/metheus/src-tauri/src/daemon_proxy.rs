@@ -437,6 +437,10 @@ enum JsonOutcome {
     Problem {
         problem: ProblemBody,
     },
+    UnknownDaemonProblem {
+        code: String,
+        message: String,
+    },
     ProtocolMismatch {
         protocol_version: u32,
     },
@@ -523,13 +527,79 @@ fn decode_json_outcome(status: StatusCode, bytes: &[u8]) -> JsonOutcome {
                 }
             }
         }
-        if let Ok(problem) = serde_json::from_slice::<ProblemBody>(bytes) {
-            if matches!(problem.problem, ProblemKind::Daemon(_)) {
+        match serde_json::from_slice::<ProblemBody>(bytes) {
+            Ok(problem) if matches!(problem.problem, ProblemKind::Daemon(_)) => {
                 return JsonOutcome::Problem { problem };
             }
+            Err(_) => {
+                if let Some(outcome) = decode_unknown_daemon_problem(bytes) {
+                    return outcome;
+                }
+            }
+            Ok(_) => {}
         }
     }
     invalid_json_outcome()
+}
+
+fn decode_unknown_daemon_problem(bytes: &[u8]) -> Option<JsonOutcome> {
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+
+    #[derive(Deserialize)]
+    struct Envelope {
+        code: String,
+        message: String,
+        #[serde(default, rename = "params")]
+        _params: serde_json::Map<String, Value>,
+        #[serde(rename = "field")]
+        _field: Option<String>,
+        #[serde(rename = "output")]
+        _output: Option<String>,
+    }
+
+    let Envelope { code, message, .. } = serde_json::from_slice(bytes).ok()?;
+    if !code.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        || !code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        || code.starts_with("shell_")
+        || code.starts_with("desktop_")
+        || code == "protocol_version_mismatch"
+    {
+        return None;
+    }
+
+    // Ask the typed reader whether it recognizes the tag, independent of its payload.
+    // A recognized code with invalid parameters must still fail validation.
+    let tag = serde::de::value::MapDeserializer::new(std::iter::once(("code", code.as_str())));
+    matches!(Problem::deserialize(tag), Err(ProblemTagError::Unknown))
+        .then_some(JsonOutcome::UnknownDaemonProblem { code, message })
+}
+
+#[derive(Debug)]
+enum ProblemTagError {
+    Unknown,
+    Invalid,
+}
+
+impl fmt::Display for ProblemTagError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("invalid daemon problem tag")
+    }
+}
+
+impl std::error::Error for ProblemTagError {}
+
+impl serde::de::Error for ProblemTagError {
+    fn custom<T: fmt::Display>(_message: T) -> Self {
+        Self::Invalid
+    }
+
+    fn unknown_variant(_variant: &str, _expected: &'static [&'static str]) -> Self {
+        Self::Unknown
+    }
 }
 
 fn invalid_json_outcome() -> JsonOutcome {

@@ -236,6 +236,7 @@ export const jaProblems = problemMessages({
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "Agent Daemon の HTTPS アドレスを入力してください。パスや認証情報は含めないでください。",
   desktop_not_agent_daemon: "このアドレスには Agent Daemon がありません。Agent Daemon が案内するアドレスを使用してください。",
+  desktop_unknown_daemon_problem: "Agent Daemon でエラーが発生しました。",
   desktop_pairing_protocol_mismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
   desktop_connection_changed: "Agent Daemon への接続が変更されました。この画面を開き直して再試行してください。",
   desktop_attachment_filename_too_long: "ファイル名「{name}」が長すぎます。名前を短くしてから、ファイルを選び直してください。",
