@@ -14,13 +14,15 @@ Judgement-call standards enforced during code review (`.agents/skills/code-revie
 - Track unpaired Step 1 onboarding launches separately from `saved_instance` so `app-bound` exit cleans up failed onboarding launches without stopping a previous local daemon after disconnect or a remote switch.
 - Propagate coded lifecycle read/write errors to the UI instead of collapsing them into legacy `mode: None`.
 - Touch `~/.metheus/` only on explicit local selection or an existing local pairing.
+- Persist and transmit stable identifiers or `Option` from the Agent Daemon (never hardcoded English fallback labels or `0` sentinel timestamps); render localized fallbacks on desktop across all 4 Display Languages.
 
 ## Rust Concurrency & Errors
 
 - Follow [rust-best-practices](.agents/skills/rust-best-practices/SKILL.md).
-- Keep mutex lock scopes free of blocking I/O (stream attachment downloads to a staged temp file before acquiring the publication lock).
+- Keep mutex lock scopes free of any blocking I/O (SQLite transactions, filesystem canonicalization/reads, network I/O, or streaming attachment downloads).
 - Treat poisoned internal mutexes as fatal invariant failures (`.expect(...)`), not recoverable IPC errors.
 - Redact request bodies and credentials in manual `fmt::Debug` implementations; prefer typed enums over boolean flags on IPC boundaries.
+- Normalize keys identically across live dispatch and migrations for side-effect guards and effect receipts; preserve receipts across `waiting` delegations and rerun handoffs, and clear them symmetrically on every terminal outcome (success and terminal failure).
 
 ## Desktop Frontend & i18n
 

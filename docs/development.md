@@ -32,7 +32,7 @@ For Rust implementation, porting, and review, use [rust-best-practices](../.agen
 
 ## Stack and verification
 
-- The root Cargo workspace contains the standalone Agent Daemon, the Tauri native crate, and the shared logging and daemon-instance crates. All members share the root lockfile, toolchain, `[workspace.dependencies]`, and `[profile.*]` configuration. Intermediate build artifacts are shared across git worktrees via [Cargo config](../.cargo/config.toml) (`{cargo-cache-home}/build/metheus`, overridable with `CARGO_BUILD_BUILD_DIR`), while final binaries remain in each worktree's `target/`. Development and test builds emit `line-tables-only` debug info for workspace crates and omit DWARF for third-party dependencies so `cargo build` and `cargo test` share compiled dependencies without multi-gigabyte artifacts; use `--profile dev-debug` when attaching an interactive debugger. The daemon integration tests use temporary Daemon Homes and scripted providers. [Workspace manifest](../Cargo.toml) · [Agent Daemon guide](../apps/agent-daemon/README.md#checks)
+- The root Cargo workspace contains the standalone Agent Daemon, the Tauri native crate, and the shared logging, protocol, and daemon-instance crates. All members share the root lockfile, toolchain, `[workspace.dependencies]`, and `[profile.*]` configuration. Intermediate build artifacts live under `{cargo-cache-home}/build/metheus/{workspace-path-hash}` via [Cargo config](../.cargo/config.toml) (overridable with `CARGO_BUILD_BUILD_DIR`), isolating concurrent git worktrees so parallel builds never overwrite another branch's build scripts or workspace crates while keeping final binaries in each worktree's `target/`. Development and test builds emit `line-tables-only` debug info for workspace crates and omit DWARF for third-party dependencies; use `--profile dev-debug` when attaching an interactive debugger. For heavy multi-worktree development on laptops, configure user-global `~/.cargo/config.toml` with `rustc-wrapper = "sccache"` (with a bounded LRU disk cache such as `20 GiB`) to share third-party crate compilations safely across worktrees, cap `build.jobs` (for example `jobs = 4`) to prevent CPU starvation under concurrent agents, set `CARGO_INCREMENTAL=0` for one-shot verification runs to avoid `incremental/` disk I/O bloat, and prune old caches with `mise run clean-build-cache`. The daemon integration tests use temporary Daemon Homes and scripted providers. [Workspace manifest](../Cargo.toml) · [Agent Daemon guide](../apps/agent-daemon/README.md#checks)
 - mise pins the development tools. Desktop frontend, site, and release tooling use their own Bun manifests and lockfiles. [mise configuration](../mise.toml)
 
 Run these commands from the repository root. With mise activated in your shell, run Cargo and Bun directly. Otherwise prefix them with `mise exec --`.
@@ -44,14 +44,17 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `cargo test -p metheus-agent-daemon --locked --test conversation` | Run the daemon protocol suite |
 | `mise run test-daemon-unit` | Run Agent Daemon unit tests only |
 | `mise run test-daemon-fast` | Run Agent Daemon tests without compiling the local Recall ML stack |
-| `mise run check-rust` | Check workspace Clippy lints across default, all-feature, and no-default-feature targets |
-| `mise run gen-types` | Regenerate the checked-in Tauri `bindings.ts` snapshot |
+| `mise run check-rust` | Check `cargo fmt --all -- --check` and workspace Clippy lints across default, all-feature, and no-default-feature targets |
+| `mise run gen-types` | Regenerate the checked-in Tauri `bindings.ts` snapshot (compiles and runs a Cargo test) |
+| `mise run clean-build-cache` | Prune stale per-worktree Cargo `build-dir` caches older than `DAYS=7` (`DAYS=0` removes all) |
 | `bun --cwd=apps/metheus install --frozen-lockfile` | Install the desktop's locked dependencies |
 | `mise run daemon` | Build and start the standalone Agent Daemon |
-| `mise run dev` | Open the native Tauri development window (pre-merge verification) |
-| `bun --cwd=apps/metheus run typecheck` | Check desktop TypeScript types |
+| `mise run dev` | Pre-build the Agent Daemon and open the native Tauri development window (pre-merge verification) |
+| `bun --cwd=apps/metheus run typecheck` | Check desktop TypeScript types (covers both `src/` and `tests/` per `apps/metheus/tsconfig.json`) |
 | `bun --cwd=apps/metheus run test` | Run the desktop's Bun tests |
 | `bun --cwd=tools/release run typecheck` | Check standalone release-tool TypeScript types |
+
+Note: both `mise run gen-types` and `UPDATE_DAEMON_API=1 cargo test --locked -p metheus-agent-daemon daemon_api` compile and run Cargo tests to regenerate TypeScript bindings, and `apps/metheus/tsconfig.json` includes `tests/`—keep test fixtures aligned when updating wire types, and defer binding regeneration and test execution to the pre-PR verification gate on multi-ticket integration branches.
 
 
 ### Standalone daemon
@@ -64,7 +67,18 @@ Run `mise run daemon` from the repository root to start the daemon in the foregr
 
 Install the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Run `mise run dev` from the repository root or `bun run tauri dev` from `apps/metheus`. Tauri builds the Agent Daemon, starts Vite at `http://127.0.0.1:7322`, and compiles the debug App in the Cargo workspace. The App attaches to an already running local Agent Daemon. Restart that daemon after rebuilding it to load the new binary with the same Daemon Home. For native interactions, exercise the behavior in the App window. Set `METHEUS_AGENT_DAEMON_BIN` to use a specific daemon executable. [Standalone daemon setup](../apps/agent-daemon/README.md#headless-startup)
 
-Implement and verify one increment at a time. During issue development, rely on fast deterministic checks (unit tests, scripted/mocked integration tests, typechecks, and Clippy) rather than live native-window or live external API runs. Defer native `mise run dev` window checks and live external API verification to pre-merge PR verification on the integrated branch. For documentation, check links, paths, commands, and the diff. Preserve existing checks and report results and unresolved blockers.
+Implement and verify one increment at a time. During single-issue development, rely on fast deterministic checks (unit tests, scripted/mocked integration tests, typechecks, and Clippy) rather than live native-window or live external API runs. Defer native `mise run dev` window checks and live external API verification to pre-merge PR verification on the integrated branch. For documentation, check links, paths, commands, and the diff. Preserve existing checks and report results and unresolved blockers.
+
+### Multi-ticket spec execution
+
+When running `/to-tickets` and `/implement-spec` for a multi-ticket specification on one integration branch (keeping vendor skill files in `.agents/skills/` unmodified):
+
+- **Shared exploration pass**: For specs with 5+ tickets touching shared core modules, run `/implement-spec` Step 2's read-only exploration subagent first to write shared module signatures, lock boundaries, Rig constraints, and test-fixture notes outside the repo before launching Wave 1 implementers.
+- **Tiered per-ticket verification**: Declare each ticket's verification tier in `/to-tickets` so `/implement-spec` implementers follow it directly without manual reminders:
+  - **Tier 1 (Pure frontend / TS, no regenerated bindings needed)**: run focused `bun --cwd=apps/metheus test <file>` and `bun --cwd=apps/metheus run typecheck` inside the ticket.
+  - **Tier 2 (Isolated Rust unit logic, no wire or binding changes)**: run `CARGO_INCREMENTAL=0 mise run test-daemon-unit -- <filter>` as needed without compiling integration or Tauri binaries.
+  - **Tier 3 (Cross-protocol, schema migration, or binding-dependent changes)**: update code and deterministic test source by inspection only; defer compilation, binding regeneration, and test execution to the pre-PR gate.
+  - **Pre-PR Verification Gate (final ticket)**: regenerate `daemonApi.ts`, `bindings.ts`, and `conversation-snapshot-wire.ts` with zero-drift checks, run `mise run check-rust`, full Rust and desktop Bun suites, and one-time `mise run dev` live verification before PR merge.
 
 ### Desktop releases
 
