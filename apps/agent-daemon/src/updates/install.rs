@@ -45,8 +45,7 @@ impl Installer {
         })
         .await
         .context("join update extraction task")
-        .and_then(|result| result)
-        .map_err(InstallError::Failed)?;
+        .map_err(InstallError::Failed)??;
         preflight(&staged.path().join(EXECUTABLE), &version)
             .await
             .map_err(InstallError::Preflight)?;
@@ -54,7 +53,7 @@ impl Installer {
             let model = self
                 .update_bundled_model
                 .then(|| self.executable.with_file_name(MODEL_DIRECTORY));
-            swap(&self.executable, model.as_deref(), staged.path())
+            swap(&self.executable, model.as_deref(), staged)
         })
         .await
         .context("join update swap task")
@@ -62,14 +61,31 @@ impl Installer {
         .map_err(InstallError::Failed)
     }
 
-    fn stage(&self, cache: &Path, version: &Version) -> Result<TempDir> {
+    fn stage(&self, cache: &Path, version: &Version) -> Result<TempDir, InstallError> {
         let archive = verify_archive(
             &self.public_key,
             cache,
             version,
             &archive_name(version, self.target),
         )
-        .context("reverify the cached daemon archive")?;
+        .context("reverify the cached daemon archive")
+        .map_err(|error| {
+            if let Err(cleanup) = fs::remove_dir_all(cache)
+                && cleanup.kind() != io::ErrorKind::NotFound
+            {
+                logging::failure(
+                    "self_update_cache_cleanup_failed",
+                    "Could not remove rejected Agent Daemon update files",
+                    &cleanup.into(),
+                );
+            }
+            InstallError::CacheRejected(error)
+        })?;
+        self.extract_to_staging(archive)
+            .map_err(InstallError::Failed)
+    }
+
+    fn extract_to_staging(&self, archive: File) -> Result<TempDir> {
         let directory = self
             .executable
             .parent()
@@ -162,11 +178,11 @@ async fn preflight(executable: &Path, version: &Version) -> Result<()> {
     .context("preflight timed out")?
 }
 
-fn swap(executable: &Path, model: Option<&Path>, staging: &Path) -> Result<()> {
+fn swap(executable: &Path, model: Option<&Path>, staging: TempDir) -> Result<()> {
     let executable_old = backup_path(executable);
     let model_old = model.map(backup_path);
-    let staged_executable = staging.join(EXECUTABLE);
-    let staged_model = staging.join(MODEL_DIRECTORY);
+    let staged_executable = staging.path().join(EXECUTABLE);
+    let staged_model = staging.path().join(MODEL_DIRECTORY);
     let model_swap = match model.zip(model_old.as_deref()) {
         Some((model, backup)) if is_directory(model)? => {
             ensure!(
@@ -182,30 +198,45 @@ fn swap(executable: &Path, model: Option<&Path>, staging: &Path) -> Result<()> {
         _ => None,
     };
 
-    remove_backup(&executable_old, fs::remove_file(&executable_old))?;
-    if let Some(backup) = model_old.as_deref().filter(|backup| *backup != executable) {
-        let removed = if is_directory(backup)? {
-            fs::remove_dir_all(backup)
-        } else {
-            fs::remove_file(backup)
-        };
-        remove_backup(backup, removed)?;
+    // The staging directory keeps prior backups on the same filesystem until the swap commits.
+    let prior_executable = staging.path().join("previous-executable.old");
+    let prior_model = staging.path().join("previous-model.old");
+    let mut renames = Vec::new();
+    ensure!(
+        !is_directory(&executable_old)?,
+        "daemon executable backup is a directory"
+    );
+    if exists(&executable_old)? {
+        renames.push((executable_old.as_path(), prior_executable.as_path()));
     }
-
-    let mut renames = vec![(executable, executable_old.as_path())];
+    if let Some(backup) = model_old
+        .as_deref()
+        .filter(|backup| *backup != executable && *backup != executable_old)
+        && exists(backup)?
+    {
+        renames.push((backup, prior_model.as_path()));
+    }
+    renames.push((executable, executable_old.as_path()));
     renames.extend(model_swap);
     renames.push((staged_executable.as_path(), executable));
     renames.extend(model_swap.map(|(model, _)| (staged_model.as_path(), model)));
     for (index, &(source, destination)) in renames.iter().enumerate() {
         if let Err(error) = rename(source, destination) {
+            let mut restored = true;
             for &(source, destination) in renames[..index].iter().rev() {
                 if let Err(error) = rename(destination, source) {
+                    restored = false;
                     logging::failure(
                         "update_install_failed",
                         "Could not restore previous Agent Daemon file",
                         &error,
                     );
                 }
+            }
+            if !restored {
+                let retained = staging.keep();
+                return Err(error)
+                    .with_context(|| format!("update staging retained at {}", retained.display()));
             }
             return Err(error);
         }
@@ -227,11 +258,11 @@ fn is_directory(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn remove_backup(path: &Path, removed: io::Result<()>) -> Result<()> {
-    match removed {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("retire backup {}", path.display())),
+fn exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

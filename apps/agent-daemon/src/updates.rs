@@ -98,6 +98,7 @@ pub(crate) enum InstallError {
     NotReady,
     InProgress,
     Preflight(anyhow::Error),
+    CacheRejected(anyhow::Error),
     Failed(anyhow::Error),
 }
 
@@ -109,7 +110,7 @@ impl InstallError {
                 "Agent Daemon update preflight failed",
                 error,
             ),
-            Self::Failed(error) => logging::failure(
+            Self::CacheRejected(error) | Self::Failed(error) => logging::failure(
                 "update_install_failed",
                 "Agent Daemon update install failed",
                 error,
@@ -209,6 +210,8 @@ impl Updates {
             let installed = result.is_ok();
             if installed {
                 claim.keep_through_restart();
+            } else if matches!(&result, Err(InstallError::CacheRejected(_))) {
+                claim.invalidate_cache();
             }
             drop(claim);
             if let Err(error) = &result {
@@ -246,11 +249,20 @@ impl Updates {
         Ok((InstallClaim(Some(self.state.clone())), cache, version))
     }
 
-    fn begin_download(&self, version: Version, restore: State) -> Option<PendingDownload> {
+    fn begin_download(&self, version: Version) -> Option<PendingDownload> {
         let mut state = self.state.lock().expect("update state lock poisoned");
         if state.install_claimed {
             return None;
         }
+        let restore = match &state.status {
+            State::Ready { version: ready, .. } if ready == &version => return None,
+            State::Ready { version: ready, .. }
+                if ready.cmp_precedence(&version) == Ordering::Less =>
+            {
+                state.status.clone()
+            }
+            _ => State::Idle,
+        };
         state.status = State::Downloading { version };
         Some(PendingDownload {
             state: self.state.clone(),
@@ -264,6 +276,15 @@ struct InstallClaim(Option<Arc<Mutex<UpdateState>>>);
 impl InstallClaim {
     fn keep_through_restart(&mut self) {
         self.0 = None;
+    }
+
+    fn invalidate_cache(&self) {
+        self.0
+            .as_ref()
+            .expect("install holds cache claim")
+            .lock()
+            .expect("update state lock poisoned")
+            .status = State::Idle;
     }
 }
 
@@ -304,10 +325,10 @@ impl Startup<'_> {
         if !self.enabled {
             return Err(Unavailable::Disabled);
         }
-        let target = self.target.ok_or(Unavailable::UnsupportedPlatform)?;
         if self.managed {
             return Err(Unavailable::Managed);
         }
+        let target = self.target.ok_or(Unavailable::UnsupportedPlatform)?;
         let executable = self.executable.ok_or(Unavailable::NotWritable)?;
         let directory = executable.parent().ok_or(Unavailable::NotWritable)?;
         // Try a real creation with the daemon's effective permissions and filesystem mount.
@@ -401,48 +422,46 @@ impl Checker {
             return Ok(());
         }
 
-        let known_ready = match self.updates.status().state {
-            State::Ready { version, .. } => Some(version),
-            _ => None,
-        };
-        if known_ready
-            .as_ref()
-            .is_some_and(|ready| ready.cmp_precedence(&version) != Ordering::Less)
-        {
+        // Withdraw a superseded offer before touching disk. A claimed cache cannot be replaced.
+        let Some(mut pending) = self.updates.begin_download(version.clone()) else {
             return Ok(());
-        }
+        };
         let installer = self.installer.clone();
+        let target_version = version.clone();
+        let find_on_disk = matches!(pending.restore, State::Idle);
         let (cache, previous) = tokio::task::spawn_blocking(move || {
             let cache = home.cache_dir()?.join("daemon-update");
             fs::create_dir_all(&cache)?;
-            let previous = match known_ready {
-                Some(version) => Some(version),
-                None => find_cached(&cache, &installer.public_key, installer.target, &running)?,
+            let previous = if find_on_disk {
+                find_cached(
+                    &cache,
+                    &installer.public_key,
+                    installer.target,
+                    &running,
+                    &target_version,
+                )?
+            } else {
+                None
             };
             Ok::<_, anyhow::Error>((cache, previous))
         })
         .await
         .context("read update cache task")?
         .context("open verified update cache")?;
-        let restore = previous
-            .as_ref()
-            .map_or(State::Idle, |version| State::Ready {
-                version: version.clone(),
-                cache: cache.join(version.to_string()),
-            });
-        // Once Downloading is visible, no install can claim the cache until this guard drops.
-        let Some(pending) = self.updates.begin_download(version.clone(), restore) else {
-            return Ok(());
-        };
-        if let Some(previous) = previous
-            && previous.cmp_precedence(&version) != Ordering::Less
-        {
-            return tokio::task::spawn_blocking(move || {
-                prune(&cache, &previous);
-                drop(pending);
-            })
-            .await
-            .context("prune verified update cache");
+        if let Some(previous) = previous {
+            let current_target = version == previous;
+            pending.restore = State::Ready {
+                cache: cache.join(previous.to_string()),
+                version: previous,
+            };
+            if current_target {
+                return tokio::task::spawn_blocking(move || {
+                    prune(&cache, &version);
+                    drop(pending);
+                })
+                .await
+                .context("prune verified update cache");
+            }
         }
 
         let filename = archive_name(&version, self.installer.target);
@@ -605,10 +624,14 @@ fn find_cached(
     key: &PublicKey,
     target: &str,
     running: &Version,
+    feed_version: &Version,
 ) -> Result<Option<Version>> {
     for version in cached_versions(cache)? {
         if version.cmp_precedence(running) != Ordering::Greater {
             break;
+        }
+        if &version != feed_version && version.cmp_precedence(feed_version) != Ordering::Less {
+            continue;
         }
         let directory = cache.join(version.to_string());
         match verify_archive(key, &directory, &version, &archive_name(&version, target)) {

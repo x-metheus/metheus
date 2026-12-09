@@ -19,6 +19,12 @@ const INSTALL_NOT_READY: &str =
     include_str!("../../../tests/fixtures/update-install-not-ready.json");
 const INVALID_INSTALL_REQUEST: &str =
     include_str!("../../../tests/fixtures/update-install-invalid-request.json");
+const INSTALL_MALFORMED_JSON: &str =
+    include_str!("../../../tests/fixtures/update-install-malformed-json.json");
+const INSTALL_BODY_TOO_LARGE: &str =
+    include_str!("../../../tests/fixtures/update-install-body-too-large.json");
+const INSTALL_CONTENT_TYPE_REQUIRED: &str =
+    include_str!("../../../tests/fixtures/update-install-content-type-required.json");
 #[cfg(unix)]
 const INSTALL_ACCEPTED: &str = include_str!("../../../tests/fixtures/update-install-accepted.json");
 #[cfg(unix)]
@@ -155,6 +161,34 @@ async fn install_requires_a_paired_bearer_and_the_confirmed_ready_version() {
         INVALID_INSTALL_REQUEST,
     )
     .await;
+
+    for (request, status, expected) in [
+        (
+            install_request(&fixture, "{"),
+            StatusCode::BAD_REQUEST,
+            INSTALL_MALFORMED_JSON,
+        ),
+        (
+            install_request(&fixture, &" ".repeat(2 * 1024 * 1024 + 1)),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            INSTALL_BODY_TOO_LARGE,
+        ),
+        (
+            fixture
+                .client
+                .post(format!("{}/update/install", fixture.url))
+                .body(INSTALL_REQUEST),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            INSTALL_CONTENT_TYPE_REQUIRED,
+        ),
+    ] {
+        assert_response(
+            request.bearer_auth(token).send().await.unwrap(),
+            status,
+            expected,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -183,6 +217,7 @@ async fn unavailable_update_reasons_never_schedule_a_feed_request() {
             "self_update_managed",
             Startup {
                 managed: true,
+                target: None,
                 ..valid()
             },
         ),
@@ -317,6 +352,16 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
         ARCHIVE_V3
     );
 
+    tokio::join!(
+        checker.check_once(fixture.home.clone(), &fixture.client),
+        async {
+            feed.announce("2.0.0").await;
+            reply(feed.request(ARCHIVE_V2_PATH).await, ARCHIVE_V2).await;
+            feed.signature(ARCHIVE_V2_PATH, SIGNATURE_V2).await;
+        }
+    );
+    assert_response(status().send().await.unwrap(), StatusCode::OK, READY).await;
+
     for version in ["1.0.0", "0.9.9"] {
         tokio::join!(
             checker.check_once(fixture.home.clone(), &fixture.client),
@@ -389,8 +434,11 @@ async fn failed_verification_preflight_and_partial_swap_leave_the_running_instal
     fs::write(path.join("renamed-daemon"), b"old executable").unwrap();
     fs::create_dir(path.join("recall-model")).unwrap();
     fs::write(path.join("recall-model/version"), b"old model").unwrap();
+    fs::write(path.join("renamed-daemon.old"), b"previous backup").unwrap();
+    fs::create_dir(path.join("recall-model.old")).unwrap();
+    fs::write(path.join("recall-model.old/version"), b"previous model").unwrap();
     let feed = Feed::bind().await;
-    let (fixture, _) = ready_to_install(
+    let (fixture, mut checker) = ready_to_install(
         &feed,
         feed.install_startup(&path.join("renamed-daemon"), "1.0.0"),
         "2.0.0",
@@ -408,8 +456,14 @@ async fn failed_verification_preflight_and_partial_swap_leave_the_running_instal
             fs::read(path.join("recall-model/version")).unwrap(),
             b"old model"
         );
-        assert!(!path.join("renamed-daemon.old").exists());
-        assert!(!path.join("recall-model.old").exists());
+        assert_eq!(
+            fs::read(path.join("renamed-daemon.old")).unwrap(),
+            b"previous backup"
+        );
+        assert_eq!(
+            fs::read(path.join("recall-model.old/version")).unwrap(),
+            b"previous model"
+        );
         assert!(!fixture.store.shutdown().requested());
     };
 
@@ -419,6 +473,7 @@ async fn failed_verification_preflight_and_partial_swap_leave_the_running_instal
         .unwrap()
         .join("daemon-update/2.0.0/archive.tar.gz");
     let signed = fs::read(&archive).unwrap();
+    let signature = fs::read_to_string(archive.with_extension("gz.sig")).unwrap();
     fs::write(&archive, b"tampered archive").unwrap();
     assert_response(
         install().send().await.unwrap(),
@@ -427,7 +482,17 @@ async fn failed_verification_preflight_and_partial_swap_leave_the_running_instal
     )
     .await;
     assert_original();
-    fs::write(&archive, signed).unwrap();
+    let status = || request(&fixture).bearer_auth(token);
+    assert_response(status().send().await.unwrap(), StatusCode::OK, IDLE).await;
+    tokio::join!(
+        checker.check_once(fixture.home.clone(), &fixture.client),
+        async {
+            feed.announce("2.0.0").await;
+            reply(feed.request(ARCHIVE_V2_PATH).await, &signed).await;
+            feed.signature(ARCHIVE_V2_PATH, &signature).await;
+        }
+    );
+    assert_response(status().send().await.unwrap(), StatusCode::OK, READY).await;
 
     for (flag, status, expected) in [
         (
