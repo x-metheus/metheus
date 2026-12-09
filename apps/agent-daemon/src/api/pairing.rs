@@ -96,7 +96,11 @@ async fn authorize(
         }
         if !matches!(access, Access::Operator) {
             let mut sessions = pairing.sessions.lock().await;
-            match pairing.store.authenticate_device(provided).await {
+            let authenticated = match access {
+                Access::Update => pairing.store.authenticate_update_device(provided).await,
+                _ => pairing.store.authenticate_device(provided).await,
+            };
+            match authenticated {
                 Ok(Some(device)) => {
                     let mut versions = request.headers().get_all(PROTOCOL_VERSION_HEADER).iter();
                     let version = versions

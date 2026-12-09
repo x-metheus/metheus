@@ -233,6 +233,11 @@ export const jaProblems = problemMessages({
   storage_failed: "Agent Daemon はデータを読み込み、または保存できませんでした。",
   storage_writer_unavailable: "Agent Daemon は変更を確認できませんでした。再読み込みして、変更が保存されたか確認してください。",
 
+  update_not_ready: "確認した Agent Daemon の更新をインストールできる状態ではありません。更新の状態を再確認してからもう一度お試しください。",
+  update_in_progress: "Agent Daemon は更新中です。再起動が完了するまでお待ちください。",
+  update_preflight_failed: "新しい Agent Daemon が想定されたバージョンを報告できませんでした。ホストで Agent Daemon のログを確認してください。",
+  update_install_failed: "Agent Daemon の更新をインストールできませんでした。ホストで Agent Daemon のログを確認してください。",
+
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "Agent Daemon の HTTPS アドレスを入力してください。パスや認証情報は含めないでください。",
   desktop_not_agent_daemon: "このアドレスには Agent Daemon がありません。Agent Daemon が案内するアドレスを使用してください。",

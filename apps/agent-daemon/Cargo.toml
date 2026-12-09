@@ -30,6 +30,7 @@ regex = "1"
 ego-tree = "0.11"
 encoding_rs = "0.8"
 fastembed = { version = "=4.9.1", default-features = false, optional = true }
+flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 metheus-credential-files.workspace = true
@@ -58,8 +59,9 @@ semver = { version = "1", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 subtle = { version = "2", default-features = false }
+tar = "0.4"
 tempfile.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-stream = { version = "0.1", default-features = false }
 tracing.workspace = true
 unicode-ident = "1"
@@ -84,7 +86,7 @@ specta = { workspace = true, features = ["serde_json", "uuid"] }
 specta-serde = "=0.0.15"
 specta-typescript.workspace = true
 specta-util = "=0.0.15"
-tokio = { workspace = true, features = ["process", "test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [lints]

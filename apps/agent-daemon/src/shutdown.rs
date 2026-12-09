@@ -47,7 +47,7 @@ pub(crate) struct Drain {
 pub(crate) struct Shutdown(Arc<Lifecycle>);
 
 struct Lifecycle {
-    deadline: watch::Sender<Option<Instant>>,
+    request: watch::Sender<Option<ShutdownRequest>>,
     writes: RwLock<()>,
     streams: Arc<RwLock<()>>,
     cancel_work: watch::Sender<bool>,
@@ -56,10 +56,22 @@ struct Lifecycle {
     exit_ready: AtomicBool,
 }
 
+#[derive(Clone, Copy)]
+struct ShutdownRequest {
+    deadline: Instant,
+    action: ShutdownAction,
+}
+
+#[derive(Clone, Copy)]
+enum ShutdownAction {
+    Exit,
+    Restart,
+}
+
 impl Shutdown {
     pub(crate) fn new() -> Self {
         Self(Arc::new(Lifecycle {
-            deadline: watch::Sender::new(None),
+            request: watch::Sender::new(None),
             writes: RwLock::new(()),
             streams: Arc::new(RwLock::new(())),
             cancel_work: watch::Sender::new(false),
@@ -103,17 +115,36 @@ impl Shutdown {
 
     /// Stops admission and starts the shutdown budget on the first request.
     pub(crate) fn request(&self) {
-        self.0.deadline.send_if_modified(|deadline| {
-            if deadline.is_some() {
+        self.request_action(ShutdownAction::Exit);
+    }
+
+    /// Drains a standalone daemon before replacing the process image.
+    pub(crate) fn request_restart(&self) {
+        self.request_action(ShutdownAction::Restart);
+    }
+
+    fn request_action(&self, action: ShutdownAction) {
+        self.0.request.send_if_modified(|request| {
+            if request.is_some() {
                 return false;
             }
-            *deadline = Some(Instant::now() + BUDGET);
+            *request = Some(ShutdownRequest {
+                deadline: Instant::now() + BUDGET,
+                action,
+            });
             true
         });
     }
 
     pub(crate) fn requested(&self) -> bool {
-        self.0.deadline.borrow().is_some()
+        self.0.request.borrow().is_some()
+    }
+
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.0
+            .request
+            .borrow()
+            .is_some_and(|request| matches!(request.action, ShutdownAction::Restart))
     }
 
     /// Waits for a request and drains the daemon before handing control back to its process owner.
@@ -157,12 +188,13 @@ impl Shutdown {
     }
 
     async fn deadline(&self) -> Instant {
-        let mut deadline = self.0.deadline.subscribe();
-        deadline
+        let mut request = self.0.request.subscribe();
+        request
             .wait_for(Option::is_some)
             .await
-            .expect("shutdown still owns the deadline sender")
-            .expect("shutdown deadline was set")
+            .expect("shutdown still owns the request sender")
+            .expect("shutdown was requested")
+            .deadline
     }
 
     async fn wait_for_streams(&self) {

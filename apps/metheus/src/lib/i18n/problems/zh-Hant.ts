@@ -233,6 +233,11 @@ export const zhHantProblems = problemMessages({
   storage_failed: "Agent Daemon 無法讀取或儲存資料。",
   storage_writer_unavailable: "Agent Daemon 無法確認這次變更。請重新載入以確認變更是否已儲存。",
 
+  update_not_ready: "已確認的 Agent Daemon 更新目前無法安裝。請重新整理更新狀態後再試一次。",
+  update_in_progress: "Agent Daemon 正在更新。請等待 Agent Daemon 重新啟動。",
+  update_preflight_failed: "新版 Agent Daemon 未能回報預期版本。請在主機上查看 Agent Daemon 日誌。",
+  update_install_failed: "Agent Daemon 無法安裝更新。請在主機上查看 Agent Daemon 日誌。",
+
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "請輸入 Agent Daemon 的 HTTPS 位址，請勿包含路徑或憑證。",
   desktop_not_agent_daemon: "此位址並未指向 Agent Daemon。請使用 Agent Daemon 提供的位址。",

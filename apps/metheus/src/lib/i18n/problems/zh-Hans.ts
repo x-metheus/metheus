@@ -233,6 +233,11 @@ export const zhHansProblems = problemMessages({
   storage_failed: "Agent Daemon 无法读取或保存数据。",
   storage_writer_unavailable: "Agent Daemon 无法确认这次更改。请重新加载以查看更改是否已保存。",
 
+  update_not_ready: "已确认的 Agent Daemon 更新尚无法安装。请刷新更新状态后重试。",
+  update_in_progress: "Agent Daemon 正在更新。请等待 Agent Daemon 重启。",
+  update_preflight_failed: "新版 Agent Daemon 未能报告预期版本。请在主机上查看 Agent Daemon 日志。",
+  update_install_failed: "Agent Daemon 无法安装更新。请在主机上查看 Agent Daemon 日志。",
+
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址，不要包含路径或凭据。",
   desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",

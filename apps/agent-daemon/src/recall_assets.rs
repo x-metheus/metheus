@@ -16,28 +16,33 @@ use crate::recall::Unavailable;
 
 const PINNED_SOURCE: &str = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78";
 const MANIFEST: &str = include_str!("../recall-model.sha256");
-const MODEL_DIRECTORY: &str = "recall-model";
+pub(crate) const MODEL_DIRECTORY: &str = "recall-model";
+const MODEL_OVERRIDE: &str = "METHEUS_AGENT_RECALL_MODEL_DIR";
+const BUNDLE_OVERRIDE: &str = "METHEUS_AGENT_RECALL_BUNDLE_DIR";
 
 pub(crate) struct ModelLocation {
     pub(crate) directory: PathBuf,
     pub(crate) download: bool,
 }
 
+/// Reports whether Recall assets are configured outside the default bundle lookup.
+pub(crate) fn has_directory_override() -> bool {
+    env::var_os(MODEL_OVERRIDE).is_some() || env::var_os(BUNDLE_OVERRIDE).is_some()
+}
+
 pub(crate) fn location(home: &LockedDaemonHome) -> Option<ModelLocation> {
-    if let Some(directory) = env::var_os("METHEUS_AGENT_RECALL_MODEL_DIR") {
+    if let Some(directory) = env::var_os(MODEL_OVERRIDE) {
         return Some(ModelLocation {
             directory: directory.into(),
             download: false,
         });
     }
-    let bundled = env::var_os("METHEUS_AGENT_RECALL_BUNDLE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::current_exe()
-                .ok()?
-                .parent()
-                .map(|parent| parent.join(MODEL_DIRECTORY))
-        });
+    let bundled = env::var_os(BUNDLE_OVERRIDE).map(PathBuf::from).or_else(|| {
+        env::current_exe()
+            .ok()?
+            .parent()
+            .map(|parent| parent.join(MODEL_DIRECTORY))
+    });
     if let Some(directory) =
         bundled.filter(|directory| !matches!(directory.try_exists(), Ok(false)))
     {
