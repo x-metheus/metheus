@@ -33,6 +33,10 @@ export const en = {
   "update.confirmRestartManual": "In manual mode, you must start the Agent Daemon again after the update.",
   "update.releaseNotes": "Release notes",
   "update.later": "Later",
+  "update.didNotApply": "Update {version} did not apply",
+  "update.daemonStopped": "The update stopped the Agent Daemon.",
+  "update.startDaemon": "Start",
+  "update.dismissRecovery": "Dismiss",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "A background result is ready in the Conversation.",

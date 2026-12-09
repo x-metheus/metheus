@@ -477,6 +477,12 @@
           "markdownDescription": "Enables the register_daemon_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the resolve_install_recovery command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resolve-install-recovery",
+          "markdownDescription": "Enables the resolve_install_recovery command without any pre-configured scope."
+        },
+        {
           "description": "Enables the resolve_pairing_request command without any pre-configured scope.",
           "type": "string",
           "const": "allow-resolve-pairing-request",
@@ -667,6 +673,12 @@
           "type": "string",
           "const": "deny-register-daemon-request",
           "markdownDescription": "Denies the register_daemon_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resolve_install_recovery command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resolve-install-recovery",
+          "markdownDescription": "Denies the resolve_install_recovery command without any pre-configured scope."
         },
         {
           "description": "Denies the resolve_pairing_request command without any pre-configured scope.",

@@ -54,19 +54,20 @@ function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings
 }
 
 export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
-  pairingError, pairingPending = false, menuProblem, notificationOpenProblem }: {
+  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0 }: {
   daemon: LocalDaemonInfo;
   paired: boolean;
   baseUrl: string;
   connectionGeneration?: ConnectionGeneration;
   cacheAvailable?: boolean;
+  daemonRecoveryStarts?: number;
   pairingError?: DisplayProblem | undefined;
   pairingPending?: boolean;
   menuProblem?: ShellNotice | undefined;
   notificationOpenProblem?: ShellNotice | undefined;
 }) {
   const { locale } = useDisplayLanguage();
-  const local = useLocalDaemon(daemon, paired, connectionGeneration);
+  const local = useLocalDaemon(daemon, paired, connectionGeneration, daemonRecoveryStarts);
   const scope = useMemo(() => ({ expectedOrigin: baseUrl, connectionGeneration }), [baseUrl, connectionGeneration]);
   // Keep Conversation drafts across a blocked reconnect to the same daemon.
   const feeds = useMemo(() => new Map<string, ConversationFeed>(), [scope, paired]);

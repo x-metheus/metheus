@@ -23,6 +23,7 @@ fn main() {
             "app_update_state",
             "check_for_app_update",
             "install_update",
+            "resolve_install_recovery",
             "set_automatic_update_checks",
             "ensure_local_daemon",
             "set_local_daemon_mode",

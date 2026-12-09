@@ -40,6 +40,7 @@ export const commands = {
 	checkForAppUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("check_for_app_update", undefined, options)),
 	/**  Install the requested release from the verified cache and restart Metheus. */
 	installUpdate: (version: string, confirmation: InstallConfirmationLabels, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", { version, confirmation }, options)),
+	resolveInstallRecovery: (action: InstallRecoveryAction, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("resolve_install_recovery", { action }, options)),
 	setAutomaticUpdateChecks: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_automatic_update_checks", { enabled }, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
@@ -233,6 +234,13 @@ export type InstallConfirmationLabels = {
 	manualMessage: string,
 	cancel: string,
 };
+
+export type InstallRecovery = {
+	failedVersion: string | null,
+	manualDaemonStopped: boolean,
+};
+
+export type InstallRecoveryAction = "start" | "dismiss";
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 
@@ -793,6 +801,7 @@ export type UpdateState = {
 	activity: UpdateActivity,
 	/**  A check or a failed replacement can coexist with a previously verified release. */
 	ready: ReadyUpdate | null,
+	recovery: InstallRecovery | null,
 };
 
 export type UpdateStateChanged = UpdateState;

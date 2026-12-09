@@ -6,7 +6,8 @@ import { act } from "react";
 import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 
 type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
-  | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error";
+  | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error"
+  | "update-retry" | "update-daemon-start" | "update-daemon-dismiss";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -27,10 +28,11 @@ async function exercise(entry: Entry) {
   if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
   const remote = ["waiting", "protocol", "settings", "switch"].includes(entry);
-  const baseUrl = entry === "local" ? localUrl : remote ? "https://daemon.example" : null;
+  const local = entry === "local" || entry === "update-daemon-start" || entry === "update-daemon-dismiss";
+  const baseUrl = local ? localUrl : remote ? "https://daemon.example" : null;
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
-    localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: entry === "local" },
+    localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: ["en"], macos: entry === "menu" || entry === "local" || entry === "switch",
     protocol: { version: 7 }, problem: null, appVersion: "1.2.3",
   };
@@ -45,9 +47,9 @@ async function exercise(entry: Entry) {
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
   const automaticPreferences: boolean[] = [];
-  let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null };
-  async function publishUpdate(state: UpdateState) {
-    updates = state;
+  let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null, recovery: null };
+  async function publishUpdate(state: Omit<UpdateState, "recovery"> & Partial<Pick<UpdateState, "recovery">>) {
+    updates = { ...updates, ...state };
     await emit("update-state-changed", updates);
   }
   const installRequests: unknown[] = [];
@@ -63,15 +65,35 @@ async function exercise(entry: Entry) {
   const browserRequests: unknown[] = [];
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
   const readyV3 = { version: "3.0.0", protocolVersion: 8 };
-  if (entry === "banner-restored") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
+  if (entry === "banner-restored" || entry === "update-retry") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
   if (["banner-restored", "banner-invalidated", "about-install-error"].includes(entry)) {
-    updates = { activity: { kind: "idle", checked: false }, ready: readyV2 };
+    updates.ready = readyV2;
   }
+  if (entry === "update-retry") {
+    updates.recovery = { failedVersion: "2.0.0", manualDaemonStopped: false };
+    updates.ready = readyV3;
+  } else if (entry === "update-daemon-start" || entry === "update-daemon-dismiss") {
+    updates.recovery = { failedVersion: null, manualDaemonStopped: true };
+  }
+  const recoveryActions: unknown[] = [];
+  let daemonStarted = false;
+  let checkedAfterStart = false;
   mockWindows("main");
   mockIPC((command, payload) => {
     switch (command) {
       case "bootstrap": return { ...bootstrap };
       case "app_update_state": return updates;
+      case "resolve_install_recovery": return (async () => {
+        const action = (payload as { action: string }).action;
+        recoveryActions.push(action);
+        daemonStarted = action === "start";
+        await publishUpdate({ ...updates, recovery: null });
+        return null;
+      })();
+      case "ensure_local_daemon": {
+        checkedAfterStart = daemonStarted;
+        return daemonStarted ? { attached: true, managed: true } : null;
+      }
       case "install_update": {
         installRequests.push(payload);
         if (entry === "about-install-error") throw { code: "shell_update_install_failed", message: "fixture install error" };
@@ -152,6 +174,27 @@ async function exercise(entry: Entry) {
 
   const banner = () => [...root.querySelectorAll('[role="status"]')]
     .find(node => node.textContent?.includes("Metheus 2.0.0 is ready"))?.closest('[data-slot="alert"]');
+
+  if (entry === "update-retry") {
+    await until(() => root.textContent?.includes("Update 2.0.0 did not apply") || undefined, "failed update notice");
+    assert.doesNotMatch(root.textContent ?? "", /update stopped the Agent Daemon/);
+    await click("Retry");
+    assert.deepEqual(installRequests, [expectedInstall]);
+    return;
+  }
+
+  if (entry === "update-daemon-start" || entry === "update-daemon-dismiss") {
+    const text = "The update stopped the Agent Daemon.";
+    const notice = await until(() => [...root.querySelectorAll('[data-slot="alert"]')]
+      .find(node => node.textContent?.includes(text)), "daemon recovery notice");
+    assert.deepEqual(recoveryActions, []);
+    const start = entry === "update-daemon-start";
+    await click(start ? "Start" : "Dismiss", notice);
+    assert.deepEqual(recoveryActions, [start ? "start" : "dismiss"]);
+    assert.doesNotMatch(root.textContent ?? "", /The update stopped the Agent Daemon/);
+    if (start) await until(() => checkedAfterStart || undefined, "connection check after Start");
+    return;
+  }
 
   if (entry === "banner-invalidated") {
     await click("Install and restart", await until(banner, "ready update banner"));
