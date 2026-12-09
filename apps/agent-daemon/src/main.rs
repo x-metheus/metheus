@@ -184,6 +184,12 @@ fn serve(
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;
+    let managed_token = managed_session::shutdown_token()?;
+    let (updates, checker) = updates::Updates::prepare(updates::Startup::release(
+        &instance.config,
+        launch,
+        managed_token.as_ref().map(|token| token.as_str()),
+    ));
     let mcp = mcp::Registry::new(
         store.clone(),
         instance.config.mcp_read_tools,
@@ -231,12 +237,6 @@ fn serve(
     host_tools::register(&mut app, workspace);
     agent::host_approval::install(&mut app, instance.id);
     desktop_tools::install(&mut app, desktops.clone());
-    let managed_token = managed_session::shutdown_token()?;
-    let (updates, checker) = updates::Updates::prepare(updates::Startup::release(
-        &instance.config,
-        launch,
-        managed_token.as_ref().map(|token| token.as_str()),
-    ));
     let mut router = api::router(
         store.clone(),
         conversations.clone(),
