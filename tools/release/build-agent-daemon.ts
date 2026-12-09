@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, rename } from "node:fs/promises";
+import { copyFile, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { releaseRustflags } from "./release-rustflags";
@@ -40,6 +40,10 @@ const output = path.join(dist, archive);
 await run(["tar", "-czf", `${output}.partial`, "-C", path.dirname(executable), name, "-C", binaries, "recall-model"]);
 const sha256 = new Bun.CryptoHasher("sha256");
 for await (const chunk of Bun.file(`${output}.partial`).stream()) sha256.update(chunk);
+await rm(`${output}.sig`, { force: true });
 await rename(`${output}.partial`, output);
+if (process.env.TAURI_SIGNING_PRIVATE_KEY) {
+  await run(["bun", "--cwd=apps/metheus", "run", "tauri", "signer", "sign", "--app-version", version, output]);
+}
 await Bun.write(`${output}.sha256`, `${sha256.digest("hex")}  ${archive}\n`);
 console.log(`Verified and packaged ${archive}`);
