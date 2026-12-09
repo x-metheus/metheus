@@ -35,8 +35,7 @@ fn platform_version() -> Option<String> {
     // Kernel release suffixes may be supplied by local builders. Keep the version number.
     let version = name
         .release()
-        .to_str()
-        .ok()?
+        .to_str()?
         .split(|character: char| !character.is_ascii_digit() && character != '.')
         .next()?;
     (!version.is_empty()).then(|| version.to_owned())
