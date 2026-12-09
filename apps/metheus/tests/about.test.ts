@@ -87,6 +87,30 @@ test("desktop startup sends the saved off preference before opening About", asyn
   await exerciseAbout("updates-off");
 });
 
+test("the combined banner installs the App only after the target Agent Daemon is running on the same instance", async () => {
+  await exerciseAbout("combined-update-ready");
+});
+
+test("the combined install finishes when the new daemon rejects the current App protocol", async () => {
+  await exerciseAbout("combined-update-app-too-old");
+});
+
+test.each(["rejected", "timeout", "switch"])("the combined install stops before installing the App (%s)", outcome =>
+  exerciseAbout(`combined-update-${outcome}`),
+);
+
+test("retrying a failed App install after a combined update does not reinstall the daemon", async () => {
+  await exerciseAbout("combined-update-app-failure");
+});
+
+test("Later hides the combined banner until either ready version changes", async () => {
+  await exerciseAbout("combined-update-later");
+});
+
+test.each(["app", "daemon"])("the combined confirmation closes when its %s target changes", target =>
+  exerciseAbout(`combined-update-${target}-changed`),
+);
+
 test("the update banner opens release notes, installs the ready version, and saves Later", async () => {
   await exerciseAbout("banner");
 });

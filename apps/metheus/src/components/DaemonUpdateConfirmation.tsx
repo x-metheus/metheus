@@ -16,9 +16,10 @@ export function DaemonUpdateInstallButton({ update, version }: { update: DaemonU
     </Button>} />;
 }
 
-export function DaemonUpdateConfirmation({ trigger, version, label, onConfirm }: {
+export function DaemonUpdateConfirmation({ trigger, version, appVersion, label, onConfirm }: {
   trigger: ReactElement;
   version: string;
+  appVersion?: string;
   label: string;
   onConfirm: () => void;
 }) {
@@ -29,7 +30,10 @@ export function DaemonUpdateConfirmation({ trigger, version, label, onConfirm }:
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>{label}</AlertDialogTitle>
-        <AlertDialogDescription>{translate(locale, "daemonUpdate.confirmation", { version })}</AlertDialogDescription>
+        <AlertDialogDescription>
+          {translate(locale, "daemonUpdate.confirmation", { version })}
+          {appVersion && <> {translate(locale, "update.combinedConfirmation", { version: appVersion })}</>}
+        </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
         <AlertDialogCancel>{translate(locale, "conversation.cancel")}</AlertDialogCancel>
