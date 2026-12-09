@@ -71,6 +71,7 @@ pub(super) struct UpdateState {
 #[derive(Debug, Clone, Serialize, Type)]
 struct InstallRecovery {
     notice: InstallRecoveryNotice,
+    error: Option<ShellError>,
     #[serde(skip)]
     record: InstallRecord,
     #[serde(skip)]
@@ -87,6 +88,7 @@ enum InstallRecoveryNotice {
     UpdateFailed { version: String },
     ManualDaemonStopped,
     UpdateFailedAndDaemonStopped { version: String },
+    DaemonRecoveryFailed,
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -100,31 +102,32 @@ fn scan_install_recovery(
     lock: &mut InstallLock,
     running_version: &str,
     mode: impl FnOnce() -> Result<EffectiveLifecycleMode, ShellError>,
+    restart: impl FnOnce() -> Result<(), ShellError>,
 ) -> Result<Option<InstallRecovery>, ShellError> {
     let Some(record) = lock.read().map_err(install_failed)? else {
         return Ok(None);
     };
     let failed_version =
         (running_version == record.from_version).then(|| record.target_version.clone());
-    let manual_daemon_stopped = if record.daemon_stopped {
+    let (manual_daemon_stopped, error) = if record.daemon_stopped {
         match mode() {
-            Ok(mode) => mode == EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual),
-            Err(error) if failed_version.is_some() => {
-                tracing::warn!(
-                    ?error,
-                    "Could not determine the Agent Daemon lifecycle for update recovery"
-                );
-                false
+            Ok(EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual)) => (true, None),
+            Ok(EffectiveLifecycleMode::Configured(LocalLifecycleMode::Background))
+                if failed_version.is_none() =>
+            {
+                (false, restart().err())
             }
-            Err(error) => return Err(error),
+            Ok(_) => (false, None),
+            Err(error) => (false, Some(error)),
         }
     } else {
-        false
+        (false, None)
     };
     let notice = match (failed_version, manual_daemon_stopped) {
         (Some(version), false) => InstallRecoveryNotice::UpdateFailed { version },
         (None, true) => InstallRecoveryNotice::ManualDaemonStopped,
         (Some(version), true) => InstallRecoveryNotice::UpdateFailedAndDaemonStopped { version },
+        (None, false) if error.is_some() => InstallRecoveryNotice::DaemonRecoveryFailed,
         (None, false) => {
             lock.clear().map_err(install_failed)?;
             return Ok(None);
@@ -132,6 +135,7 @@ fn scan_install_recovery(
     };
     Ok(Some(InstallRecovery {
         notice,
+        error,
         record,
         revision: lock.revision().map_err(install_failed)?,
     }))
@@ -151,7 +155,11 @@ impl InstallRecovery {
             return Ok(());
         }
         if matches!(action, InstallRecoveryAction::Start) {
-            if matches!(self.notice, InstallRecoveryNotice::UpdateFailed { .. }) {
+            if !matches!(
+                self.notice,
+                InstallRecoveryNotice::ManualDaemonStopped
+                    | InstallRecoveryNotice::UpdateFailedAndDaemonStopped { .. }
+            ) {
                 return Err(install_failed("No stopped Agent Daemon to start"));
             }
             spawn()?;
@@ -682,25 +690,32 @@ async fn run_schedule<F: Future<Output = ()>>(
     }
 }
 
-fn initialize_recovery<R: Runtime>(app: &AppHandle<R>, updates: &AppUpdates) -> bool {
-    let result = (|| {
-        let directory = app.path().app_local_data_dir().map_err(install_failed)?;
+async fn initialize_recovery<R: Runtime>(app: &AppHandle<R>) -> Result<bool, ShellError> {
+    let worker = app.clone();
+    let scan = tokio::task::spawn_blocking(move || {
+        let directory = worker.path().app_local_data_dir().map_err(install_failed)?;
         let Some(mut lock) = install_record::try_lock(&directory).map_err(install_failed)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let recovery =
-            scan_install_recovery(&mut lock, &app.package_info().version.to_string(), || {
-                app.state::<LocalDaemon>().effective_lifecycle_mode()
-            })?;
-        updates.change(|state| state.recovery = recovery, &mut |state| {
+        let daemon = worker.state::<LocalDaemon>();
+        let recovery = scan_install_recovery(
+            &mut lock,
+            &worker.package_info().version.to_string(),
+            || daemon.effective_lifecycle_mode(),
+            || daemon.restore_after_update(),
+        )?;
+        Ok::<_, ShellError>(Some((lock, recovery)))
+    })
+    .await
+    .map_err(install_failed)??;
+    let Some((_lock, recovery)) = scan else {
+        return Ok(false);
+    };
+    app.state::<AppUpdates>()
+        .change(|state| state.recovery = recovery, &mut |state| {
             publish(app, state)
         });
-        Ok::<_, ShellError>(true)
-    })();
-    result.unwrap_or_else(|error| {
-        tracing::warn!(?error, "Could not recover the previous app update");
-        true
-    })
+    Ok(true)
 }
 
 pub(super) fn initialize<R: Runtime>(app: &AppHandle<R>) {
@@ -712,24 +727,24 @@ pub(super) fn initialize<R: Runtime>(app: &AppHandle<R>) {
         .map_err(download_failed);
     let updates = AppUpdates::new(directory);
     let preference = updates.automatic_checks.subscribe();
-    let recovered = initialize_recovery(app, &updates);
     app.manage(updates);
-    if !recovered {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let updates = app.state::<AppUpdates>();
-            loop {
-                {
-                    let _operation = updates.operation.lock().await;
-                    if updates.blocks_close() || initialize_recovery(&app, &updates) {
-                        break;
-                    }
+    let recovery_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let updates = recovery_app.state::<AppUpdates>();
+        while !updates.blocks_close() {
+            match initialize_recovery(&recovery_app).await {
+                Ok(true) => break,
+                Ok(false) => {
+                    // A concurrent sign-in launch can hold the lock until its daemon is ready.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                // A concurrent sign-in launch can hold the lock until its daemon is ready.
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                Err(error) => {
+                    tracing::warn!(?error, "Could not recover the previous app update");
+                    break;
+                }
             }
-        });
-    }
+        }
+    });
     let scheduler_app = app.clone();
     tauri::async_runtime::spawn(async move {
         run_schedule(started, preference, move |mut preference| {
@@ -769,14 +784,22 @@ pub(super) fn initialize<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AutomaticUpdateChecks {
+    Enabled,
+    Disabled,
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(super) fn set_automatic_update_checks<R: Runtime>(
     webview: Webview<R>,
     updates: State<'_, AppUpdates>,
-    enabled: bool,
+    preference: AutomaticUpdateChecks,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
+    let enabled = matches!(preference, AutomaticUpdateChecks::Enabled);
     updates.automatic_checks.send_if_modified(|current| {
         let changed = *current != enabled;
         *current = enabled;
@@ -865,6 +888,9 @@ pub(super) async fn install_update<R: Runtime>(
             |state| publish(&app, state),
             |verified| async {
                 let directory = app.path().app_local_data_dir().map_err(install_failed)?;
+                let mut lock = tokio::task::spawn_blocking(move || lock_for_update(&directory))
+                    .await
+                    .map_err(install_failed)??;
                 let from_version = app.package_info().version.to_string();
                 let target_version = verified.update.version.clone();
                 let record = InstallRecord {
@@ -873,12 +899,11 @@ pub(super) async fn install_update<R: Runtime>(
                     daemon_stopped: false,
                 };
                 let daemon = app.state::<LocalDaemon>();
-                let mut recovery = updates.state().recovery;
-                let action = install_with_daemon(
-                    &directory,
+                let InstallWithDaemonOutcome { result, recovery } = install_with_daemon(
+                    &mut lock,
                     record,
                     &updates.install,
-                    &mut recovery,
+                    updates.state().recovery,
                     &*daemon,
                     |mode| confirmation.confirm(&app, mode),
                     || install_verified(verified),
@@ -887,7 +912,8 @@ pub(super) async fn install_update<R: Runtime>(
                 updates.change(|state| state.recovery = recovery, &mut |state| {
                     publish(&app, state)
                 });
-                if action? == InstallAction::Restart {
+                if let InstallAction::Restart(installing) = result? {
+                    installing.restart(lock);
                     app.exit(RESTART_EXIT_CODE);
                 }
                 Ok(())
@@ -905,24 +931,41 @@ pub(super) async fn resolve_install_recovery<R: Runtime>(
     action: InstallRecoveryAction,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
-    let _operation = updates.operation.lock().await;
     let Some(recovery) = updates.state().recovery else {
         return Ok(());
     };
     let directory = app.path().app_local_data_dir().map_err(install_failed)?;
-    let mut lock = install_record::try_lock(&directory)
-        .map_err(install_failed)?
-        .ok_or_else(|| install_failed("Another daemon launch or update is in progress"))?;
-    let Some(_resolving) = updates.install.begin() else {
-        return Err(install_failed("The desktop is exiting"));
-    };
-    recovery.resolve(&mut lock, action, || {
-        app.state::<LocalDaemon>().restore_after_update()
-    })?;
-    updates.change(|state| state.recovery = None, &mut |state| {
-        publish(&app, state)
-    });
+    let worker = app.clone();
+    let (_lock, resolved) = tokio::task::spawn_blocking(move || {
+        let mut lock = lock_for_update(&directory)?;
+        let updates = worker.state::<AppUpdates>();
+        let Some(_resolving) = updates.install.begin() else {
+            return Err(install_failed("The desktop is exiting"));
+        };
+        recovery.resolve(&mut lock, action, || {
+            worker.state::<LocalDaemon>().restore_after_update()
+        })?;
+        Ok::<_, ShellError>((lock, recovery))
+    })
+    .await
+    .map_err(install_failed)??;
+    updates.change(
+        |state| {
+            if state.recovery.as_ref().is_some_and(|current| {
+                current.revision == resolved.revision && current.record == resolved.record
+            }) {
+                state.recovery = None;
+            }
+        },
+        &mut |state| publish(&app, state),
+    );
     Ok(())
+}
+
+fn lock_for_update(directory: &Path) -> Result<InstallLock, ShellError> {
+    install_record::try_lock(directory)
+        .map_err(install_failed)?
+        .ok_or_else(|| install_failed("Another daemon launch or update is in progress"))
 }
 
 trait DaemonForInstall {
@@ -952,84 +995,88 @@ impl DaemonForInstall for LocalDaemon {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum InstallAction {
+enum InstallAction<'a> {
     Cancelled,
-    Restart,
+    Restart(Installing<'a>),
 }
 
-async fn install_with_daemon(
-    directory: &Path,
+struct InstallWithDaemonOutcome<'a> {
+    result: Result<InstallAction<'a>, ShellError>,
+    recovery: Option<InstallRecovery>,
+}
+
+async fn install_with_daemon<'a>(
+    lock: &mut InstallLock,
     mut record: InstallRecord,
-    progress: &InstallProgress,
-    recovery: &mut Option<InstallRecovery>,
+    progress: &'a InstallProgress,
+    mut recovery: Option<InstallRecovery>,
     daemon: &impl DaemonForInstall,
     confirm: impl AsyncFnOnce(EffectiveLifecycleMode) -> bool,
     install: impl AsyncFnOnce() -> Result<(), ShellError>,
-) -> Result<InstallAction, ShellError> {
-    let mut lock = install_record::try_lock(directory)
-        .map_err(install_failed)?
-        .ok_or_else(|| install_failed("Another daemon launch or update is in progress"))?;
-    if let Some(previous) = recovery {
-        if !lock
-            .is_current(previous.revision, &previous.record)
-            .map_err(install_failed)?
-        {
-            *recovery = None;
-        }
-    }
-    let target = if let Some((mode, target)) = daemon.prepare().await? {
-        if !confirm(mode).await {
-            return Ok(InstallAction::Cancelled);
-        }
-        Some(target)
-    } else {
-        None
-    };
-    // Once the desktop starts exiting, its app-bound shutdown owns the daemon.
-    let Some(installing) = progress.begin() else {
-        return Ok(InstallAction::Cancelled);
-    };
-    lock.write(&record).map_err(install_failed)?;
-    let mut stopped_this_install = false;
+) -> InstallWithDaemonOutcome<'a> {
     let result = async {
-        if let Some(target) = target {
-            stopped_this_install = daemon.stop(target).await? == ManagedStopOutcome::Stopped;
-        }
-        // A retry may find the daemon still stopped from the previous attempt.
-        record.daemon_stopped = stopped_this_install
-            || recovery
-                .as_ref()
-                .is_some_and(|pending| pending.record.daemon_stopped);
-        if record.daemon_stopped {
-            lock.write(&record).map_err(install_failed)?;
-        }
-        install().await
-    }
-    .await;
-    if let Err(error) = result {
-        if stopped_this_install {
-            if let Err(error) = daemon.restart() {
-                tracing::warn!(
-                    ?error,
-                    "Could not restart the Agent Daemon after the failed update"
-                );
+        if let Some(previous) = &recovery {
+            if !lock
+                .is_current(previous.revision, &previous.record)
+                .map_err(install_failed)?
+            {
+                recovery = None;
             }
         }
-        let repaired = match recovery {
-            Some(previous) => lock.write(&previous.record).map(|revision| {
-                previous.revision = Some(revision);
-            }),
-            None => lock.clear(),
+        let target = if let Some((mode, target)) = daemon.prepare().await? {
+            if !confirm(mode).await {
+                return Ok(InstallAction::Cancelled);
+            }
+            Some(target)
+        } else {
+            None
         };
-        if let Err(error) = repaired {
-            tracing::warn!(%error, "Could not replace the failed update install record");
+        // Once the desktop starts exiting, its app-bound shutdown owns the daemon.
+        let Some(installing) = progress.begin() else {
+            return Ok(InstallAction::Cancelled);
+        };
+        lock.write(&record).map_err(install_failed)?;
+        let mut stopped_this_install = false;
+        let result = async {
+            if let Some(target) = target {
+                stopped_this_install = daemon.stop(target).await? == ManagedStopOutcome::Stopped;
+            }
+            // A retry may find the daemon still stopped from the previous attempt.
+            record.daemon_stopped = stopped_this_install
+                || recovery
+                    .as_ref()
+                    .is_some_and(|pending| pending.record.daemon_stopped);
+            if record.daemon_stopped {
+                lock.write(&record).map_err(install_failed)?;
+            }
+            install().await
         }
-        return Err(error);
+        .await;
+        if let Err(error) = result {
+            if stopped_this_install {
+                if let Err(error) = daemon.restart() {
+                    tracing::warn!(
+                        ?error,
+                        "Could not restart the Agent Daemon after the failed update"
+                    );
+                }
+            }
+            let repaired = match &mut recovery {
+                Some(previous) => lock.write(&previous.record).map(|revision| {
+                    previous.revision = Some(revision);
+                }),
+                None => lock.clear(),
+            };
+            if let Err(error) = repaired {
+                tracing::warn!(%error, "Could not replace the failed update install record");
+            }
+            return Err(error);
+        }
+        recovery = None;
+        Ok(InstallAction::Restart(installing))
     }
-    *recovery = None;
-    installing.restart(lock);
-    Ok(InstallAction::Restart)
+    .await;
+    InstallWithDaemonOutcome { result, recovery }
 }
 
 async fn install_verified(

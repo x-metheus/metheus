@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { collectDiagnosticsReport } from "../lib/collectDiagnosticsReport.ts";
-import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import type { ProtocolBlock } from "../lib/daemonProtocol.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError, renderProblem } from "../lib/problems.ts";
 import { IncludeProviderTypeField } from "./IncludeProviderTypeField.tsx";
 
-export function CopyDiagnostics({ protocolBlock }: { protocolBlock?: { mismatch: ProtocolMismatch; local: boolean } }) {
+export function CopyDiagnostics({ protocolBlock }: { protocolBlock?: ProtocolBlock }) {
   const { locale } = useDisplayLanguage();
   const [includeProviderType, setIncludeProviderType] = useState(false);
   const [status, setStatus] = useState<"copying" | "copied" | DisplayProblem>();

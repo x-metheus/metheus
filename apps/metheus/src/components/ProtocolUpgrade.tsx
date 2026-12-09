@@ -38,16 +38,16 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
     return watchAppUpdates(state => setReady(state.ready), () => {});
   }, [olderApp]);
   const healthProbe = useRef<AbortController>(null);
-  const [health, setHealth] = useState<{ mismatch: ProtocolMismatch; protocol: number | undefined }>();
+  const [health, setHealth] = useState<{ mismatch: ProtocolMismatch; protocol: number }>();
   useEffect(() => {
     if (!olderApp) return;
     const controller = new AbortController();
     healthProbe.current = controller;
     const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
-    const receive = (protocol: number | undefined) => {
+    const receive = (protocol: number) => {
       if (!controller.signal.aborted) setHealth({ mismatch, protocol });
     };
-    void refreshDaemonHealthProtocol(scope, controller.signal).then(receive, () => receive(undefined));
+    void refreshDaemonHealthProtocol(scope, controller.signal).then(receive, () => receive(mismatch.daemonVersion));
     return () => controller.abort();
   }, [olderApp, mismatch]);
   const checkingHealth = olderApp && health?.mismatch !== mismatch;
@@ -87,7 +87,11 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         return;
       }
       const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
-      const protocol = await refreshDaemonHealthProtocol(scope, signal);
+      const knownProtocol = health?.mismatch === mismatch ? health.protocol : mismatch.daemonVersion;
+      const protocol = await refreshDaemonHealthProtocol(scope, signal).catch(cause => {
+        if (signal.aborted || problemFromError(cause).code === "desktop_connection_changed") throw cause;
+        return knownProtocol;
+      });
       signal.throwIfAborted();
       setHealth({ mismatch, protocol });
       const incompatibleUpdate = isUpdateProtocolMismatch(update, protocol);

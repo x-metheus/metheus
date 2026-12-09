@@ -71,8 +71,12 @@ test.each(["protocol-update-mismatch", "protocol-update-matching", "protocol-upd
   "the protocol block compares the cached update against the daemon health protocol (%s)", exerciseAbout,
 );
 
-test.each(["mid-session-update-matching", "mid-session-update-mismatch", "mid-session-health-unreachable"])(
+test.each(["mid-session-update-matching", "mid-session-update-mismatch"])(
   "the protocol block checks fresh daemon health after a mid-session upgrade (%s)", exerciseAbout,
+);
+
+test.each(["mid-session-health-unreachable", "mid-session-health-unreachable-matching"])(
+  "the protocol block installs the verified cached update using the known protocol when health is offline (%s)", exerciseAbout,
 );
 
 test("the saved Later preference hides that version at startup and About still offers install", async () => {
@@ -85,6 +89,14 @@ test("an install error remains visible when the invalid cache removes the banner
 
 test("About keeps an install error visible after a cache state event", async () => {
   await exerciseAbout("about-install-error");
+});
+
+test("a failed update shows the coded lifecycle error and still retries the cached package", async () => {
+  await exerciseAbout("failed-update-lifecycle-error");
+});
+
+test("an applied update shows the coded lifecycle error until dismissed", async () => {
+  await exerciseAbout("applied-update-lifecycle-error");
 });
 
 test("the recovery banner retries the failed cached version after Later", async () => {

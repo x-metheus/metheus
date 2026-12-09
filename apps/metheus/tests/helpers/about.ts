@@ -9,8 +9,10 @@ type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "men
   | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error" | "about-remote-mismatch"
   | "banner-remote-mismatch" | "banner-remote-matching" | "banner-remote-missing" | "banner-local"
   | "protocol-update-mismatch" | "protocol-update-matching" | "protocol-update-missing" | "protocol-update-check"
-  | "report-protocol-refresh" | "mid-session-update-matching" | "mid-session-update-mismatch" | "mid-session-health-unreachable"
-  | "update-retry" | "update-retry-remote" | "update-retry-replaced" | "update-daemon-start" | "update-daemon-dismiss";
+  | "report-protocol-refresh" | "mid-session-update-matching" | "mid-session-update-mismatch"
+  | "mid-session-health-unreachable" | "mid-session-health-unreachable-matching"
+  | "update-retry" | "update-retry-remote" | "update-retry-replaced" | "update-daemon-start" | "update-daemon-dismiss"
+  | "failed-update-lifecycle-error" | "applied-update-lifecycle-error";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -30,8 +32,8 @@ async function exercise(entry: Entry) {
   const savedOff = entry === "updates-off";
   if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
-  const midSessionUpgrade = entry === "mid-session-update-matching" || entry === "mid-session-update-mismatch"
-    || entry === "mid-session-health-unreachable";
+  const healthOffline = entry === "mid-session-health-unreachable" || entry === "mid-session-health-unreachable-matching";
+  const midSessionUpgrade = healthOffline || entry === "mid-session-update-matching" || entry === "mid-session-update-mismatch";
   const remote = ["waiting", "protocol", "settings", "switch", "report-protocol-refresh", "update-retry-remote", "update-retry-replaced", "about-remote-mismatch"].includes(entry)
     || entry.startsWith("banner-remote-") || entry.startsWith("protocol-update-") || midSessionUpgrade;
   const manualRecovery = entry === "update-daemon-start" || entry === "update-daemon-dismiss";
@@ -67,7 +69,8 @@ async function exercise(entry: Entry) {
   const verify = Promise.withResolvers<void>();
   const newHealth = Promise.withResolvers<string>();
   let newHealthStarted = false;
-  const automaticPreferences: boolean[] = [];
+  const automaticPreferences: string[] = [];
+  let updateChecks = 0;
   let updates: UpdateState = { activity: { kind: "idle" }, ready: null, recovery: null };
   async function publishUpdate(state: Omit<UpdateState, "recovery"> & Partial<Pick<UpdateState, "recovery">>) {
     updates = { ...updates, ...state };
@@ -103,11 +106,18 @@ async function exercise(entry: Entry) {
     updates.ready = readyV2;
   }
   if (entry === "update-retry" || entry === "update-retry-remote" || entry === "update-retry-replaced") {
-    updates.recovery = { notice: { kind: "update_failed", version: readyV2.version } };
+    updates.recovery = { notice: { kind: "update_failed", version: readyV2.version }, error: null };
     updates.ready = entry === "update-retry-replaced" ? readyV3
       : entry === "update-retry-remote" ? { ...readyV2, protocolVersion: 8 } : readyV2;
   } else if (manualRecovery) {
-    updates.recovery = { notice: { kind: "manual_daemon_stopped" } };
+    updates.recovery = { notice: { kind: "manual_daemon_stopped" }, error: null };
+  } else if (entry === "failed-update-lifecycle-error" || entry === "applied-update-lifecycle-error") {
+    const failed = entry === "failed-update-lifecycle-error";
+    if (failed) updates.ready = readyV2;
+    updates.recovery = {
+      notice: failed ? { kind: "update_failed", version: readyV2.version } : { kind: "daemon_recovery_failed" },
+      error: { code: "shell_local_autostart_failed", message: "fixture lifecycle read error" },
+    };
   }
   const recoveryActions: unknown[] = [];
   let daemonStarted = false;
@@ -140,9 +150,10 @@ async function exercise(entry: Entry) {
       }
       case "open_browser": browserRequests.push(payload); return null;
       case "set_automatic_update_checks":
-        automaticPreferences.push((payload as { enabled: boolean }).enabled);
+        automaticPreferences.push((payload as { preference: string }).preference);
         return null;
       case "check_for_app_update": return (async () => {
+        updateChecks++;
         if (entry === "protocol-update-check") {
           await publishUpdate({ activity: { kind: "idle" }, ready: readyV2 });
           return null;
@@ -175,7 +186,7 @@ async function exercise(entry: Entry) {
           const { scope } = payload as { scope: ConnectionScope };
           refreshedScopes.push(scope);
           return refreshedHealth.promise.then(() => {
-            if (entry === "mid-session-health-unreachable") throw { code: "shell_daemon_unreachable", message: "fixture health failure" };
+            if (healthOffline) throw { code: "shell_daemon_unreachable", message: "fixture health failure" };
             throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 9 };
           });
         }
@@ -225,7 +236,7 @@ async function exercise(entry: Entry) {
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());
-  assert.deepEqual(automaticPreferences, [!savedOff]);
+  assert.deepEqual(automaticPreferences, [savedOff ? "disabled" : "enabled"]);
 
   async function until<T>(find: () => T | null | undefined, description: string): Promise<T> {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -359,6 +370,28 @@ async function exercise(entry: Entry) {
     return;
   }
 
+  if (entry === "failed-update-lifecycle-error" || entry === "applied-update-lifecycle-error") {
+    const text = "Could not save or read the local Agent Daemon launch setting.";
+    const problem = await until(() => [...root.querySelectorAll('[role="alert"]')]
+      .find(node => node.textContent?.includes(text)), "localized lifecycle error");
+    const notice = problem.closest('[data-slot="alert"]');
+    assert.ok(notice);
+    const failed = entry === "failed-update-lifecycle-error";
+    assert.equal(notice.textContent?.includes("Update 2.0.0 did not apply"), failed);
+    assert.doesNotMatch(notice.textContent ?? "", /fixture lifecycle read error|The update stopped the Agent Daemon/);
+    assert.ok([...notice.querySelectorAll("button")].every(button => button.textContent?.trim() !== "Start"));
+    if (failed) {
+      await click("Retry", notice);
+      assert.deepEqual(installRequests, [expectedInstall]);
+      assert.equal(updateChecks, 0);
+    } else {
+      await click("Dismiss", notice);
+      assert.deepEqual(recoveryActions, ["dismiss"]);
+      assert.ok(!notice.isConnected);
+    }
+    return;
+  }
+
   if (manualRecovery) {
     const text = "The update stopped the Agent Daemon.";
     const notice = await until(() => [...root.querySelectorAll('[data-slot="alert"]')]
@@ -450,8 +483,9 @@ async function exercise(entry: Entry) {
     assert.ok(baseUrl);
     const scope = { expectedOrigin: baseUrl, connectionGeneration: bootstrap.connectionGeneration };
     assert.equal(daemonHealthProtocol(scope), 7);
-    const warns = entry === "mid-session-update-mismatch";
-    const ready = { ...readyV2, protocolVersion: warns ? 8 : 9 };
+    const protocolVersion = entry === "mid-session-update-mismatch" || entry === "mid-session-health-unreachable-matching" ? 8 : 9;
+    const warns = protocolVersion !== (healthOffline ? 8 : 9);
+    const ready = { ...readyV2, protocolVersion };
     await act(async () => publishUpdate({ activity: { kind: "idle" }, ready }));
     await until(banner, "ready banner before the daemon upgrade");
     daemonUpgraded = true;
@@ -464,12 +498,9 @@ async function exercise(entry: Entry) {
     await act(async () => refreshedHealth.resolve());
     await click("Install and restart", page);
     assert.ok(refreshedScopes.every(probed => probed.expectedOrigin === scope.expectedOrigin && probed.connectionGeneration === scope.connectionGeneration));
-    if (entry === "mid-session-health-unreachable") {
-      assert.ok(page.querySelector('[role="alert"]'));
-      assert.deepEqual(installRequests, []);
-      return;
-    }
-    assert.equal(daemonHealthProtocol(scope), 9);
+    assert.ok(refreshedScopes.length >= 2, "refresh health on entry and before installing");
+    if (!healthOffline) assert.equal(daemonHealthProtocol(scope), 9);
+    assert.equal(updateChecks, 0);
     assert.equal(page.textContent?.includes(warning), warns);
     assert.deepEqual(installRequests, [warns ? expectedInstallWithWarning(warning) : expectedInstall]);
     return;
@@ -533,7 +564,7 @@ async function exercise(entry: Entry) {
       assert.ok(root.querySelector("#upgrade-title"));
       assert.equal(banner(), undefined);
       await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: readyV2, recovery: {
-        notice: { kind: "update_failed_and_daemon_stopped", version: "1.5.0" },
+        notice: { kind: "update_failed_and_daemon_stopped", version: "1.5.0" }, error: null,
       } }));
       const recovery = await until(() => root.querySelector('[data-slot="alert"]'), "install recovery notice on protocol block");
       assert.match(recovery.textContent ?? "", /Update 1\.5\.0 did not apply.*The update stopped the Agent Daemon/);
@@ -601,7 +632,7 @@ async function exercise(entry: Entry) {
     await act(async () => toggle.click());
     assert.equal(toggle.getAttribute("aria-checked"), "false");
     assert.equal(localStorage.getItem("metheus.automaticUpdateChecks"), "false");
-    assert.deepEqual(automaticPreferences, [true, false]);
+    assert.deepEqual(automaticPreferences, ["enabled", "disabled"]);
 
     await click("Check for updates", dialog);
     await until(() => dialog.textContent?.includes("Checking for updates…") || undefined, "checking status");

@@ -29,7 +29,7 @@ export async function installAppUpdate(version: string, locale: Locale, protocol
 }
 
 export function syncAutomaticUpdateChecks(enabled: boolean): void {
-  void resultOf(commands.setAutomaticUpdateChecks(enabled)).catch(error => {
+  void resultOf(commands.setAutomaticUpdateChecks(enabled ? "enabled" : "disabled")).catch(error => {
     console.warn("Could not sync the automatic update-check preference.", error);
   });
 }

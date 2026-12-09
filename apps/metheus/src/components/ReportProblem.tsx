@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { collectDiagnosticsReport } from "../lib/collectDiagnosticsReport.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
-import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import type { ProtocolBlock } from "../lib/daemonProtocol.ts";
 import { commands } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -14,8 +14,6 @@ import { problemFromError, renderProblem } from "../lib/problems.ts";
 import { IncludeProviderTypeField } from "./IncludeProviderTypeField.tsx";
 
 const bugReportUrl = "https://github.com/x-metheus/metheus/issues/new?template=bug_report.yml";
-
-type ProtocolBlock = { mismatch: ProtocolMismatch; local: boolean };
 
 export function ReportProblem({ protocolBlock }: { protocolBlock?: ProtocolBlock }) {
   const { locale } = useDisplayLanguage();

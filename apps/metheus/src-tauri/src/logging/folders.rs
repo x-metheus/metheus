@@ -62,8 +62,22 @@ pub(crate) async fn open_log_folder<R: Runtime>(
                 let commit = shell.commit.lock().await;
                 require_local_pairing(&commit.bootstrap, connection_generation)?;
             }
-            let home = DaemonHome::default_home().map_err(|_| open_failed())?;
-            open(home.log_dir().map_err(|_| open_failed())?)
+            let app = webview.app_handle().clone();
+            tokio::task::spawn_blocking(move || {
+                let home = DaemonHome::default_home().map_err(|_| open_failed())?;
+                let path = home.logs_path();
+                if !path.is_dir() {
+                    return Err(open_failed());
+                }
+                {
+                    let shell = app.state::<ShellState>();
+                    let commit = shell.commit.blocking_lock();
+                    require_local_pairing(&commit.bootstrap, connection_generation)?;
+                }
+                open(path)
+            })
+            .await
+            .map_err(|_| open_failed())?
         }
     }
 }

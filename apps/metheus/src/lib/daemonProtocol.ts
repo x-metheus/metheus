@@ -14,6 +14,8 @@ export class ProtocolMismatch extends Error {
   }
 }
 
+export type ProtocolBlock = { mismatch: ProtocolMismatch; local: boolean };
+
 const mismatches = new Map<string, ProtocolMismatch>();
 const listeners = new Set<() => void>();
 const healthProtocols = new Map<ConnectionGeneration, Map<string, number>>();

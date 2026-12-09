@@ -1,7 +1,7 @@
 import { agentDaemon } from "./agentDaemon.ts";
 import { getAutomaticUpdateChecks } from "./appUiStore.ts";
 import { connectionChanged, daemonBootstrap, resultOf } from "./daemonIpc.ts";
-import { activeProtocolMismatch, ProtocolMismatch } from "./daemonProtocol.ts";
+import { activeProtocolMismatch, ProtocolMismatch, type ProtocolBlock } from "./daemonProtocol.ts";
 import { buildDiagnosticsReport, type DiagnosticProviderKind, type DiagnosticsReportInput } from "./diagnosticsReport.ts";
 import { commands, type ConnectionScope } from "./generated/bindings.ts";
 import type { Locale } from "./i18n/locale.ts";
@@ -25,7 +25,7 @@ async function collectProviderKinds(signal: AbortSignal, scope: ConnectionScope)
 export async function collectDiagnosticsReport({ locale, includeProviderType, protocolBlock, signal }: {
   locale: Locale;
   includeProviderType: boolean;
-  protocolBlock?: { mismatch: ProtocolMismatch; local: boolean } | undefined;
+  protocolBlock?: ProtocolBlock | undefined;
   signal: AbortSignal;
 }): Promise<string> {
   const { serviceUrl, connectionGeneration } = connectionState();

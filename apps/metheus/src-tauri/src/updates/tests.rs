@@ -444,11 +444,12 @@ fn a_failed_handoff_reports_the_version_to_retry_and_retains_the_record() {
     .unwrap();
     let mut lock = install_record::try_lock(directory).unwrap().unwrap();
 
-    let recovery = scan_install_recovery(&mut lock, "1.0.0", || {
-        Ok(EffectiveLifecycleMode::Configured(
-            LocalLifecycleMode::Background,
-        ))
-    })
+    let recovery = scan_install_recovery(
+        &mut lock,
+        "1.0.0",
+        || panic!("no daemon stopped"),
+        || panic!("no daemon stopped"),
+    )
     .unwrap()
     .unwrap();
 
@@ -460,7 +461,7 @@ fn a_failed_handoff_reports_the_version_to_retry_and_retains_the_record() {
 }
 
 #[test]
-fn an_unreadable_mode_does_not_hide_the_failed_update_retry() {
+fn an_unreadable_mode_keeps_the_coded_error_and_failed_update_retry() {
     let profile = tempfile::tempdir().unwrap();
     let mut lock = install_record::try_lock(profile.path()).unwrap().unwrap();
     lock.write(&InstallRecord {
@@ -469,9 +470,16 @@ fn an_unreadable_mode_does_not_hide_the_failed_update_retry() {
     })
     .unwrap();
 
-    let recovery = scan_install_recovery(&mut lock, "1.0.0", || {
-        Err(install_failed("fixture lifecycle read failure"))
-    })
+    let recovery = scan_install_recovery(
+        &mut lock,
+        "1.0.0",
+        || {
+            Err(crate::agent_daemon::lifecycle_failed(
+                "fixture lifecycle read failure",
+            ))
+        },
+        || panic!("recovery cannot choose a lifecycle action"),
+    )
     .unwrap()
     .unwrap();
 
@@ -479,13 +487,107 @@ fn an_unreadable_mode_does_not_hide_the_failed_update_retry() {
         recovery.notice,
         InstallRecoveryNotice::UpdateFailed { ref version } if version == "2.0.0"
     ));
+    assert_eq!(
+        serde_json::to_value(&recovery.error).unwrap()["code"],
+        "shell_local_autostart_failed"
+    );
     assert!(lock.read().unwrap().is_some());
+}
+
+#[test]
+fn an_applied_update_with_an_unreadable_mode_keeps_the_coded_error_until_dismissed() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut lock = install_record::try_lock(profile.path()).unwrap().unwrap();
+    lock.write(&InstallRecord {
+        daemon_stopped: true,
+        ..update_record()
+    })
+    .unwrap();
+
+    let recovery = scan_install_recovery(
+        &mut lock,
+        "2.0.0",
+        || {
+            Err(crate::agent_daemon::lifecycle_failed(
+                "fixture lifecycle read failure",
+            ))
+        },
+        || panic!("recovery cannot choose a lifecycle action"),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        recovery.notice,
+        InstallRecoveryNotice::DaemonRecoveryFailed
+    ));
+    assert_eq!(
+        serde_json::to_value(&recovery.error).unwrap()["code"],
+        "shell_local_autostart_failed"
+    );
+    assert!(lock.read().unwrap().is_some());
+    recovery
+        .resolve(&mut lock, InstallRecoveryAction::Dismiss, || {
+            panic!("dismiss must not spawn")
+        })
+        .unwrap();
+    assert!(lock.read().unwrap().is_none());
+}
+
+#[test]
+fn an_applied_background_update_restarts_before_clearing_the_record() {
+    for restart_result in [
+        Ok(()),
+        Err(crate::agent_daemon::launch_failed(
+            "fixture restart failure",
+        )),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let directory = profile.path();
+        let mut lock = install_record::try_lock(directory).unwrap().unwrap();
+        lock.write(&InstallRecord {
+            daemon_stopped: true,
+            ..update_record()
+        })
+        .unwrap();
+        let restarted = std::cell::Cell::new(false);
+        let restart_failed = restart_result.is_err();
+        let recovery = scan_install_recovery(
+            &mut lock,
+            "2.0.0",
+            || {
+                Ok(EffectiveLifecycleMode::Configured(
+                    LocalLifecycleMode::Background,
+                ))
+            },
+            || {
+                assert_eq!(read_install_record(directory)["daemonStopped"], true);
+                restarted.set(true);
+                restart_result
+            },
+        )
+        .unwrap();
+        assert!(restarted.get());
+        assert_eq!(lock.read().unwrap().is_some(), restart_failed);
+        if restart_failed {
+            let recovery = recovery.expect("restart failure should retain a notice");
+            assert!(matches!(
+                recovery.notice,
+                InstallRecoveryNotice::DaemonRecoveryFailed
+            ));
+            assert_eq!(
+                serde_json::to_value(&recovery.error).unwrap()["code"],
+                "shell_local_daemon_start_failed"
+            );
+        } else {
+            assert!(recovery.is_none());
+        }
+    }
 }
 
 #[test]
 fn an_applied_update_without_a_pending_notice_clears_the_record() {
     for (mode, daemon_stopped) in [
-        (LocalLifecycleMode::Background, true),
+        (LocalLifecycleMode::Background, false),
         (LocalLifecycleMode::AppBound, true),
         (LocalLifecycleMode::Manual, false),
     ] {
@@ -498,9 +600,12 @@ fn an_applied_update_without_a_pending_notice_clears_the_record() {
         })
         .unwrap();
 
-        assert!(scan_install_recovery(&mut lock, "2.0.0", || {
-            Ok(EffectiveLifecycleMode::Configured(mode))
-        })
+        assert!(scan_install_recovery(
+            &mut lock,
+            "2.0.0",
+            || Ok(EffectiveLifecycleMode::Configured(mode)),
+            || panic!("only a stopped background daemon is automatically restored"),
+        )
         .unwrap()
         .is_none());
         assert!(!directory.join("update-install.json").exists());
@@ -595,11 +700,16 @@ fn scan_stopped_manual_record(lock: &mut InstallLock, running_version: &str) -> 
         ..update_record()
     })
     .unwrap();
-    scan_install_recovery(lock, running_version, || {
-        Ok(EffectiveLifecycleMode::Configured(
-            LocalLifecycleMode::Manual,
-        ))
-    })
+    scan_install_recovery(
+        lock,
+        running_version,
+        || {
+            Ok(EffectiveLifecycleMode::Configured(
+                LocalLifecycleMode::Manual,
+            ))
+        },
+        || panic!("the user must start a manual daemon"),
+    )
     .unwrap()
     .unwrap()
 }
@@ -664,18 +774,17 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
         true
     };
 
-    let action = install_with_daemon(
-        directory,
+    let outcome = install_with_daemon(
+        &mut lock_for_update(directory).unwrap(),
         update_record(),
         &progress,
-        &mut None,
+        None,
         &daemon,
         async |_| false,
         async || panic!("dismissed confirmation must not install"),
     )
-    .await
-    .unwrap();
-    assert_eq!(action, InstallAction::Cancelled);
+    .await;
+    assert!(matches!(outcome.result, Ok(InstallAction::Cancelled)));
     assert!(!directory.join("update-install.json").exists());
 
     let stop_failure = MockInstallDaemon {
@@ -685,17 +794,17 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
         )),
         ..daemon
     };
-    let error = install_with_daemon(
-        directory,
+    let outcome = install_with_daemon(
+        &mut lock_for_update(directory).unwrap(),
         update_record(),
         &progress,
-        &mut None,
+        None,
         &stop_failure,
         confirm,
         async || panic!("failed daemon stop must not install"),
     )
-    .await
-    .unwrap_err();
+    .await;
+    let error = outcome.result.err().expect("expected a stop failure");
     assert_eq!(
         serde_json::to_value(error).unwrap()["code"],
         "shell_update_daemon_stop_failed"
@@ -707,11 +816,11 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
         outcome: Ok(ManagedStopOutcome::Stopped),
         ..stop_failure
     };
-    let error = install_with_daemon(
-        directory,
+    let outcome = install_with_daemon(
+        &mut lock_for_update(directory).unwrap(),
         update_record(),
         &progress,
-        &mut None,
+        None,
         &daemon,
         confirm,
         async || {
@@ -720,8 +829,8 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
             Err(install_failed("fixture install failure"))
         },
     )
-    .await
-    .unwrap_err();
+    .await;
+    let error = outcome.result.err().expect("expected an install failure");
     assert_eq!(
         serde_json::to_value(error).unwrap()["code"],
         "shell_update_install_failed"
@@ -740,11 +849,12 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
         outcome: Ok(ManagedStopOutcome::NotManaged),
         restarted: std::cell::Cell::new(false),
     };
-    let action = install_with_daemon(
-        directory,
+    let mut lock = lock_for_update(directory).unwrap();
+    let outcome = install_with_daemon(
+        &mut lock,
         update_record(),
         &progress,
-        &mut None,
+        None,
         &daemon,
         async |_| panic!("no confirmation without a running Managed Agent Daemon"),
         async || {
@@ -752,9 +862,11 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
             Ok(())
         },
     )
-    .await
-    .unwrap();
-    assert_eq!(action, InstallAction::Restart);
+    .await;
+    let InstallAction::Restart(installing) = outcome.result.unwrap() else {
+        panic!("successful install should restart the desktop");
+    };
+    installing.restart(lock);
     assert!(!daemon.restarted.get());
     assert!(install_record::try_lock(directory).unwrap().is_none());
     assert!(progress.request_exit(Some(RESTART_EXIT_CODE)));
@@ -764,21 +876,20 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
 async fn a_retry_preserves_the_manual_notice_if_the_installer_fails_again() {
     let profile = tempfile::tempdir().unwrap();
     let directory = profile.path();
-    let mut recovery = {
-        let mut lock = install_record::try_lock(directory).unwrap().unwrap();
-        Some(scan_stopped_manual_record(&mut lock, "1.0.0"))
-    };
+    let mut lock = lock_for_update(directory).unwrap();
+    let recovery = Some(scan_stopped_manual_record(&mut lock, "1.0.0"));
     let daemon = MockInstallDaemon {
         directory,
         mode: None,
         outcome: Ok(ManagedStopOutcome::NotManaged),
         restarted: std::cell::Cell::new(false),
     };
-    let error = install_with_daemon(
-        directory,
+    let progress = InstallProgress::default();
+    let InstallWithDaemonOutcome { result, recovery } = install_with_daemon(
+        &mut lock,
         update_record(),
-        &InstallProgress::default(),
-        &mut recovery,
+        &progress,
+        recovery,
         &daemon,
         async |_| panic!("the daemon is already stopped"),
         async || {
@@ -786,14 +897,13 @@ async fn a_retry_preserves_the_manual_notice_if_the_installer_fails_again() {
             Err(install_failed("fixture retry failure"))
         },
     )
-    .await
-    .unwrap_err();
+    .await;
+    let error = result.err().expect("expected an install failure on retry");
     assert_eq!(
         serde_json::to_value(error).unwrap()["code"],
         "shell_update_install_failed"
     );
     assert!(!daemon.restarted.get());
-    let mut lock = install_record::try_lock(directory).unwrap().unwrap();
     recovery
         .unwrap()
         .resolve(&mut lock, InstallRecoveryAction::Dismiss, || {
@@ -833,12 +943,12 @@ async fn an_installer_that_never_returns_leaves_the_windows_handoff_record() {
     let installer_entered = std::cell::Cell::new(false);
     {
         let progress = InstallProgress::default();
-        let mut recovery = None;
+        let mut lock = lock_for_update(directory).unwrap();
         let mut handoff = pin!(install_with_daemon(
-            directory,
+            &mut lock,
             update_record(),
             &progress,
-            &mut recovery,
+            None,
             &daemon,
             async |_| true,
             async || {
@@ -878,11 +988,16 @@ async fn an_installer_that_never_returns_leaves_the_windows_handoff_record() {
         None,
     );
     let mut lock = desktop.lock_interactive_launch().unwrap().unwrap();
-    let recovery = scan_install_recovery(&mut lock, "1.0.0", || {
-        Ok(EffectiveLifecycleMode::Configured(
-            LocalLifecycleMode::Manual,
-        ))
-    })
+    let recovery = scan_install_recovery(
+        &mut lock,
+        "1.0.0",
+        || {
+            Ok(EffectiveLifecycleMode::Configured(
+                LocalLifecycleMode::Manual,
+            ))
+        },
+        || panic!("the user must start a manual daemon"),
+    )
     .unwrap()
     .unwrap();
     assert!(matches!(

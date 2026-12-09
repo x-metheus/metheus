@@ -33,9 +33,12 @@ export function AppUpdateBanner({ remoteScope, protocolBlocked, onDaemonStarted 
     finally { setPending(undefined); }
   }
 
-  const recovery = state?.recovery?.notice;
-  const failedVersion = recovery && "version" in recovery ? recovery.version : undefined;
-  const daemonStopped = recovery && recovery.kind !== "update_failed";
+  const recovery = state?.recovery;
+  const notice = recovery?.notice;
+  const failedVersion = notice && "version" in notice ? notice.version : undefined;
+  const daemonStopped = notice?.kind === "manual_daemon_stopped" || notice?.kind === "update_failed_and_daemon_stopped";
+  const recoveryTitle = failedVersion ? translate(locale, "update.didNotApply", { version: failedVersion })
+    : daemonStopped ? translate(locale, "update.daemonStopped") : undefined;
   const ready = state?.ready;
   const retryUpdate = ready && ready.version === failedVersion ? ready : undefined;
   const showReady = !protocolBlocked && ready && ready.version !== dismissed && !retryUpdate;
@@ -54,10 +57,10 @@ export function AppUpdateBanner({ remoteScope, protocolBlocked, onDaemonStarted 
     {recovery && <Alert role="group" className="shrink-0 rounded-none border-x-0 border-t-0">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="grid gap-1" role="status">
-          <AlertTitle>{failedVersion ? translate(locale, "update.didNotApply", { version: failedVersion })
-            : translate(locale, "update.daemonStopped")}</AlertTitle>
+          {recoveryTitle && <AlertTitle>{recoveryTitle}</AlertTitle>}
           {retryUpdate && warning && <AlertDescription>{warning.text}</AlertDescription>}
           {failedVersion && daemonStopped && <AlertDescription>{translate(locale, "update.daemonStopped")}</AlertDescription>}
+          {recovery.error && <ProblemDisplay variant="inline" problem={problemFromError(recovery.error)} />}
         </div>
         <div className="flex flex-wrap gap-2">
           {failedVersion && (retryUpdate ? releaseActions(retryUpdate, "retry") :

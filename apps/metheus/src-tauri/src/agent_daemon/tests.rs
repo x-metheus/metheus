@@ -636,6 +636,87 @@ async fn a_managed_session_with_no_listener_is_stale() {
 }
 
 #[tokio::test]
+async fn an_update_stop_fails_when_health_times_out() {
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let fixture = ManagedStopFixture::new(Some(listener.local_addr().unwrap()));
+    let daemon = LocalDaemon::for_desktop(fixture.profile.path().into(), None, None);
+    let (finished, wait_for_stop) = tokio::sync::oneshot::channel();
+    let (result, ()) = tokio::join!(
+        async {
+            let result = daemon.stop_managed_daemon(ManagedStopScope::Update).await;
+            finished.send(()).unwrap();
+            result
+        },
+        async {
+            let _stream = accept_health_request(&listener).await;
+            wait_for_stop.await.unwrap();
+        },
+    );
+    let error = serde_json::to_value(result.unwrap_err()).unwrap();
+    assert_eq!(error["code"], "shell_update_daemon_stop_failed");
+}
+
+#[tokio::test]
+async fn an_update_stop_fails_when_the_matching_managed_session_cannot_be_verified() {
+    for response in [
+        None,
+        Some(&b""[..]),
+        Some(&b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..]),
+    ] {
+        let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let fixture = ManagedStopFixture::new(Some(listener.local_addr().unwrap()));
+        let daemon = LocalDaemon::for_desktop(fixture.profile.path().into(), None, None);
+        let (finished, wait_for_stop) = tokio::sync::oneshot::channel();
+        let (result, ()) = tokio::join!(
+            async {
+                let result = daemon.stop_managed_daemon(ManagedStopScope::Update).await;
+                let _ = finished.send(());
+                result
+            },
+            async {
+                report_health(&listener, SERVICE, fixture.instance).await;
+                let mut stream = accept_authenticated_request(
+                    &listener, "GET /internal/managed-session HTTP/1.1", &fixture.token,
+                ).await;
+                match response {
+                    Some(bytes) => stream.write_all(bytes).await.unwrap(),
+                    None => wait_for_stop.await.unwrap(),
+                }
+            },
+        );
+        let error = serde_json::to_value(result.unwrap_err()).unwrap();
+        assert_eq!(error["code"], "shell_update_daemon_stop_failed", "response {response:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_non_metheus_server_on_the_recorded_port_is_not_managed() {
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let fixture = ManagedStopFixture::new(Some(listener.local_addr().unwrap()));
+    let daemon = LocalDaemon::for_desktop(fixture.profile.path().into(), None, None);
+    let (result, ()) = tokio::join!(
+        daemon.stop_managed_daemon(ManagedStopScope::Update),
+        report_health(&listener, "other-service", fixture.instance),
+    );
+    assert_eq!(result.unwrap(), ManagedStopOutcome::NotManaged);
+}
+
+#[cfg(desktop)]
+#[test]
+fn restoring_an_update_reuses_a_running_daemons_home_lock() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = || DaemonHome::at(profile.path().join("home"));
+    let _running = home().unwrap().lock().unwrap();
+    let daemon = LocalDaemon::new(profile.path().into(), None, home(), None);
+    daemon.restore_after_update().unwrap();
+    assert!(daemon.child.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn a_standalone_daemon_with_the_same_home_is_never_stopped() {
     let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await

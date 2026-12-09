@@ -261,7 +261,10 @@ impl ManagedSession {
     }
 
     async fn matches(&self, client: &Client, origin: &str, health: &Health) -> bool {
-        self.active_process(client, origin, health).await.is_some()
+        matches!(
+            self.active_process(client, origin, health).await,
+            Ok(Some(_))
+        )
     }
 
     async fn active_process(
@@ -269,9 +272,11 @@ impl ManagedSession {
         client: &Client,
         origin: &str,
         health: &Health,
-    ) -> Option<ManagedProcess> {
+    ) -> Result<Option<ManagedProcess>, String> {
+        use reqwest::StatusCode;
+
         if self.instance_id != health.instance_id {
-            return None;
+            return Ok(None);
         }
         let response = client
             .get(format!("{origin}/internal/managed-session"))
@@ -279,13 +284,26 @@ impl ManagedSession {
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await
-            .ok()?;
-        if response.status() != reqwest::StatusCode::OK {
-            return None;
+            .map_err(|error| error.without_url().to_string())?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+                return Ok(None);
+            }
+            status => return Err(format!("Managed session probe returned {status}")),
         }
-        let active: ManagedProcess = read_json_body(response).await.ok()?;
-        (active.identity.instance_id == self.instance_id && active.identity.boot_id == self.boot_id)
-            .then_some(active)
+        let active: ManagedProcess =
+            read_json_body(response)
+                .await
+                .map_err(|error| match error {
+                    JsonResponseError::TimedOut => {
+                        "Timed out reading the local Agent Daemon's managed session"
+                    }
+                    _ => "Could not read the local Agent Daemon's managed session",
+                })?;
+        Ok((active.identity.instance_id == self.instance_id
+            && active.identity.boot_id == self.boot_id)
+            .then_some(active))
     }
 }
 
@@ -800,6 +818,13 @@ impl LocalDaemon {
                 }
             }
         }
+        // A sign-in launch or an earlier desktop process may already own this home.
+        // The caller holds the install lock and the child acquires the home lock on startup.
+        match self.home()?.clone().lock() {
+            Ok(home) => drop(home),
+            Err(error) if error.code() == "daemon_already_running" => return Ok(()),
+            Err(error) => return Err(launch_failed(error)),
+        }
         let process = self.spawn_child(daemon_binary(LaunchMode::Recover)?, false)?;
         *self.child.lock().expect("local daemon child lock poisoned") = Some(process);
         Ok(())
@@ -923,10 +948,17 @@ impl LocalDaemon {
         let health = match probe {
             HealthProbe::Ready(health) => health,
             HealthProbe::NotListening => return Ok(Stale),
+            HealthProbe::TimedOut if matches!(scope, ManagedStopScope::Update) => {
+                return Err(scope.failed("Timed out probing the local Agent Daemon"));
+            }
             HealthProbe::TimedOut => return Ok(NotManaged),
         };
-        let Some(process) = session.active_process(&client, &origin, &health).await else {
-            return Ok(NotManaged);
+        let process = match session.active_process(&client, &origin, &health).await {
+            Ok(Some(process)) => process,
+            Err(error) if matches!(scope, ManagedStopScope::Update) => {
+                return Err(scope.failed(error));
+            }
+            Ok(None) | Err(_) => return Ok(NotManaged),
         };
         Ok(Active(ActiveManagedDaemon {
             session,
@@ -1476,8 +1508,8 @@ async fn probe_health(
         .await
     {
         Ok(response) => response,
-        Err(error) if error.is_connect() => return Ok(HealthProbe::NotListening),
         Err(error) if error.is_timeout() => return Ok(HealthProbe::TimedOut),
+        Err(error) if error.is_connect() => return Ok(HealthProbe::NotListening),
         Err(error) => return Err(unverified().detail(error.without_url())),
     };
     match read_json::<Health>(response).await {

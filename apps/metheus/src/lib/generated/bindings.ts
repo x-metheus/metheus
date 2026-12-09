@@ -43,7 +43,7 @@ export const commands = {
 	/**  Install the requested release from the verified cache and restart Metheus. */
 	installUpdate: (version: string, confirmation: InstallConfirmationLabels, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", { version, confirmation }, options)),
 	resolveInstallRecovery: (action: InstallRecoveryAction, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("resolve_install_recovery", { action }, options)),
-	setAutomaticUpdateChecks: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_automatic_update_checks", { enabled }, options)),
+	setAutomaticUpdateChecks: (preference: AutomaticUpdateChecks, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_automatic_update_checks", { preference }, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
 	setDesktopToolsEnabled: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled, connectionGeneration }, options)),
@@ -127,6 +127,8 @@ export type AttachmentResponse<T> = {
 	status: number,
 	outcome: AttachmentOutcome<T>,
 };
+
+export type AutomaticUpdateChecks = "enabled" | "disabled";
 
 /**  Connection metadata shared with the main WebView. */
 export type BootstrapState = {
@@ -239,11 +241,12 @@ export type InstallConfirmationLabels = {
 
 export type InstallRecovery = {
 	notice: InstallRecoveryNotice,
+	error: ShellError | null,
 };
 
 export type InstallRecoveryAction = "start" | "dismiss";
 
-export type InstallRecoveryNotice = { kind: "update_failed"; version: string } | { kind: "manual_daemon_stopped" } | { kind: "update_failed_and_daemon_stopped"; version: string };
+export type InstallRecoveryNotice = { kind: "update_failed"; version: string } | { kind: "manual_daemon_stopped" } | { kind: "update_failed_and_daemon_stopped"; version: string } | { kind: "daemon_recovery_failed" };
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 
