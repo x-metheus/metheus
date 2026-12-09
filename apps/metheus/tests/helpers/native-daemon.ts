@@ -32,6 +32,7 @@ export function installNativeFixture(options: NativeFixture): () => void {
 function bootstrapFixture(): BootstrapState {
   const origin = typeof fixture.baseUrl === "function" ? fixture.baseUrl() : fixture.baseUrl ?? null;
   return {
+    appVersion: "0.1.0",
     paired: origin !== null, baseUrl: origin, connectionGeneration: "0",
     localDaemon: defaultLocalDaemon, protocol: fixture.protocol ?? defaultProtocol,
     problem: null, revokedOrigin: null, preferredLanguages: [], macos: false,

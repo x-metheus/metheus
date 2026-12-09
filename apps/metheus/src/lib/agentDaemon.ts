@@ -6,7 +6,7 @@ import {
   type NativeResult,
 } from "./daemonIpc.ts";
 import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
-import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind,
@@ -272,6 +272,13 @@ const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export const agentDaemon = {
+  async diagnostics(signal: AbortSignal, scope: ConnectionScope): Promise<DaemonDiagnostics> {
+    const diagnostics = await json<DaemonDiagnostics>("/diagnostics", { signal }, scope);
+    if (typeof diagnostics?.buildVersion !== "string" || diagnostics.buildVersion.trim() === "") {
+      throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+    }
+    return diagnostics;
+  },
   bots: (signal?: AbortSignal, scope?: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
   create: (name: string, scope?: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
   async conversation(id: string, signal?: AbortSignal, expectedScope?: ConnectionScope) {

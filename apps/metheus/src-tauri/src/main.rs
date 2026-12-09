@@ -7,12 +7,17 @@ mod connection;
 mod connection_ipc;
 mod daemon_proxy;
 mod desktop_tools;
+mod diagnostics;
 mod http;
+#[cfg(desktop)]
+mod install_record;
 mod logging;
 mod mcp_oauth_callback;
 mod notifications;
 mod remote_images;
 mod shell_error;
+#[cfg(desktop)]
+mod updates;
 
 use agent_daemon::LocalDaemon;
 #[cfg(test)]
@@ -29,26 +34,14 @@ use daemon_proxy::{CurrentProxy, Proxy};
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::ShellProblem::*;
 use shell_error::ShellError;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "linux")]
 use tauri_plugin_deep_link::DeepLinkExt as _;
 use tauri_plugin_opener::OpenerExt;
-#[cfg(desktop)]
-use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 use zeroize::Zeroizing;
 
 const RESTART_EXIT_CODE: i32 = 75;
-
-#[derive(Default)]
-struct UpdateExit(AtomicBool);
-
-impl UpdateExit {
-    fn suppresses_shutdown(&self, code: i32) -> bool {
-        code == RESTART_EXIT_CODE || self.0.load(Ordering::Acquire)
-    }
-}
 
 #[tauri::command]
 #[specta::specta]
@@ -86,51 +79,6 @@ fn open_browser<R: tauri::Runtime>(
             ShellError::new(ShellBrowserOpenFailed, "Could not open the system browser")
                 .redacted_detail(error, &scrubber)
         })
-}
-
-#[cfg(desktop)]
-async fn available_update(
-    app: &tauri::AppHandle,
-) -> Result<Option<tauri_plugin_updater::Update>, ShellError> {
-    let failed = |error| {
-        ShellError::new(ShellUpdateCheckFailed, "Could not check for app updates").detail(error)
-    };
-    app.updater().map_err(failed)?.check().await.map_err(failed)
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-#[specta::specta]
-async fn check_update(app: tauri::AppHandle) -> Result<Option<String>, ShellError> {
-    Ok(available_update(&app).await?.map(|update| update.version))
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-#[specta::specta]
-async fn install_update(app: tauri::AppHandle) -> Result<(), ShellError> {
-    let update = available_update(&app).await?.ok_or_else(|| {
-        ShellError::new(ShellUpdateUnavailable, "No newer app release is available")
-    })?;
-    let failed = |error| {
-        ShellError::new(
-            ShellUpdateInstallFailed,
-            "Could not verify and install the app update",
-        )
-        .detail(error)
-    };
-    let bytes = update.download(|_, _| {}, || {}).await.map_err(failed)?;
-    let exit = app.state::<UpdateExit>();
-    if exit.0.swap(true, Ordering::AcqRel) {
-        return Ok(());
-    }
-    // On Windows the updater may exit the process from inside install.
-    if let Err(error) = update.install(bytes) {
-        exit.0.store(false, Ordering::Release);
-        return Err(failed(error));
-    }
-    app.exit(RESTART_EXIT_CODE);
-    Ok(())
 }
 
 fn allows_app_navigation(url: &Url, dev: bool) -> bool {
@@ -181,10 +129,8 @@ fn restart_process(environment: &tauri::Env) -> ! {
     tauri::process::restart(environment)
 }
 
-#[cfg(desktop)]
-fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellError> {
-    // Resolve the same desktop local-data directory as interactive startup without a Tauri runtime.
-    let config = context.config();
+fn startup_data_directory(config: &tauri::utils::config::Config) -> Option<std::path::PathBuf> {
+    // Match the App's local data directory before the Tauri runtime is available.
     let directory_override = config
         .app
         .app_directories_override
@@ -196,16 +142,25 @@ fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellErro
                 AppDirectoriesOverride::Directories(paths) => paths.local_data.as_ref(),
             }
         });
-    let directory = directory_override
+    directory_override
         .cloned()
         .or_else(|| dirs::data_local_dir().map(|directory| directory.join(&config.identifier)))
-        .ok_or_else(|| {
-            agent_daemon::lifecycle_failed("Desktop local data directory is unavailable")
-        })?;
+}
+
+#[cfg(desktop)]
+fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellError> {
+    let directory = startup_data_directory(context.config()).ok_or_else(|| {
+        agent_daemon::lifecycle_failed("Desktop local data directory is unavailable")
+    })?;
     let profile = directory.join(agent_daemon::PROFILE_DIRECTORY);
     if !agent_daemon::login_mode_enabled(&profile)? {
         return Ok(());
     }
+    let Some(_launch) = install_record::try_lock_at_login(&directory, std::time::SystemTime::now())
+        .map_err(agent_daemon::launch_failed)?
+    else {
+        return Ok(());
+    };
     let Some(saved) = read_connection()?.and_then(|connection| connection.saved_local_instance())
     else {
         return Ok(());
@@ -279,12 +234,25 @@ async fn receive_startup_links<R: tauri::Runtime>(
     }
 }
 
+#[cfg(desktop)]
+fn dispatch_startup<T>(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+    context: T,
+    daemon_only: impl FnOnce(T),
+    desktop: impl FnOnce(T),
+) {
+    if arguments
+        .into_iter()
+        .any(|arg| arg == agent_daemon::DAEMON_ONLY_ARG)
+    {
+        daemon_only(context);
+    } else {
+        desktop(context);
+    }
+}
+
 fn main() {
-    #[cfg(desktop)]
-    let daemon_only = std::env::args_os()
-        .skip(1)
-        .any(|arg| arg == agent_daemon::DAEMON_ONLY_ARG);
-    logging::install_panic_hook();
+    metheus_logging::install_panic_hook();
     let context = tauri::generate_context!();
     #[cfg(windows)]
     let context = {
@@ -296,20 +264,40 @@ fn main() {
         }
         context
     };
+    let data_directory = startup_data_directory(context.config());
+    let diagnostics = metheus_logging::Diagnostics::new(data_directory.as_deref());
+    diagnostics.install_panic_hook(&context.package_info().version.to_string());
     let log_directory = logging::directory(&context.config().identifier);
-    let close_log_file = logging::init(log_directory.as_deref());
+    let close_log_file = logging::init(log_directory.as_deref(), &diagnostics);
     #[cfg(desktop)]
-    if daemon_only {
-        let result = run_daemon_only(&context);
-        if let Err(error) = &result {
-            tracing::error!(?error, "Could not start the local Agent Daemon at sign-in");
-        }
-        close_log_file();
-        if result.is_err() {
-            std::process::exit(1);
-        }
-        return;
-    }
+    dispatch_startup(
+        std::env::args_os().skip(1),
+        context,
+        |context| {
+            let result = run_daemon_only(&context);
+            if let Err(error) = &result {
+                tracing::error!(
+                    error_code = "daemon_sign_in_start_failed",
+                    ?error,
+                    "Could not start the local Agent Daemon at sign-in"
+                );
+            }
+            close_log_file();
+            if result.is_err() {
+                std::process::exit(1);
+            }
+        },
+        move |context| run_desktop(context, close_log_file, diagnostics),
+    );
+    #[cfg(not(desktop))]
+    run_desktop(context, close_log_file, diagnostics);
+}
+
+fn run_desktop(
+    context: tauri::Context<tauri::Wry>,
+    close_log_file: fn(),
+    diagnostics: metheus_logging::Diagnostics,
+) {
     tracing::info!(pid = std::process::id(), "startup");
     let loaded = read_connection();
     let error = loaded.as_ref().err().cloned();
@@ -325,7 +313,9 @@ fn main() {
         .and_then(Connection::saved_local_instance);
     let builder = tauri::Builder::default().manage(EarlyLinks::default());
     #[cfg(target_os = "macos")]
-    let builder = builder.enable_macos_default_menu(false);
+    let builder = builder
+        .enable_macos_default_menu(false)
+        .on_menu_event(application_menu::route_menu_event);
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(receive_second_instance));
     // The Linux plugin emits `deep-link://new-url` during setup, before the main WebView
@@ -350,7 +340,7 @@ fn main() {
                 .open_js_links_on_click(false)
                 .build(),
         )
-        .manage(UpdateExit::default())
+        .manage(diagnostics)
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
         .manage(CurrentProxy::new(Proxy::new(
@@ -375,6 +365,8 @@ fn main() {
             );
             let local = tauri::async_runtime::block_on(daemon.info());
             app.manage(daemon);
+            #[cfg(desktop)]
+            updates::initialize(app.handle());
             let revoked = if connection.is_none() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon"))
                     .ok()
@@ -384,6 +376,7 @@ fn main() {
                 None
             };
             app.manage(ShellState::new(BootstrapState::initial(
+                app.package_info().version.to_string(),
                 connection.as_ref(),
                 local,
                 error,
@@ -410,8 +403,17 @@ fn main() {
             }
             Ok(())
         })
-        .on_window_event(|_, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => tracing::info!("window-close-requested"),
+        .on_window_event(|_window, event| match event {
+            tauri::WindowEvent::CloseRequested { api: _api, .. } => {
+                tracing::info!("window-close-requested");
+                #[cfg(desktop)]
+                if _window
+                    .try_state::<updates::AppUpdates>()
+                    .is_some_and(|updates| updates.blocks_close())
+                {
+                    _api.prevent_close();
+                }
+            }
             tauri::WindowEvent::Destroyed => tracing::info!("window-destroyed"),
             _ => {}
         })
@@ -435,7 +437,18 @@ fn main() {
         tauri::RunEvent::Opened { urls } => {
             receive_event_links(_app, urls.into_iter().map(String::from).collect());
         }
-        tauri::RunEvent::ExitRequested { code, .. } => tracing::info!(?code, "exit-requested"),
+        tauri::RunEvent::ExitRequested {
+            code, api: _api, ..
+        } => {
+            tracing::info!(?code, "exit-requested");
+            #[cfg(desktop)]
+            if _app
+                .try_state::<updates::AppUpdates>()
+                .is_some_and(|updates| !updates.request_exit(code))
+            {
+                _api.prevent_exit();
+            }
+        }
         tauri::RunEvent::Exit => tracing::info!("exit"),
         _ => {}
     });
@@ -444,12 +457,7 @@ fn main() {
         let shell = handle.state::<ShellState>();
         let _commit = shell.commit.lock().await;
         handle.state::<desktop_tools::DesktopTools>().stop().await;
-        let update = handle.state::<UpdateExit>();
-        if let Err(error) = handle
-            .state::<LocalDaemon>()
-            .shutdown_on_exit(exit, &update)
-            .await
-        {
+        if let Err(error) = handle.state::<LocalDaemon>().shutdown_on_exit().await {
             tracing::warn!(?error, "Could not shut down the local Agent Daemon");
         }
     });
@@ -510,6 +518,19 @@ fn pairing_links_require_the_metheus_scheme() {
         "metheus://pair?service=http%3A%2F%2Fdaemon.example&code=fixture-code"
     )
     .is_none());
+}
+
+#[cfg(desktop)]
+#[test]
+fn daemon_only_start_dispatches_without_entering_interactive_setup() {
+    let daemon_started = std::cell::Cell::new(false);
+    dispatch_startup(
+        [std::ffi::OsString::from("--start-daemon-only")],
+        (),
+        |()| daemon_started.set(true),
+        |()| panic!("interactive setup would initialize app updates"),
+    );
+    assert!(daemon_started.get());
 }
 
 #[test]

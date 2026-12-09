@@ -36,6 +36,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   let current: BootstrapState = {
+    appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: ["en"], macos: false, protocol: { version: 7 },
@@ -69,7 +70,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     switch (command) {
       case "bootstrap": return current;
       case "pending_pairing_request":
-      case "set_native_display_language": return null;
+      case "set_automatic_update_checks":
+      case "set_native_display_language":
       case "set_desktop_tools_enabled":
       case "register_daemon_request":
       case "acknowledge_daemon_stream":

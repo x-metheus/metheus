@@ -4,7 +4,7 @@ import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const key = { daemon: "https://daemon.example", bot: "bot" };
-const protocolVersion = () => 6;
+const protocolVersion = () => 7;
 
 function message(position: number, settled = true): ConversationItem {
   return { kind: "message", position: String(position), settled, message: { id: position, role: "user", text: String(position) } };

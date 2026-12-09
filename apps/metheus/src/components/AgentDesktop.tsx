@@ -20,7 +20,7 @@ import { conversationFeed, receiveCredentialRequest, type ConversationFeed } fro
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
-  clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
+  activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
@@ -33,6 +33,7 @@ import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.t
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
 import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { agentSettingsKey, useAgentSettings } from "../lib/providerSettings.ts";
+import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -52,23 +53,24 @@ function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings
 }
 
 export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
-  pairingError, pairingPending = false, menuProblem, notificationOpenProblem }: {
+  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0 }: {
   daemon: LocalDaemonInfo;
   paired: boolean;
   baseUrl: string;
   connectionGeneration?: ConnectionGeneration;
   cacheAvailable?: boolean;
+  daemonRecoveryStarts?: number;
   pairingError?: DisplayProblem | undefined;
   pairingPending?: boolean;
   menuProblem?: ShellNotice | undefined;
   notificationOpenProblem?: ShellNotice | undefined;
 }) {
   const { locale } = useDisplayLanguage();
-  const local = useLocalDaemon(daemon, paired, connectionGeneration);
+  const local = useLocalDaemon(daemon, paired, connectionGeneration, daemonRecoveryStarts);
   const scope = useMemo(() => ({ expectedOrigin: baseUrl, connectionGeneration }), [baseUrl, connectionGeneration]);
   // Keep Conversation drafts across a blocked reconnect to the same daemon.
   const feeds = useMemo(() => new Map<string, ConversationFeed>(), [scope, paired]);
-  const getMismatch = () => protocolMismatch(baseUrl, connectionGeneration) ?? (paired ? undefined : protocolMismatch(daemon.baseUrl, connectionGeneration));
+  const getMismatch = () => activeProtocolMismatch(baseUrl, connectionGeneration, paired ? undefined : daemon.baseUrl);
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
   const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
   const { check, checking } = local;
@@ -151,17 +153,20 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     }} />;
 
   if (phase === "checking") {
-    return <main className="grid min-h-dvh place-items-center p-4">
-      {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
-        ? <div className="flex flex-col items-center gap-3">
-          {daemon.paired ? <ProblemDisplay problem={local.error ?? { code: "shell_daemon_unreachable" }}
-            actions={{ retry: () => void check(false, true) }} /> :
-            <ProblemDisplay problem={problemFromError(compatibility.error)} actions={{ retry: () => void compatibility.refetch() }} />}
-          {pairingProblem}
-          {shellProblems}
-          <DisconnectService scope={scope} />
-        </div>
-        : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "connection.checking")}</p>}
+    return <main className="grid min-h-full place-items-center p-4">
+      <div className="flex flex-col items-center gap-3">
+        {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
+          ? <>
+            {daemon.paired ? <ProblemDisplay problem={local.error ?? { code: "shell_daemon_unreachable" }}
+              actions={{ retry: () => void check(false, true) }} /> :
+              <ProblemDisplay problem={problemFromError(compatibility.error)} actions={{ retry: () => void compatibility.refetch() }} />}
+            {pairingProblem}
+            {shellProblems}
+            <DisconnectService scope={scope} />
+          </>
+          : <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "connection.checking")}</p>}
+        <AboutLink />
+      </div>
     </main>;
   }
 
@@ -359,7 +364,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <SidebarProvider className="h-dvh overflow-hidden">
+  return <SidebarProvider className="relative h-full min-h-0 overflow-hidden">
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
@@ -458,7 +463,7 @@ function AgentBotNav({ bots, selected, select, create, createDisabled, settingsB
     action();
   }
   const host = new URL(baseUrl).host;
-  return <Sidebar collapsible="icon" mobileTitle={translate(locale, "conversation.nav.sidebar")}
+  return <Sidebar collapsible="icon" className="absolute h-full" mobileTitle={translate(locale, "conversation.nav.sidebar")}
     mobileDescription={translate(locale, "conversation.nav.sidebarDescription")}>
     <SidebarHeader>
       <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:p-0">

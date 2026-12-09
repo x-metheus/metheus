@@ -1,4 +1,5 @@
-use std::time::Duration;
+use std::fs;
+use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::{
     DaemonHome, LockedDaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER,
@@ -22,10 +23,11 @@ struct Fixture {
     client: Client,
     store: Store,
     recall: Recall,
+    diagnostics: metheus_logging::Diagnostics,
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
     _home: LockedDaemonHome,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -39,6 +41,7 @@ impl Fixture {
         let recall = Recall::start(&tokio::runtime::Handle::current(), None, store.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let diagnostics = metheus_logging::Diagnostics::new(Some(directory.path()));
         let app = router(
             store.clone(),
             outgoing.clone(),
@@ -46,6 +49,10 @@ impl Fixture {
             instance.id,
             recall.clone(),
             desktops.clone(),
+            DiagnosticsSource {
+                started_at: Instant::now() - Duration::from_secs(90),
+                diagnostics: diagnostics.clone(),
+            },
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let url = format!("http://{address}");
@@ -72,10 +79,11 @@ impl Fixture {
             client,
             store,
             recall,
+            diagnostics,
             commands: Some(commands),
             bot: bot["id"].as_str().unwrap().parse().unwrap(),
             _home: home,
-            _directory: directory,
+            directory,
         }
     }
 
@@ -116,6 +124,104 @@ impl Fixture {
             ConversationStartup::default(),
         ))
     }
+}
+
+#[tokio::test]
+async fn diagnostics_requires_a_paired_device_and_protocol_header() {
+    let fixture = Fixture::start().await;
+    let url = format!("{}/diagnostics", fixture.url);
+    let request = || fixture.client.get(&url);
+    for unpaired in [request(), request().bearer_auth(&fixture.operator)] {
+        let response = unpaired
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "device_pairing_required");
+    }
+
+    let device = fixture.pair("Diagnostics desktop").await;
+    let response = request()
+        .bearer_auth(device["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], "protocol_version_mismatch");
+}
+
+#[tokio::test]
+async fn diagnostics_returns_only_the_documented_fields() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let fixture = Fixture::start().await;
+    fs::write(
+        fixture.directory.path().join("last-panic.json"),
+        r#"{"timestamp":"2026-01-01T00:00:00Z","version":"1.2.3","location":"/home/private/main.rs:42","message":"private panic"}"#,
+    )
+    .unwrap();
+    let subscriber = tracing_subscriber::registry().with(fixture.diagnostics.error_layer());
+    tracing::subscriber::with_default(subscriber, || {
+        for index in 0..52 {
+            let error_code = format!("fixture_{index}");
+            tracing::error!(
+                error_code = error_code.as_str(),
+                file = "/private/path",
+                "private message"
+            );
+        }
+        tracing::warn!(error_code = "excluded_warning", "private warning");
+        tracing::error!(target: "dependency::api", error_code = "private code", "private dependency message");
+    });
+    let device = fixture.pair("Diagnostics desktop").await;
+    let response = fixture
+        .client
+        .get(format!("{}/diagnostics", fixture.url))
+        .bearer_auth(device["token"].as_str().unwrap())
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let mut body: Value = response.json().await.unwrap();
+    let fields = body.as_object_mut().unwrap();
+    assert!(fields.remove("uptimeSeconds").unwrap().as_u64().unwrap() >= 90);
+    let os_version = fields.remove("osVersion").unwrap();
+    assert!(
+        os_version
+            .as_str()
+            .is_some_and(|version| !version.is_empty())
+    );
+    let errors = fields.remove("recentErrors").unwrap();
+    let errors = errors.as_array().unwrap();
+    assert_eq!(errors.len(), 50);
+    for (index, mut error) in errors.iter().cloned().enumerate() {
+        let timestamp = error.as_object_mut().unwrap().remove("timestamp").unwrap();
+        assert!(timestamp.as_str().is_some_and(|value| value.ends_with('Z')));
+        let expected = if index == 49 {
+            json!({"errorCode": "invalid", "target": "invalid"})
+        } else {
+            json!({"errorCode": format!("fixture_{}", index + 3), "target": module_path!()})
+        };
+        assert_eq!(error, expected);
+    }
+    let expected_build_version =
+        option_env!("METHEUS_DAEMON_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        body,
+        json!({
+            "buildVersion": expected_build_version,
+            "protocolVersion": 7,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "redacted"},
+        })
+    );
 }
 
 #[tokio::test]

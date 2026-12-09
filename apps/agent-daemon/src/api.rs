@@ -1,6 +1,7 @@
 mod approvals;
 mod credential_requests;
 mod desktop;
+mod diagnostics;
 mod events;
 mod mcp;
 mod pairing;
@@ -16,6 +17,7 @@ mod webhooks;
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
+use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::{StatusCode, header};
@@ -57,6 +59,12 @@ struct Daemon {
     webhook_signer: webhooks::Signer,
 }
 
+#[derive(Clone)]
+pub(crate) struct DiagnosticsSource {
+    pub(crate) started_at: Instant,
+    pub(crate) diagnostics: metheus_logging::Diagnostics,
+}
+
 pub(crate) fn router(
     store: Store,
     conversations: ConversationWriter,
@@ -64,6 +72,7 @@ pub(crate) fn router(
     instance_id: Uuid,
     recall: Recall,
     desktops: Desktops,
+    diagnostics: DiagnosticsSource,
 ) -> Router {
     let pairing = Pairing::new(store.clone(), settings_token, instance_id);
     let conversations_router = Router::new()
@@ -97,6 +106,7 @@ pub(crate) fn router(
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
+        .merge(pairing.protect(diagnostics::routes(diagnostics), Access::Device))
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())
         .merge(pairing.routes())

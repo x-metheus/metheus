@@ -351,6 +351,12 @@
           "markdownDescription": "Enables the acknowledge_daemon_stream command without any pre-configured scope."
         },
         {
+          "description": "Enables the app_update_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-app-update-state",
+          "markdownDescription": "Enables the app_update_state command without any pre-configured scope."
+        },
+        {
           "description": "Enables the bootstrap command without any pre-configured scope.",
           "type": "string",
           "const": "allow-bootstrap",
@@ -369,10 +375,10 @@
           "markdownDescription": "Enables the cancel_mcp_oauth_callback command without any pre-configured scope."
         },
         {
-          "description": "Enables the check_update command without any pre-configured scope.",
+          "description": "Enables the check_for_app_update command without any pre-configured scope.",
           "type": "string",
-          "const": "allow-check-update",
-          "markdownDescription": "Enables the check_update command without any pre-configured scope."
+          "const": "allow-check-for-app-update",
+          "markdownDescription": "Enables the check_for_app_update command without any pre-configured scope."
         },
         {
           "description": "Enables the clear_connection command without any pre-configured scope.",
@@ -385,6 +391,12 @@
           "type": "string",
           "const": "allow-daemon-json-request",
           "markdownDescription": "Enables the daemon_json_request command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the desktop_diagnostics command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-diagnostics",
+          "markdownDescription": "Enables the desktop_diagnostics command without any pre-configured scope."
         },
         {
           "description": "Enables the download_daemon_attachment command without any pre-configured scope.",
@@ -415,6 +427,12 @@
           "type": "string",
           "const": "allow-open-browser",
           "markdownDescription": "Enables the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_log_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-log-folder",
+          "markdownDescription": "Enables the open_log_folder command without any pre-configured scope."
         },
         {
           "description": "Enables the pair_local_connection command without any pre-configured scope.",
@@ -465,6 +483,12 @@
           "markdownDescription": "Enables the register_daemon_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the resolve_install_recovery command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resolve-install-recovery",
+          "markdownDescription": "Enables the resolve_install_recovery command without any pre-configured scope."
+        },
+        {
           "description": "Enables the resolve_pairing_request command without any pre-configured scope.",
           "type": "string",
           "const": "allow-resolve-pairing-request",
@@ -493,6 +517,12 @@
           "type": "string",
           "const": "allow-set-application-menu-labels",
           "markdownDescription": "Enables the set_application_menu_labels command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_automatic_update_checks command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-automatic-update-checks",
+          "markdownDescription": "Enables the set_automatic_update_checks command without any pre-configured scope."
         },
         {
           "description": "Enables the set_desktop_tools_enabled command without any pre-configured scope.",
@@ -525,6 +555,12 @@
           "markdownDescription": "Denies the acknowledge_daemon_stream command without any pre-configured scope."
         },
         {
+          "description": "Denies the app_update_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-app-update-state",
+          "markdownDescription": "Denies the app_update_state command without any pre-configured scope."
+        },
+        {
           "description": "Denies the bootstrap command without any pre-configured scope.",
           "type": "string",
           "const": "deny-bootstrap",
@@ -543,10 +579,10 @@
           "markdownDescription": "Denies the cancel_mcp_oauth_callback command without any pre-configured scope."
         },
         {
-          "description": "Denies the check_update command without any pre-configured scope.",
+          "description": "Denies the check_for_app_update command without any pre-configured scope.",
           "type": "string",
-          "const": "deny-check-update",
-          "markdownDescription": "Denies the check_update command without any pre-configured scope."
+          "const": "deny-check-for-app-update",
+          "markdownDescription": "Denies the check_for_app_update command without any pre-configured scope."
         },
         {
           "description": "Denies the clear_connection command without any pre-configured scope.",
@@ -559,6 +595,12 @@
           "type": "string",
           "const": "deny-daemon-json-request",
           "markdownDescription": "Denies the daemon_json_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the desktop_diagnostics command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-diagnostics",
+          "markdownDescription": "Denies the desktop_diagnostics command without any pre-configured scope."
         },
         {
           "description": "Denies the download_daemon_attachment command without any pre-configured scope.",
@@ -589,6 +631,12 @@
           "type": "string",
           "const": "deny-open-browser",
           "markdownDescription": "Denies the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_log_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-log-folder",
+          "markdownDescription": "Denies the open_log_folder command without any pre-configured scope."
         },
         {
           "description": "Denies the pair_local_connection command without any pre-configured scope.",
@@ -639,6 +687,12 @@
           "markdownDescription": "Denies the register_daemon_request command without any pre-configured scope."
         },
         {
+          "description": "Denies the resolve_install_recovery command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resolve-install-recovery",
+          "markdownDescription": "Denies the resolve_install_recovery command without any pre-configured scope."
+        },
+        {
           "description": "Denies the resolve_pairing_request command without any pre-configured scope.",
           "type": "string",
           "const": "deny-resolve-pairing-request",
@@ -667,6 +721,12 @@
           "type": "string",
           "const": "deny-set-application-menu-labels",
           "markdownDescription": "Denies the set_application_menu_labels command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_automatic_update_checks command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-automatic-update-checks",
+          "markdownDescription": "Denies the set_automatic_update_checks command without any pre-configured scope."
         },
         {
           "description": "Denies the set_desktop_tools_enabled command without any pre-configured scope.",

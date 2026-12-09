@@ -5,12 +5,19 @@ import { Spinner } from "@/components/ui/spinner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
+import { AboutDialog } from "./components/About.tsx";
+import { AppUpdateBanner } from "./components/AppUpdateBanner.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
-import { queueNotificationTarget, setOnboardingConnectionTab, setUiConnectionGeneration } from "./lib/appUiStore.ts";
+import {
+  getAutomaticUpdateChecks, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference,
+  setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration,
+} from "./lib/appUiStore.ts";
+import { syncAutomaticUpdateChecks } from "./lib/appUpdates.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
+import { activeProtocolMismatch, subscribeProtocolMismatch } from "./lib/daemonProtocol.ts";
 import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
 import { desktopTimelineCache } from "./lib/indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./lib/nativeEvents.ts";
@@ -42,6 +49,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const [link, setLink] = useState<PendingPairingInfo>();
   const [linksChecked, setLinksChecked] = useState(false);
   const [openingLink, setOpeningLink] = useState(false);
+  const [daemonRecoveryStarts, setDaemonRecoveryStarts] = useState(0);
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
@@ -53,6 +61,11 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {
     if (isCurrentConnection(target.scope)) queueNotificationTarget(target.scope, target);
   }, error => setNotificationOpenProblem(shellNotice(error, { code: "shell_notification_failed" }))), []);
+  useEffect(() => {
+    if (!bootstrap.macos) return;
+    return subscribeNativeEvent(events.aboutRequested, () => setAboutOpen(true),
+      error => setMenuProblem(shellNotice(error, { code: "shell_application_menu_failed" })));
+  }, [bootstrap.macos]);
   useEffect(() => subscribePairingRequests(request => {
     setPairingRequestProblem(undefined);
     setLink(request);
@@ -88,19 +101,31 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   }, [bootstrap.macos, locale]);
   const checkingLinks = !linksChecked;
   const pairingFromLink = openingLink || activeLink !== undefined;
+  const showLinkOnboarding = !connection.paired && (checkingLinks || pairingFromLink);
+  const getMismatch = () => activeProtocolMismatch(connection.serviceUrl, connection.connectionGeneration,
+    connection.paired ? undefined : connection.localDaemon.baseUrl);
+  const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
   return (
     <TooltipProvider>
-        {!connection.paired && (checkingLinks || pairingFromLink)
-          ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
-            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner aria-hidden="true" /> {translate(locale, pairingFromLink ? "connection.pairingFromLink" : "connection.checkingLinks")}
-            </p>
-          </OnboardingShell>
-          : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
-            daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
-            connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
-            pairingError={connection.problem ?? pairingRequestProblem}
-            pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
+      <div className="flex h-full flex-col">
+        <AppUpdateBanner
+          protocolBlocked={!showLinkOnboarding && mismatch !== undefined}
+          remoteScope={connection.paired && !connection.localDaemon.paired
+            ? { expectedOrigin: connection.serviceUrl, connectionGeneration: connection.connectionGeneration } : undefined}
+          onDaemonStarted={() => setDaemonRecoveryStarts(count => count + 1)} />
+        <div className="min-h-0 flex-1 overflow-auto">
+          {showLinkOnboarding
+            ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
+              <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Spinner aria-hidden="true" /> {translate(locale, pairingFromLink ? "connection.pairingFromLink" : "connection.checkingLinks")}
+              </p>
+            </OnboardingShell>
+            : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
+              daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
+              connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
+              daemonRecoveryStarts={daemonRecoveryStarts} pairingError={connection.problem ?? pairingRequestProblem}
+              pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
+        </div>
         {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {
           if (!open && !connection.pending) void decide(activeLink, "cancel");
         }}>
@@ -120,18 +145,24 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>}
+        <AboutDialog appVersion={bootstrap.appVersion} />
+      </div>
     </TooltipProvider>
   );
 }
 
 export async function startApp(): Promise<void> {
   const root = createRoot(document.getElementById("root")!);
+  restoreDismissedUpdatePreference();
+  restoreAutomaticUpdateChecksPreference();
+  syncAutomaticUpdateChecks(getAutomaticUpdateChecks());
   let bootstrap: BootstrapState;
   try {
     bootstrap = await daemonBootstrap();
   } catch (error) {
     root.render(
       <DisplayLanguageProvider preferredLanguages={navigator.languages}>
+        <AppUpdateBanner />
         <ProblemDisplay problem={shellNotice(error)} className="m-4 w-auto" />
       </DisplayLanguageProvider>,
     );

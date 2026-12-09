@@ -23,6 +23,7 @@ self.onmessage = async ({ data: mode }) => {
   const notificationBot = { id: "notified", name: "Notification Bot", duties: null, allowAutonomousTaskCreation: false };
   const botNames = { "0": "Previous Bot", "1": "Replacement Bot" } as Record<string, string>;
   let current: BootstrapState = {
+    appVersion: "0.1.0",
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
@@ -88,7 +89,8 @@ self.onmessage = async ({ data: mode }) => {
         current = { ...current, paired: true, baseUrl: current.localDaemon.baseUrl, connectionGeneration: "1",
           localDaemon: { ...current.localDaemon, paired: true, managed: true } };
         return current;
-      case "set_native_display_language": return null;
+      case "set_automatic_update_checks":
+      case "set_native_display_language":
       case "set_desktop_tools_enabled":
       case "register_daemon_request": return null;
       case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;

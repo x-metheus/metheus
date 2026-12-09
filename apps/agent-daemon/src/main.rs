@@ -28,6 +28,7 @@ mod workspace_path;
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
+use std::time::Instant;
 use std::{env, io};
 
 use anyhow::{Context, Result};
@@ -46,10 +47,21 @@ use tokio::time::timeout_at;
 
 use crate::store::{Store, schema};
 
+/// Build version shared by the daemon's diagnostics and release tooling.
+const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn main() -> AppExit {
+    metheus_logging::install_panic_hook();
     let command = command();
+    let diagnostics = match &command {
+        Ok(Command::Start { home, .. }) => metheus_logging::Diagnostics::new(Some(home.path())),
+        _ => metheus_logging::Diagnostics::default(),
+    };
+    diagnostics.install_panic_hook(BUILD_VERSION);
     let log_directory = match &command {
         Ok(Command::Start {
             home,
@@ -57,9 +69,9 @@ fn main() -> AppExit {
         }) => Some(home.log_dir()),
         _ => None,
     };
-    logging::init(log_directory);
+    logging::init(log_directory, &diagnostics);
     tracing::info!(pid = std::process::id(), "Agent Daemon startup");
-    match command.and_then(run) {
+    match command.and_then(|command| run(command, diagnostics)) {
         Ok(exit) => exit,
         Err(error) => {
             logging::startup_failure(&error);
@@ -105,7 +117,7 @@ fn command() -> Result<Command> {
     Ok(Command::Start { home, file_logs })
 }
 
-fn run(command: Command) -> Result<AppExit> {
+fn run(command: Command, diagnostics: metheus_logging::Diagnostics) -> Result<AppExit> {
     match command {
         Command::Recall {
             directory,
@@ -115,17 +127,22 @@ fn run(command: Command) -> Result<AppExit> {
                 .context("recall_runtime_failed")?
                 .block_on(recall::prepare_model(directory, download))
                 .map_err(|reason| {
-                    tracing::error!(?reason, "Recall model preparation failed");
+                    tracing::error!(
+                        error_code = "recall_model_preparation_failed",
+                        ?reason,
+                        "Recall model preparation failed"
+                    );
                     anyhow::Error::msg("recall_model_preparation_failed")
                 })?;
             println!("Verified Recall model and CPU inference");
         }
-        Command::Start { home, .. } => return serve(home),
+        Command::Start { home, .. } => return serve(home, diagnostics),
     }
     Ok(AppExit::Success)
 }
 
-fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
+fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) -> Result<AppExit> {
+    let started_at = Instant::now();
     let instance = home.initialize(random_secret::<32>)?;
     let connection = schema::open(&home.database())?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
@@ -194,6 +211,10 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         instance.id,
         recall.clone(),
         desktops.clone(),
+        api::DiagnosticsSource {
+            started_at,
+            diagnostics,
+        },
     )
     .layer(axum::Extension(mcp.clone()));
     match env::var(DESKTOP_INGRESS_ENV) {
@@ -206,7 +227,8 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     let managed_token = managed_session::shutdown_token()?;
     let shutdown = store.shutdown().clone();
     let managed_session = if let Some(token) = managed_token {
-        let session = managed_session::ManagedSession::publish(&home, instance.id, &token)?;
+        let session =
+            managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
         router = shutdown.mount(
             router,
             token_digest(&token),

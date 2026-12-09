@@ -11,12 +11,14 @@ use zeroize::Zeroizing;
 
 mod home;
 mod http;
+mod os_version;
 
 pub use home::{
     DaemonHome, DaemonHomeError, LockedDaemonHome, prepare_database_backups,
     tighten_database_backup_permissions,
 };
 pub use http::{ReadBoundedError, read_bounded_into};
+pub use os_version::os_version;
 
 const WORKSPACE: &str = "workspace";
 

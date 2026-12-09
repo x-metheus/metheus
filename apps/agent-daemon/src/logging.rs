@@ -15,8 +15,10 @@ use uuid::Uuid;
 use crate::store::InvalidTimelineItem;
 use crate::store::schema::{BackupOperation, OpenError};
 
-pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
-    metheus_logging::install_panic_hook();
+pub(super) fn init(
+    directory: Option<std::io::Result<PathBuf>>,
+    diagnostics: &metheus_logging::Diagnostics,
+) {
     let (file, error) = match directory {
         Some(Ok(directory)) => (Some(directory.join("agent-daemon.log")), None),
         Some(Err(error)) => (None, Some(error.kind())),
@@ -28,6 +30,7 @@ pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
             file: file.as_deref(),
             always_stderr: false,
         },
+        diagnostics,
     );
     if let Some(kind) = error {
         tracing::warn!(

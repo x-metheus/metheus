@@ -9,6 +9,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Read the latest committed native connection metadata. */
 	bootstrap: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("bootstrap", undefined, options)),
+	/**  Read desktop diagnostics from the main WebView, regardless of pairing state. */
+	desktopDiagnostics: (options?: InvokeOptions) => typedError<DesktopDiagnostics, ShellError>(__TAURI_INVOKE("desktop_diagnostics", undefined, options)),
+	/**  Open a log directory using the OS file manager. Paths stay in the native shell. */
+	openLogFolder: (folder: LogFolder, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("open_log_folder", { folder }, options)),
 	/**  Send a permitted JSON request to the currently paired Agent Daemon. */
 	daemonJsonRequest: (scope: ConnectionScope, request: JsonRequest, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("daemon_json_request", { scope, request, cancellationId }, options)),
 	/**  Load a bounded attachment preview from the currently paired Agent Daemon. */
@@ -34,8 +38,12 @@ export const commands = {
 	pendingPairingRequest: (options?: InvokeOptions) => typedError<PendingPairingInfo | null, ShellError>(__TAURI_INVOKE("pending_pairing_request", undefined, options)),
 	resolvePairingRequest: (id: string, decision: PairingDecision, options?: InvokeOptions) => typedError<BootstrapState | null, ShellError>(__TAURI_INVOKE("resolve_pairing_request", { id, decision }, options)),
 	saveRemoteImage: (url: string, name: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("save_remote_image", { url, name }, options)),
-	checkUpdate: (options?: InvokeOptions) => typedError<string | null, ShellError>(__TAURI_INVOKE("check_update", undefined, options)),
-	installUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", undefined, options)),
+	appUpdateState: (options?: InvokeOptions) => typedError<UpdateState, ShellError>(__TAURI_INVOKE("app_update_state", undefined, options)),
+	checkForAppUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("check_for_app_update", undefined, options)),
+	/**  Install the requested release from the verified cache and restart Metheus. */
+	installUpdate: (version: string, confirmation: InstallConfirmationLabels, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", { version, confirmation }, options)),
+	resolveInstallRecovery: (action: InstallRecoveryAction, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("resolve_install_recovery", { action }, options)),
+	setAutomaticUpdateChecks: (preference: AutomaticUpdateChecks, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_automatic_update_checks", { preference }, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
 	setDesktopToolsEnabled: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled, connectionGeneration }, options)),
@@ -64,15 +72,21 @@ export const commands = {
 
 /** Events */
 export const events = {
+	aboutRequested: makeEvent<AboutRequested, AboutRequested>("about-requested"),
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
 	deviceNotificationOpened: makeEvent<DeviceNotificationOpened, DeviceNotificationOpened>("device-notification-opened"),
 	pairingRequestAvailable: makeEvent<PairingRequestAvailable, PairingRequestAvailable>("pairing-request-available"),
+	updateStateChanged: makeEvent<UpdateStateChanged, UpdateStateChanged>("update-state-changed"),
 };
 
 /* Types */
+/**  Opens the desktop About dialog from the application menu. */
+export type AboutRequested = null;
+
 export type ApplicationMenuLabels = {
 	application: string,
 	about: string,
+	checkForUpdates: string,
 	services: string,
 	hide: string,
 	hideOthers: string,
@@ -115,8 +129,11 @@ export type AttachmentResponse<T> = {
 	outcome: AttachmentOutcome<T>,
 };
 
+export type AutomaticUpdateChecks = "enabled" | "disabled";
+
 /**  Connection metadata shared with the main WebView. */
 export type BootstrapState = {
+	appVersion: string,
 	paired: boolean,
 	/**  Canonical active origin, with a null value when unpaired. */
 	baseUrl: string | null,
@@ -151,9 +168,44 @@ export type ConnectionScope = {
 	connectionGeneration: ConnectionGeneration,
 };
 
+/**  Response to paired `GET /diagnostics` with the current protocol header. */
+export type DaemonDiagnostics = {
+	/**  Release version embedded in this binary, or the crate version in development. */
+	buildVersion: string,
+	protocolVersion: number,
+	/**  Rust target operating system, such as `macos`, `linux`, or `windows`. */
+	os: string,
+	/**  macOS product version, Windows build version, or Linux kernel release number when available. */
+	osVersion: string | null,
+	/**  Rust target architecture, such as `aarch64` or `x86_64`. */
+	arch: string,
+	/**  Whole seconds elapsed since the daemon began startup. */
+	uptimeSeconds: number,
+	/**  Up to 50 recent coded errors. Empty until diagnostics capture is installed. */
+	recentErrors: DiagnosticError[],
+	/**  Null when no panic has been recorded. */
+	lastPanic: DiagnosticPanic | null,
+};
+
 /**  The exact protocol version used by this desktop. */
 export type DaemonProtocol = {
 	version: number,
+};
+
+/**  Diagnostics for the desktop process, independent of its Agent Daemon connection. */
+export type DesktopDiagnostics = {
+	appVersion: string,
+	protocolVersion: number,
+	/**  Rust target operating system, such as `macos`, `linux`, or `windows`. */
+	os: string,
+	/**  macOS product version, Windows build version, or Linux kernel release number when available. */
+	osVersion: string | null,
+	/**  Rust target architecture, such as `aarch64` or `x86_64`. */
+	arch: string,
+	/**  Up to 50 recent coded errors. Empty until diagnostics capture is installed. */
+	recentErrors: DiagnosticError[],
+	/**  Null when no panic has been recorded. */
+	lastPanic: DiagnosticPanic | null,
 };
 
 /**  The desktop target of an activated Device Notification. */
@@ -161,7 +213,43 @@ export type DeviceNotificationOpened = {
 	scope: ConnectionScope,
 } & NotificationTarget;
 
+/**  One recent first-party error event, with its stable code and no message text. */
+export type DiagnosticError = {
+	/**  Stable error code or `invalid` if it fails validation. */
+	errorCode: string,
+	/**  First-party tracing target or `invalid` if it fails validation. */
+	target: string,
+	/**  UTC event time in RFC 3339 format. */
+	timestamp: string,
+};
+
+/**  The most recent panic recorded by the process. */
+export type DiagnosticPanic = {
+	/**  UTC panic time in RFC 3339 format. */
+	timestamp: string,
+	/**  Build version of the process that panicked. */
+	version: string,
+	/**  Workspace-relative `file:line`, or `redacted`. */
+	location: string,
+};
+
 export type DisplayLanguage = "en" | "zh-Hans" | "zh-Hant" | "ja";
+
+export type InstallConfirmationLabels = {
+	title: string,
+	message: string,
+	manualMessage: string,
+	cancel: string,
+};
+
+export type InstallRecovery = {
+	notice: InstallRecoveryNotice,
+	error: ShellError | null,
+};
+
+export type InstallRecoveryAction = "start" | "dismiss";
+
+export type InstallRecoveryNotice = { kind: "update_failed"; version: string } | { kind: "manual_daemon_stopped" } | { kind: "update_failed_and_daemon_stopped"; version: string } | { kind: "daemon_recovery_failed" };
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 
@@ -195,6 +283,9 @@ export type LocalReadiness = {
 	managed: boolean,
 	protocolVersion?: number | null,
 };
+
+/**  The fixed log folders that may be opened from the main WebView. */
+export type LogFolder = { kind: "app" } | { kind: "local-daemon"; connectionGeneration: ConnectionGeneration };
 
 /**  The desktop surface opened when an actionable Device Notification is activated. */
 export type NotificationDestination = "conversation" | "scheduled_tasks";
@@ -695,17 +786,23 @@ export type ProblemKind = Problem | ShellProblem;
 /**  The stable code for the frozen protocol-mismatch response. */
 export type ProtocolMismatchCode = "protocol_version_mismatch";
 
+export type ReadyUpdate = {
+	version: string,
+	/**  Unsigned release metadata for compatibility messages. */
+	protocolVersion: number | null,
+};
+
 /**  A command failure or the frozen protocol-mismatch response. */
 export type ShellError = ProblemBody | { code: ProtocolMismatchCode; protocolVersion: number; baseUrl: string };
 
 /**  Stable problem codes returned by the desktop shell. */
-export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_daemon_shutdown_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } |
+export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_daemon_shutdown_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_log_folder_open_failed" } |
 /**  An Agent Daemon attachment exceeded the native transfer limit. */
 { code: "shell_attachment_too_large"; params: {
 	max_kib: number,
 } } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
 	max_mib: number,
-} } | { code: "shell_update_check_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
+} } | { code: "shell_update_check_failed" } | { code: "shell_update_download_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_daemon_stop_failed" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 
 /**  One delivery on a Conversation or Conversation Sync stream. */
 export type StreamFrame = {
@@ -720,6 +817,17 @@ export type StreamRequest = {
 	path: string,
 	lastEventId: string | null,
 };
+
+export type UpdateActivity = { kind: "idle" } | { kind: "up_to_date" } | { kind: "checking" } | { kind: "downloading"; version: string } | { kind: "error"; error: ShellError };
+
+export type UpdateState = {
+	activity: UpdateActivity,
+	/**  A check or a failed replacement can coexist with a previously verified release. */
+	ready: ReadyUpdate | null,
+	recovery: InstallRecovery | null,
+};
+
+export type UpdateStateChanged = UpdateState;
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

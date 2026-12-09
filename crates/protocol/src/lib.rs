@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod diagnostics;
+
 /// The desktop surface opened when an actionable Device Notification is activated.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -515,6 +517,7 @@ pub enum ShellProblem {
     ShellBrowserUrlInvalid,
     ShellBrowserLinkAuthenticated,
     ShellBrowserOpenFailed,
+    ShellLogFolderOpenFailed,
     /// An Agent Daemon attachment exceeded the native transfer limit.
     ShellAttachmentTooLarge {
         max_kib: u32,
@@ -528,7 +531,9 @@ pub enum ShellProblem {
         max_mib: u32,
     },
     ShellUpdateCheckFailed,
+    ShellUpdateDownloadFailed,
     ShellUpdateUnavailable,
+    ShellUpdateDaemonStopFailed,
     ShellUpdateInstallFailed,
     ShellMcpCallbackFailed,
     ShellMcpCallbackLimit,

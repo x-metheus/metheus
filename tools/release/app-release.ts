@@ -41,6 +41,10 @@ for (const [platform, name] of Object.entries(payloads)) {
   const signature = await Bun.file(signatureFile).text();
   platforms[platform] = { url: `https://github.com/${repository}/releases/download/app-v${version}/${name}`, signature };
 }
+const daemonSource = await Bun.file(new URL("../../crates/daemon-instance/src/lib.rs", import.meta.url)).text();
+const declaration = /^pub const PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);$/m.exec(daemonSource);
+const protocolVersion = Number(declaration?.[1]);
+assert.ok(Number.isInteger(protocolVersion) && protocolVersion <= 0xffff_ffff, "Could not read the shared PROTOCOL_VERSION");
 // Only emit the manifest after every installer, payload, checksum and signature passes.
-await Bun.write(path.join(directory, "latest.json"), `${JSON.stringify({ version, pub_date: new Date().toISOString(), platforms }, null, 2)}\n`);
+await Bun.write(path.join(directory, "latest.json"), `${JSON.stringify({ version, protocolVersion, pub_date: new Date().toISOString(), platforms }, null, 2)}\n`);
 console.log(`Prepared complete app-v${version} manifest for ${Object.keys(platforms).join(", ")}`);

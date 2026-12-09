@@ -1140,7 +1140,7 @@ fn log_storage_error(error: anyhow::Error) -> WriterError {
 
 fn log_writer_unavailable(error: impl Display) -> WriterError {
     tracing::error!(
-        code = "storage_writer_unavailable",
+        error_code = "storage_writer_unavailable",
         %error,
         "Conversation writer unavailable"
     );

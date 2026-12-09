@@ -65,7 +65,7 @@ impl Journal {
                 Ok(source) => source,
                 Err(_) => {
                     tracing::error!(
-                        code = "delegation_provenance_failed",
+                        error_code = "delegation_provenance_failed",
                         "Could not read delegation provenance"
                     );
                     None

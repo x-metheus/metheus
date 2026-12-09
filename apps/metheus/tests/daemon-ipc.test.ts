@@ -6,6 +6,7 @@ import { initializeConnection, watchConnection } from "../src/lib/pairing.ts";
 
 const baseUrl = "https://native-daemon.example";
 const snapshot: BootstrapState = {
+  appVersion: "0.1.0",
   paired: true,
   baseUrl,
   connectionGeneration: "12",

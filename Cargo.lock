@@ -4005,8 +4005,10 @@ dependencies = [
  "rig-core",
  "rig-tools",
  "ring",
+ "rustix",
  "rustls",
  "rustls-native-certs",
+ "semver",
  "serde",
  "serde_json",
  "specta",
@@ -4026,8 +4028,10 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -4059,6 +4063,7 @@ dependencies = [
  "mime",
  "oauth2",
  "ort",
+ "proc-macro2",
  "rayon",
  "regex",
  "reqwest",
@@ -4128,6 +4133,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -4135,7 +4141,11 @@ dependencies = [
 name = "metheus-logging"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "metheus-protocol",
  "rolling-file",
+ "semver",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",

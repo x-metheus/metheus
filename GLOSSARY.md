@@ -46,6 +46,11 @@ _Avoid_: Service, Service Host
 The single directory on the host that holds the **Agent Daemon**’s configuration, state, and default **Agent Workspace**.
 _Avoid_: Daemon Instance Root, instance root
 
+**Managed Agent Daemon**
+
+A local **Agent Daemon** that the desktop on the same computer started and can stop. An **Agent Daemon** started any other way is never managed, even when it runs locally.
+_Avoid_: desktop daemon, bundled daemon, owned daemon
+
 **Agent Workspace**
 
 The directory on the **Agent Daemon** host that serves as the shared root for file operations by all of its **Bots**.
@@ -118,6 +123,11 @@ The controls for preferences on the current desktop and for configuration shared
 
 The language of Metheus's own text on the current desktop, chosen in **Desktop Settings**. It does not change the language a **Bot** uses in a **Conversation**.
 _Avoid_: UI language, app language, locale
+
+**Diagnostics Report**
+
+An English summary of the desktop and its connected **Agent Daemon**, made only from an allowlist of fields that cannot hold secrets, **Conversation** content, paths, or host names. The user copies it or attaches it to a bug report.
+_Avoid_: debug info, system info, crash report
 
 **Provider Configuration**
 

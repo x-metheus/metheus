@@ -260,6 +260,10 @@ mod tests {
             instance.id,
             Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
             Desktops::new(store.clone()),
+            crate::api::DiagnosticsSource {
+                started_at: std::time::Instant::now(),
+                diagnostics: metheus_logging::Diagnostics::default(),
+            },
         );
         let setup_path = format!("/bots/{bot}/scheduled-tasks/{task}/webhook");
         let setup = request(&mut app, Method::GET, &setup_path, None, Body::empty()).await;

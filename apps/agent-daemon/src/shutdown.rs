@@ -13,11 +13,19 @@ use bevy_ecs::resource::Resource;
 use futures::StreamExt;
 use metheus_daemon_instance::{MANAGED_SHUTDOWN_TOKEN_HEADER, ManagedSessionIdentity};
 use ring::digest::{self, Digest};
+use serde::Serialize;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, RwLock, watch};
 use tokio::time::Instant;
 
 const BUDGET: Duration = Duration::from_secs(5);
+
+#[derive(Serialize)]
+struct ManagedProcess {
+    #[serde(flatten)]
+    identity: ManagedSessionIdentity,
+    pid: u32,
+}
 
 #[derive(Clone, Resource)]
 pub(crate) struct Shutdown(Arc<Lifecycle>);
@@ -58,7 +66,15 @@ impl Shutdown {
         if let Some(identity) = session {
             internal = internal.route(
                 "/internal/managed-session",
-                get(move || async move { ([(header::CACHE_CONTROL, "no-store")], Json(identity)) }),
+                get(move || async move {
+                    (
+                        [(header::CACHE_CONTROL, "no-store")],
+                        Json(ManagedProcess {
+                            identity,
+                            pid: std::process::id(),
+                        }),
+                    )
+                }),
             );
         }
         router

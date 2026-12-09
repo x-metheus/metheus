@@ -63,7 +63,7 @@ fn tighten_backup_files(directory: &Path) -> io::Result<()> {
 }
 
 /// The flat directory containing the Agent Daemon's configuration and state.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DaemonHome {
     path: PathBuf,
 }
@@ -140,6 +140,22 @@ impl DaemonHome {
             return Err(DaemonHomeError::new("daemon_home_unavailable"));
         }
         Ok(Self { path })
+    }
+
+    /// Returns the file log directory path without accessing the filesystem.
+    pub fn logs_path(&self) -> PathBuf {
+        self.path.join("logs")
+    }
+
+    /// Creates the private file log directory without acquiring the daemon lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if Daemon Home is missing or the directory cannot be made private.
+    pub fn log_dir(&self) -> io::Result<PathBuf> {
+        let path = self.logs_path();
+        private_directory(&path)?;
+        Ok(path)
     }
 
     /// Loads optional daemon configuration for startup or desktop attachment.
@@ -295,6 +311,11 @@ impl LockedDaemonHome {
         })
     }
 
+    /// Returns the path of the locked Daemon Home.
+    pub fn path(&self) -> &Path {
+        &self.home.path
+    }
+
     /// Returns the directory handle used to acquire the Daemon Home lock.
     pub fn directory(&self) -> &Dir {
         &self.directory
@@ -322,9 +343,7 @@ impl LockedDaemonHome {
     ///
     /// Returns an I/O error if the directory cannot be created or made private.
     pub fn log_dir(&self) -> io::Result<PathBuf> {
-        let path = self.home.path.join("logs");
-        private_directory(&path)?;
-        Ok(path)
+        self.home.log_dir()
     }
 
     fn workspace(&self, configured: &Path) -> Result<PathBuf, DaemonHomeError> {
@@ -579,7 +598,13 @@ mod tests {
     fn configless_home_applies_defaults_and_creates_disposable_directories_on_demand() {
         let profile = tempfile::tempdir().unwrap();
         let path = profile.path().join(".metheus");
-        let mut home = DaemonHome::at(&path).unwrap().lock().unwrap();
+        let home = DaemonHome::at(&path).unwrap();
+        assert_eq!(home.logs_path(), path.join("logs"));
+        assert!(
+            !path.exists(),
+            "resolving the log path must not create Daemon Home"
+        );
+        let mut home = home.lock().unwrap();
         let instance = home
             .initialize(|| Ok(URL_SAFE_NO_PAD.encode([0; 32])))
             .unwrap();
