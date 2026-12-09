@@ -27,7 +27,8 @@ type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "men
   | "report-protocol-refresh" | "mid-session-update-matching" | "mid-session-update-mismatch"
   | "mid-session-health-unreachable" | "mid-session-health-unreachable-matching"
   | "update-retry" | "update-retry-remote" | "update-retry-replaced" | "update-daemon-start" | "update-daemon-dismiss"
-  | "failed-update-lifecycle-error" | "applied-update-lifecycle-error" | `daemon-recovery-${RecoveryCase}`;
+  | "failed-update-lifecycle-error" | "applied-update-lifecycle-error" | `daemon-recovery-${RecoveryCase}`
+  | `daemon-update-${"about" | "banner" | "later" | "owner" | "switch" | keyof typeof manualReasons}`;
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -50,11 +51,15 @@ async function exercise(entry: Entry) {
   const healthOffline = entry === "mid-session-health-unreachable" || entry === "mid-session-health-unreachable-matching";
   const midSessionUpgrade = healthOffline || entry === "mid-session-update-matching" || entry === "mid-session-update-mismatch";
   const daemonRecovery = entry.startsWith("daemon-recovery-") ? entry.slice("daemon-recovery-".length) as RecoveryCase : undefined;
-  const manualReason = daemonRecovery && Object.hasOwn(manualReasons, daemonRecovery) ? daemonRecovery as keyof typeof manualReasons : undefined;
-  const remote = (daemonRecovery !== undefined && daemonRecovery !== "unpaired") || ["waiting", "protocol", "settings", "switch", "report-protocol-refresh", "update-retry-remote", "update-retry-replaced", "about-remote-mismatch"].includes(entry)
+  const normalDaemonUpdate = entry.startsWith("daemon-update-");
+  const daemonCase = daemonRecovery ?? entry.slice("daemon-update-".length);
+  const ownsManagedDaemon = entry === "daemon-update-owner";
+  const manualReason = ownsManagedDaemon ? "self_update_managed"
+    : Object.hasOwn(manualReasons, daemonCase) ? daemonCase as keyof typeof manualReasons : undefined;
+  const remote = normalDaemonUpdate || (daemonRecovery !== undefined && daemonRecovery !== "unpaired") || ["waiting", "protocol", "settings", "switch", "report-protocol-refresh", "update-retry-remote", "update-retry-replaced", "about-remote-mismatch"].includes(entry)
     || entry.startsWith("banner-remote-") || entry.startsWith("protocol-update-") || midSessionUpgrade;
   const manualRecovery = entry === "update-daemon-start" || entry === "update-daemon-dismiss";
-  const local = entry === "local" || entry === "banner-local" || manualRecovery;
+  const local = entry === "local" || entry === "banner-local" || manualRecovery || ownsManagedDaemon;
   const baseUrl = local ? localUrl : remote ? "https://daemon.example" : null;
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
@@ -142,6 +147,7 @@ async function exercise(entry: Entry) {
   const recoveryActions: unknown[] = [];
   let daemonInstallRequests = 0;
   let daemonUpdateReads = 0;
+  let daemonReadyVersion = updateReady.state.version;
   let daemonPollRequests = 0;
   let runningNewDaemon = false;
   let wrongDaemonIdentity = false;
@@ -149,7 +155,7 @@ async function exercise(entry: Entry) {
   let daemonPollTicks = 0;
   let triggerPollDeadline: (() => void) | undefined;
   const delayedDaemonStatus = Promise.withResolvers<void>();
-  if (daemonRecovery) {
+  if (daemonRecovery || normalDaemonUpdate) {
     const realSetTimeout = globalThis.setTimeout;
     globalThis.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
       if (typeof callback === "function" && delay === 60_000) triggerPollDeadline = () => callback(...args);
@@ -215,10 +221,15 @@ async function exercise(entry: Entry) {
       case "ensure_local_daemon": {
         checkedAfterStart = daemonStarted;
         if (daemonRecovery === "unpaired") return { attached: false, managed: false, protocolVersion: 7 };
-        return daemonStarted || entry === "banner-local"
-          ? { attached: true, managed: daemonStarted, protocolVersion: entry === "banner-local" ? 9 : 8 } : null;
+        return daemonStarted || entry === "banner-local" || ownsManagedDaemon
+          ? { attached: true, managed: daemonStarted || ownsManagedDaemon, protocolVersion: entry === "banner-local" ? 9 : 8 } : null;
       }
       case "probe_daemon_protocol": {
+        if (normalDaemonUpdate) {
+          daemonHealthChecks++;
+          return { ...health(bootstrap.connectionGeneration),
+            instanceId: wrongDaemonIdentity ? "b85fbca2-bd49-4725-acdf-217db2d1b765" : fixtureDaemonInstanceId };
+        }
         if (daemonRecovery) {
           daemonHealthChecks++;
           return {
@@ -249,9 +260,16 @@ async function exercise(entry: Entry) {
       case "daemon_json_request": {
         const { request, scope } = payload as { request: JsonRequest; scope: ConnectionScope };
         const reply = (body: unknown, status = 200) => ({ connectionGeneration: scope.connectionGeneration, status, outcome: { kind: "json", body } });
-        if (daemonRecovery && request.path === "/update") {
+        if ((daemonRecovery || normalDaemonUpdate) && request.path === "/update") {
           assert.equal(request.method, "GET");
           daemonUpdateReads++;
+          if (daemonRecovery === "switch" && scope.connectionGeneration !== "0") {
+            return reply({ version: "3.4.5", state: { kind: "idle" } });
+          }
+          if (entry === "daemon-update-switch") {
+            return scope.connectionGeneration === "0" ? delayedDaemonStatus.promise.then(() => reply(updateReady))
+              : reply({ version: "3.4.5", state: { kind: "idle" } });
+          }
           if (daemonRecovery === "unsupported") return { connectionGeneration: scope.connectionGeneration, status: 404,
             outcome: { kind: "problem", problem: { code: "shell_daemon_response_invalid", message: "Unsupported route" } } };
           if (daemonInstallRequests) {
@@ -262,9 +280,10 @@ async function exercise(entry: Entry) {
             return reply({ version: "1.0.0", state: { kind: daemonRecovery, version: "2.0.0" } });
           }
           if (manualReason) return reply({ version: "1.0.0", state: { kind: "unavailable", reason: manualReason } });
-          return reply(runningNewDaemon ? { version: "2.0.0", state: { kind: "idle" } } : updateReady);
+          return reply(runningNewDaemon ? { version: "2.0.0", state: { kind: "idle" } }
+            : { ...updateReady, state: { ...updateReady.state, version: daemonReadyVersion } });
         }
-        if (daemonRecovery && request.path === "/update/install") {
+        if ((daemonRecovery || normalDaemonUpdate) && request.path === "/update/install") {
           assert.equal(request.method, "POST");
           assert.deepEqual(JSON.parse(request.body!), updateAccepted);
           daemonInstallRequests++;
@@ -381,6 +400,87 @@ async function exercise(entry: Entry) {
     assert.equal(copied[copyCount], displayed);
     // Exact equality rules out report content in any part of the URL or IPC payload.
     assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/issues/new?template=bug_report.yml" }]);
+  }
+
+  const daemonBanner = (version: string) => [...root.querySelectorAll('[data-slot="alert"]')]
+    .find(node => node.textContent?.includes(`Agent Daemon ${version} is ready`));
+
+  async function openAbout() {
+    await act(async () => (await import("../../src/lib/appUiStore.ts")).setAboutOpen(true));
+    return until(() => document.querySelector('[role="dialog"]'), "About dialog");
+  }
+
+  if (entry === "daemon-update-about" || entry === "daemon-update-banner") {
+    const fromAbout = entry === "daemon-update-about";
+    const surface = fromAbout ? await openAbout() : await until(() => daemonBanner("2.0.0"), "ready daemon banner");
+    if (fromAbout) await until(() => surface.textContent?.includes("Agent Daemon version 1.0.0") || undefined, "running daemon version");
+    await click("Install", surface);
+    const confirmation = await until(() => document.querySelector('[role="alertdialog"]'), "Agent Daemon install confirmation");
+    assert.match(confirmation.textContent ?? "", /The Agent Daemon will restart to install version 2\.0\.0/);
+    assert.equal(daemonInstallRequests, 0);
+    await click("Install", confirmation);
+    assert.equal(daemonInstallRequests, 1);
+    await until(() => daemonPollRequests > 0 || undefined, "first poll while the old version is running");
+    const previousHealthChecks = daemonHealthChecks;
+    wrongDaemonIdentity = true;
+    runningNewDaemon = true;
+    await until(() => daemonHealthChecks > previousHealthChecks || undefined, "verify the restarted daemon's identity");
+    assert.match(surface.textContent ?? "", fromAbout ? /Agent Daemon version 1\.0\.0/ : /Agent Daemon 2\.0\.0 is ready/);
+    wrongDaemonIdentity = false;
+    if (fromAbout) {
+      await until(() => surface.textContent?.includes("Agent Daemon version 2.0.0") || undefined, "updated daemon version");
+    } else {
+      await until(() => !daemonBanner("2.0.0") || undefined, "daemon banner to close after install");
+    }
+    assert.equal(daemonInstallRequests, 1);
+    assert.ok(daemonHealthChecks > previousHealthChecks + 1, "the desktop refreshes the connection after observing the same instance");
+    assert.deepEqual(installRequests, []);
+    return;
+  }
+
+  if (entry === "daemon-update-later") {
+    await click("Later", await until(() => daemonBanner("2.0.0"), "ready daemon banner"));
+    const readsBeforeOpen = daemonUpdateReads;
+    const dialog = await openAbout();
+    await until(() => daemonUpdateReads > readsBeforeOpen || undefined, "About refreshes the daemon status");
+    assert.ok([...dialog.querySelectorAll("button")].some(button => button.textContent === "Install"));
+    await click("Close", dialog);
+    assert.equal(daemonBanner("2.0.0"), undefined);
+
+    daemonReadyVersion = "3.0.0";
+    await act(async () => publishUpdate({ activity: { kind: "up_to_date" }, ready: null }));
+    assert.equal(daemonBanner("3.0.0"), undefined);
+    await act(async () => publishUpdate({ activity: { kind: "checking" }, ready: null }));
+    await until(() => daemonBanner("3.0.0"), "newer daemon banner after a desktop update tick");
+    return;
+  }
+
+  if (normalDaemonUpdate && manualReason) {
+    await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
+    const dialog = await openAbout();
+    await until(() => dialog.textContent?.includes("Agent Daemon version 1.0.0") || undefined, "running daemon version");
+    if (ownsManagedDaemon) {
+      assert.ok(!dialog.textContent?.includes(manualReasons.self_update_managed));
+    } else {
+      assert.ok(dialog.textContent?.includes(manualReasons[manualReason]));
+    }
+    assert.ok([...dialog.querySelectorAll("button")].every(button => button.textContent !== "Install"));
+    assert.equal(daemonBanner("2.0.0"), undefined);
+    return;
+  }
+
+  if (entry === "daemon-update-switch") {
+    const dialog = await openAbout();
+    await until(() => daemonUpdateReads > 0 || undefined, "status request on the old pairing");
+    bootstrap.connectionGeneration = "1";
+    await act(async () => emit("connection-changed", { ...bootstrap }));
+    await until(() => dialog.textContent?.includes("No Agent Daemon update is ready") || undefined, "idle status on the new pairing");
+    await act(async () => delayedDaemonStatus.resolve());
+    assert.match(dialog.textContent ?? "", /Agent Daemon version 3\.4\.5/);
+    assert.doesNotMatch(dialog.textContent ?? "", /Agent Daemon 2\.0\.0 is ready/);
+    assert.equal(daemonBanner("2.0.0"), undefined);
+    assert.equal(daemonInstallRequests, 0);
+    return;
   }
 
   if (daemonRecovery) {
