@@ -4028,6 +4028,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "windows-sys 0.61.2",
@@ -4062,6 +4063,7 @@ dependencies = [
  "mime",
  "oauth2",
  "ort",
+ "proc-macro2",
  "rayon",
  "regex",
  "reqwest",
@@ -4139,7 +4141,11 @@ dependencies = [
 name = "metheus-logging"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "metheus-protocol",
  "rolling-file",
+ "semver",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",

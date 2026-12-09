@@ -604,10 +604,19 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
 }
 
 #[test]
-fn diagnostics_passes_through_the_paired_json_proxy() {
+fn diagnostics_sanitizes_the_remote_response_before_it_reaches_ipc() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
-    let body = r#"{"buildVersion":"1.2.3","protocolVersion":7,"os":"linux","osVersion":"6.12.1","arch":"x86_64","uptimeSeconds":42,"recentErrors":[],"lastPanic":null}"#;
+    let body = r#"{
+        "buildVersion":"invalid build", "protocolVersion":7, "os":"linux",
+        "osVersion":"6.12.1", "arch":"x86_64", "uptimeSeconds":42,
+        "recentErrors":[
+            {"errorCode":"fixture_error","target":"metheus_agent_daemon::api","timestamp":"2026-01-01T01:00:00+01:00"},
+            {"errorCode":"private token","target":"metheus_lookalike::api","timestamp":"2026-01-01T00:00:00Z","message":"private message"},
+            {"errorCode":"bad_time","target":"metheus_agent_daemon::api","timestamp":"private timestamp"}
+        ],
+        "lastPanic":{"timestamp":"2026-01-01T00:00:00Z","version":"private version","location":"C:\\Users\\private\\src\\main.rs:12","message":"private panic"}
+    }"#;
     let server = fixture.reply("GET /diagnostics HTTP/1.1", "200 OK", body);
     let response = json_request(
         &window,
@@ -620,23 +629,52 @@ fn diagnostics_passes_through_the_paired_json_proxy() {
     assert_eq!(response["status"], 200);
     assert_eq!(
         response["outcome"]["body"],
-        serde_json::from_str::<Value>(body).unwrap()
+        json!({
+            "buildVersion": "invalid", "protocolVersion": 7, "os": "linux",
+            "osVersion": "6.12.1", "arch": "x86_64", "uptimeSeconds": 42,
+            "recentErrors": [
+                {"errorCode": "fixture_error", "target": "metheus_agent_daemon::api", "timestamp": "2026-01-01T00:00:00Z"},
+                {"errorCode": "invalid", "target": "invalid", "timestamp": "2026-01-01T00:00:00Z"}
+            ],
+            "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "invalid", "location": "redacted"}
+        })
     );
 }
 
 #[test]
 fn desktop_diagnostics_works_without_pairing_and_requires_the_main_webview() {
-    let (_app, window) = mock_window(
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (app, window) = mock_window(
         "main",
         Proxy::new(None, ConnectionGeneration::INITIAL),
         None,
     );
+    let diagnostics = app.state::<metheus_logging::Diagnostics>();
+    let subscriber = tracing_subscriber::registry().with(diagnostics.error_layer());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::error!(
+            error_code = "fixture_desktop",
+            file = "/private/path",
+            "private message"
+        );
+    });
     let mut response = invoke_window(&window, "desktop_diagnostics", json!({})).unwrap();
-    let os_version = response
+    let fields = response.as_object_mut().unwrap();
+    let errors = fields.remove("recentErrors").unwrap();
+    let mut errors = errors.as_array().unwrap().clone();
+    assert_eq!(errors.len(), 1);
+    let timestamp = errors[0]
         .as_object_mut()
         .unwrap()
-        .remove("osVersion")
+        .remove("timestamp")
         .unwrap();
+    assert!(timestamp.as_str().is_some_and(|value| value.ends_with('Z')));
+    assert_eq!(
+        errors,
+        [json!({"errorCode": "fixture_desktop", "target": module_path!()})]
+    );
+    let os_version = fields.remove("osVersion").unwrap();
     assert!(os_version
         .as_str()
         .is_some_and(|version| !version.is_empty()));
@@ -647,7 +685,6 @@ fn desktop_diagnostics_works_without_pairing_and_requires_the_main_webview() {
             "protocolVersion": 7,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "recentErrors": [],
             "lastPanic": null,
         })
     );
@@ -1345,6 +1382,7 @@ fn mock_window_with(
     let app = builder
         .build(mock_context(noop_assets()))
         .expect("build mock App");
+    app.manage(metheus_logging::Diagnostics::default());
     let window = WebviewWindowBuilder::new(&app, label, Default::default())
         .build()
         .expect("create mock WebView");

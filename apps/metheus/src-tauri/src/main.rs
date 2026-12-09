@@ -184,10 +184,8 @@ fn restart_process(environment: &tauri::Env) -> ! {
     tauri::process::restart(environment)
 }
 
-#[cfg(desktop)]
-fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellError> {
-    // Resolve the same desktop local-data directory as interactive startup without a Tauri runtime.
-    let config = context.config();
+fn startup_data_directory(config: &tauri::utils::config::Config) -> Option<std::path::PathBuf> {
+    // Match the App's local data directory before the Tauri runtime is available.
     let directory_override = config
         .app
         .app_directories_override
@@ -199,12 +197,16 @@ fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellErro
                 AppDirectoriesOverride::Directories(paths) => paths.local_data.as_ref(),
             }
         });
-    let directory = directory_override
+    directory_override
         .cloned()
         .or_else(|| dirs::data_local_dir().map(|directory| directory.join(&config.identifier)))
-        .ok_or_else(|| {
-            agent_daemon::lifecycle_failed("Desktop local data directory is unavailable")
-        })?;
+}
+
+#[cfg(desktop)]
+fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellError> {
+    let directory = startup_data_directory(context.config()).ok_or_else(|| {
+        agent_daemon::lifecycle_failed("Desktop local data directory is unavailable")
+    })?;
     let profile = directory.join(agent_daemon::PROFILE_DIRECTORY);
     if !agent_daemon::login_mode_enabled(&profile)? {
         return Ok(());
@@ -287,7 +289,7 @@ fn main() {
     let daemon_only = std::env::args_os()
         .skip(1)
         .any(|arg| arg == agent_daemon::DAEMON_ONLY_ARG);
-    logging::install_panic_hook();
+    metheus_logging::install_panic_hook();
     let context = tauri::generate_context!();
     #[cfg(windows)]
     let context = {
@@ -299,13 +301,20 @@ fn main() {
         }
         context
     };
+    let data_directory = startup_data_directory(context.config());
+    let diagnostics = metheus_logging::Diagnostics::new(data_directory.as_deref());
+    diagnostics.install_panic_hook(&context.package_info().version.to_string());
     let log_directory = logging::directory(&context.config().identifier);
-    let close_log_file = logging::init(log_directory.as_deref());
+    let close_log_file = logging::init(log_directory.as_deref(), &diagnostics);
     #[cfg(desktop)]
     if daemon_only {
         let result = run_daemon_only(&context);
         if let Err(error) = &result {
-            tracing::error!(?error, "Could not start the local Agent Daemon at sign-in");
+            tracing::error!(
+                error_code = "daemon_sign_in_start_failed",
+                ?error,
+                "Could not start the local Agent Daemon at sign-in"
+            );
         }
         close_log_file();
         if result.is_err() {
@@ -355,6 +364,7 @@ fn main() {
                 .open_js_links_on_click(false)
                 .build(),
         )
+        .manage(diagnostics)
         .manage(UpdateExit::default())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())

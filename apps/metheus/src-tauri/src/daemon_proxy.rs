@@ -4,7 +4,9 @@ use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
-use metheus_protocol::{Problem, ProblemBody, ProblemKind, ShellProblem};
+use metheus_protocol::{
+    diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
+};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -441,12 +443,25 @@ enum JsonOutcome {
 async fn json_outcome(
     response: Response,
     message_submission: bool,
+    path: &str,
 ) -> Result<JsonOutcome, ShellError> {
     let status = response.status();
     if let Some(outcome) = immediate_outcome(status, message_submission)? {
         return Ok(outcome);
     }
     let bytes = response.bytes().await.map_err(daemon_request_error)?;
+    if status.is_success() && path == "/diagnostics" {
+        let body = serde_json::from_slice::<DaemonDiagnostics>(&bytes)
+            .ok()
+            .and_then(|mut diagnostics| {
+                metheus_logging::sanitize_daemon_diagnostics(&mut diagnostics);
+                serde_json::to_value(diagnostics).ok()
+            });
+        return Ok(match body {
+            Some(body) => JsonOutcome::Json { body },
+            None => invalid_json_outcome(),
+        });
+    }
     Ok(decode_json_outcome(status, &bytes))
 }
 
@@ -505,6 +520,10 @@ fn decode_json_outcome(status: StatusCode, bytes: &[u8]) -> JsonOutcome {
             }
         }
     }
+    invalid_json_outcome()
+}
+
+fn invalid_json_outcome() -> JsonOutcome {
     JsonOutcome::Problem {
         problem: ProblemBody::shell(
             ShellProblem::ShellDaemonResponseInvalid,
@@ -550,7 +569,7 @@ async fn send_json_request<R: Runtime>(
     }
     let response = outgoing.send().await.map_err(daemon_request_error)?;
     let status = response.status().as_u16();
-    let outcome = json_outcome(response, message_submission).await?;
+    let outcome = json_outcome(response, message_submission, &request.path).await?;
     Ok(JsonResponse {
         connection_generation: scope.connection_generation,
         status,
