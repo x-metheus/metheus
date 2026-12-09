@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window, type Element as DomElement, type HTMLElement as DomHTMLElement } from "happy-dom";
-import { act } from "react";
+import { act, createElement } from "react";
 import type { BootstrapState, ConnectionScope, DaemonHealthObservation, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 import updateReady from "../../../agent-daemon/tests/fixtures/update-ready.json";
@@ -22,14 +22,14 @@ type RecoveryCase = "ready" | "lost" | "switch" | "rejected" | "timeout" | "app-
 
 type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
   | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error" | "about-remote-mismatch"
-  | "banner-remote-mismatch" | "banner-remote-compatible" | "banner-remote-missing" | "banner-local"
+  | "banner-remote-mismatch" | "banner-remote-compatible" | "banner-remote-missing" | "banner-local" | "readiness-generation"
   | "protocol-update-mismatch" | "protocol-update-compatible" | "protocol-update-missing" | "protocol-update-check"
   | "report-protocol-refresh" | "mid-session-update-matching" | "mid-session-update-mismatch"
   | "mid-session-health-unreachable" | "mid-session-health-unreachable-matching"
   | "update-retry" | "update-retry-remote" | "update-retry-replaced" | "update-daemon-start" | "update-daemon-dismiss"
   | "failed-update-lifecycle-error" | "applied-update-lifecycle-error" | `daemon-recovery-${RecoveryCase}`
   | `daemon-update-${"about" | "banner" | "later" | "owner" | "switch" | keyof typeof manualReasons}`
-  | `combined-update-${"ready" | "later" | "app-too-old" | "rejected" | "timeout" | "switch" | "app-failure" | "app-changed" | "daemon-changed"}`;
+  | `combined-update-${"ready" | "later" | "app-too-old" | "rejected" | "timeout" | "switch" | "app-failure" | "app-changed" | "daemon-changed" | "no-response" | "incompatible"}`;
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -58,7 +58,7 @@ async function exercise(entry: Entry) {
   const ownsManagedDaemon = entry === "daemon-update-owner";
   const manualReason = ownsManagedDaemon ? "self_update_managed"
     : Object.hasOwn(manualReasons, daemonCase) ? daemonCase as keyof typeof manualReasons : undefined;
-  const remote = normalDaemonUpdate || (daemonRecovery !== undefined && daemonRecovery !== "unpaired") || ["waiting", "protocol", "settings", "switch", "report-protocol-refresh", "update-retry-remote", "update-retry-replaced", "about-remote-mismatch"].includes(entry)
+  const remote = entry === "readiness-generation" || normalDaemonUpdate || (daemonRecovery !== undefined && daemonRecovery !== "unpaired") || ["waiting", "protocol", "settings", "switch", "report-protocol-refresh", "update-retry-remote", "update-retry-replaced", "about-remote-mismatch"].includes(entry)
     || entry.startsWith("banner-remote-") || entry.startsWith("protocol-update-") || midSessionUpgrade;
   const manualRecovery = entry === "update-daemon-start" || entry === "update-daemon-dismiss";
   const local = entry === "local" || entry === "banner-local" || manualRecovery || ownsManagedDaemon;
@@ -96,6 +96,7 @@ async function exercise(entry: Entry) {
   });
   const newHealth = Promise.withResolvers<DaemonHealthObservation>();
   let newHealthStarted = false;
+  const toolsEnabledGenerations: string[] = [];
   const automaticPreferences: string[] = [];
   let updateChecks = 0;
   let updates: UpdateState = { activity: { kind: "idle" }, ready: null, recovery: null };
@@ -163,7 +164,8 @@ async function exercise(entry: Entry) {
     globalThis.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
       if (typeof callback === "function" && delay === 60_000) triggerPollDeadline = () => callback(...args);
       if (delay === 1_000) daemonPollTicks++;
-      return realSetTimeout(callback, delay === 1_000 ? 35 : delay, ...args);
+      const accelerated = delay === 1_000 || (combinedCase === "no-response" && delay === 10_000);
+      return realSetTimeout(callback, accelerated ? 35 : delay, ...args);
     }) as typeof globalThis.setTimeout;
   }
   let daemonStarted = false;
@@ -225,6 +227,11 @@ async function exercise(entry: Entry) {
         assert.equal(daemonRecovery, "unpaired");
         return null;
       }
+      case "set_desktop_tools_enabled": {
+        const { enabled, connectionGeneration } = payload as { enabled: boolean; connectionGeneration: string };
+        if (enabled) toolsEnabledGenerations.push(connectionGeneration);
+        return null;
+      }
       case "ensure_local_daemon": {
         checkedAfterStart = daemonStarted;
         if (daemonRecovery === "unpaired") return { attached: false, managed: false, protocolVersion: 7 };
@@ -235,7 +242,7 @@ async function exercise(entry: Entry) {
         if (normalDaemonUpdate) {
           daemonHealthChecks++;
           return { ...health(bootstrap.connectionGeneration),
-            protocolVersion: combinedCase && runningNewDaemon ? 9 : 8,
+            protocolVersion: combinedCase && combinedCase !== "incompatible" && runningNewDaemon ? 9 : 8,
             instanceId: wrongDaemonIdentity ? "b85fbca2-bd49-4725-acdf-217db2d1b765" : fixtureDaemonInstanceId };
         }
         if (daemonRecovery) {
@@ -255,7 +262,7 @@ async function exercise(entry: Entry) {
           });
         }
         if (entry.startsWith("protocol-update-")) return { ...health(bootstrap.connectionGeneration), protocolVersion: 9 };
-        if (entry === "banner-remote-mismatch" && bootstrap.connectionGeneration === "1") {
+        if ((entry === "banner-remote-mismatch" || entry === "readiness-generation") && bootstrap.connectionGeneration === "1") {
           newHealthStarted = true;
           return newHealth.promise;
         }
@@ -295,6 +302,7 @@ async function exercise(entry: Entry) {
           assert.equal(request.method, "POST");
           assert.deepEqual(JSON.parse(request.body!), updateAccepted);
           daemonInstallRequests++;
+          if (combinedCase === "no-response") return new Promise(() => {});
           if (daemonRecovery === "lost") throw { code: "shell_daemon_unreachable", message: "Install response was lost" };
           if (daemonCase === "rejected") return { connectionGeneration: scope.connectionGeneration, status: 422,
             outcome: { kind: "problem", problem: updatePreflightFailed } };
@@ -321,6 +329,7 @@ async function exercise(entry: Entry) {
           }
           return diagnostics(entry === "local" ? "2.3.4" : "3.4.5", scope.connectionGeneration);
         }
+        if (entry === "readiness-generation" && request.path === "/settings") return new Promise(() => {});
         if (request.path === "/settings/providers") requestedProviders = true;
         const body = request.path === "/settings/providers" ? {
           configurations: [{ name: "private provider", model: "private model", baseUrl: "https://private.example" }],
@@ -335,10 +344,6 @@ async function exercise(entry: Entry) {
       default: return nativeDefaults(command);
     }
   }, { shouldMockEvents: true });
-  const { startApp } = await import("../../src/app.tsx");
-  await act(async () => startApp());
-  assert.deepEqual(automaticPreferences, [savedOff ? "disabled" : "enabled"]);
-
   async function until<T>(find: () => T | null | undefined, description: string): Promise<T> {
     for (let attempt = 0; attempt < 100; attempt++) {
       const result = find();
@@ -347,6 +352,34 @@ async function exercise(entry: Entry) {
     }
     throw new Error(`Missing ${description}. Visible text: ${document.body.textContent}`);
   }
+
+  if (entry === "readiness-generation") {
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    const { createRoot } = await import("react-dom/client");
+    const { DisplayLanguageProvider } = await import("../../src/lib/i18n/displayLanguage.tsx");
+    const { AgentDesktop } = await import("../../src/components/AgentDesktop.tsx");
+    const client = new QueryClient();
+    const view = createRoot(root as unknown as HTMLElement);
+    const render = () => act(async () => view.render(createElement(QueryClientProvider, { client },
+      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children: createElement(AgentDesktop, {
+        baseUrl: baseUrl!, paired: true, daemon: bootstrap.localDaemon, cacheAvailable: false,
+        connectionGeneration: bootstrap.connectionGeneration,
+      }) }))));
+    await render();
+    await until(() => toolsEnabledGenerations.includes("0") || undefined, "first pairing readiness");
+    bootstrap.connectionGeneration = "1";
+    await render();
+    await until(() => newHealthStarted || undefined, "new pairing health probe");
+    assert.ok(!toolsEnabledGenerations.includes("1"), "the new pairing is unready while its health probe is pending");
+    await act(async () => newHealth.resolve(health("1")));
+    await until(() => toolsEnabledGenerations.includes("1") || undefined, "new pairing readiness");
+    await act(async () => view.unmount());
+    return;
+  }
+
+  const { startApp } = await import("../../src/app.tsx");
+  await act(async () => startApp());
+  assert.deepEqual(automaticPreferences, [savedOff ? "disabled" : "enabled"]);
 
   async function click(label: string, container: DomElement = document.body) {
     const button = await until(() => [...container.querySelectorAll("button")]
@@ -500,8 +533,16 @@ async function exercise(entry: Entry) {
     await until(() => daemonHealthChecks > previousHealthChecks || undefined, "health of the wrong daemon instance");
     assert.deepEqual(installRequests, []);
     wrongDaemonIdentity = false;
+    const warning = "Upgrade the remote Agent Daemon to 3.0.0 first so the updated Metheus can connect.";
+    if (combinedCase === "incompatible") {
+      const findWarning = () => [...document.querySelectorAll('[role="alertdialog"]')]
+        .find(dialog => dialog.textContent?.includes(warning));
+      const dialog = await until(findWarning, "post-restart protocol warning");
+      assert.deepEqual(installRequests, []);
+      await click("Install and restart", dialog);
+    }
     await until(() => installRequests.length || undefined, "App install after confirming the running daemon");
-    const appInstall = { ...expectedInstall, version: "3.0.0" };
+    const appInstall = { ...(combinedCase === "incompatible" ? expectedInstallWithWarning(warning) : expectedInstall), version: "3.0.0" };
     assert.deepEqual(installRequests, [appInstall]);
     if (combinedCase === "app-failure") {
       await until(() => root.textContent?.includes("Could not install the Metheus update") || undefined, "coded App install failure");

@@ -25,10 +25,18 @@ function responseLost(cause: unknown): boolean {
 /** Install the confirmed target once, then wait for that version on the same Daemon Home. */
 export async function installDaemonUpdate(scope: ConnectionScope, target: string, signal: AbortSignal): Promise<DaemonUpdateStatus> {
   const { instanceId } = await observePairedDaemonHealth(scope, signal);
+  const postDeadline = new AbortController();
+  const postSignal = AbortSignal.any([signal, postDeadline.signal]);
   try {
-    await agentDaemon.installUpdate(scope, target, signal);
+    // The daemon owns the install once accepted, even if the POST never returns.
+    await Promise.race([
+      agentDaemon.installUpdate(scope, target, postSignal),
+      waitFor(10_000, postSignal).then(() => signal.throwIfAborted()),
+    ]);
   } catch (cause) {
     if (!responseLost(cause)) throw cause;
+  } finally {
+    postDeadline.abort();
   }
 
   const deadline = new AbortController();

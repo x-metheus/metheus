@@ -8,6 +8,7 @@ import {
 } from "../lib/appUiStore.ts";
 import { installAppUpdate, watchAppUpdates } from "../lib/appUpdates.ts";
 import { connectionChanged, resultOf } from "../lib/daemonIpc.ts";
+import { daemonHealthProtocol } from "../lib/daemonProtocol.ts";
 import { commands, type ConnectionScope, type ReadyUpdate, type UpdateState } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -16,7 +17,7 @@ import { isCurrentConnection } from "../lib/pairing.ts";
 import { problemFromError } from "../lib/problems.ts";
 import { DaemonUpdateConfirmation, DaemonUpdateInstallButton } from "./DaemonUpdateConfirmation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
-import { UpdateInstallActions, useRemoteUpdateWarning } from "./UpdateInstallActions.tsx";
+import { RemoteInstallConfirmation, remoteUpdateWarning, UpdateInstallActions, useRemoteUpdateWarning } from "./UpdateInstallActions.tsx";
 
 export function AppUpdateBanner({ daemonUpdate, remoteScope, protocolBlocked, onDaemonStarted }: {
   daemonUpdate?: DaemonUpdate | undefined;
@@ -28,6 +29,7 @@ export function AppUpdateBanner({ daemonUpdate, remoteScope, protocolBlocked, on
   const [state, setState] = useState<UpdateState>();
   const [pending, setPending] = useState<"install" | "releaseNotes" | "retry" | "start" | "dismiss">();
   const [problem, setProblem] = useState<DisplayProblem>();
+  const [combinedConfirmation, setCombinedConfirmation] = useState<string>();
   const dismissed = useAppUi(state => state.dismissedUpdateVersion);
   const dismissedDaemon = useDismissedDaemonUpdateVersion(daemonUpdate?.scope.expectedOrigin);
   useEffect(() => watchAppUpdates(setState, () => {}), []);
@@ -56,12 +58,22 @@ export function AppUpdateBanner({ daemonUpdate, remoteScope, protocolBlocked, on
   const showReady = !protocolBlocked && ready && ready.version !== dismissed && !retryUpdate && !combinedAppVersion;
   const busy = pending !== undefined;
   const warning = useRemoteUpdateWarning(remoteScope, ready);
+  const warningKey = warning?.confirmationKey;
+  useEffect(() => {
+    setCombinedConfirmation(current => current === warningKey ? current : undefined);
+  }, [warningKey]);
   const installLabel = translate(locale, "update.install");
 
-  async function installBoth(update: DaemonUpdate, daemonVersion: string, appVersion: string) {
+  async function installBoth(update: DaemonUpdate, daemonVersion: string, app: ReadyUpdate) {
     const confirmed = await update.install(daemonVersion);
     if (!isCurrentConnection(update.scope)) throw connectionChanged();
-    if (confirmed) await installAppUpdate(appVersion, locale);
+    if (!confirmed) return;
+    const restartedWarning = remoteUpdateWarning(remoteScope, app, daemonHealthProtocol(update.scope), locale);
+    if (restartedWarning) {
+      setCombinedConfirmation(restartedWarning.confirmationKey);
+      return;
+    }
+    await installAppUpdate(app.version, locale);
   }
 
   function releaseActions(update: ReadyUpdate, action: "install" | "retry") {
@@ -73,6 +85,16 @@ export function AppUpdateBanner({ daemonUpdate, remoteScope, protocolBlocked, on
   }
 
   return <>
+    {remoteScope && ready && warning && combinedConfirmation === warning.confirmationKey &&
+      <RemoteInstallConfirmation key={combinedConfirmation} label={translate(locale, "update.installAndRestart")}
+        warning={warning.text} onDismiss={() => setCombinedConfirmation(undefined)}
+        install={() => {
+          setCombinedConfirmation(undefined);
+          void runAction("install", () => {
+            if (!isCurrentConnection(remoteScope)) throw connectionChanged();
+            return installAppUpdate(ready.version, locale, warning.text);
+          });
+        }} />}
     {recovery && <Alert role="group" className="shrink-0 rounded-none border-x-0 border-t-0">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="grid gap-1" role="status">
@@ -127,10 +149,10 @@ export function AppUpdateBanner({ daemonUpdate, remoteScope, protocolBlocked, on
             {daemonUpdate.installing && <AlertDescription>{translate(locale, "daemonUpdate.installing")}</AlertDescription>}
           </div>
           <div className="flex flex-wrap gap-2">
-            {combinedAppVersion ? <DaemonUpdateConfirmation
+            {combinedAppVersion && ready ? <DaemonUpdateConfirmation
               key={JSON.stringify([daemonUpdate.scope, daemonVersion, combinedAppVersion])}
               version={daemonVersion} appVersion={combinedAppVersion} label={installLabel}
-              onConfirm={() => void runAction("install", () => installBoth(daemonUpdate, daemonVersion, combinedAppVersion))}
+              onConfirm={() => void runAction("install", () => installBoth(daemonUpdate, daemonVersion, ready))}
               trigger={<Button type="button" size="sm" disabled={busy || daemonUpdate.installing}>
                 {daemonUpdate.installing && <Spinner data-icon="inline-start" />}{installLabel}
               </Button>} /> : <DaemonUpdateInstallButton update={daemonUpdate} version={daemonVersion} />}

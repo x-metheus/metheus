@@ -540,10 +540,7 @@ export async function followConversationSync(
     if (event === "caught_up") received({ event });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
-    else if (event === "error") {
-      const problem = decodeDaemonProblem(readStreamError(data, scope));
-      if (problem?.code === "desktop_unknown_daemon_problem") throw new DaemonError(undefined, problem);
-    }
+    else if (event === "error") readStreamError(data, scope);
   });
 }
 
