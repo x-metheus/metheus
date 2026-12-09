@@ -27,6 +27,8 @@ export const zhHans = {
   "about.updateChecking": "正在检查更新…",
   "about.updateDownloading": "正在下载 Metheus {version}…",
   "about.updateReady": "Metheus {version} 已准备就绪",
+  "update.combinedReady": "Agent Daemon {daemonVersion} 和 Metheus {appVersion} 已准备就绪",
+  "update.combinedConfirmation": "随后将安装 Metheus {version}。",
   "update.install": "安装",
   "update.installAndRestart": "安装并重启",
   "update.confirmRestart": "Metheus 和本地 Agent Daemon 将重启，正在进行的工作会中断。",

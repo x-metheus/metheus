@@ -27,6 +27,8 @@ export const zhHant = {
   "about.updateChecking": "正在檢查更新…",
   "about.updateDownloading": "正在下載 Metheus {version}…",
   "about.updateReady": "Metheus {version} 已準備就緒",
+  "update.combinedReady": "Agent Daemon {daemonVersion} 和 Metheus {appVersion} 已準備就緒",
+  "update.combinedConfirmation": "接著會安裝 Metheus {version}。",
   "update.install": "安裝",
   "update.installAndRestart": "安裝並重新啟動",
   "update.confirmRestart": "Metheus 和本機 Agent Daemon 將重新啟動，進行中的工作會中斷。",

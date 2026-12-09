@@ -40,6 +40,8 @@ export const en = {
   "diagnostics.reportTitle": "Diagnostics Report",
   "diagnostics.reportLoading": "Collecting the Diagnostics Report…",
   "diagnostics.copyAndOpenGitHub": "Copy and open GitHub",
+  "update.combinedReady": "Agent Daemon {daemonVersion} and Metheus {appVersion} are ready",
+  "update.combinedConfirmation": "Metheus {version} will install next.",
   "update.install": "Install",
   "update.installAndRestart": "Install and restart",
   "update.confirmRestart": "Metheus and the local Agent Daemon will restart. Work in progress will be interrupted.",

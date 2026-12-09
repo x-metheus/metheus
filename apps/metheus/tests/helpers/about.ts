@@ -28,7 +28,8 @@ type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "men
   | "mid-session-health-unreachable" | "mid-session-health-unreachable-matching"
   | "update-retry" | "update-retry-remote" | "update-retry-replaced" | "update-daemon-start" | "update-daemon-dismiss"
   | "failed-update-lifecycle-error" | "applied-update-lifecycle-error" | `daemon-recovery-${RecoveryCase}`
-  | `daemon-update-${"about" | "banner" | "later" | "owner" | "switch" | keyof typeof manualReasons}`;
+  | `daemon-update-${"about" | "banner" | "later" | "owner" | "switch" | keyof typeof manualReasons}`
+  | `combined-update-${"ready" | "later" | "app-too-old" | "rejected" | "timeout" | "switch" | "app-failure" | "app-changed" | "daemon-changed"}`;
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -51,8 +52,9 @@ async function exercise(entry: Entry) {
   const healthOffline = entry === "mid-session-health-unreachable" || entry === "mid-session-health-unreachable-matching";
   const midSessionUpgrade = healthOffline || entry === "mid-session-update-matching" || entry === "mid-session-update-mismatch";
   const daemonRecovery = entry.startsWith("daemon-recovery-") ? entry.slice("daemon-recovery-".length) as RecoveryCase : undefined;
-  const normalDaemonUpdate = entry.startsWith("daemon-update-");
-  const daemonCase = daemonRecovery ?? entry.slice("daemon-update-".length);
+  const combinedCase = entry.startsWith("combined-update-") ? entry.slice("combined-update-".length) : undefined;
+  const normalDaemonUpdate = combinedCase !== undefined || entry.startsWith("daemon-update-");
+  const daemonCase = daemonRecovery ?? combinedCase ?? entry.slice("daemon-update-".length);
   const ownsManagedDaemon = entry === "daemon-update-owner";
   const manualReason = ownsManagedDaemon ? "self_update_managed"
     : Object.hasOwn(manualReasons, daemonCase) ? daemonCase as keyof typeof manualReasons : undefined;
@@ -126,6 +128,7 @@ async function exercise(entry: Entry) {
   const refreshedScopes: ConnectionScope[] = [];
   const readyV2 = { version: "2.0.0", protocolVersion: 10, minDaemonProtocol: 8 };
   const readyV3 = { version: "3.0.0", protocolVersion: 11, minDaemonProtocol: 9 };
+  if (combinedCase) updates.ready = readyV3;
   if (entry === "banner-restored" || entry === "update-retry") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
   if (["banner-restored", "banner-invalidated", "about-install-error"].includes(entry)) {
     updates.ready = readyV2;
@@ -185,6 +188,10 @@ async function exercise(entry: Entry) {
       case "install_update": {
         installRequests.push(payload);
         if (entry === "about-install-error") throw { code: "shell_update_install_failed", message: "fixture install error" };
+        if (combinedCase === "app-failure" && installRequests.length === 1) return (async () => {
+          await publishUpdate({ ...updates, recovery: { notice: { kind: "update_failed", version: "3.0.0" }, error: null } });
+          throw { code: "shell_update_install_failed", message: "fixture install error" };
+        })();
         if (entry !== "banner-invalidated") return null;
         return (async () => {
           await publishUpdate({ activity: { kind: "idle" }, ready: null });
@@ -228,6 +235,7 @@ async function exercise(entry: Entry) {
         if (normalDaemonUpdate) {
           daemonHealthChecks++;
           return { ...health(bootstrap.connectionGeneration),
+            protocolVersion: combinedCase && runningNewDaemon ? 9 : 8,
             instanceId: wrongDaemonIdentity ? "b85fbca2-bd49-4725-acdf-217db2d1b765" : fixtureDaemonInstanceId };
         }
         if (daemonRecovery) {
@@ -263,7 +271,7 @@ async function exercise(entry: Entry) {
         if ((daemonRecovery || normalDaemonUpdate) && request.path === "/update") {
           assert.equal(request.method, "GET");
           daemonUpdateReads++;
-          if (daemonRecovery === "switch" && scope.connectionGeneration !== "0") {
+          if (daemonCase === "switch" && scope.connectionGeneration !== "0") {
             return reply({ version: "3.4.5", state: { kind: "idle" } });
           }
           if (entry === "daemon-update-switch") {
@@ -274,7 +282,7 @@ async function exercise(entry: Entry) {
             outcome: { kind: "problem", problem: { code: "shell_daemon_response_invalid", message: "Unsupported route" } } };
           if (daemonInstallRequests) {
             daemonPollRequests++;
-            if (daemonRecovery === "switch") return delayedDaemonStatus.promise.then(() => reply(updateReady));
+            if (daemonCase === "switch") return delayedDaemonStatus.promise.then(() => reply(updateReady));
           }
           if (daemonRecovery === "idle" || daemonRecovery === "downloading") {
             return reply({ version: "1.0.0", state: { kind: daemonRecovery, version: "2.0.0" } });
@@ -288,11 +296,11 @@ async function exercise(entry: Entry) {
           assert.deepEqual(JSON.parse(request.body!), updateAccepted);
           daemonInstallRequests++;
           if (daemonRecovery === "lost") throw { code: "shell_daemon_unreachable", message: "Install response was lost" };
-          if (daemonRecovery === "rejected") return { connectionGeneration: scope.connectionGeneration, status: 422,
+          if (daemonCase === "rejected") return { connectionGeneration: scope.connectionGeneration, status: 422,
             outcome: { kind: "problem", problem: updatePreflightFailed } };
           return reply(updateAccepted, 202);
         }
-        if (daemonRecovery === "app-too-old" && runningNewDaemon) return {
+        if (daemonCase === "app-too-old" && runningNewDaemon) return {
           connectionGeneration: scope.connectionGeneration, status: 409,
           outcome: { kind: "protocol_mismatch", protocolVersion: 9 },
         };
@@ -408,6 +416,100 @@ async function exercise(entry: Entry) {
   async function openAbout() {
     await act(async () => (await import("../../src/lib/appUiStore.ts")).setAboutOpen(true));
     return until(() => document.querySelector('[role="dialog"]'), "About dialog");
+  }
+
+  const combinedBanner = (daemonVersion: string, appVersion: string) => [...root.querySelectorAll('[data-slot="alert"]')]
+    .find(node => node.textContent?.includes(`Agent Daemon ${daemonVersion} and Metheus ${appVersion} are ready`));
+
+  if (entry === "combined-update-later") {
+    await click("Later", await until(() => combinedBanner("2.0.0", "3.0.0"), "first combined update banner"));
+    await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: readyV3 }));
+    assert.doesNotMatch(root.textContent ?? "", /is ready|are ready/);
+    const dialog = await openAbout();
+    await until(() => dialog.textContent?.includes("Agent Daemon 2.0.0 is ready") || undefined, "daemon update in About");
+    assert.match(dialog.textContent ?? "", /Metheus 3\.0\.0 is ready/);
+    await click("Close", dialog);
+    assert.doesNotMatch(root.textContent ?? "", /is ready|are ready/);
+
+    await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: readyV2 }));
+    await click("Later", await until(() => combinedBanner("2.0.0", "2.0.0"), "combined banner for a different App version"));
+    assert.doesNotMatch(root.textContent ?? "", /is ready|are ready/);
+    daemonReadyVersion = "4.0.0";
+    await act(async () => publishUpdate({ activity: { kind: "checking" }, ready: readyV2 }));
+    await until(() => combinedBanner("4.0.0", "2.0.0"), "combined banner for a different daemon version");
+    return;
+  }
+
+  if (combinedCase) {
+    const banner = await until(() => combinedBanner("2.0.0", "3.0.0"), "combined update banner");
+    assert.deepEqual([...banner.querySelectorAll("button")].map(button => button.textContent?.trim()), ["Install", "Later"]);
+    assert.doesNotMatch(root.textContent ?? "", /Upgrade the remote Agent Daemon|Metheus 3\.0\.0 is ready|Agent Daemon 2\.0\.0 is ready/);
+    await click("Install", banner);
+    const confirmation = await until(() => document.querySelector('[role="alertdialog"]'), "combined install confirmation");
+    assert.match(confirmation.textContent ?? "", /The Agent Daemon will restart to install version 2\.0\.0/);
+    assert.match(confirmation.textContent ?? "", /Metheus 3\.0\.0/);
+    if (combinedCase === "app-changed" || combinedCase === "daemon-changed") {
+      if (combinedCase === "daemon-changed") daemonReadyVersion = "4.0.0";
+      const app = combinedCase === "app-changed" ? readyV2 : readyV3;
+      await act(async () => publishUpdate({ activity: { kind: "checking" }, ready: app }));
+      await until(() => combinedBanner(daemonReadyVersion, app.version), "banner for the new target pair");
+      assert.equal(document.querySelector('[role="alertdialog"]'), null);
+      assert.equal(daemonInstallRequests, 0);
+      assert.deepEqual(installRequests, []);
+      return;
+    }
+    assert.equal(daemonInstallRequests, 0);
+    assert.deepEqual(installRequests, []);
+    await click("Install", confirmation);
+    assert.equal(daemonInstallRequests, 1);
+    if (combinedCase === "rejected") {
+      await until(() => root.textContent?.includes("The new Agent Daemon could not report the expected version") || undefined, "coded preflight rejection");
+      assert.deepEqual(installRequests, []);
+      return;
+    }
+    await until(() => daemonPollRequests > 0 || undefined, "first poll while the old daemon is running");
+    assert.deepEqual(installRequests, []);
+    if (combinedCase === "timeout") {
+      const expire = triggerPollDeadline;
+      assert.ok(expire);
+      await act(async () => expire());
+      await until(() => root.textContent?.includes("did not report version 2.0.0 within 60 seconds") || undefined, "coded daemon timeout");
+      assert.deepEqual(installRequests, []);
+      return;
+    }
+    if (combinedCase === "switch") {
+      bootstrap.connectionGeneration = "1";
+      await act(async () => emit("connection-changed", { ...bootstrap }));
+      await act(async () => delayedDaemonStatus.resolve());
+      await until(() => root.textContent?.includes("The Agent Daemon connection changed") || undefined, "coded connection change");
+      assert.deepEqual(installRequests, []);
+      return;
+    }
+
+    const previousHealthChecks = daemonHealthChecks;
+    wrongDaemonIdentity = true;
+    runningNewDaemon = true;
+    if (combinedCase === "app-too-old") {
+      const { agentDaemon } = await import("../../src/lib/agentDaemon.ts");
+      const { ProtocolMismatch } = await import("../../src/lib/daemonProtocol.ts");
+      assert.ok(baseUrl);
+      const scope = { expectedOrigin: baseUrl, connectionGeneration: bootstrap.connectionGeneration };
+      await act(async () => assert.rejects(agentDaemon.diagnostics(new AbortController().signal, scope), ProtocolMismatch));
+      await until(() => root.querySelector("#upgrade-title")?.textContent === "Update Metheus" || undefined, "App protocol block during the combined install");
+    }
+    await until(() => daemonHealthChecks > previousHealthChecks || undefined, "health of the wrong daemon instance");
+    assert.deepEqual(installRequests, []);
+    wrongDaemonIdentity = false;
+    await until(() => installRequests.length || undefined, "App install after confirming the running daemon");
+    const appInstall = { ...expectedInstall, version: "3.0.0" };
+    assert.deepEqual(installRequests, [appInstall]);
+    if (combinedCase === "app-failure") {
+      await until(() => root.textContent?.includes("Could not install the Metheus update") || undefined, "coded App install failure");
+      await click("Retry");
+      assert.deepEqual(installRequests, [appInstall, appInstall]);
+    }
+    assert.equal(daemonInstallRequests, 1);
+    return;
   }
 
   if (entry === "daemon-update-about" || entry === "daemon-update-banner") {

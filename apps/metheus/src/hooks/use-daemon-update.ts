@@ -12,7 +12,8 @@ export interface DaemonUpdate {
   status: DaemonUpdateStatus | undefined;
   installing: boolean;
   problem: DisplayProblem | undefined;
-  install: (version: string) => Promise<void>;
+  /** Returns true once the running daemon version has been confirmed, even if refreshing the connection fails. */
+  install: (version: string) => Promise<boolean>;
 }
 
 export function useDaemonUpdate(scope: ConnectionScope | undefined, connected: boolean, aboutOpen: boolean): DaemonUpdate | undefined {
@@ -59,16 +60,19 @@ export function useDaemonUpdate(scope: ConnectionScope | undefined, connected: b
 
   async function install(version: string) {
     if (!scope || !isCurrentConnection(scope) || installRequest.current ||
-      status?.state.kind !== "ready" || status.state.version !== version) return;
+      status?.state.kind !== "ready" || status.state.version !== version) return false;
     read.current?.abort();
     const controller = new AbortController();
     installRequest.current = controller;
     const { signal } = controller;
     setInstallation({ scope, pending: true });
+    let confirmed = false;
     let problem: DisplayProblem | undefined;
     try {
       const status = await installDaemonUpdate(scope, version, signal);
-      if (!signal.aborted && isCurrentConnection(scope)) setObservation({ scope, status });
+      if (signal.aborted || !isCurrentConnection(scope)) return false;
+      confirmed = true;
+      setObservation({ scope, status });
       await refreshDaemonUpdateConnection(scope, signal);
     } catch (error) {
       problem = problemFromError(error);
@@ -81,6 +85,7 @@ export function useDaemonUpdate(scope: ConnectionScope | undefined, connected: b
         }
       }
     }
+    return confirmed;
   }
 
   return scope ? { scope, status, installing: currentInstall?.pending ?? false, problem: currentInstall?.problem, install } : undefined;
