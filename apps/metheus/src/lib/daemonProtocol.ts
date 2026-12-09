@@ -1,5 +1,5 @@
 import {
-  connectionChanged, currentConnectionSnapshot, DaemonError, desktopProtocolVersion, normalizeNotAgentDaemon,
+  assertActiveScope, connectionChanged, currentConnectionSnapshot, DaemonError, desktopProtocolVersion, minimumDaemonProtocolVersion, normalizeNotAgentDaemon,
   withDaemonCancellation, type ActiveConnectionSnapshot,
 } from "./daemonIpc.ts";
 import { commands, type ConnectionGeneration, type ConnectionScope, type DaemonHealthObservation } from "./generated/bindings.ts";
@@ -127,11 +127,21 @@ export async function probeDaemonProtocol(baseUrl: string, {
 export async function refreshDaemonHealthProtocol(scope: ConnectionScope, signal: AbortSignal): Promise<number> {
   signal.throwIfAborted();
   const observation = await probeDaemonHealth(scope, await currentConnectionSnapshot(), signal, "refresh");
-  return observation instanceof ProtocolMismatch ? observation.daemonVersion : observation;
+  return observation instanceof ProtocolMismatch ? observation.daemonVersion : observation.protocolVersion;
+}
+
+/** Verify the paired daemon's identity even when its protocol is below the floor. */
+export async function observePairedDaemonHealth(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonHealthObservation> {
+  await assertActiveScope(scope);
+  const health = await probeDaemonHealth(scope, await currentConnectionSnapshot(), signal, "refresh");
+  await assertActiveScope(scope);
+  signal.throwIfAborted();
+  if (health instanceof ProtocolMismatch) throw health;
+  return health;
 }
 
 async function probeDaemonHealth(scope: ConnectionScope, snapshot: ActiveConnectionSnapshot, signal: AbortSignal | undefined,
-  purpose: "paired" | "connect" | "refresh"): Promise<number | ProtocolMismatch> {
+  purpose: "paired" | "connect" | "refresh"): Promise<DaemonHealthObservation | ProtocolMismatch> {
   const checkScope = (current: typeof snapshot) => {
     signal?.throwIfAborted();
     if (current.connectionGeneration !== scope.connectionGeneration ||
@@ -153,6 +163,9 @@ async function probeDaemonHealth(scope: ConnectionScope, snapshot: ActiveConnect
   }
   checkScope(await currentConnectionSnapshot());
   if (health.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+  if (purpose !== "refresh" && health.protocolVersion < minimumDaemonProtocolVersion()) {
+    return reportHealthProtocolMismatch(scope.expectedOrigin, health.protocolVersion, snapshot.protocolVersion, scope.connectionGeneration);
+  }
   if (purpose === "refresh" || snapshot.paired) recordDaemonHealthProtocol(scope, health.protocolVersion);
-  return health.protocolVersion;
+  return health;
 }

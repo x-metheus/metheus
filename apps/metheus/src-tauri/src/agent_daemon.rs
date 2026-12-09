@@ -1099,34 +1099,26 @@ impl LocalDaemon {
         id: Uuid,
         origin: &str,
     ) -> Result<Client, ShellError> {
+        let (client, health) = self.verified_connection(origin, Some(id)).await?;
+        check_pairing_protocol(health.protocol_version, origin)?;
+        Ok(client)
+    }
+
+    /// Verify the configured loopback origin and Daemon Home, including a saved pairing ID.
+    pub(super) async fn verified_connection(
+        &self,
+        origin: &str,
+        expected_id: Option<Uuid>,
+    ) -> Result<(Client, Health), ShellError> {
         let address = configured_address(self.home()?)?;
         if origin != local_origin(address) {
             return Err(unverified());
         }
         let (client, health) = self.verified_instance(address).await?;
-        if health.instance_id != id {
-            return Err(unverified());
-        }
-        check_pairing_protocol(health.protocol_version, origin)?;
-        Ok(client)
-    }
-
-    /// Probe the configured loopback daemon and check its identity before reporting its protocol.
-    pub(super) async fn probe_verified_protocol(
-        &self,
-        origin: &str,
-        expected_id: Option<Uuid>,
-    ) -> Result<Health, ShellError> {
-        let address = configured_address(self.home()?)?;
-        if origin != local_origin(address) {
-            return Err(unverified());
-        }
-        let (_, health) = self.verified_instance(address).await?;
         if expected_id.is_some_and(|id| id != health.instance_id) {
             return Err(unverified());
         }
-        check_pairing_protocol(health.protocol_version, origin)?;
-        Ok(health)
+        Ok((client, health))
     }
 
     async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Health), ShellError> {
@@ -1347,8 +1339,17 @@ async fn exchange_remote_code(
     })
 }
 
+async fn probe_remote_protocol(
+    client: &Client,
+    base_url: &str,
+    timeout: Duration,
+) -> Result<(), ShellError> {
+    let health = probe_remote_health(client, base_url, timeout).await?;
+    check_pairing_protocol(health.protocol_version, base_url)
+}
+
 /// Read the frozen, credential-free HTTPS health contract with the native TLS client.
-pub(super) async fn probe_remote_protocol(
+pub(super) async fn probe_remote_health(
     client: &Client,
     base_url: &str,
     timeout: Duration,
@@ -1380,9 +1381,7 @@ pub(super) async fn probe_remote_protocol(
         )
         .field("baseUrl"));
     }
-    let health: Health = serde_json::from_value(health).map_err(|_| invalid_health())?;
-    check_pairing_protocol(health.protocol_version, base_url)?;
-    Ok(health)
+    serde_json::from_value(health).map_err(|_| invalid_health())
 }
 
 pub(super) fn daemon_request_error(error: reqwest::Error) -> ShellError {

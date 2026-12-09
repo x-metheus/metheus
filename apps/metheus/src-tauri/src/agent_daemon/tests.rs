@@ -910,9 +910,9 @@ async fn remote_health_reports_the_daemon_home_identity_and_protocol() {
     let base_url = local_origin(listener.local_addr().unwrap());
     let client = local_client().unwrap();
     let instance_id = Uuid::new_v4();
-    for protocol_version in [8, PROTOCOL_VERSION, 9] {
+    for protocol_version in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
         let (health, ()) = tokio::join!(
-            probe_remote_protocol(&client, &base_url, REQUEST_TIMEOUT),
+            probe_remote_health(&client, &base_url, REQUEST_TIMEOUT),
             async {
                 let mut stream = accept_health_request(&listener).await;
                 let body = serde_json::json!({
@@ -921,7 +921,7 @@ async fn remote_health_reports_the_daemon_home_identity_and_protocol() {
                 write_health(&mut stream, &body.to_string()).await;
             },
         );
-        let health = health.expect("read compatible daemon health");
+        let health = health.expect("read verified daemon health");
         assert_eq!(health.instance_id, instance_id);
         assert_eq!(health.protocol_version, protocol_version);
     }

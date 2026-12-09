@@ -223,6 +223,8 @@ test("an outdated verified loopback daemon blocks a paired request before HTTP d
     await expect(agentDaemon.bots(undefined, localScope)).rejects.toBeInstanceOf(ProtocolMismatch);
     expect(protocolMismatch(expectedOrigin)).toMatchObject({ daemonVersion: 7, reason: "daemon-too-old" });
     expect(daemonHealthProtocol(localScope)).toBe(7);
+    await expect(agentDaemon.bots(undefined, localScope)).rejects.toBeInstanceOf(ProtocolMismatch);
+    expect(request).toHaveBeenCalledTimes(1);
   } finally {
     const mismatch = protocolMismatch(expectedOrigin);
     if (mismatch) clearProtocolMismatch(mismatch);

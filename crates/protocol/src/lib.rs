@@ -545,6 +545,10 @@ pub enum ShellProblem {
     ShellUpdateUnavailable,
     ShellUpdateDaemonStopFailed,
     ShellUpdateInstallFailed,
+    /// The paired Agent Daemon did not report the installed version before the deadline.
+    ShellDaemonUpdateTimeout {
+        target: String,
+    },
     ShellMcpCallbackFailed,
     ShellMcpCallbackLimit,
     ShellNotificationFailed,

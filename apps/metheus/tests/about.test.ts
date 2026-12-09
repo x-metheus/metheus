@@ -29,6 +29,16 @@ test("the protocol block report stays usable when a recheck changes the daemon p
   await exerciseAbout("report-protocol-refresh");
 });
 
+test.each(["ready", "lost", "app-too-old", "switch", "rejected", "timeout"])(
+  "the protocol block recovers a paired Agent Daemon (%s)",
+  outcome => exerciseAbout(`daemon-recovery-${outcome}`),
+);
+
+test.each([
+  "unpaired", "unsupported", "idle", "downloading", "self_update_disabled", "self_update_unsupported_platform",
+  "self_update_managed", "self_update_not_writable", "self_update_unconfigured",
+])("the protocol block offers manual Agent Daemon recovery (%s)", reason => exerciseAbout(`daemon-recovery-${reason}`));
+
 test("remote About copies diagnostics, reports problems with a temporary provider opt-in, and opens only App logs", async () => {
   await exerciseAbout("settings");
 });
