@@ -65,7 +65,7 @@ test("About keeps an install error visible after a cache state event", async () 
   await exerciseAbout("about-install-error");
 });
 
-test("the recovery banner retries the failed version even after Later or a newer download", async () => {
+test("the recovery banner retries the failed cached version after Later", async () => {
   await exerciseAbout("update-retry");
 });
 

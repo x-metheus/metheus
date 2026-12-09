@@ -15,7 +15,7 @@ const LOCK_FILE: &str = "update-install.lock";
 // Allows time for the Windows installer to finish after the desktop process exits.
 const LOGIN_HANDOFF_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct InstallRecord {
     pub(super) from_version: String,
@@ -50,8 +50,12 @@ impl InstallLock {
         }
     }
 
-    pub(super) fn is_current(&mut self, revision: Option<Uuid>) -> io::Result<bool> {
-        Ok(self.revision()? == revision && self.record_path.try_exists()?)
+    pub(super) fn is_current(
+        &mut self,
+        revision: Option<Uuid>,
+        expected: &InstallRecord,
+    ) -> io::Result<bool> {
+        Ok(self.revision()? == revision && self.read()?.as_ref() == Some(expected))
     }
 
     pub(super) fn write(&mut self, record: &InstallRecord) -> io::Result<Uuid> {

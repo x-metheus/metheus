@@ -464,6 +464,27 @@ fn a_failed_handoff_reports_the_version_to_retry_and_retains_the_record() {
 }
 
 #[test]
+fn an_unreadable_mode_does_not_hide_the_failed_update_retry() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut lock = install_record::try_lock(profile.path()).unwrap().unwrap();
+    lock.write(&InstallRecord {
+        daemon_stopped: true,
+        ..update_record()
+    })
+    .unwrap();
+
+    let recovery = scan_install_recovery(&mut lock, "1.0.0", || {
+        Err(install_failed("fixture lifecycle read failure"))
+    })
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(recovery.failed_version.as_deref(), Some("2.0.0"));
+    assert!(!recovery.manual_daemon_stopped);
+    assert!(lock.read().unwrap().is_some());
+}
+
+#[test]
 fn an_applied_update_without_a_pending_notice_clears_the_record() {
     for (mode, daemon_stopped) in [
         (LocalLifecycleMode::Background, true),

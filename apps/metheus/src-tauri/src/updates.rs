@@ -95,8 +95,21 @@ fn scan_install_recovery(
     };
     let failed_version =
         (running_version == record.from_version).then(|| record.target_version.clone());
-    let manual_daemon_stopped = record.daemon_stopped
-        && mode()? == EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual);
+    let manual_daemon_stopped = if record.daemon_stopped {
+        match mode() {
+            Ok(mode) => mode == EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual),
+            Err(error) if failed_version.is_some() => {
+                tracing::warn!(
+                    ?error,
+                    "Could not determine the Agent Daemon lifecycle for update recovery"
+                );
+                false
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        false
+    };
     if failed_version.is_none() && !manual_daemon_stopped {
         lock.clear().map_err(install_failed)?;
         return Ok(None);
@@ -116,7 +129,10 @@ impl InstallRecovery {
         action: InstallRecoveryAction,
         spawn: impl FnOnce() -> Result<(), ShellError>,
     ) -> Result<(), ShellError> {
-        if !lock.is_current(self.revision).map_err(install_failed)? {
+        if !lock
+            .is_current(self.revision, &self.record)
+            .map_err(install_failed)?
+        {
             return Ok(());
         }
         if matches!(action, InstallRecoveryAction::Start) {
@@ -940,7 +956,10 @@ async fn install_with_daemon(
         .map_err(install_failed)?
         .ok_or_else(|| install_failed("Another daemon launch or update is in progress"))?;
     if let Some(previous) = recovery {
-        if !lock.is_current(previous.revision).map_err(install_failed)? {
+        if !lock
+            .is_current(previous.revision, &previous.record)
+            .map_err(install_failed)?
+        {
             *recovery = None;
         }
     }

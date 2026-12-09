@@ -70,8 +70,8 @@ async function exercise(entry: Entry) {
     updates.ready = readyV2;
   }
   if (entry === "update-retry") {
-    updates.recovery = { failedVersion: "2.0.0", manualDaemonStopped: false };
-    updates.ready = readyV3;
+    updates.recovery = { failedVersion: readyV2.version, manualDaemonStopped: false };
+    updates.ready = readyV2;
   } else if (entry === "update-daemon-start" || entry === "update-daemon-dismiss") {
     updates.recovery = { failedVersion: null, manualDaemonStopped: true };
   }
@@ -178,6 +178,7 @@ async function exercise(entry: Entry) {
   if (entry === "update-retry") {
     await until(() => root.textContent?.includes("Update 2.0.0 did not apply") || undefined, "failed update notice");
     assert.doesNotMatch(root.textContent ?? "", /update stopped the Agent Daemon/);
+    assert.equal(banner(), undefined);
     await click("Retry");
     assert.deepEqual(installRequests, [expectedInstall]);
     return;
