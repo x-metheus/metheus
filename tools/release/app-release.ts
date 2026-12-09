@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { createPublicKey, verify } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+
+const decodeEnvelope = (text: string) => Buffer.from(text.trim(), "base64").toString("utf8").split(/\r?\n/);
+const trustedCommentPrefix = "trusted comment: ";
 
 const directory = process.argv[2];
 assert.ok(directory, "Usage: bun tools/release/app-release.ts asset-directory");
@@ -18,10 +22,11 @@ const payloads: Record<string, string> = {
   "darwin-x86_64": `metheus_${version}_x64.app.tar.gz`,
   "windows-x86_64": windows[0]!,
 };
-const daemonTargets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"];
+const daemonArchives = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
+  .map(target => `metheus-agent-daemon_${version}_${target}.tar.gz`);
 const assets = [
   ...Object.values(payloads), `metheus_${version}_aarch64.dmg`, `metheus_${version}_x64.dmg`,
-  ...daemonTargets.map(target => `metheus-agent-daemon_${version}_${target}.tar.gz`),
+  ...daemonArchives,
 ];
 for (const name of assets) {
   const file: Bun.BunFile = Bun.file(path.join(directory, name));
@@ -40,6 +45,32 @@ for (const [platform, name] of Object.entries(payloads)) {
   assert.equal(await check.exited, 0, `Invalid updater key or signed version: ${name}`);
   const signature = await Bun.file(signatureFile).text();
   platforms[platform] = { url: `https://github.com/${repository}/releases/download/app-v${version}/${name}`, signature };
+}
+const publicPacket = Buffer.from(decodeEnvelope(process.env.TAURI_UPDATER_PUBKEY ?? "")[1] ?? "", "base64");
+assert.ok(publicPacket.length === 42 && publicPacket.toString("latin1", 0, 2) === "Ed", "Invalid updater public key");
+const publicKey = createPublicKey({
+  key: { kty: "OKP", crv: "Ed25519", x: publicPacket.subarray(10).toString("base64url") },
+  format: "jwk",
+});
+for (const name of daemonArchives) {
+  const archivePath = path.join(directory, name);
+  const signatureFile = Bun.file(`${archivePath}.sig`);
+  assert.ok(signatureFile.size > 0, `Missing or empty daemon signature: ${name}.sig`);
+  const [, packet = "", comment = "", globalSignature = ""] = decodeEnvelope(await signatureFile.text());
+  const signedPacket = Buffer.from(packet, "base64");
+  assert.ok(signedPacket.length === 74 && signedPacket.toString("latin1", 0, 2) === "ED", `Invalid Minisign packet: ${name}`);
+  assert.ok(signedPacket.subarray(2, 10).equals(publicPacket.subarray(2, 10)), `Daemon signature key mismatch: ${name}`);
+  assert.ok(comment.startsWith(trustedCommentPrefix), `Missing trusted signature comment: ${name}`);
+
+  // Tauri's prehashed Minisign format signs the BLAKE2b-512 digest and authenticates the trusted comment separately.
+  const digest = new Bun.CryptoHasher("blake2b512");
+  for await (const chunk of Bun.file(archivePath).stream()) digest.update(chunk);
+  const signature = signedPacket.subarray(10);
+  assert.ok(verify(null, digest.digest(), publicKey, signature), `Invalid archive signature: ${name}`);
+  const trustedComment = comment.slice(trustedCommentPrefix.length);
+  const signedComment = Buffer.concat([signature, Buffer.from(trustedComment)]);
+  assert.ok(verify(null, signedComment, publicKey, Buffer.from(globalSignature, "base64")), `Invalid trusted signature comment: ${name}`);
+  assert.ok(trustedComment.endsWith(`\tfile:${name}\tversion:${version}`), `Daemon signature does not bind the archive name and version: ${name}`);
 }
 const daemonSource = await Bun.file(new URL("../../crates/daemon-instance/src/lib.rs", import.meta.url)).text();
 const declaration = /^pub const PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);$/m.exec(daemonSource);
