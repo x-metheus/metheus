@@ -7,7 +7,6 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::conversation_writer::{self, ConversationStartup, MessageOutcome};
-use crate::desktop_tools::Desktops;
 use crate::file_changes::test_support::pause_validation;
 use crate::recall::Recall;
 use crate::store::{MessageInput, Store, scheduled_tasks::Arguments};
@@ -17,10 +16,24 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
     let database = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(database.path()).unwrap();
     let bot = store.create_bot("Silent Bot".into()).await.unwrap().id;
+    let provider = |model: &str| {
+        serde_json::from_value(
+            json!({"provider":"openai", "model":model, "apiKey":"test-provider-key"}),
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4o"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::Saved(_)
+    ));
     let (turns, pending) = mpsc::unbounded_channel();
     let (writer, commands) = conversation_writer::channel();
     let mut app = App::new();
     app.insert_resource(writer);
+    crate::agent::recovery::register(&mut app, &store);
     add(&mut app, pending);
 
     let world = app.world_mut();
@@ -31,19 +44,37 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
             LiveSources::default(),
         ))
         .id();
-    let mut turn = world.spawn(TurnOf(root));
-    let mut reply = turn.get_mut::<ReplyTurn>().unwrap();
-    let turn_id = reply.id;
-    reply.streamed = true;
+    let turn = world.spawn(TurnOf(root)).id();
+    let turn_id = {
+        let mut reply = world.get_mut::<ReplyTurn>(turn).unwrap();
+        reply.streamed = true;
+        reply.id
+    };
+    // A detached Turn has no Conversation work rows, even before it streams a fragment.
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4.1-mini"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::ConfirmationRequired
+    ));
     store.publish_fragment(
         bot,
         ReplyFragment {
             turn_id,
+            segment: 0,
             text: "Partial reply".into(),
         },
     );
-    turn.insert(Settled);
+    world.entity_mut(turn).insert(Settled);
     finish_turns(world);
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4.1-mini"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::Saved(_)
+    ));
     drop(app);
 
     let runtime = Handle::current();
@@ -55,7 +86,6 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
             Wake::default(),
             commands,
             Recall::start(&runtime, None, store.clone()),
-            Desktops::new(store.clone()),
             ConversationStartup::default(),
         ),
     )
@@ -75,6 +105,56 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
         serde_json::to_value(snapshot).unwrap()["provisional"],
         json!([])
     );
+}
+
+#[test]
+fn a_steered_post_subscriber_joins_at_the_next_model_step() {
+    let mut turn = ReplyTurn {
+        id: Uuid::new_v4(),
+        streamed: false,
+        started_reports: 0,
+        model: None,
+        last_interim: None,
+    };
+    let (first_tx, mut first) = mpsc::channel(4);
+    let mut delivery = TurnDelivery {
+        streams: vec![ReplySink::new(first_tx)],
+        ..Default::default()
+    };
+    turn.begin_model_step(EffectId::from_raw(1), delivery.streams.len());
+    let original_step = turn.model.unwrap();
+    let (steered_tx, mut steered) = mpsc::channel(4);
+    delivery.streams.push(ReplySink::new(steered_tx));
+    for sink in delivery.admitted_streams(original_step) {
+        sink.send(Event::default().event("committed"));
+    }
+    assert!(first.try_recv().is_ok());
+    assert!(matches!(
+        steered.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+
+    turn.begin_model_step(EffectId::from_raw(2), delivery.streams.len());
+    let next_step = turn.model.unwrap();
+    assert_eq!(
+        next_step.position.segment,
+        original_step.position.segment + 1
+    );
+    let retained_sink = delivery.streams[0].clone();
+    for sink in delivery.admitted_streams(next_step) {
+        sink.finish(Event::default().event("settled"));
+    }
+    assert!(first.try_recv().is_ok());
+    assert!(steered.try_recv().is_ok());
+    retained_sink.send(Event::default().event("fragment"));
+    assert!(matches!(
+        first.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    assert!(matches!(
+        steered.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
 }
 
 #[tokio::test]
@@ -113,7 +193,6 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         app.world().resource::<Wake>().clone(),
         commands,
         Recall::start(&runtime, None, store.clone()),
-        Desktops::new(store),
         ConversationStartup {
             workspace: Some(workspace.clone()),
             ..Default::default()

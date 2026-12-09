@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 use crate::agent::{ReplySink, headless_app};
 use crate::conversation_writer::{self, ConversationWriter, MessageOutcome};
-use crate::desktop_tools::Desktops;
 use crate::recall::Recall;
 use crate::store::{MessageInput, Store};
 
@@ -219,7 +218,6 @@ async fn with_agent(store: Store, scenario: impl AsyncFnOnce(ConversationWriter)
                 wake,
                 commands,
                 Recall::start(&runtime, None, store.clone()),
-                Desktops::new(store),
                 Default::default(),
             ));
             app.finish();

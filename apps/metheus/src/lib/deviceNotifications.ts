@@ -12,13 +12,12 @@ const bodyKeys = {
 } as const;
 
 export function composeDeviceNotification(notification: DeviceNotification, locale: Locale): { title: string; body: string; target: NotificationTarget | null } {
-  const { bot, botName, kind } = notification;
-  const requestId = "requestId" in notification ? notification.requestId : null;
-  const toolId = "toolId" in notification ? notification.toolId ?? null : null;
+  const { bot, botName, kind, destination } = notification;
+  const requestId = kind === "credential_request_required" ? notification.requestId : null;
   const summary = kind === "background_result" ? notification.summary : undefined;
   return {
     title: translate(locale, "native.notification.title", { botName }),
-    body: summary ?? translate(locale, bodyKeys[kind]),
-    target: bot && (requestId || toolId) ? { bot, requestId, toolId } : null,
+    body: summary ?? translate(locale, destination === "scheduled_tasks" ? "native.notification.scheduledFailure" : bodyKeys[kind]),
+    target: kind === "actionable_failure" || requestId ? { bot, destination, requestId } : null,
   };
 }

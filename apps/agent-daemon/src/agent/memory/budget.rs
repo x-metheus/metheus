@@ -53,14 +53,53 @@ pub(super) fn message_tokens(message: &Arc<Message>) -> u64 {
         Message::User { content } => content
             .iter()
             .filter_map(UserContent::as_tool_result)
-            .flat_map(|result| &result.content)
-            .map(|part| match part {
-                ToolResultContent::Text(text) => tool_result_headroom(&text.text),
-                ToolResultContent::Json { value } => tool_result_headroom(&value.to_string()),
-                _ => 0,
+            .map(|result| {
+                let body = result
+                    .content
+                    .iter()
+                    .map(|part| match part {
+                        ToolResultContent::Text(text) => tool_result_headroom(&text.text),
+                        ToolResultContent::Json { value } => {
+                            tool_result_headroom(&value.to_string())
+                        }
+                        ToolResultContent::Image(_) => 0,
+                    })
+                    .sum::<u64>();
+                body + text_tokens(&result.call.to_string())
+                    + text_tokens(result.name.as_str())
+                    + 12
             })
             .sum(),
-        _ => 0,
+        Message::Assistant(reply) => {
+            // Rig's estimate covers canonical text and call arguments. Account
+            // for replay-only payloads too, especially signed/encrypted reasoning.
+            let native = reply
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    AssistantContent::Opaque(opaque) if opaque.replay => Some(&opaque.item),
+                    AssistantContent::Reasoning(_) => part.native_item(),
+                    _ => None,
+                })
+                .map(|item| {
+                    let serialized = item.to_string();
+                    text_tokens(&serialized) + tool_result_headroom(&serialized)
+                })
+                .sum::<u64>();
+            native
+                + reply
+                    .tool_calls()
+                    .map(|call| {
+                        text_tokens(&call.id.to_string())
+                            + tool_result_headroom(
+                                &serde_json::to_string(&call.function.arguments)
+                                    .expect("serialize tool arguments"),
+                            )
+                            + 12
+                    })
+                    .sum::<u64>()
+        }
+        Message::System { .. } => 0,
     };
     estimate
         .max((plain as u64).div_ceil(2))

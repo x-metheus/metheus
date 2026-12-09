@@ -228,12 +228,12 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             assert_eq!(pending["status"], "pending");
             assert_eq!(pending["botName"], first["name"]);
             assert_eq!(pending["tool"], "write");
-            assert!(
-                pending["target"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Agent Daemon host")
-            );
+            assert_eq!(pending["target"]["kind"], "daemon_host");
+            pending["target"]["id"]
+                .as_str()
+                .unwrap()
+                .parse::<uuid::Uuid>()
+                .unwrap();
             assert!(
                 pending["operation"]
                     .as_str()
@@ -643,34 +643,23 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
     daemon.stop().await;
 }
 
-pub(super) async fn next_tool_event(events: &mut ReplyStream) -> Value {
-    tokio::time::timeout(super::DEADLINE, async {
-        loop {
-            let (name, mut item) = events.next().await.expect("Conversation stream stays open");
-            if name == "item" && item["kind"] == "tool" {
-                return item["tool"].take();
-            }
-        }
-    })
-    .await
-    .expect("Conversation publishes tool activity")
-}
-
 #[tokio::test]
-async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
+async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start(directory.path(), &provider).await;
     let client = http_client();
     let bot = create_bot(&daemon, &client).await;
     let id = bot_id(&bot);
-    let other = create_bot(&daemon, &client).await;
     let mut reply = send(&daemon, &client, &bot, "Update the calibration files.").await;
     let first = provider.next().await;
     let guidance = first.body["messages"][0]["content"][0]["text"]
         .as_str()
         .expect("provider receives Bot guidance");
-    assert!(guidance.contains("ask which call they mean"), "{guidance}");
+    assert!(
+        guidance.contains("verify external state or consult the user in Chat"),
+        "{guidance}"
+    );
     first
         .tools(&[
             (
@@ -706,10 +695,10 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
         "original write"
     );
     let before_restart = daemon.snapshot(&client, id).await;
-    let selected_call = &timeline_items(&before_restart)
-        .iter()
-        .find(|item| item["tool"]["name"] == "edit")
-        .expect("the selected edit ran before the other edit")["tool"]["id"];
+    assert!(timeline_items(&before_restart).iter().all(|item| matches!(
+        item["kind"].as_str(),
+        Some("message" | "approval" | "credential_request")
+    )));
     daemon.stop().await;
 
     for name in ["selected.txt", "other.txt"] {
@@ -719,110 +708,50 @@ async fn tool_retry_replays_only_the_confirmed_call_after_daemon_restart() {
     let db = directory
         .path()
         .join("conversation/.metheus/metheus.sqlite3");
-    let command = settings_command(&db, &provider);
-    // A direct retry is independent of the provider configuration and never starts a chat Turn.
-    let daemon = Daemon::launch(command).await;
-    let mut events = daemon.events(&client, id, 0).await;
-    let mut failures = Vec::new();
-    let mut successful = None;
-    while failures.len() < 2 || successful.is_none() {
-        let event = next_tool_event(&mut events).await;
-        match event["status"].as_str().unwrap() {
-            "failed" => failures.push(event),
-            "completed" => successful = Some(event),
-            _ => {}
-        }
-    }
-    let selected = failures
-        .iter()
-        .find(|event| &event["id"] == selected_call)
-        .expect("the selected edit failure was replayed");
-    assert!(
-        selected["problem"]["code"]
-            .as_str()
-            .unwrap()
-            .starts_with("tool_")
-    );
-    assert!(selected["problem"].get("output").is_none());
-    assert_eq!(selected["retry"]["outcomeUnknown"], true);
-    assert!(
-        !selected.to_string().contains("old_text"),
-        "tool inputs stay out of Conversation events"
-    );
-    assert!(failures.iter().all(|event| event["retry"].is_object()));
-    let call = selected["id"].as_str().unwrap();
-    let confirm = |bot: &str, call: &str| {
-        client
-            .post(format!("{}/bots/{bot}/tools/{call}/retry", daemon.url))
-            .bearer_auth(SETTINGS_TOKEN)
-            .send()
-    };
-    assert_eq!(
-        confirm(bot_id(&other), call).await.unwrap().status(),
-        StatusCode::CONFLICT
-    );
-    let completed = successful.unwrap();
-    let completed_item = timeline_items(&before_restart)
-        .iter()
-        .find(|item| item["kind"] == "tool" && item["tool"] == completed)
-        .expect("the original completed tool is in the Timeline");
-    assert_eq!(completed_item["settled"], true);
+    let daemon = Daemon::start(&db, &provider).await;
     let restored = daemon.snapshot(&client, id).await;
-    assert!(
-        timeline_items(&restored).contains(completed_item),
-        "the completed tool retains its position after restart"
-    );
-    let original_failure = timeline_items(&restored)
-        .iter()
-        .find(|item| item["kind"] == "tool" && item["tool"]["id"] == call)
-        .expect("the failed tool has a Timeline position");
-    assert_eq!(original_failure["tool"]["status"], "failed");
-    assert_eq!(
-        confirm(id, completed["id"].as_str().unwrap())
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let (first, duplicate) = tokio::join!(confirm(id, call), confirm(id, call));
-    let mut statuses = [first.unwrap().status(), duplicate.unwrap().status()];
-    statuses.sort();
-    assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
-    let running = next_tool_event(&mut events).await;
-    assert_eq!(running["retryOf"], call);
-    assert_eq!(running["status"], "running");
-    let completed = next_tool_event(&mut events).await;
-    assert_eq!(completed["id"], running["id"]);
-    assert_eq!(completed["status"], "completed", "{completed}");
-    assert_ne!(completed["id"], call);
-    let retried = daemon.snapshot(&client, id).await;
-    let items = timeline_items(&retried);
-    let retry_item = items
-        .iter()
-        .find(|item| item["kind"] == "tool" && item["tool"] == completed)
-        .expect("the retry creates its own completed Timeline item");
-    assert_eq!(retry_item["tool"]["retryOf"], call);
-    assert_eq!(retry_item["settled"], true);
-    assert!(timeline_position(retry_item) > timeline_position(original_failure));
-    assert!(
-        items.contains(original_failure),
-        "the failed attempt remains at its original position"
-    );
-    assert_eq!(
-        confirm(id, call).await.unwrap().status(),
-        StatusCode::CONFLICT,
-        "the original offer is stale after the retry"
-    );
+    assert_eq!(timeline_items(&restored), timeline_items(&before_restart));
+    let mut reply = send(&daemon, &client, &bot, "Update selected.txt only.").await;
+    let edit = json!({"path":"selected.txt", "edits":[{"old_text":"old", "new_text":"new"}]});
+    tool(provider.next().await, 4, "edit", edit.clone()).await;
+    let refused = provider.next().await;
+    assert!(latest_result(&refused).contains("outcome_unknown"));
+    let mut events = daemon
+        .events(
+            &client,
+            id,
+            restored["cursor"].as_str().unwrap().parse().unwrap(),
+        )
+        .await;
+    tool(refused, 5, "edit", edit).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["outcomeUnknown"], true);
     assert_eq!(
         fs::read_to_string(work.join("selected.txt")).unwrap(),
-        "new"
+        "old"
     );
+    let approval_id = pending["id"].as_str().unwrap();
+    let response = client
+        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision": "approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let continued = provider.next().await;
+    assert_eq!(
+        fs::read_to_string(work.join("selected.txt")).unwrap(),
+        "new",
+        "{}",
+        latest_result(&continued)
+    );
+    chat_reply(continued, &mut reply, "The selected file is updated.").await;
     assert_eq!(fs::read_to_string(work.join("other.txt")).unwrap(), "old");
     assert_eq!(
         fs::read_to_string(work.join("sibling.txt")).unwrap(),
         "keep me"
     );
-    assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
 
@@ -963,6 +892,142 @@ const SHELL_COMMAND: &str = "if ((Test-Path Env:OPENAI_API_KEY) -or (Test-Path E
 const TIMEOUT_COMMAND: &str = "printf 'before-timeout\\n'; sleep 10";
 #[cfg(windows)]
 const TIMEOUT_COMMAND: &str = "[Console]::WriteLine('before-timeout'); Start-Sleep -Seconds 10";
+
+#[cfg(unix)]
+const APPEND_FIXTURE: &str = "printf x >> report.txt";
+#[cfg(windows)]
+const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Value x -NoNewline";
+
+#[tokio::test]
+async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write()
+{
+    for restart in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3");
+        let mut provider = Provider::start().await;
+        let (mut daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
+        let client = http_client();
+        let bot = create_bot(&daemon, &client).await;
+        let id = bot_id(&bot);
+        let text = "Add the marker to the report.";
+        let interim = "I’m adding the marker.";
+        let mut stream = send(&daemon, &client, &bot, text).await;
+        let first = provider.next().await;
+        first.text(interim).await;
+        tool(
+            first,
+            1,
+            "shell",
+            json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null}),
+        )
+        .await;
+        assert_eq!(stream.expect("fragment").await["text"], interim);
+        let published = stream.expect("committed").await;
+        assert_eq!(published["interim"], true);
+        let held = provider.next().await;
+        let report = work.join("report.txt");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        let message_id = daemon.read(&client, id).await["messages"][0]["id"]
+            .as_i64()
+            .unwrap();
+
+        let expected = if restart {
+            daemon.stop().await;
+            drop((held, stream));
+            let mut command = settings_command(&db, &provider);
+            command
+                .env("METHEUS_AGENT_MODEL", "gpt-4.1-mini")
+                .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+            daemon = Daemon::launch(command).await;
+            "turn_daemon_interrupted"
+        } else {
+            held.text("Finishing the update").await;
+            stream.expect("fragment").await;
+            drop(held);
+            assert_eq!(
+                stream.expect("error").await["code"],
+                "turn_stream_truncated"
+            );
+            "turn_stream_truncated"
+        };
+        let snapshot = daemon.snapshot(&client, id).await;
+        assert_eq!(
+            timeline_items(&snapshot)[0]["work"]["problem"]["code"],
+            expected
+        );
+        let retry = || {
+            client
+                .post(format!("{}/bots/{id}/work/{message_id}/retry", daemon.url))
+                .bearer_auth(SETTINGS_TOKEN)
+                .send()
+        };
+        let (one, two) = tokio::join!(retry(), retry());
+        let mut statuses = [one.unwrap().status(), two.unwrap().status()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
+
+        let call = provider.next().await;
+        let history = call.chat_messages();
+        assert_eq!(
+            history
+                .iter()
+                .filter(|item| item["content"] == format!("[Input to resume]\n{text}"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|item| item["content"] == interim)
+                .count(),
+            1
+        );
+        let brief = call.last_message()["content"].as_str().unwrap();
+        assert!(brief.contains("Continue the interrupted work"));
+        assert!(brief.contains("Completed external operations: shell (Agent Daemon)"));
+        assert!(!brief.contains(APPEND_FIXTURE));
+        let mut events = daemon.events(&client, id, 0).await;
+        tool(call, 2, "shell", json!({"command": APPEND_FIXTURE})).await;
+        let pending = loop {
+            let item = events.until("item").await;
+            let approval = &item["approval"];
+            if approval["tool"] == "shell" && approval["status"] == "pending" {
+                break approval.clone();
+            }
+        };
+        assert_eq!(pending["outcomeUnknown"], true);
+        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        let approval = pending["id"].as_str().unwrap();
+        let response = client
+            .post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(&json!({"decision": "deny"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let call = provider.next().await;
+        call.text("The marker was already added.").await;
+        call.finish().await;
+        loop {
+            if events.until("committed").await["text"] == "The marker was already added." {
+                break;
+            }
+        }
+        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        assert_eq!(
+            super::transcript(&daemon.read(&client, id).await),
+            [
+                ("user", text),
+                ("assistant", interim),
+                ("assistant", "The marker was already added."),
+            ]
+        );
+        daemon.stop().await;
+    }
+}
 
 #[tokio::test]
 async fn host_tools_complete_a_confined_file_and_shell_workflow() {

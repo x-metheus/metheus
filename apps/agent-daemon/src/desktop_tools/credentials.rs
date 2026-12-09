@@ -12,10 +12,10 @@ use crate::store::vault::{References, SavedRevisions, VaultStore};
 
 pub(super) const ARGUMENT: &str = "credentials";
 pub(super) const UNAVAILABLE: &str = "The Agent Daemon could not access the Credential Vault.";
-const STALE: &str = "An attached credential changed. Review the Credential Vault in Desktop Settings, then confirm Retry in Conversation activity for fresh approval.";
+const STALE: &str = "An attached credential changed. Review the Credential Vault in Desktop Settings, then request the operation again for fresh approval.";
 const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
 pub(super) use crate::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED as UNATTENDED_CODE;
-const UNATTENDED: &str = "Credentialed desktop shell commands require approval on the Target Device. Review the Credential Vault in Desktop Settings, then confirm Retry in Conversation activity. Use interactive Chat for a command that needs a desktop credential attachment.";
+const UNATTENDED: &str = "Credentialed desktop shell commands require approval on the Target Device. Review the Credential Vault in Desktop Settings. Use interactive Chat for a command that needs a desktop credential attachment.";
 
 pub(super) fn nonempty(value: &Value) -> bool {
     value.as_array().is_none_or(|entries| !entries.is_empty())
@@ -103,11 +103,19 @@ pub(super) struct Proposal {
     pub(super) detail: CredentialDetail,
 }
 
+pub(super) struct Delivery {
+    pub(super) payload: Vec<u8>,
+    pub(super) checks: DispatchCredentials,
+}
+
+pub(super) struct DispatchCredentials {
+    pub(super) revisions: Arc<SavedRevisions>,
+    pub(super) handles: Vec<String>,
+    pub(super) scope: Option<CredentialScope>,
+}
+
 impl Proposal {
-    pub(super) async fn deliver(
-        self,
-        vault: &VaultStore,
-    ) -> Result<(Vec<u8>, Arc<SavedRevisions>), &'static str> {
+    pub(super) async fn deliver(self, vault: &VaultStore) -> Result<Delivery, &'static str> {
         let AttachmentRequest {
             mut references,
             entries,
@@ -129,6 +137,7 @@ impl Proposal {
         {
             return Err(STALE);
         }
+        let handles = references.keys().cloned().collect();
         let ephemeral = resolve_credentials(vault, scope.as_ref(), references)
             .await
             .map_err(refusal)?;
@@ -143,7 +152,14 @@ impl Proposal {
                 "The credential attachment is too large. Select fewer fields and confirm a fresh operation.",
             );
         }
-        Ok((bytes, self.revisions))
+        Ok(Delivery {
+            payload: bytes,
+            checks: DispatchCredentials {
+                revisions: self.revisions,
+                handles,
+                scope,
+            },
+        })
     }
 }
 
@@ -210,7 +226,8 @@ mod tests {
                 proposal
                     .deliver(&vault)
                     .await
-                    .unwrap_err()
+                    .err()
+                    .expect("unavailable one-time credential")
                     .contains("one-time credential is unavailable")
             );
         }

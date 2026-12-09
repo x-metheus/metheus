@@ -77,7 +77,7 @@ async fn read_page(url: Url, mut response: Response) -> Result<Page, Failure> {
         .unwrap_or(UTF_8);
     let (body, mut truncated) = crate::network::read_truncated(&mut response, BODY_LIMIT)
         .await
-        .map_err(|_| Failure::Unavailable)?;
+        .map_err(|error| Failure::transport(&error))?;
 
     let mut text = if is_html {
         tokio::task::spawn_blocking(move || html_text(&encoding.decode(&body).0))

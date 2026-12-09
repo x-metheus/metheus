@@ -72,8 +72,8 @@ export function setBotAction(botAction: BotAction | undefined, expected?: BotAct
 }
 
 export function queueNotificationTarget(scope: ConnectionScope, target: NotificationTarget) {
-  if (!target.requestId && !target.toolId) return;
-  appUiStore.setState(state => ({ ...state, notificationTargets: [...state.notificationTargets, { scope, target }] }));
+  const entry: QueuedNotification = { scope, target };
+  appUiStore.setState(state => ({ ...state, notificationTargets: [...state.notificationTargets, entry] }));
 }
 
 export function useNotificationTarget(scope: ConnectionScope) {

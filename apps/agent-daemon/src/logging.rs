@@ -1,9 +1,16 @@
-//! Agent Daemon log destination selection.
+//! Agent Daemon log destination selection and allowlisted activity events.
 
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::DaemonHomeError;
+use metheus_protocol::ProblemKind;
+use uuid::Uuid;
 
 use crate::store::InvalidTimelineItem;
 use crate::store::schema::{BackupOperation, OpenError};
@@ -28,6 +35,243 @@ pub(super) fn init(directory: Option<std::io::Result<PathBuf>>) {
             ?kind,
             "runtime log file unavailable"
         );
+    }
+}
+
+/// Give dynamic tool names and user-authored titles a fixed label. Their contents can be secrets.
+pub(crate) fn tool_name(name: &str) -> &'static str {
+    match name {
+        "shell" => "shell",
+        "read" => "read",
+        "edit" => "edit",
+        "write" => "write",
+        "desktop_read" => "desktop_read",
+        "desktop_edit" => "desktop_edit",
+        "desktop_write" => "desktop_write",
+        "desktop_shell" => "desktop_shell",
+        "http_request" => "http_request",
+        "vault_list" => "vault_list",
+        "mcp_call" => "mcp_call",
+        "attach_images" => "attach_images",
+        "ask_question" => "ask_question",
+        "recall" => "recall",
+        "scheduled_tasks" => "scheduled_tasks",
+        "request_credential" => "request_credential",
+        _ => "tool",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ActivityKind {
+    Tool,
+    Subagent,
+    Precheck,
+    ScheduledTask,
+}
+
+impl ActivityKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tool => "tool",
+            Self::Subagent => "subagent",
+            Self::Precheck => "precheck",
+            Self::ScheduledTask => "scheduled_task",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DestinationKind {
+    Daemon,
+    Desktop,
+    Http,
+    Mcp,
+    Model,
+}
+
+impl DestinationKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon",
+            Self::Desktop => "desktop",
+            Self::Http => "http",
+            Self::Mcp => "mcp",
+            Self::Model => "model",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TerminalStatus {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl TerminalStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+/// One execution's allowlisted log fields. Drop covers cancellation and abandoned work.
+pub(crate) struct Activity {
+    bot: Uuid,
+    correlation_id: Uuid,
+    kind: ActivityKind,
+    name: &'static str,
+    destination: DestinationKind,
+    start: Option<Instant>,
+}
+
+impl Activity {
+    pub(crate) fn start(
+        bot: Uuid,
+        correlation_id: Uuid,
+        kind: ActivityKind,
+        name: &str,
+        destination: DestinationKind,
+    ) -> Self {
+        let name = activity_name(kind, name);
+        log_activity_start(bot, correlation_id, kind, name, destination);
+        Self {
+            bot,
+            correlation_id,
+            kind,
+            name,
+            destination,
+            start: Some(Instant::now()),
+        }
+    }
+
+    pub(crate) fn finish(mut self, status: TerminalStatus, problem: Option<&ProblemKind>) {
+        self.log_completion(status, problem);
+    }
+
+    fn log_completion(&mut self, status: TerminalStatus, problem: Option<&ProblemKind>) {
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        // Serialize just the typed code. Problem bodies, parameters, and output are never log fields.
+        let problem = problem.and_then(|problem| serde_json::to_value(problem).ok());
+        let error_code = problem
+            .as_ref()
+            .and_then(|problem| problem["code"].as_str());
+        tracing::debug!(
+            bot = %self.bot, correlation_id = %self.correlation_id,
+            activity_kind = self.kind.label(), activity_name = self.name,
+            destination_kind = self.destination.label(), duration_ms = start.elapsed().as_millis() as u64,
+            terminal_status = status.label(), error_code, "Activity completed"
+        );
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        self.log_completion(TerminalStatus::Cancelled, None);
+    }
+}
+
+fn activity_name(kind: ActivityKind, name: &str) -> &'static str {
+    match kind {
+        ActivityKind::Tool => tool_name(name),
+        _ => kind.label(),
+    }
+}
+
+fn log_activity_start(
+    bot: Uuid,
+    correlation_id: Uuid,
+    kind: ActivityKind,
+    name: &'static str,
+    destination: DestinationKind,
+) {
+    tracing::debug!(
+        %bot, %correlation_id, activity_kind = kind.label(), activity_name = name,
+        destination_kind = destination.label(), "Activity started"
+    );
+}
+
+type ActivityKey = (Uuid, Uuid, ActivityKind);
+
+/// Keeps start times for activity whose settlement crosses a task or writer boundary.
+#[derive(Clone, Default)]
+pub(crate) struct Activities(Arc<Mutex<HashMap<ActivityKey, Activity>>>);
+
+impl Activities {
+    pub(crate) fn start(
+        &self,
+        bot: Uuid,
+        id: Uuid,
+        kind: ActivityKind,
+        name: &str,
+        destination: DestinationKind,
+    ) {
+        let name = activity_name(kind, name);
+        {
+            let mut activities = self.0.lock().expect("activity lock poisoned");
+            let std::collections::hash_map::Entry::Vacant(entry) =
+                activities.entry((bot, id, kind))
+            else {
+                return;
+            };
+            entry.insert(Activity {
+                bot,
+                correlation_id: id,
+                kind,
+                name,
+                destination,
+                start: Some(Instant::now()),
+            });
+        }
+        log_activity_start(bot, id, kind, name, destination);
+    }
+
+    pub(crate) fn finish(
+        &self,
+        bot: Uuid,
+        id: Uuid,
+        kind: ActivityKind,
+        status: TerminalStatus,
+        problem: Option<&ProblemKind>,
+    ) -> bool {
+        let activity = self
+            .0
+            .lock()
+            .expect("activity lock poisoned")
+            .remove(&(bot, id, kind));
+        if let Some(activity) = activity {
+            activity.finish(status, problem);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn discard_bot(&self, bot: Uuid) {
+        let cancelled: Vec<_> = self
+            .0
+            .lock()
+            .expect("activity lock poisoned")
+            .extract_if(|(owner, _, _), _| *owner == bot)
+            .collect();
+        drop(cancelled);
+    }
+
+    pub(crate) fn cancel_run(&self, run: Uuid) {
+        let cancelled: Vec<_> = self
+            .0
+            .lock()
+            .expect("activity lock poisoned")
+            .extract_if(|(_, id, kind), _| *kind == ActivityKind::ScheduledTask && *id == run)
+            .collect();
+        drop(cancelled);
     }
 }
 

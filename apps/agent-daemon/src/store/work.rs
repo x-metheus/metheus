@@ -1,16 +1,23 @@
 //! Durable work state for each authored input. Rig execution and credentials are process-local.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
-use metheus_protocol::{Problem, ProblemBody};
+use metheus_protocol::{Problem, ProblemBody, ProblemKind};
+use rig_core::error::{ErrorKind, ErrorReport};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use uuid::Uuid;
 
+use super::recovery::{self, ReceiptOwner};
 use super::{Admission, ConversationEvent, Store, events, notifications, restore_conversation};
 use crate::agent::conversation::UserMessageSource;
 use crate::attachments;
 use crate::desktop_tools::DesktopSource;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 pub(crate) struct Settlement {
@@ -19,6 +26,7 @@ pub(crate) struct Settlement {
     pub(crate) reports: Vec<Report>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Report {
     pub(crate) request: String,
     pub(crate) agent: String,
@@ -30,16 +38,42 @@ pub(crate) enum TurnFailure {
     ContextAfterTools,
     ProviderAuthentication,
     ProviderRateLimit,
-    IncompleteReply,
+    ProviderUnavailable,
+    StreamTruncated,
+    DaemonInterrupted,
+    EmptyModelReply,
+    BotFailed,
+    InterimReplyUnsaved,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StreamProgress {
+    BeforeOutput,
+    AfterOutput,
 }
 
 impl TurnFailure {
-    pub(crate) fn from_provider_status(status: Option<u16>) -> Option<Self> {
-        match status {
-            Some(401 | 403) => Some(Self::ProviderAuthentication),
-            Some(429) => Some(Self::ProviderRateLimit),
-            _ => None,
+    pub(crate) fn from_model_error(error: &ErrorReport, progress: StreamProgress) -> Self {
+        let provider_unavailable = matches!(error.kind, ErrorKind::Http | ErrorKind::Timeout)
+            || (error.kind == ErrorKind::ProviderResponse && error.retryable)
+            // Rig 0.47.1 represents a stream ending early as a retryable Response.
+            || error == &rig_core::serve::stream_truncated();
+        match error.http_status {
+            Some(401 | 403) => Self::ProviderAuthentication,
+            Some(429) => Self::ProviderRateLimit,
+            Some(500..=599) => Self::ProviderUnavailable,
+            _ if error.refusal => Self::EmptyModelReply,
+            Some(_) => Self::BotFailed,
+            _ if provider_unavailable && matches!(progress, StreamProgress::AfterOutput) => {
+                Self::StreamTruncated
+            }
+            _ if provider_unavailable => Self::ProviderUnavailable,
+            _ => Self::BotFailed,
         }
+    }
+
+    pub(crate) fn is_retryable_infrastructure(self) -> bool {
+        self.diagnostic().0.is_retryable_infrastructure()
     }
 
     fn diagnostic(self) -> (Problem, &'static str) {
@@ -60,31 +94,74 @@ impl TurnFailure {
                 Problem::TurnProviderRateLimited,
                 "The model provider rate-limited the request",
             ),
-            Self::IncompleteReply => (
-                Problem::TurnReplyIncomplete,
-                "Rig did not complete a reply; check the model and provider configuration",
+            Self::ProviderUnavailable => (
+                Problem::TurnProviderUnavailable,
+                "The model provider's connection or service failed",
+            ),
+            Self::StreamTruncated => (
+                Problem::TurnStreamTruncated,
+                "The model provider's stream ended before the reply finished",
+            ),
+            Self::DaemonInterrupted => (
+                Problem::TurnDaemonInterrupted,
+                "The Agent Daemon restarted before the Turn finished",
+            ),
+            Self::EmptyModelReply => (
+                Problem::TurnEmptyModelReply,
+                "The model returned no usable reply",
+            ),
+            Self::BotFailed => (
+                Problem::TurnBotFailed,
+                "The Bot's Turn failed without an infrastructure fault",
+            ),
+            Self::InterimReplyUnsaved => (
+                Problem::TurnResultUnsaved,
+                "The Agent Daemon could not store the Interim Reply",
             ),
         }
     }
 
-    fn problem(self) -> ProblemBody {
+    pub(crate) fn problem(self) -> ProblemBody {
         let (code, message) = self.diagnostic();
         ProblemBody::new(code, Cow::Borrowed(message))
     }
 
     const fn work_status(self) -> &'static str {
         match self {
-            Self::ContextRetryable => "interrupted",
+            Self::ContextRetryable | Self::DaemonInterrupted => "interrupted",
             _ => "failed",
         }
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Retry {
     Queued,
-    NotInterrupted,
-    DesktopConfirmation,
+    Unavailable,
     NotFound,
+}
+
+pub(crate) struct Continuation {
+    pub(crate) messages: Vec<i64>,
+    pub(crate) completed_effects: Vec<String>,
+}
+
+fn read_turn(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Uuid>> {
+    row.get::<_, Option<[u8; 16]>>(column)
+        .map(|id| id.map(Uuid::from_bytes))
+}
+
+fn retryable_work(status: &str, problem: Option<&str>) -> bool {
+    match (status, problem) {
+        // Older daemons persisted restart interruption without a problem body.
+        ("interrupted", None) => true,
+        ("interrupted" | "failed", Some(problem)) => {
+            serde_json::from_str::<ProblemBody>(problem).is_ok_and(|body| {
+                matches!(body.problem, ProblemKind::Daemon(code) if code.is_retryable_infrastructure())
+            })
+        }
+        _ => false,
+    }
 }
 
 fn status_event(
@@ -116,11 +193,12 @@ pub(super) fn restart(db: &mut Connection, configured: bool) -> Result<()> {
             .query_map([condition], read_source)?
             .collect::<rusqlite::Result<_>>()?)
     };
+    let interruption = serde_json::to_string(&TurnFailure::DaemonInterrupted.problem())?;
     for status in ["running", "waiting"] {
         for source in select(status)? {
             tx.execute(
-                "UPDATE conversation_work SET status = 'interrupted' WHERE message_id = ?1",
-                [source.message_id],
+                "UPDATE conversation_work SET status = 'interrupted', problem = ?2 WHERE message_id = ?1",
+                params![source.message_id, interruption],
             )?;
             status_event(&tx, source, "interrupted", configured)?;
         }
@@ -158,18 +236,21 @@ impl Store {
     }
 
     pub(crate) async fn consume_report(&self, bot: Uuid, report: Report) -> Result<()> {
+        let live = self.live.clone();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
-            settle(
+            let finished = settle(
                 &tx,
                 bot,
                 Settlement {
                     reports: vec![report],
                     ..Settlement::default()
                 },
-                Err(TurnFailure::IncompleteReply),
+                None,
+                Err(TurnFailure::BotFailed),
             )?;
             tx.commit()?;
+            live.report_consumed(bot, &finished);
             Ok(())
         })
         .await?;
@@ -182,7 +263,8 @@ impl Store {
             let mut query = db.connection.prepare_cached(
                 "SELECT m.bot_id, w.message_id FROM conversation_work w
                  JOIN messages m ON m.id = w.message_id
-                 WHERE w.status = 'queued' ORDER BY w.message_id",
+                 WHERE w.status = 'queued' AND (w.retry_leader IS NULL OR w.retry_leader = w.message_id)
+                 ORDER BY w.message_id",
             )?;
             Ok(query
                 .query_map([], read_source)?
@@ -195,7 +277,7 @@ impl Store {
         &self,
         source: UserMessageSource,
         history: super::History,
-    ) -> Result<Option<Admission>> {
+    ) -> Result<Option<(Admission, Option<Continuation>)>> {
         let db = self.db.lock().expect("SQLite connection lock poisoned");
         let Some(model) = db.settings.connection() else {
             return Ok(None);
@@ -206,8 +288,8 @@ impl Store {
             )),
             super::History::Live => None,
         };
-        let (text, desktop, card_response) = db.connection.query_row(
-            "SELECT m.text, d.message_id IS NOT NULL, d.sender, r.response
+        let (text, desktop, card_response, previous, retry_leader) = db.connection.query_row(
+            "SELECT m.text, d.message_id IS NOT NULL, d.sender, r.response, w.turn_id, w.retry_leader
              FROM messages m JOIN conversation_work w ON w.message_id = m.id
              LEFT JOIN desktop_work d ON d.message_id = m.id
              LEFT JOIN card_responses r ON r.message_id = m.id
@@ -222,46 +304,107 @@ impl Store {
                     row.get(0)?,
                     desktop,
                     super::card_responses::read_json(row, 3)?,
+                    read_turn(row, 4)?,
+                    row.get::<_, Option<i64>>(5)?,
                 ))
             },
         )?;
-        Ok(Some(Admission::Accepted {
-            history,
-            message_id: source.message_id,
-            text,
-            card_response,
-            attachments: attachments::for_message(&db.connection, source.message_id)?,
-            desktop,
-            model,
-        }))
+        let continuation = if let (Some(leader), Some(previous)) = (retry_leader, previous) {
+            ensure!(
+                leader == source.message_id,
+                "queued continuation has a different leader"
+            );
+            let mut query = db.connection.prepare_cached(
+                "SELECT message_id FROM conversation_work WHERE retry_leader = ?1 AND status = 'queued' ORDER BY message_id",
+            )?;
+            let messages = query
+                .query_map([leader], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let completed_effects = recovery::completed_effect_labels(recovery::effect_receipts(
+                &db.connection,
+                source.bot,
+                ReceiptOwner::Turn(previous),
+            )?);
+            Some(Continuation {
+                messages,
+                completed_effects,
+            })
+        } else {
+            None
+        };
+        let input_ids = continuation.as_ref().map_or_else(
+            || std::slice::from_ref(&source.message_id),
+            |continuation| continuation.messages.as_slice(),
+        );
+        let mut stored_attachments = Vec::new();
+        for &id in input_ids {
+            stored_attachments.extend(attachments::for_message(&db.connection, id)?);
+        }
+        Ok(Some((
+            Admission::Accepted {
+                history,
+                message_id: source.message_id,
+                text,
+                card_response,
+                attachments: stored_attachments,
+                desktop,
+                model,
+                execution: super::ActiveExecution::admit(&db.active_executions),
+            },
+            continuation,
+        )))
     }
 
     pub(crate) async fn retry(&self, source: UserMessageSource) -> Result<Retry> {
         let retry = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                let status: Option<String> = tx.query_row(
-                "SELECT w.status FROM conversation_work w JOIN messages m ON m.id = w.message_id
-                 WHERE m.bot_id = ?1 AND w.message_id = ?2",
-                params![source.bot.as_bytes(), source.message_id],
-                |row| row.get(0),
-            ).optional()?;
-                match status.as_deref() {
-                    None => return Ok(Retry::NotFound),
-                    Some("interrupted") => {}
-                    Some(_) => return Ok(Retry::NotInterrupted),
+                let current = tx.query_row(
+                    "SELECT w.status, w.problem, w.turn_id, w.retry_leader IS NOT NULL
+                     FROM conversation_work w JOIN messages m ON m.id = w.message_id
+                     WHERE m.bot_id = ?1 AND w.message_id = ?2",
+                    params![source.bot.as_bytes(), source.message_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, read_turn(row, 2)?, row.get::<_, bool>(3)?)),
+                ).optional()?;
+                let Some((status, problem, previous, continuing)) = current else {
+                    return Ok(Retry::NotFound);
+                };
+                if !retryable_work(&status, problem.as_deref()) {
+                    return Ok(Retry::Unavailable);
                 }
-                if super::tools::has_interrupted_desktop_tool(&tx, source.bot, |input, _| {
-                    input.source == Some(source.message_id)
-                })?
-                {
-                    return Ok(Retry::DesktopConfirmation);
+                let mut members = vec![source.message_id];
+                let mut continuation = continuing;
+                if let Some(turn) = previous {
+                    let mut work = tx.prepare_cached(
+                        "SELECT w.message_id, w.status, w.problem
+                         FROM conversation_work w JOIN messages m ON m.id = w.message_id
+                         WHERE w.turn_id = ?1 AND m.bot_id = ?2 AND w.message_id != ?3",
+                    )?;
+                    for row in work.query_map(params![turn.as_bytes(), source.bot.as_bytes(), source.message_id], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+                    })? {
+                        let (id, status, problem) = row?;
+                        if retryable_work(&status, problem.as_deref()) {
+                            members.push(id);
+                        }
+                    }
+                    continuation |= members.len() > 1 || has_partial_progress(&tx, source.bot, turn)?;
                 }
-                tx.execute(
-                    "UPDATE conversation_work SET status = 'queued', problem = NULL WHERE message_id = ?1",
-                    [source.message_id],
-                )?;
-                status_event(&tx, source, "queued", db.settings.connection().is_some())?;
+                let leader = continuation.then_some(source.message_id);
+                let configured = db.settings.connection().is_some();
+                for message_id in members {
+                    // Outstanding reports can still arrive as background results. They must
+                    // no longer settle the new attempt against this authored input.
+                    tx.execute(
+                        "DELETE FROM conversation_delegations WHERE message_id = ?1",
+                        [message_id],
+                    )?;
+                    tx.execute(
+                        "UPDATE conversation_work SET status = 'queued', problem = NULL, retry_leader = ?2 WHERE message_id = ?1",
+                        params![message_id, leader],
+                    )?;
+                    status_event(&tx, UserMessageSource { message_id, ..source }, "queued", configured)?;
+                }
                 tx.commit()?;
                 Ok(Retry::Queued)
             })
@@ -272,40 +415,99 @@ impl Store {
         Ok(retry)
     }
 
-    pub(crate) async fn start_work(&self, sources: Vec<UserMessageSource>) -> Result<()> {
-        self.run(move |db| {
+    pub(crate) async fn start_work(
+        &self,
+        bot: Uuid,
+        turn: Uuid,
+        sources: Vec<UserMessageSource>,
+        reports: Vec<Report>,
+    ) -> Result<Vec<i64>> {
+        let started = self.run(move |db| {
             let tx = db.connection.transaction()?;
+            let mut started = Vec::new();
             for source in sources {
-                let changed = tx.execute(
-                    "UPDATE conversation_work SET status = 'running'
+                let (previous, leader) = tx.query_row(
+                    "SELECT turn_id, retry_leader FROM conversation_work
                      WHERE message_id = ?1 AND status = 'queued'",
                     [source.message_id],
+                    |row| Ok((read_turn(row, 0)?, row.get::<_, Option<i64>>(1)?)),
                 )?;
-                ensure!(changed == 1, "work {} is not queued", source.message_id);
-                status_event(&tx, source, "running", true)?;
+                if let (Some(previous), Some(leader)) = (previous, leader) {
+                    ensure!(leader == source.message_id, "only the continuation leader can start work");
+                    recovery::transfer_effect_receipts(&tx, source.bot, ReceiptOwner::Turn(previous), ReceiptOwner::Turn(turn))?;
+                }
+                let mut update = tx.prepare_cached(
+                    "UPDATE conversation_work SET status = 'running', turn_id = ?2
+                     WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id",
+                )?;
+                let ids = update.query_map(params![source.message_id, turn.as_bytes()], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                started.extend(ids);
+            }
+            for &message_id in &started {
+                status_event(&tx, UserMessageSource { bot, message_id }, "running", true)?;
+            }
+            let mut previous_turns = BTreeSet::new();
+            for report in reports {
+                // A report resolves its own request and older requests to the same Agent.
+                // Bind waiting work before dispatch, including for a report-only Turn.
+                let mut select = tx.prepare_cached(
+                    "SELECT message_id, turn_id FROM conversation_work
+                     WHERE status = 'waiting' AND message_id IN (
+                         SELECT message_id FROM conversation_delegations WHERE bot_id = ?1 AND agent = ?2 AND id <= (
+                             SELECT id FROM conversation_delegations WHERE bot_id = ?1 AND request = ?3
+                         )
+                     )",
+                )?;
+                let waiting = select.query_map(params![bot.as_bytes(), report.agent, report.request], |row| {
+                    Ok((row.get::<_, i64>(0)?, read_turn(row, 1)?))
+                })?.collect::<rusqlite::Result<Vec<_>>>()?;
+                for (message_id, previous) in waiting {
+                    started.push(message_id);
+                    if previous == Some(turn) {
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE conversation_work SET turn_id = ?2 WHERE message_id = ?1",
+                        params![message_id, turn.as_bytes()],
+                    )?;
+                    previous_turns.extend(previous);
+                }
+            }
+            for previous in previous_turns {
+                let from = ReceiptOwner::Turn(previous);
+                let to = ReceiptOwner::Turn(turn);
+                if has_active_work(&tx, previous)? {
+                    // Coalesced inputs can be waiting for reports from different Subagents.
+                    recovery::copy_effect_receipts(&tx, bot, from, to)?;
+                } else {
+                    recovery::transfer_effect_receipts(&tx, bot, from, to)?;
+                }
             }
             tx.commit()?;
-            Ok(())
-        })
-        .await?;
+            Ok(started)
+        }).await?;
         self.events_changed();
-        Ok(())
+        Ok(started)
     }
 
     pub(crate) async fn add_delegation(
         &self,
         source: UserMessageSource,
+        turn: Uuid,
         report: Report,
     ) -> Result<()> {
         self.run(move |db| {
             db.connection.execute(
                 "INSERT INTO conversation_delegations (bot_id, agent, request, message_id)
-                 VALUES (?1, ?2, ?3, ?4)",
+                 SELECT ?1, ?2, ?3, ?4 FROM conversation_work
+                 WHERE message_id = ?4 AND turn_id = ?5 AND status IN ('running', 'waiting')",
                 params![
                     source.bot.as_bytes(),
                     report.agent,
                     report.request,
-                    source.message_id
+                    source.message_id,
+                    turn.as_bytes(),
                 ],
             )?;
             Ok(())
@@ -323,15 +525,24 @@ impl Store {
         let event = self
             .run_turn_settlement(bot, turn_id, move |db| {
                 let tx = db.connection.transaction()?;
+                let finished = settle(&tx, bot, work, Some(turn_id), Err(failure))?;
                 let data = serde_json::to_string(&super::TurnEvent {
                     turn_id,
-                    data: failure.problem(),
+                    data: FailedTurn {
+                        problem: failure.problem(),
+                        message_id: finished.last().copied(),
+                    },
                 })?;
                 let event = events::append(&tx, bot, "error", data)?;
-                settle(&tx, bot, work, Err(failure))?;
-                notifications::append(&tx, bot, notifications::Kind::ActionableFailure)?;
+                if failure.is_retryable_infrastructure() {
+                    notifications::append_actionable_failure(
+                        &tx,
+                        bot,
+                        metheus_protocol::NotificationDestination::Conversation,
+                    )?;
+                }
                 tx.commit()?;
-                Ok(event)
+                Ok((event, events::ActivitySettlement::WorkFinished(finished)))
             })
             .await?;
         self.events_changed();
@@ -339,12 +550,52 @@ impl Store {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FailedTurn {
+    #[serde(flatten)]
+    problem: ProblemBody,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<i64>,
+}
+
+pub(super) fn has_active_work(db: &Connection, turn: Uuid) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM conversation_work
+         WHERE turn_id = ?1 AND status IN ('running', 'waiting'))",
+        [turn.as_bytes()],
+        |row| row.get(0),
+    )
+}
+
+fn has_partial_progress(db: &Connection, bot: Uuid, turn: Uuid) -> Result<bool> {
+    let committed: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM conversation_events WHERE bot_id = ?1 AND name = 'committed'
+           AND json_extract(data, '$.turnId') = ?2 AND json_extract(data, '$.interim') = 1)
+             OR EXISTS (SELECT 1 FROM external_effect_guards WHERE bot_id = ?1 AND receipt_turn_id = ?3)",
+        params![bot.as_bytes(), turn.to_string(), turn.as_bytes()],
+        |row| row.get(0),
+    )?;
+    Ok(committed || !recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn))?.is_empty())
+}
+
 pub(super) fn settle(
     db: &Connection,
     bot: Uuid,
     mut work: Settlement,
+    turn_id: Option<Uuid>,
     outcome: Result<(), TurnFailure>,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
+    if let Some(turn) = turn_id {
+        let mut query = db.prepare_cached(
+            "SELECT message_id FROM conversation_work WHERE turn_id = ?1 AND status = 'running'",
+        )?;
+        work.started.extend(
+            query
+                .query_map([turn.as_bytes()], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?,
+        );
+    }
     let (terminal, problem) = match outcome {
         Ok(()) => ("completed", None),
         Err(failure) => (
@@ -370,18 +621,27 @@ pub(super) fn settle(
     work.started.append(&mut affected_reports);
     work.started.sort_unstable();
     work.started.dedup();
+    let mut finished = Vec::new();
     for id in work.started {
         let state: Option<String> = db
             .query_row(
                 "UPDATE conversation_work SET (status, problem) = (
                     SELECT CASE WHEN waiting THEN 'waiting' ELSE ?2 END,
                            CASE WHEN waiting THEN NULL ELSE ?3 END
-                    FROM (SELECT EXISTS (SELECT 1 FROM conversation_delegations WHERE message_id = ?1) AS waiting)
+                    FROM (SELECT (?2 = 'completed' OR ?4) AND EXISTS (
+                        SELECT 1 FROM conversation_delegations WHERE message_id = ?1
+                    ) AS waiting)
                  ) WHERE message_id = ?1 AND status IN ('running', 'waiting') RETURNING status",
-                params![id, terminal, problem],
+                params![id, terminal, problem, turn_id.is_none()],
                 |row| row.get(0),
             )
             .optional()?;
+        if matches!(
+            state.as_deref(),
+            Some("completed" | "failed" | "interrupted")
+        ) {
+            finished.push(id);
+        }
         if let Some(state) = state {
             status_event(
                 db,
@@ -400,21 +660,17 @@ pub(super) fn settle(
         } else {
             "failed"
         };
-        let changed = db.execute(
-            "UPDATE conversation_work SET status = ?2, problem = ?3 WHERE message_id = ?1 AND status = 'queued'",
-            params![id, status, problem],
+        let mut update = db.prepare_cached(
+            "UPDATE conversation_work SET status = ?2, problem = ?3
+             WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id",
         )?;
-        if changed == 1 {
-            status_event(
-                db,
-                UserMessageSource {
-                    bot,
-                    message_id: id,
-                },
-                status,
-                true,
-            )?;
+        let ids = update
+            .query_map(params![id, status, problem], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        for message_id in ids {
+            status_event(db, UserMessageSource { bot, message_id }, status, true)?;
+            finished.push(message_id);
         }
     }
-    Ok(())
+    Ok(finished)
 }

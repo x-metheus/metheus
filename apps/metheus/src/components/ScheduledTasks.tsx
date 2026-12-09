@@ -4,13 +4,14 @@ import { XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, DaemonError, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, type ScheduledRunFailure, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
+import { openSettings } from "../lib/appUiStore.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
-import { problemFromError } from "../lib/problems.ts";
+import { problemControls, problemFromError, renderProblem } from "../lib/problems.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
@@ -23,7 +24,7 @@ export function ScheduledTasks({ scope, botId, close }: {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const queryKey = scheduledTasksKey(scope.expectedOrigin, botId);
-  const plans = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal, scope) });
+  const tasks = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal, scope) });
   const update = useMutation({
     mutationFn: async ({ id, enabled }: { id: string; enabled?: boolean }) => {
       if (enabled !== undefined) {
@@ -40,7 +41,12 @@ export function ScheduledTasks({ scope, botId, close }: {
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 
-  const error = plans.error ?? update.error;
+  const dismiss = useMutation({
+    mutationFn: (run: string) => agentDaemon.dismissScheduledRunFailure(botId, run, scope),
+    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+  });
+  const { plans, failures } = tasks.data ?? {};
+  const error = tasks.error ?? update.error ?? dismiss.error;
 
   return <aside id="scheduled-tasks" aria-labelledby="scheduled-tasks-title"
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
@@ -48,25 +54,32 @@ export function ScheduledTasks({ scope, botId, close }: {
       <h2 id="scheduled-tasks-title" className="text-sm font-semibold">{translate(locale, "scheduledTasks.title")}</h2>
       <Button variant="ghost" size="icon-sm" aria-label={translate(locale, "scheduledTasks.close")} onClick={close}><XIcon /></Button>
     </div>
-    <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4">
-      {plans.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-3 sm:p-4">
+      {tasks.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
       </p>}
-      {error && <ProblemDisplay className="mb-3" problem={problemFromError(error)}
+      {error && <ProblemDisplay problem={problemFromError(error)}
         actions={{
-          ...(plans.isError ? { retry: () => void plans.refetch() } : {}),
-          reload: () => { update.reset(); void plans.refetch(); },
-        }} busy={plans.isFetching} />}
-      {plans.data?.length === 0 && <p className="text-sm text-muted-foreground">{translate(locale, "scheduledTasks.empty")}</p>}
-      {!!plans.data?.length && <ul className="flex flex-col gap-3">
-        {plans.data.map(plan => {
+          ...(tasks.isError ? { retry: () => void tasks.refetch() } : {}),
+          reload: () => { update.reset(); dismiss.reset(); void tasks.refetch(); },
+        }} busy={tasks.isFetching} />}
+      {plans?.length === 0 && failures?.length === 0 && <p className="text-sm text-muted-foreground">{translate(locale, "scheduledTasks.empty")}</p>}
+      {!!failures?.length && <section aria-labelledby="scheduled-task-failures" className="flex flex-col gap-2">
+        <h3 id="scheduled-task-failures" className="text-sm font-medium">{translate(locale, "scheduledTasks.failures")}</h3>
+        <ul className="flex flex-col gap-3">
+          {failures.map(failure => <FailureRow key={failure.run} failure={failure} locale={locale}
+            dismiss={() => dismiss.mutate(failure.run)} busy={dismiss.isPending} />)}
+        </ul>
+      </section>}
+      {!!plans?.length && <ul className="flex flex-col gap-3">
+        {plans.map(plan => {
           const ongoing = Boolean(plan.recurrence || plan.trigger);
           const removeAction = ongoing ? "delete" : "cancel";
           return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
             <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
             <TriggerDetails plan={plan} locale={locale} />
             {plan.trigger?.kind === "webhook" && <WebhookDetails scope={scope} botId={botId} taskId={plan.id} locale={locale}
-              reload={() => void plans.refetch()} />}
+              reload={() => void tasks.refetch()} />}
             {plan.running && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.running")}</p>}
             {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
               <label className="text-xs" htmlFor={`schedule-${plan.id}`}>
@@ -88,6 +101,34 @@ export function ScheduledTasks({ scope, botId, close }: {
       </ul>}
     </div>
   </aside>;
+}
+
+function FailureRow({ failure, locale, dismiss, busy }: {
+  failure: ScheduledRunFailure; locale: Locale; dismiss: () => void; busy: boolean;
+}) {
+  const date = failure.failedAt != null ? new Date(failure.failedAt) : null;
+  const taskName = failure.taskName ?? translate(locale, "scheduledTasks.unnamedTask");
+  const shortcuts = {
+    providers: { section: "providers", label: problemControls[locale].openProviders },
+    credentials: { section: "credential-vault", label: problemControls[locale].openCredentialVault },
+    mcp: { section: "connect-apps", label: translate(locale, "scheduledTasks.openMcpSettings") },
+  } as const;
+  const shortcut = failure.settingsShortcut && shortcuts[failure.settingsShortcut];
+  return <li className="flex flex-col gap-2 rounded-md border p-3">
+    <h4 className="wrap-break-word text-sm font-medium">{taskName}</h4>
+    {date && <time dateTime={date.toISOString()} className="text-xs text-muted-foreground">
+      {new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date)}
+    </time>}
+    {failure.deletedOneTimePlan && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.oneTimePlanRemoved")}</p>}
+    <p className="wrap-break-word text-sm text-destructive">{renderProblem(locale, failure.problem).text}</p>
+    <div className="flex flex-wrap gap-2">
+      {shortcut && <Button size="sm" variant="outline" onClick={() => openSettings(shortcut.section)}>{shortcut.label}</Button>}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={dismiss}
+        aria-label={translate(locale, "scheduledTasks.dismissFailureFor", { name: taskName })}>
+        {translate(locale, "scheduledTasks.dismissFailure")}
+      </Button>
+    </div>
+  </li>;
 }
 
 function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale }) {

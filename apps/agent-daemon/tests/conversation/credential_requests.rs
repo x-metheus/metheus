@@ -6,7 +6,7 @@ mod one_time;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
-use super::host_tools::{next_tool_event, pair};
+use super::host_tools::pair;
 use super::scheduled_tasks::{chat_tool, tool_definition};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, assert_secret_free,
@@ -531,7 +531,7 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
 }
 
 #[tokio::test]
-async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stale_work() {
+async fn credential_requests_refuse_invalid_prompts_and_open_a_fresh_request_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
@@ -648,7 +648,7 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
     provider
         .next()
         .await
-        .tools(&[("restart", TOOL, ephemeral)])
+        .tools(&[("restart", TOOL, ephemeral.clone())])
         .await;
     let original = request(&mut events, "pending").await;
     let cursor = events.cursor.unwrap();
@@ -674,24 +674,17 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
         .status(),
         StatusCode::CONFLICT
     );
-    let failed = loop {
-        let event = next_tool_event(&mut events).await;
-        if event["retry"].is_object() {
-            break event;
-        }
-    };
-    let response = client
-        .post(chat.url(&format!("/tools/{}/retry", failed["id"].as_str().unwrap())))
-        .bearer_auth(&token)
-        .send()
+    let mut fresh_reply = chat.send("Request a fresh one-time login.").await;
+    provider
+        .next()
         .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    let retry = request(&mut events, "pending").await;
-    assert_ne!(retry["id"], original["id"]);
-    assert_eq!(retry["persistence"], "ephemeral");
-    assert_eq!(retry["reason"], original["reason"]);
-    assert_eq!(retry["fields"], original["fields"]);
+        .tools(&[("fresh", TOOL, ephemeral)])
+        .await;
+    let fresh = request(&mut events, "pending").await;
+    assert_ne!(fresh["id"], original["id"]);
+    assert_eq!(fresh["persistence"], "ephemeral");
+    assert_eq!(fresh["reason"], original["reason"]);
+    assert_eq!(fresh["fields"], original["fields"]);
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = format!("http://{}", socket.local_addr().unwrap());
     let upstream = tokio::spawn(async move {
@@ -711,22 +704,14 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
     let mut input = capture(SECRETS[0], &[&host]);
     input["persistence"] = json!("ephemeral");
     assert_eq!(
-        chat.resolve(&retry["id"], &token, input).await.status(),
+        chat.resolve(&fresh["id"], &token, input).await.status(),
         StatusCode::ACCEPTED
     );
     let fulfilled = request(&mut events, "fulfilled").await;
-    assert_eq!(fulfilled["id"], retry["id"]);
+    assert_eq!(fulfilled["id"], fresh["id"]);
     assert_eq!(fulfilled["fulfillment"], json!({"persistence":"ephemeral"}));
     let resumed = provider.next().await;
-    let output = resumed.body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rev()
-        .filter_map(|message| message["tool_call_id"].as_str())
-        .map(|id| tool_output(&resumed.body, id))
-        .find(|output| output["persistence"] == "ephemeral")
-        .expect("the resumed Turn receives the confirmed capture result");
+    let output = tool_output(&resumed.body, "fresh");
     let handle = output["handle"].as_str().unwrap();
     assert!(!fulfilled.to_string().contains(handle));
     let read_reports = json!({
@@ -734,16 +719,16 @@ async fn credential_requests_refuse_invalid_and_repeated_prompts_then_retry_stal
         "headers":{"Authorization":format!("{{{{secret:{handle}.password}}}}")}
     });
     resumed
-        .tools(&[("use-retry", "http_request", read_reports.clone())])
+        .tools(&[("use-fresh", "http_request", read_reports.clone())])
         .await;
     let used = provider.next().await;
-    assert_eq!(tool_output(&used.body, "use-retry")["status"], 200);
-    used.text("Reports fetched after retry.").await;
-    used.finish().await;
-    assert_eq!(
-        events.until("committed").await["text"],
-        "Reports fetched after retry."
-    );
+    assert_eq!(tool_output(&used.body, "use-fresh")["status"], 200);
+    chat_reply(
+        used,
+        &mut fresh_reply,
+        "Reports fetched using the fresh login.",
+    )
+    .await;
 
     let mut later = chat
         .send("Check whether the one-time login is still available.")
@@ -839,6 +824,8 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
 
 #[tokio::test]
 async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_paired_desktop() {
+    use super::scheduled_tasks::wait_for_failures;
+
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
@@ -887,7 +874,7 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
             .unwrap(),
     );
     while alerts.next().await.unwrap().0 != "caught_up" {}
-    let mut events = chat.events(0).await;
+    let snapshot = daemon.snapshot(&client, chat.bot).await;
     let triggered = client
         .post(format!(
             "{}{}",
@@ -903,39 +890,20 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     let call = provider.next().await;
     assert!(tool_definition(&call, TOOL).is_some());
     call.tools(&[("unattended", TOOL, login())]).await;
-    let failed = loop {
-        let (name, mut item) = events.next().await.unwrap();
-        assert_ne!(name, EVENT, "unattended Runs never open a request");
-        if name == "item"
-            && let Some(tool) = item.get_mut("tool")
-            && tool["credentialRecovery"] == true
-            && tool["status"] == "failed"
-        {
-            assert!(tool["retry"].is_object());
-            assert_eq!(
-                tool["problem"]["code"],
-                "tool_credential_request_needs_conversation"
-            );
-            break tool.take();
-        }
-    };
     let notification = alerts.until("device_notification").await;
     assert_eq!(notification["kind"], "actionable_failure");
-    assert_eq!(notification["toolId"], failed["id"]);
-    let recoveries: Value = client
-        .get(format!("{}/credential-recoveries", daemon.url))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    assert_eq!(notification["destination"], "scheduled_tasks");
+    assert!(notification.get("toolId").is_none());
+    let failures = wait_for_failures(&daemon, &client, chat.bot, 1).await;
+    assert_eq!(failures[0]["task"], task);
     assert_eq!(
-        recoveries,
-        json!([{"bot": chat.bot, "botName": bot["name"], "toolId": failed["id"]}])
+        failures[0]["problem"]["code"],
+        "tool_credential_request_needs_conversation"
+    );
+    assert_eq!(failures[0]["settingsShortcut"], "credentials");
+    assert_eq!(
+        daemon.snapshot(&client, chat.bot).await["items"],
+        snapshot["items"]
     );
     assert_eq!(
         transcript(&daemon.read(&client, chat.bot).await),

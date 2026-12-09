@@ -1,7 +1,7 @@
 use crate::connection_ipc::ConnectionScope;
 use crate::daemon_proxy::{require_main, CurrentProxy};
 use crate::shell_error::ShellError;
-use metheus_protocol::ShellProblem::ShellNotificationFailed;
+use metheus_protocol::{NotificationDestination, ShellProblem::ShellNotificationFailed};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -14,11 +14,11 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub(super) struct NotificationTarget {
     bot: Uuid,
+    destination: NotificationDestination,
     request_id: Option<Uuid>,
-    tool_id: Option<Uuid>,
 }
 
-/// The Conversation target of an activated Device Notification.
+/// The desktop target of an activated Device Notification.
 #[derive(Clone, Deserialize, Serialize, Type, Event)]
 pub(super) struct DeviceNotificationOpened {
     scope: ConnectionScope,
@@ -90,4 +90,25 @@ pub(super) fn show_device_notification(
         )
         .detail(error)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_activation_preserves_the_destination_and_connection_scope() {
+        let payload = json!({
+            "bot": Uuid::nil(), "requestId": null,
+            "scope": {"expectedOrigin": "https://daemon.example", "connectionGeneration": "2"},
+            "destination": "scheduled_tasks",
+        });
+        let opened: DeviceNotificationOpened = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(
+            opened.target.destination,
+            NotificationDestination::ScheduledTasks
+        );
+        assert_eq!(serde_json::to_value(opened).unwrap(), payload);
+    }
 }

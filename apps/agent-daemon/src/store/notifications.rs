@@ -1,6 +1,7 @@
 //! Live Device Notifications share the Conversation event commit order.
 
 use anyhow::Result;
+use metheus_protocol::NotificationDestination;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,9 +24,15 @@ pub(crate) enum Kind {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum StoredNotification {
-    CredentialRequest { request_id: Uuid },
-    CredentialFailure { tool_id: Uuid },
-    BackgroundResult { summary: String },
+    ActionableFailure {
+        destination: NotificationDestination,
+    },
+    CredentialRequest {
+        request_id: Uuid,
+    },
+    BackgroundResult {
+        summary: String,
+    },
     Kind(Kind),
 }
 
@@ -34,17 +41,9 @@ pub(crate) struct Notification {
     pub(crate) bot: Uuid,
     pub(crate) bot_name: String,
     pub(crate) kind: Kind,
+    pub(crate) destination: NotificationDestination,
     pub(crate) request_id: Option<Uuid>,
-    pub(crate) tool_id: Option<Uuid>,
     pub(crate) summary: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CredentialRecovery {
-    bot: Uuid,
-    bot_name: String,
-    tool_id: Uuid,
 }
 
 pub(crate) enum LiveEvent {
@@ -63,6 +62,16 @@ impl LiveEvent {
 
 pub(super) fn append(db: &Connection, bot: Uuid, kind: Kind) -> Result<()> {
     events::append(db, bot, EVENT, serde_json::to_string(&kind)?)?;
+    Ok(())
+}
+
+pub(super) fn append_actionable_failure(
+    db: &Connection,
+    bot: Uuid,
+    destination: NotificationDestination,
+) -> Result<()> {
+    let data = serde_json::to_string(&StoredNotification::ActionableFailure { destination })?;
+    events::append(db, bot, EVENT, data)?;
     Ok(())
 }
 
@@ -95,12 +104,6 @@ pub(super) fn append_credential_request(
     Ok(())
 }
 
-pub(super) fn append_credential_failure(db: &Connection, bot: Uuid, tool_id: Uuid) -> Result<()> {
-    let data = serde_json::to_string(&StoredNotification::CredentialFailure { tool_id })?;
-    events::append(db, bot, EVENT, data)?;
-    Ok(())
-}
-
 fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
     let mut select = db.prepare_cached(
         "SELECT e.id, b.id, e.name, e.data, b.name FROM conversation_events e
@@ -114,29 +117,34 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
         let sequence = row.get(0)?;
         let name = row.get_ref(2)?.as_str()?;
         let entry = if name == EVENT {
-            let (kind, request_id, tool_id, summary) =
+            let (kind, destination, request_id, summary) =
                 match serde_json::from_str(row.get_ref(3)?.as_str()?)? {
-                    StoredNotification::Kind(kind) => (kind, None, None, None),
+                    StoredNotification::Kind(kind) => {
+                        (kind, NotificationDestination::Conversation, None, None)
+                    }
+                    StoredNotification::ActionableFailure { destination } => {
+                        (Kind::ActionableFailure, destination, None, None)
+                    }
                     StoredNotification::CredentialRequest { request_id } => (
                         Kind::CredentialRequestRequired,
+                        NotificationDestination::Conversation,
                         Some(request_id),
                         None,
-                        None,
                     ),
-                    StoredNotification::CredentialFailure { tool_id } => {
-                        (Kind::ActionableFailure, None, Some(tool_id), None)
-                    }
-                    StoredNotification::BackgroundResult { summary } => {
-                        (Kind::BackgroundResult, None, None, Some(summary))
-                    }
+                    StoredNotification::BackgroundResult { summary } => (
+                        Kind::BackgroundResult,
+                        NotificationDestination::Conversation,
+                        None,
+                        Some(summary),
+                    ),
                 };
             LiveEvent::Notification(Notification {
                 sequence,
                 bot: Uuid::from_bytes(row.get(1)?),
                 bot_name: row.get(4)?,
                 kind,
+                destination,
                 request_id,
-                tool_id,
                 summary,
             })
         } else {
@@ -167,30 +175,6 @@ impl Store {
         self.run(move |db| read_page(&db.connection, after)).await
     }
 
-    pub(crate) async fn pending_credential_recoveries(&self) -> Result<Vec<CredentialRecovery>> {
-        self.run(|db| {
-            let mut select = db.connection.prepare_cached(
-                "SELECT b.id, b.name, t.item_id FROM tool_retry_inputs r
-                 JOIN conversation_timeline t USING (position)
-                 JOIN bots b ON b.id = t.bot_id
-                 WHERE t.settled = 1 AND json_type(t.data, '$.retry') = 'object'
-                   AND json_extract(t.data, '$.credentialRecovery') = 1
-                 ORDER BY t.position DESC",
-            )?;
-            let mut rows = select.query([])?;
-            let mut recoveries = Vec::new();
-            while let Some(row) = rows.next()? {
-                recoveries.push(CredentialRecovery {
-                    bot: Uuid::from_bytes(row.get(0)?),
-                    bot_name: row.get(1)?,
-                    tool_id: Uuid::parse_str(row.get_ref(2)?.as_str()?)?,
-                });
-            }
-            Ok(recoveries)
-        })
-        .await
-    }
-
     pub(crate) fn record_desktop_approval_notification(
         &self,
         bot: Uuid,
@@ -209,10 +193,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use rig_basics::subagents::SpawnSubagent;
-
     use super::*;
-    use crate::store::{ReplyOrigin, SubagentFailure, settle_reply, tools};
+    use crate::store::{ReplyOrigin, settle_reply};
 
     #[tokio::test]
     async fn only_detached_delegated_replies_notify_as_background_results() {
@@ -287,18 +269,11 @@ mod tests {
                     &"Chat reply".into(),
                     ReplyOrigin::Chat(Uuid::new_v4()),
                 )?;
-                super::super::tools::interrupt_scheduled_run(&tx, bot, None, "Recovered Run")?;
                 // A quiet Run can update its schedule without publishing a message.
                 events::append(&tx, bot, "scheduled_tasks", "null".into())?;
-                events::append(&tx, bot, "tool", r#"{"status":"failed"}"#.into())?;
                 settle_reply(&tx, bot, &"New finding".into(), ReplyOrigin::ScheduledTask)?;
-                let failure = SubagentFailure::new(
-                    SpawnSubagent::task("Watch releases", "Check for a new release."),
-                    "The model did not answer.".to_owned(),
-                    false,
-                    None,
-                );
-                tools::settle_action_failure(&tx, bot, failure)?;
+                append(&tx, bot, Kind::ActionableFailure)?;
+                append_actionable_failure(&tx, bot, NotificationDestination::ScheduledTasks)?;
                 tx.commit()?;
                 Ok(())
             })
@@ -310,15 +285,28 @@ mod tests {
             entries
                 .iter()
                 .map(|entry| match entry {
-                    LiveEvent::Notification(entry) => entry.kind,
+                    LiveEvent::Notification(entry) => (entry.kind, entry.destination),
                     LiveEvent::CredentialRequest(_) => panic!("expected a Device Notification"),
                 })
                 .collect::<Vec<_>>(),
-            [Kind::BackgroundResult, Kind::ActionableFailure],
+            [
+                (
+                    Kind::BackgroundResult,
+                    NotificationDestination::Conversation
+                ),
+                (
+                    Kind::ActionableFailure,
+                    NotificationDestination::Conversation
+                ),
+                (
+                    Kind::ActionableFailure,
+                    NotificationDestination::ScheduledTasks
+                ),
+            ],
         );
         assert!(
             store
-                .live_events_after(entries[1].sequence())
+                .live_events_after(entries[2].sequence())
                 .await
                 .unwrap()
                 .is_empty()

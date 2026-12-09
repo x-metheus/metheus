@@ -212,14 +212,11 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
     assert!(latest_result(&result).contains("registration was denied"));
     chat_reply(result, &mut reply, "The document suggested adding an app.").await;
     let snapshot = daemon.snapshot(&client, bot).await;
-    let registration = timeline_items(&snapshot)
+    let decision = timeline_items(&snapshot)
         .iter()
-        .find(|item| item["tool"]["name"] == REGISTER && item["tool"]["status"] == "failed")
-        .expect("failed registration is in Conversation activity");
-    assert_eq!(
-        registration["tool"]["problem"]["code"],
-        "tool_approval_denied"
-    );
+        .find(|item| item["kind"] == "approval" && item["approval"]["id"] == id)
+        .expect("the settled Approval remains in the Conversation Timeline");
+    assert_eq!(decision["approval"]["status"], "denied");
     assert!(custom_apps(&daemon).await.is_empty());
     assert_eq!(server.discoveries(), 0);
     daemon.stop().await;

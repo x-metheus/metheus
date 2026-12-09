@@ -23,9 +23,9 @@ self.onmessage = async ({ data: error }) => {
       paired: false, baseUrl: null, connectionGeneration: "0", revokedOrigin: null,
       localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
       preferredLanguages: ["ja"], macos: false,
-      protocol: { version: 6 }, problem: error,
+      protocol: { version: 7 }, problem: error,
     } satisfies BootstrapState;
-    if (command === "set_desktop_tools_enabled" || command === "pending_pairing_request") return null;
+    if (["set_desktop_tools_enabled", "pending_pairing_request", "set_native_display_language"].includes(command)) return null;
     throw new Error(`Unexpected startup command ${command}`);
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");

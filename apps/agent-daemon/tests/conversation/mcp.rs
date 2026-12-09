@@ -241,23 +241,6 @@ async fn answer(daemon: &Daemon, bot: &str, event: &Value, token: &str) -> Statu
         .status()
 }
 
-async fn tool_event(events: &mut ReplyStream, status: &str, retry_of: Option<&str>) -> Value {
-    timeout(DEADLINE, async {
-        loop {
-            let (name, mut item) = events.next().await.unwrap();
-            if name == "item"
-                && let Some(tool) = item.get_mut("tool")
-                && tool["status"] == status
-                && tool["retryOf"].as_str() == retry_of
-            {
-                return tool.take();
-            }
-        }
-    })
-    .await
-    .expect("Conversation publishes tool activity")
-}
-
 #[tokio::test]
 async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
     let dir = tempfile::tempdir().unwrap();
@@ -428,7 +411,7 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
 }
 
 #[tokio::test]
-async fn mcp_tool_problems_persist_only_scrubbed_display_detail() {
+async fn mcp_failures_reach_the_bot_without_persisting_tool_details() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
@@ -449,24 +432,21 @@ async fn mcp_tool_problems_persist_only_scrubbed_display_detail() {
         .await;
         review(&mut provider, REQUEST_AUTHORIZED).await;
         call = provider.next().await;
+        let result = latest_result(&call);
+        assert!(result.contains("The MCP server"), "{result}");
+        assert!(!result.contains(CREDENTIAL) && !result.contains(SESSION_PREFIX));
     }
     chat_reply(call, &mut reply, "Inventory was unavailable.").await;
     let snapshot = daemon.snapshot(&client, id).await;
-    let problems: Vec<_> = timeline_items(&snapshot)
-        .iter()
-        .filter(|item| item["kind"] == "tool" && item["tool"]["status"] == "failed")
-        .map(|item| &item["tool"]["problem"])
-        .collect();
-    assert_eq!(problems.len(), 2, "{snapshot}");
-    assert_eq!(problems[0]["code"], "tool_mcp_failed");
-    let output = problems[0]["output"].as_str().expect("display detail");
-    assert!(output.starts_with("Inventory unavailable for [redacted] in [redacted]."));
-    assert!(output.len() <= 1024);
-    assert!(!snapshot.to_string().contains(CREDENTIAL));
-    assert!(!snapshot.to_string().contains(SESSION_PREFIX));
-    assert_eq!(problems[1]["code"], "tool_mcp_failed");
-    assert!(problems[1].get("output").is_none());
-    assert!(!snapshot.to_string().contains("Private model instructions"));
+    assert!(
+        timeline_items(&snapshot)
+            .iter()
+            .all(|item| { matches!(item["kind"].as_str(), Some("message" | "approval")) })
+    );
+    let wire = snapshot.to_string();
+    assert!(!wire.contains(CREDENTIAL));
+    assert!(!wire.contains(SESSION_PREFIX));
+    assert!(!wire.contains("Private model instructions"));
     daemon.stop().await;
 }
 
@@ -1002,7 +982,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
 }
 
 #[tokio::test]
-async fn mcp_permissions_approval_binding_and_unknown_retry() {
+async fn mcp_permissions_approval_binding_and_unknown_outcome() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
@@ -1107,7 +1087,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     assert_eq!(pending["reason"]["code"], "approval_request_out_of_scope");
     let mut replaced = replacement.draft();
     replaced["permission"] = json!("requires_approval");
-    app(&daemon, Method::PUT, &route, Some(replaced.clone())).await;
+    app(&daemon, Method::PUT, &route, Some(replaced)).await;
     assert_eq!(approval(&mut events).await["status"], "stale");
     assert_eq!(
         answer(&daemon, id, &pending, &peer).await,
@@ -1136,10 +1116,8 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
         StatusCode::ACCEPTED
     );
     assert_eq!(approval(&mut events).await["status"], "allowed");
-    let interrupted = tool_event(&mut events, "interrupted", None).await;
-    assert_eq!(interrupted["retry"]["outcomeUnknown"], true);
     let continued = provider.next().await;
-    assert!(latest_result(&continued).contains("unknown"));
+    assert!(latest_result(&continued).contains("outcome_unknown"));
     tool(
         continued,
         5,
@@ -1148,33 +1126,15 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
     )
     .await;
     let guarded = provider.next().await;
-    assert!(latest_result(&guarded).contains("explicit"));
-    chat_reply(guarded, &mut reply, "Retry from Conversation activity.").await;
+    assert!(latest_result(&guarded).contains("outcome_unknown"));
+    chat_reply(
+        guarded,
+        &mut reply,
+        "The write may already have taken effect.",
+    )
+    .await;
     assert_eq!(replacement.calls(), 1);
 
-    let retry_id = interrupted["id"].as_str().unwrap();
-    let retry = |id| {
-        client
-            .post(format!(
-                "{}/bots/{}/tools/{id}/retry",
-                daemon.url,
-                bot_id(&bot)
-            ))
-            .bearer_auth(&peer)
-            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .send()
-    };
-    replaced["permission"] = json!("blocked");
-    replaced.as_object_mut().unwrap().remove("credential");
-    app(&daemon, Method::PUT, &route, Some(replaced.clone())).await;
-    assert_eq!(
-        retry(retry_id).await.unwrap().status(),
-        StatusCode::ACCEPTED
-    );
-    let blocked = tool_event(&mut events, "failed", Some(retry_id)).await;
-    assert_eq!(blocked["retryOf"], retry_id);
-    assert_eq!(blocked["problem"]["code"], "tool_mcp_blocked");
-    assert_eq!(replacement.calls(), 1);
     let mut rotated = replacement.draft();
     rotated["credential"] = json!(REFRESHED);
     rotated["permission"] = json!("always_allow");
@@ -1187,20 +1147,19 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
         args(&created, "change_item", "nuts"),
     )
     .await;
-    let guarded = provider.next().await;
-    assert!(latest_result(&guarded).contains("explicit retry"));
-    chat_reply(guarded, &mut reply, "Retry from Conversation activity.").await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["outcomeUnknown"], true);
+    assert_eq!(pending["reason"]["code"], "approval_outcome_unknown");
     assert_eq!(replacement.calls(), 1);
-
-    let blocked_id = blocked["id"].as_str().unwrap();
     assert_eq!(
-        retry(blocked_id).await.unwrap().status(),
+        answer(&daemon, id, &pending, &peer).await,
         StatusCode::ACCEPTED
     );
-    assert_eq!(
-        tool_event(&mut events, "completed", Some(blocked_id)).await["retryOf"],
-        blocked_id
-    );
+    assert_eq!(approval(&mut events).await["status"], "allowed");
+    let completed = provider.next().await;
+    assert!(latest_result(&completed).contains("fixture"));
+    chat_reply(completed, &mut reply, "The confirmed write completed.").await;
     assert_eq!(replacement.calls(), 2);
     assert_eq!(replacement.state.refreshed_calls.load(Ordering::SeqCst), 1);
     assert!(provider.calls.try_recv().is_err());
@@ -1208,7 +1167,7 @@ async fn mcp_permissions_approval_binding_and_unknown_retry() {
 }
 
 #[tokio::test]
-async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
+async fn mcp_revocation_stales_approval_and_different_destination_has_its_own_guard() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
@@ -1232,8 +1191,9 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
         args(&created, "change_item", "nuts"),
     )
     .await;
-    let interrupted = tool_event(&mut events, "interrupted", None).await;
-    chat_reply(provider.next().await, &mut reply, "The outcome is unknown.").await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("outcome_unknown"));
+    chat_reply(call, &mut reply, "The outcome is unknown.").await;
     assert_eq!(server.calls(), 1);
 
     let mut replacement_draft = replacement.draft();
@@ -1245,20 +1205,24 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
         Some(replacement_draft.clone()),
     )
     .await;
-    let attempt = interrupted["id"].as_str().unwrap();
-    let response = client
-        .post(format!("{}/bots/{id}/tools/{attempt}/retry", daemon.url))
-        .bearer_auth(&peer)
-        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    let failed = tool_event(&mut events, "failed", Some(attempt)).await;
-    assert_eq!(failed["retryOf"], attempt);
-    assert!(failed.get("retry").is_none());
+    let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
+    tool(
+        provider.next().await,
+        11,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
+    let completed = provider.next().await;
+    assert!(!latest_result(&completed).contains("outcome_unknown"));
+    chat_reply(
+        completed,
+        &mut reply,
+        "The change on the new connection completed.",
+    )
+    .await;
     assert_eq!(server.calls(), 1);
-    assert_eq!(replacement.calls(), 0);
+    assert_eq!(replacement.calls(), 1);
 
     replacement_draft["permission"] = json!("automatic_review");
     replacement_draft
@@ -1296,6 +1260,6 @@ async fn mcp_revocation_and_replacement_prevent_dispatch_of_saved_work() {
         StatusCode::CONFLICT
     );
     chat_reply(provider.next().await, &mut reply, "Connection removed.").await;
-    assert_eq!(replacement.calls(), 0);
+    assert_eq!(replacement.calls(), 1);
     daemon.stop().await;
 }

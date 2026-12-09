@@ -66,11 +66,16 @@ export const enProblems = problemMessages({
   turn_context_after_tools: "This model ran out of room after running tools. Retrying could repeat their actions. Check the tool results and continue with a shorter message or a model that can handle more text.",
   turn_reply_incomplete: "The Bot could not finish its reply. Check the provider and model settings, then try sending your message again.",
   turn_provider_authentication_failed: "The provider rejected the credentials. Check the provider settings before continuing.",
-  turn_provider_rate_limited: "The provider is receiving too many requests. Wait a moment before sending another message.",
+  turn_provider_rate_limited: "The model provider is receiving too many requests. Wait a moment before trying again.",
+  turn_provider_unavailable: "The model provider is temporarily unavailable. Try again in a moment.",
+  turn_stream_truncated: "The connection to the model provider ended before the reply finished.",
+  turn_daemon_interrupted: "The Agent Daemon restarted before this work finished.",
+  turn_empty_model_reply: "The model returned no usable reply.",
+  turn_bot_failed: "The Bot could not complete this work.",
+  turn_retry_unavailable: "This work cannot be retried in its current state. Check its status in the Conversation.",
   turn_result_unsaved: "The Agent Daemon could not save the result. Check the Conversation before sending the message again.",
   turn_retry_not_found: "This work is no longer available. Reopen the Conversation to see the latest activity.",
   turn_retry_not_interrupted: "This work is no longer interrupted. Check its current status in the Conversation.",
-  turn_retry_desktop_required: "Confirm the retry in Conversation activity from a paired desktop. The original Target Device must be connected to approve the operation again.",
 
   // credentials and identity (#175)
   vault_host_invalid: "Enter a host name or a wildcard such as *.example.com. HTTP bindings require a private or loopback host.",
@@ -136,15 +141,14 @@ export const enProblems = problemMessages({
   tool_network_failed: "The tool could not reach its service. Check the connection and try again.",
   tool_failed: "The tool could not complete the operation.",
   tool_command_failed: "The command exited with code {exit_code}.",
-  tool_credential_capture_interrupted: "The Credential Request ended. Retry to open a new request.",
+  tool_credential_capture_interrupted: "The Credential Request ended. The Bot can open a fresh request if needed.",
   tool_desktop_outcome_unknown: "The desktop tool was interrupted after approval. The outcome is unknown.",
-  tool_interrupted_by_restart: "The Agent Daemon restarted before the tool finished.",
   tool_mcp_failed: "The MCP server could not complete the tool call.",
   tool_mcp_connection_unavailable: "Check the MCP Connection in Settings before trying again.",
   tool_mcp_connection_changed: "The MCP Connection changed. Select its current configuration before trying again.",
   tool_mcp_selection_required: "Choose an available MCP Connection for this operation.",
   tool_mcp_blocked: "This app is blocked in Settings. Update its MCP Tool Permission to use it.",
-  tool_mcp_retry_required: "The same operation is still running or its outcome is unknown. Check Conversation activity.",
+  tool_mcp_retry_required: "The same MCP operation is still running. Wait for it to finish.",
   tool_mcp_outcome_unknown: "The MCP server’s response was lost. The outcome is unknown.",
   tool_subagent_failed: "The Subagent could not complete its work.",
   tool_vault_credential_missing: "A required Vault Credential or field is missing.",
@@ -154,7 +158,6 @@ export const enProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "This Ephemeral Secret is no longer available. Start a new Credential Request.",
   tool_shell_credential_approval_required: "This command needs interactive approval to use credentials. Request it in the Conversation.",
   tool_credential_request_needs_conversation: "Open a Credential Request by asking the Bot in the Conversation.",
-  tool_retry_unavailable: "This operation can no longer be retried here. Check Conversation activity.",
   approval_run_all: "Bot permissions allow all operations.",
   approval_rules_conflict: "Two Bot Approval Rules apply and give different instructions.",
   approval_rules_uncertain: "Automatic review could not determine which Bot Approval Rules apply.",
@@ -169,6 +172,7 @@ export const enProblems = problemMessages({
   approval_mcp_permission_required: "The MCP Tool Permission for {connection} requires approval.",
   approval_mcp_registration_required: "Confirm the name and address for {name}. Add any required credentials in Settings.",
   approval_credential_required: "A Vault Credential requires approval for this request.",
+  approval_outcome_unknown: "Fresh approval is required to repeat this operation.",
   approval_card_credential_required: "Using a credential in response to a Card Response requires separate approval.",
   approval_plaintext_credential_access: "This command can read and copy the attached credential in plaintext. It can keep a copy after the temporary file is removed.",
   approval_precheck_rules: "The current Bot Approval Rules require approval for this Precheck.",
@@ -267,8 +271,8 @@ export const enProblems = problemMessages({
   webhook_body_invalid: "Send a valid JSON body for this webhook.",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "The Scheduled Task could not complete. Use Retry in Conversation activity to try again.",
-  scheduled_action_provider_setup_required: "Check the model provider settings and credentials, then use Retry in Conversation activity.",
+  scheduled_action_failed: "The Scheduled Task could not complete.",
+  scheduled_action_provider_setup_required: "Check the model provider settings and credentials.",
 });
 
 export const enProblemControls = {

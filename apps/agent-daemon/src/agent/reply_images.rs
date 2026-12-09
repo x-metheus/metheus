@@ -2,13 +2,9 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
-use rig_core::completion::AssistantContent;
-use rig_core::effect::Answered;
-use rig_core::message::StopReason;
 use rig_harness::prelude::*;
 use rig_harness::rig_tools::workspace::{Local, Workspace};
 use schemars::JsonSchema;
@@ -17,12 +13,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use super::execution_permissions::{ExecutionScope, ExecutionScopes};
 use super::host_approval::Host;
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
-use super::tool_progress::owning_bot;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::attachments::{MAX_IMAGE_BYTES, Stored};
 use crate::host_tools::{READ, WorkspaceRoot};
@@ -51,11 +46,7 @@ pub(crate) fn install(app: &mut App) {
         attach,
     )
     .add_observer(stage_images)
-    .add_systems(AgentPass, restrict_image_tool.in_set(PrepareSystems::Edit))
-    .add_systems(
-        AgentPass,
-        accept_empty_completion.in_set(ReviewSystems::Edit),
-    );
+    .add_systems(AgentPass, restrict_image_tool.in_set(PrepareSystems::Edit));
 }
 
 #[derive(SystemParam)]
@@ -212,31 +203,6 @@ fn stage_images(
     commands.entity(ready.entity).try_insert_if_new(outcome);
 }
 
-fn accept_empty_completion(
-    mut calls: Query<(&ForAgent, &CallOf, &mut Outcome), (With<TurnCall>, ReadyToSettle)>,
-    turns: Query<&Turn, Without<TurnOutcome>>,
-    staged: Query<&StagedReply>,
-) {
-    for (&ForAgent(agent), &CallOf(turn), mut outcome) in &mut calls {
-        if let (Ok(turn), Ok(staged)) = (turns.get(turn), staged.get(agent))
-            && staged
-                .for_turn(turn.index)
-                .is_some_and(|parts| !parts.attachments.is_empty())
-            && let Ok(Answered::Completion(response)) = &mut outcome.0
-            && !response
-                .choice
-                .iter()
-                .any(|content| content.as_text().is_some())
-            && matches!(response.stop(), StopReason::Stop)
-        {
-            // Give Rig a final assistant message for a successfully completed image-only turn.
-            Arc::make_mut(response)
-                .choice
-                .push(AssistantContent::text(""));
-        }
-    }
-}
-
 async fn load_images(
     store: Store,
     host: Uuid,
@@ -246,13 +212,13 @@ async fn load_images(
     paths: Vec<String>,
 ) -> Result<Vec<Stored>, String> {
     // Approval uses the canonical operation, while the read enforces the original relative path.
-    let check: approvals::Check = Arc::new(|_| Ok(true));
+    let check = approvals::Check::database(|_| Ok(true));
     let mut reviewed_revision = None;
     for path in &paths {
         let proposal = Proposal {
             bot,
             source,
-            target: format!("Agent Daemon host ({host})"),
+            target: approvals::Target::daemon_host(host),
             tool: READ.to_owned(),
             operation: format!("{:?}", Local.canonical(&workspace.join(path))),
             arguments: ReviewArguments::DaemonHost(json!({"path": path})),

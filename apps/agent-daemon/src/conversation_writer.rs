@@ -15,9 +15,8 @@ use uuid::Uuid;
 
 use crate::agent::autonomous_tasks;
 use crate::agent::conversation::UserMessageSource;
-use crate::agent::execution_permissions::ExecutionScope;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
-use crate::desktop_tools::{DesktopSource, Desktops};
+use crate::desktop_tools::DesktopSource;
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
 use crate::logging::agent_wait;
@@ -31,8 +30,8 @@ use crate::store::scheduled_tasks::{
 };
 use crate::store::work::{Report, Retry, Settlement, TurnFailure};
 use crate::store::{
-    Admission, CardRejection, History, Message, MessageInput, Reply, Store, SubagentReport,
-    ToolConfirmation, ToolInput, ToolProgress, TurnEvent,
+    ActiveExecution, Admission, CardRejection, ConversationEvent, History, Message, MessageInput,
+    Reply, ReplySegment, Store, TurnEvent,
 };
 
 /// Domain failure returned by [`ConversationWriter`] across its seam.
@@ -61,24 +60,16 @@ pub(crate) enum MessageOutcome {
     CardRejected(CardRejection),
 }
 
-/// Outcome of confirming a tool, Subagent, or Precheck retry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolRetryOutcome {
-    Accepted,
-    Unconfigured,
-    DesktopRequired,
-    Unavailable,
-}
-
 /// Outcome of a finished Agent Turn ready to be persisted and broadcast.
 pub(crate) struct SettledTurn {
     pub(crate) bot: Uuid,
     pub(crate) turn_id: Uuid,
-    pub(crate) answer: Result<Reply, TurnFailure>,
+    pub(crate) answer: Result<Option<Reply>, TurnFailure>,
     pub(crate) reply: Option<MessageId>,
     pub(crate) duties: Option<duties::Update>,
     pub(crate) work: Settlement,
     pub(crate) streams: Vec<ReplySink>,
+    pub(crate) executions: Vec<ActiveExecution>,
 }
 
 /// Shared handle for submitting ordered writes to the Conversation coordinator.
@@ -95,11 +86,6 @@ pub(crate) fn channel() -> (
 }
 
 impl ConversationWriter {
-    #[cfg(test)]
-    pub(crate) fn send(&self, command: ConversationCommand) -> bool {
-        self.0.send(command).is_ok()
-    }
-
     pub(crate) fn drain(&self) {
         let _ = self.0.send(ConversationCommand::Drain);
     }
@@ -224,20 +210,16 @@ impl ConversationWriter {
         })
     }
 
-    pub(crate) fn finish_subagent(
+    pub(crate) fn commit_subagent_report(
         &self,
         bot: Uuid,
-        attempt: Option<ToolProgress>,
-        report: SubagentReport,
-        execution: Option<ExecutionScope>,
-        source: Option<Report>,
-    ) -> Result<Option<Published>, WriterError> {
-        self.request_blocking("finish_subagent", |reply| {
-            ConversationCommand::FinishSubagent {
+        answer: Reply,
+        source: Report,
+    ) -> Result<Published, WriterError> {
+        self.request_blocking("commit_subagent_report", |reply| {
+            ConversationCommand::CommitSubagentReport {
                 bot,
-                attempt,
-                report,
-                execution,
+                answer,
                 source,
                 reply,
             }
@@ -286,17 +268,27 @@ impl ConversationWriter {
             .await
     }
 
-    pub(crate) fn started(&self, sources: Vec<UserMessageSource>) -> bool {
-        self.commit_blocking("start_turn", |committed| ConversationCommand::Started {
+    pub(crate) fn started(
+        &self,
+        bot: Uuid,
+        turn: Uuid,
+        sources: Vec<UserMessageSource>,
+        reports: Vec<Report>,
+    ) -> Result<Vec<i64>, WriterError> {
+        self.request_blocking("start_turn", |reply| ConversationCommand::Started {
+            bot,
+            turn,
             sources,
-            committed,
+            reports,
+            reply,
         })
     }
 
-    pub(crate) fn delegated(&self, source: UserMessageSource, report: Report) -> bool {
+    pub(crate) fn delegated(&self, source: UserMessageSource, turn: Uuid, report: Report) -> bool {
         self.commit_blocking("commit_delegation", |committed| {
             ConversationCommand::Delegated {
                 source,
+                turn,
                 report,
                 committed,
             }
@@ -326,44 +318,6 @@ impl ConversationWriter {
         .await
     }
 
-    pub(crate) fn record_tool(&self, bot: Uuid, event: ToolProgress, input: Option<ToolInput>) {
-        let _ = self.0.send(ConversationCommand::Tool {
-            bot,
-            event,
-            input,
-            committed: None,
-        });
-    }
-
-    pub(crate) fn record_tool_sync(
-        &self,
-        bot: Uuid,
-        event: ToolProgress,
-        input: Option<ToolInput>,
-    ) -> bool {
-        self.commit_blocking("start_tool", |committed| ConversationCommand::Tool {
-            bot,
-            event,
-            input,
-            committed: Some(committed),
-        })
-    }
-
-    pub(crate) async fn retry_tool(
-        &self,
-        bot: Uuid,
-        call: Uuid,
-        caller: Option<Uuid>,
-    ) -> Result<ToolRetryOutcome, WriterError> {
-        self.request(|reply| ConversationCommand::RetryTool {
-            bot,
-            call,
-            caller,
-            reply,
-        })
-        .await
-    }
-
     pub(crate) fn record_event(
         &self,
         bot: Uuid,
@@ -377,6 +331,24 @@ impl ConversationWriter {
             data,
             streams,
         });
+    }
+
+    pub(crate) fn commit_interim_reply(
+        &self,
+        bot: Uuid,
+        position: ReplySegment,
+        entry: MessageId,
+        text: String,
+    ) -> Result<(ConversationEvent, i64), WriterError> {
+        self.request_blocking("commit_interim_reply", |reply| {
+            ConversationCommand::CommitInterimReply {
+                bot,
+                position,
+                entry,
+                text,
+                reply,
+            }
+        })
     }
 
     pub(crate) fn settle_provisional(&self, bot: Uuid, turn_id: Uuid) {
@@ -478,13 +450,11 @@ pub(crate) enum ConversationCommand {
         report: ScheduledReport,
         reply: sync::SyncSender<Result<Option<Published>, WriterError>>,
     },
-    FinishSubagent {
+    CommitSubagentReport {
         bot: Uuid,
-        attempt: Option<ToolProgress>,
-        report: SubagentReport,
-        execution: Option<ExecutionScope>,
-        source: Option<Report>,
-        reply: sync::SyncSender<Result<Option<Published>, WriterError>>,
+        answer: Reply,
+        source: Report,
+        reply: sync::SyncSender<Result<Published, WriterError>>,
     },
     DeleteBot {
         bot: Uuid,
@@ -509,11 +479,15 @@ pub(crate) enum ConversationCommand {
         reply: oneshot::Sender<Result<Retry, WriterError>>,
     },
     Started {
+        bot: Uuid,
+        turn: Uuid,
         sources: Vec<UserMessageSource>,
-        committed: sync::SyncSender<bool>,
+        reports: Vec<Report>,
+        reply: sync::SyncSender<Result<Vec<i64>, WriterError>>,
     },
     Delegated {
         source: UserMessageSource,
+        turn: Uuid,
         report: Report,
         committed: sync::SyncSender<bool>,
     },
@@ -528,23 +502,18 @@ pub(crate) enum ConversationCommand {
         stream: Option<ReplySink>,
         accepted: oneshot::Sender<Result<MessageOutcome, WriterError>>,
     },
-    Tool {
-        bot: Uuid,
-        event: ToolProgress,
-        input: Option<ToolInput>,
-        committed: Option<sync::SyncSender<bool>>,
-    },
-    RetryTool {
-        bot: Uuid,
-        call: Uuid,
-        caller: Option<Uuid>,
-        reply: oneshot::Sender<Result<ToolRetryOutcome, WriterError>>,
-    },
     Event {
         bot: Uuid,
         name: &'static str,
         data: serde_json::Value,
         streams: Vec<ReplySink>,
+    },
+    CommitInterimReply {
+        bot: Uuid,
+        position: ReplySegment,
+        entry: MessageId,
+        text: String,
+        reply: sync::SyncSender<Result<(ConversationEvent, i64), WriterError>>,
     },
     SettleProvisional {
         bot: Uuid,
@@ -566,7 +535,6 @@ pub(crate) async fn run(
     wake: Wake,
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
-    desktops: Desktops,
     startup: ConversationStartup,
 ) {
     let watches = Watches::new(startup.workspace, turns.clone(), wake.clone());
@@ -803,19 +771,17 @@ pub(crate) async fn run(
                     });
                 let _ = reply.send(message);
             }
-            ConversationCommand::FinishSubagent {
+            ConversationCommand::CommitSubagentReport {
                 bot,
-                attempt,
-                report,
-                execution,
+                answer,
                 source,
                 reply,
             } => {
                 let message = store
-                    .finish_subagent(bot, attempt, report, execution, source)
+                    .commit_subagent_report(bot, answer, source)
                     .await
                     .map_err(log_storage_error);
-                if matches!(message, Ok(Some(_))) {
+                if message.is_ok() {
                     recall.history_changed();
                 }
                 let _ = reply.send(message);
@@ -874,17 +840,27 @@ pub(crate) async fn run(
                 };
                 let _ = reply.send(result);
             }
-            ConversationCommand::Started { sources, committed } => {
-                let result = store.start_work(sources).await.map_err(log_storage_error);
-                let _ = committed.send(result.is_ok());
+            ConversationCommand::Started {
+                bot,
+                turn,
+                sources,
+                reports,
+                reply,
+            } => {
+                let result = store
+                    .start_work(bot, turn, sources, reports)
+                    .await
+                    .map_err(log_storage_error);
+                let _ = reply.send(result);
             }
             ConversationCommand::Delegated {
                 source,
+                turn,
                 report,
                 committed,
             } => {
                 let result = store
-                    .add_delegation(source, report)
+                    .add_delegation(source, turn, report)
                     .await
                     .map_err(log_storage_error);
                 let _ = committed.send(result.is_ok());
@@ -916,6 +892,7 @@ pub(crate) async fn run(
                         attachments,
                         desktop,
                         model,
+                        execution,
                     }) => {
                         recall.history_changed();
                         let receipt = card_response.as_ref().map(|response| {
@@ -932,6 +909,8 @@ pub(crate) async fn run(
                                 desktop,
                                 model,
                                 stream,
+                                execution,
+                                continuation: None,
                             }))
                             .map_err(|_| WriterError::RuntimeUnavailable)
                             .map(|()| {
@@ -948,67 +927,6 @@ pub(crate) async fn run(
                     Err(error) => Err(log_storage_error(error)),
                 };
                 let _ = accepted.send(admission);
-            }
-            ConversationCommand::Tool {
-                bot,
-                event,
-                input,
-                committed,
-            } => {
-                let stored = store
-                    .record_tool(bot, event, input)
-                    .await
-                    .map_err(log_storage_error);
-                if let Some(committed) = committed {
-                    let _ = committed.send(matches!(stored, Ok(true)));
-                }
-            }
-            ConversationCommand::RetryTool {
-                bot,
-                call,
-                caller,
-                reply,
-            } => {
-                let history = if live.contains(&bot) {
-                    History::Live
-                } else {
-                    History::Restore
-                };
-                let result = match store
-                    .confirm_tool_retry(bot, call, caller, desktops.clone(), history)
-                    .await
-                {
-                    Ok(ToolConfirmation::Accepted(retry)) => {
-                        let capture = retry.capture_turn.is_some();
-                        turns
-                            .send(AgentCommand::RetryTool(retry))
-                            .map_err(|_| WriterError::RuntimeUnavailable)
-                            .map(|()| {
-                                if capture {
-                                    live.insert(bot);
-                                }
-                                wake.wake();
-                                ToolRetryOutcome::Accepted
-                            })
-                    }
-                    Ok(ToolConfirmation::Subagent(retry)) => turns
-                        .send(AgentCommand::RetrySubagent(retry))
-                        .map_err(|_| WriterError::RuntimeUnavailable)
-                        .map(|()| {
-                            live.insert(bot);
-                            wake.wake();
-                            ToolRetryOutcome::Accepted
-                        }),
-                    Ok(ToolConfirmation::Precheck(run)) => {
-                        dispatch_scheduled(&turns, &wake, &mut live, run)
-                            .map(|()| ToolRetryOutcome::Accepted)
-                    }
-                    Ok(ToolConfirmation::Unconfigured) => Ok(ToolRetryOutcome::Unconfigured),
-                    Ok(ToolConfirmation::DesktopRequired) => Ok(ToolRetryOutcome::DesktopRequired),
-                    Ok(ToolConfirmation::Unavailable) => Ok(ToolRetryOutcome::Unavailable),
-                    Err(error) => Err(log_storage_error(error)),
-                };
-                let _ = reply.send(result);
             }
             ConversationCommand::Event {
                 bot,
@@ -1028,6 +946,22 @@ pub(crate) async fn run(
                     stream.send(event.clone());
                 }
             }
+            ConversationCommand::CommitInterimReply {
+                bot,
+                position,
+                entry,
+                text,
+                reply,
+            } => {
+                let result = store
+                    .commit_interim_reply(bot, position, entry, text)
+                    .await
+                    .map_err(log_storage_error);
+                if result.is_ok() {
+                    recall.history_changed();
+                }
+                let _ = reply.send(result);
+            }
             ConversationCommand::SettleProvisional { bot, turn_id } => {
                 let _ = store
                     .settle_provisional(bot, turn_id)
@@ -1042,6 +976,7 @@ pub(crate) async fn run(
                 duties,
                 work,
                 streams,
+                executions,
             }) => {
                 let terminal = match answer {
                     Ok(answer) => {
@@ -1049,15 +984,29 @@ pub(crate) async fn run(
                             .as_ref()
                             .map(|update| duties::system_prompt(Some(&update.duties)));
                         let authored_turn = !work.started.is_empty();
-                        match store.commit_reply(bot, turn_id, answer, duties, work).await {
+                        let saved = match answer {
+                            Some(answer) => store
+                                .commit_reply(bot, turn_id, answer, duties, work)
+                                .await
+                                .map(|(record, id)| (record, Some(id))),
+                            None => store
+                                .settle_reply_without_message(bot, turn_id, duties, work)
+                                .await
+                                .map(|record| (record, None)),
+                        };
+                        match saved {
                             Ok((record, message_id)) => {
-                                let _ = turns.send(AgentCommand::ReplyCommitted {
-                                    bot,
-                                    entry: reply,
-                                    message_id,
-                                    prompt,
-                                });
-                                recall.history_changed();
+                                let source = reply.zip(message_id);
+                                if source.is_some() || prompt.is_some() {
+                                    let _ = turns.send(AgentCommand::ReplyCommitted {
+                                        bot,
+                                        source,
+                                        prompt,
+                                    });
+                                }
+                                if message_id.is_some() {
+                                    recall.history_changed();
+                                }
                                 if authored_turn && !shutdown.requested() {
                                     match store.claim_autonomous_planning(bot).await {
                                         Ok(Some(planning)) => {
@@ -1092,8 +1041,9 @@ pub(crate) async fn run(
                         }
                     }
                 };
+                drop(executions);
                 for stream in streams {
-                    stream.send(terminal.clone());
+                    stream.finish(terminal.clone());
                 }
                 wake.wake();
             }

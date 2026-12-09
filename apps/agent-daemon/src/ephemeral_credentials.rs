@@ -96,6 +96,19 @@ impl CredentialScope {
         Ok(())
     }
 
+    pub(crate) fn redaction_values(&self) -> Vec<Zeroizing<String>> {
+        let scope = self.0.lock().expect("credential scope lock poisoned");
+        let now = Instant::now();
+        scope
+            .iter()
+            .flat_map(HashMap::values)
+            .filter(|entry| now < entry.deadline)
+            .flat_map(|entry| entry.credential.fields.values())
+            .filter_map(ResolvedField::secret)
+            .map(|secret| Zeroizing::new(secret.to_owned()))
+            .collect()
+    }
+
     fn resolve(&self, references: References) -> Option<BTreeMap<String, ResolvedCredential>> {
         let mut scope = self.0.lock().expect("credential scope lock poisoned");
         let entries = scope.as_mut()?;
@@ -205,6 +218,32 @@ pub(crate) enum ResolutionError {
 
 fn is_ephemeral(handle: &str) -> bool {
     handle.starts_with(PREFIX)
+}
+
+/// Recheck one-time credential lifetime at the final dispatch gate, without reading values.
+pub(crate) fn ephemeral_handles_current<'a>(
+    scope: Option<&CredentialScope>,
+    handles: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let mut handles = handles
+        .into_iter()
+        .filter(|handle| is_ephemeral(handle))
+        .peekable();
+    if handles.peek().is_none() {
+        return true;
+    }
+    let Some(scope) = scope else {
+        return false;
+    };
+    let scope = scope.0.lock().expect("credential scope lock poisoned");
+    let now = Instant::now();
+    scope.as_ref().is_some_and(|entries| {
+        handles.all(|handle| {
+            entries
+                .get(handle)
+                .is_some_and(|entry| now < entry.deadline)
+        })
+    })
 }
 
 /// Resolve exactly the selected fields. Call again after any approval wait with the same live scope.

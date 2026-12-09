@@ -4,13 +4,15 @@ use std::sync::{Arc, Mutex};
 use axum::response::sse::Event;
 use rig_basics::subagents::{MESSAGE, SpawnedAgent, TASK, WAIT};
 use rig_core::completion::Message;
-use rig_core::effect::EffectId;
+use rig_core::effect::{Answered, EffectId};
+use rig_core::message::{StopReason, turn_delivered_no_answer};
 use rig_harness::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use super::activity_status::SET_STATUS;
 use super::execution_permissions::ExecutionScopes;
-use super::memory::{IncompleteContext, LiveSources};
+use super::memory::{ContextRefusal, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
@@ -20,12 +22,13 @@ use crate::conversation_writer::{ConversationWriter, SettledTurn, WriterError};
 use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
-use crate::logging::agent_wait;
+use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use crate::shutdown::Shutdown;
 use crate::store::{
-    Admission, History, Reply, ReplyFragment, RestoredConversation, SubagentRetry, ToolRetry,
+    ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
+    ReplySegment, RestoredConversation,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
-    work::{Settlement, TurnFailure},
+    work::{Continuation, Settlement, StreamProgress, TurnFailure},
 };
 
 #[cfg(test)]
@@ -57,13 +60,10 @@ pub(crate) enum AgentCommand {
         events: Vec<TriggerEvent>,
         observed: oneshot::Sender<()>,
     },
-    RetryTool(Box<ToolRetry>),
-    RetrySubagent(Box<SubagentRetry>),
     RunScheduled(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
-        entry: Option<MessageId>,
-        message_id: i64,
+        source: Option<(MessageId, i64)>,
         prompt: Option<SystemPrompt>,
     },
 }
@@ -87,8 +87,6 @@ impl AgentCommand {
             | Self::ScheduledEvents { .. } => {
                 unreachable!("schedule controls are applied immediately")
             }
-            Self::RetryTool(retry) => retry.bot,
-            Self::RetrySubagent(retry) => retry.bot,
             Self::RunScheduled(run) => run.bot,
         }
     }
@@ -104,6 +102,8 @@ pub(crate) struct TurnRequest {
     pub(crate) desktop: Option<DesktopSource>,
     pub(crate) model: Connection,
     pub(crate) stream: Option<ReplySink>,
+    pub(crate) execution: ActiveExecution,
+    pub(crate) continuation: Option<Box<Continuation>>,
 }
 
 /// A subscriber may fall behind or disconnect without holding up Rig or SQLite.
@@ -124,11 +124,31 @@ impl ReplySink {
             *stream = None;
         }
     }
+
+    pub(crate) fn finish(&self, event: Event) {
+        if let Some(sender) = self.0.lock().expect("reply sink lock poisoned").take() {
+            let _ = sender.try_send(event);
+        }
+    }
 }
 
 /// The Bot that owns this root Agent and its Conversation.
 #[derive(Component)]
 pub(crate) struct BotAgent(pub(crate) Uuid);
+
+/// Locate the Bot root for a Rig call or Subagent.
+pub(crate) fn owning_bot(
+    mut agent: Entity,
+    agents: &Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+) -> Option<Uuid> {
+    loop {
+        match agents.get(agent).ok()? {
+            (Some(bot), _) => return Some(bot.0),
+            (None, Some(parent)) => agent = parent.parent(),
+            _ => return None,
+        }
+    }
+}
 
 /// Durable provenance on an HTTP Inbox delivery and the model and tool calls it informs.
 #[derive(Component, Clone, Copy, Debug)]
@@ -170,11 +190,16 @@ pub(crate) struct ConversationTools {
 #[derive(Component)]
 struct CardResponseInput;
 
+/// Instructions for resuming work are internal to its Turn.
+#[derive(Component)]
+pub(super) struct ContinueWork(pub(super) Continuation);
+
 struct DeliveredUser {
     id: MessageId,
     source: UserMessageSource,
     original: Entry,
     authored: bool,
+    continuation: bool,
     had_attachments: bool,
     desktop: Option<DesktopSource>,
 }
@@ -182,6 +207,7 @@ struct DeliveredUser {
 #[derive(Component, Default)]
 pub(crate) struct TurnDelivery {
     streams: Vec<ReplySink>,
+    executions: Vec<ActiveExecution>,
     messages: Vec<DeliveredUser>,
     started: usize,
     source: Option<(
@@ -196,16 +222,47 @@ impl TurnDelivery {
     pub(crate) fn first_user(&self) -> Option<UserMessageSource> {
         self.messages.first().map(|user| user.source)
     }
+
+    fn admitted_streams(&self, step: ModelStep) -> &[ReplySink] {
+        &self.streams[..step.subscribers]
+    }
 }
 
 #[derive(Component, Clone, Copy)]
-struct ReplyTurn {
-    id: Uuid,
+pub(super) struct ReplyTurn {
+    pub(super) id: Uuid,
     streamed: bool,
+    started_reports: usize,
+    model: Option<ModelStep>,
+    last_interim: Option<MessageId>,
 }
 
-#[derive(Component)]
-struct ModelDelivery {
+impl ReplyTurn {
+    /// A continuation must account for the durable messages already shown for this Turn.
+    pub(super) fn has_interim_reply(&self) -> bool {
+        self.last_interim.is_some()
+    }
+
+    fn begin_model_step(&mut self, effect: EffectId, subscribers: usize) {
+        if self.model.is_some_and(|step| step.effect == effect) {
+            return;
+        }
+        let segment = self.model.map_or(0, |step| step.position.segment + 1);
+        self.model = Some(ModelStep {
+            effect,
+            position: ReplySegment {
+                turn_id: self.id,
+                segment,
+            },
+            subscribers,
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ModelStep {
+    effect: EffectId,
+    position: ReplySegment,
     subscribers: usize,
 }
 
@@ -254,8 +311,16 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<AgentCommand>)
     .add_observer(on_settled)
     .add_systems(PreUpdate, deliver)
     .add_systems(
+        BetweenStages,
+        (stream_deltas, commit_interim_replies).chain(),
+    )
+    .add_systems(
+        AgentPass,
+        super::staged_reply::accept_empty_completion.in_set(ReviewSystems::Edit),
+    )
+    .add_systems(
         PostUpdate,
-        (stream_deltas, super::tool_progress::settled, finish_turns).chain(),
+        (super::tool_observability::settled, finish_turns).chain(),
     );
 }
 
@@ -276,7 +341,7 @@ fn delete_bot(
         world.despawn(root);
     }
     scheduled_tasks::discard_bot(world, bot);
-    super::tool_progress::discard_bot(world, bot);
+    super::tool_observability::discard_bot(world, bot);
     world.resource_mut::<Journal>().discard_bot(bot);
     Ok(true)
 }
@@ -375,7 +440,7 @@ fn deliver(world: &mut World) {
                             .load_queued(source, history)
                     });
                     match queued {
-                        Ok(Some(Admission::Accepted {
+                        Ok(Some((Admission::Accepted {
                             history,
                             message_id,
                             text,
@@ -383,7 +448,8 @@ fn deliver(world: &mut World) {
                             attachments,
                             desktop,
                             model,
-                        })) => TurnRequest {
+                            execution,
+                        }, continuation))) => TurnRequest {
                             bot: source.bot,
                             history: history.map(|history| *history),
                             message_id,
@@ -393,6 +459,8 @@ fn deliver(world: &mut World) {
                             desktop,
                             model,
                             stream: None,
+                            execution,
+                            continuation: continuation.map(Box::new),
                         },
                         Ok(None) => {
                             conversations
@@ -411,28 +479,6 @@ fn deliver(world: &mut World) {
                         }
                     }
                 }
-                AgentCommand::RetryTool(mut retry) => {
-                    let bot = retry.bot;
-                    let mut root = conversations.roots.get(&bot).copied();
-                    if retry.capture_turn.is_some() {
-                        if root.is_some_and(|root| {
-                            blocked.contains(&bot)
-                                || first.contains(&bot)
-                                || world.get::<ActiveTurn>(root).is_some()
-                        }) {
-                            conversations
-                                .deferred
-                                .push_back(AgentCommand::RetryTool(retry));
-                            continue;
-                        }
-                        let (history, model) =
-                            retry.capture_turn.take().expect("capture admission");
-                        root = Some(conversations.root(world, bot, history, model, &mut first));
-                        blocked.insert(bot);
-                    }
-                    super::tool_progress::dispatch(world, *retry, root);
-                    continue;
-                }
                 AgentCommand::RunScheduled(run) => {
                     if matches!(run.stage, Stage::Precheck(_)) {
                         let active = agent_wait("precheck_is_active", || {
@@ -450,27 +496,14 @@ fn deliver(world: &mut World) {
                     conversations.start_scheduled(world, *run, &mut first);
                     continue;
                 }
-                AgentCommand::RetrySubagent(retry) => {
-                    let SubagentRetry {
-                        bot,
-                        event,
-                        input,
-                        history,
-                        model,
-                    } = *retry;
-                    let root = conversations.root(world, bot, history, model, &mut first);
-                    super::subagent_retry::spawn(world, root, input, event);
-                    continue;
-                }
                 AgentCommand::ReplyCommitted {
                     bot,
-                    entry,
-                    message_id,
+                    source,
                     prompt,
                 } => {
                     if let Some(&agent) = conversations.roots.get(&bot) {
                         let mut root = world.entity_mut(agent);
-                        if let Some(entry) = entry {
+                        if let Some((entry, message_id)) = source {
                             root.get_mut::<LiveSources>()
                                 .expect("a Bot root has its committed history mapping")
                                 .committed(entry, message_id);
@@ -492,13 +525,29 @@ fn deliver(world: &mut World) {
                 desktop,
                 model,
                 stream,
+                execution,
+                continuation,
             } = request;
             let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
-            let text = card_response.map_or(text, |response| {
-                serde_json::to_string(&response).expect("serialize Card Response")
-            });
-            let mut incoming = Incoming::new(text, DeliveryMode::Steer).literal();
+            let mut incoming = if let Some(continuation) = &continuation {
+                let mut text = String::from(
+                    "Continue the interrupted work identified by [Input to resume] in the committed Conversation history. \
+                     Account for replies already shown.",
+                );
+                if !continuation.completed_effects.is_empty() {
+                    text.push_str(" Completed external operations: ");
+                    text.push_str(&continuation.completed_effects.join(", "));
+                    text.push('.');
+                }
+                text.push_str(" Avoid repeating writes. If a matching operation must be repeated, the user must confirm it again.");
+                Incoming::new(text, DeliveryMode::Steer).with_author(Author::plugin("metheus-daemon"))
+            } else {
+                let text = card_response.map_or(text, |response| {
+                    serde_json::to_string(&response).expect("serialize Card Response")
+                });
+                Incoming::new(text, DeliveryMode::Steer).literal()
+            };
             let connection = world
                 .get::<Connection>(agent)
                 .expect("a Bot has its admitted connection");
@@ -519,9 +568,13 @@ fn deliver(world: &mut World) {
                 incoming,
                 ForAgent(agent),
                 UserMessageSource { bot, message_id },
+                execution,
             ));
             if response_input {
                 delivery.insert(CardResponseInput);
+            }
+            if let Some(continuation) = continuation {
+                delivery.insert(ContinueWork(*continuation));
             }
             if let Some(desktop) = desktop {
                 delivery.insert(desktop);
@@ -650,14 +703,33 @@ impl Conversations {
             task,
             stage,
         } = run;
+        let destination = match &stage {
+            Stage::Precheck(_) => DestinationKind::Daemon,
+            Stage::Action(_) => DestinationKind::Model,
+        };
+        world.resource::<Journal>().store.activities.start(
+            bot,
+            id,
+            ActivityKind::ScheduledTask,
+            &task.name,
+            destination,
+        );
         match stage {
             Stage::Precheck(definition) => scheduled_tasks::check(world, id, bot, task, definition),
             Stage::Action(action) => {
                 if let Some(model) = action.model {
                     let root = self.root(world, bot, action.history, model.clone(), first);
-                    scheduled_tasks::spawn(world, root, id, task, action.finding, model);
+                    scheduled_tasks::spawn(
+                        world,
+                        root,
+                        id,
+                        task,
+                        action.finding,
+                        model,
+                        &action.completed_effects,
+                    );
                 } else {
-                    scheduled_tasks::model_unconfigured(world, id, task, action.finding);
+                    scheduled_tasks::model_unconfigured(world, id);
                 }
             }
         }
@@ -671,8 +743,26 @@ impl Conversations {
                 .complete_precheck(id, observation, history)
             {
                 Ok(Some(run)) => self.start_scheduled(world, run, first),
-                Ok(None) => {}
+                Ok(None) => {
+                    world.resource::<Journal>().store.activities.finish(
+                        bot,
+                        id,
+                        ActivityKind::ScheduledTask,
+                        TerminalStatus::Completed,
+                        None,
+                    );
+                }
                 Err(_) => {
+                    let problem = metheus_protocol::ProblemKind::Daemon(
+                        metheus_protocol::Problem::StorageFailed,
+                    );
+                    world.resource::<Journal>().store.activities.finish(
+                        bot,
+                        id,
+                        ActivityKind::ScheduledTask,
+                        TerminalStatus::Failed,
+                        Some(&problem),
+                    );
                     world.write_message(rig_harness::AppExit::error());
                     return;
                 }
@@ -753,9 +843,13 @@ fn on_delivery(
     let entity = delivered.entity;
     commands.queue(move |world: &mut World| {
         let stream = world.entity_mut(entity).take::<ReplySink>();
+        let execution = world.entity_mut(entity).take::<ActiveExecution>();
         let desktop = world.get::<DesktopSource>(entity).copied();
-        let authored = world.get::<CardResponseInput>(entity).is_none();
-        if let Some(mut observation) = world.get_mut::<LiveSources>(agent) {
+        let continuation = world.entity_mut(entity).take::<ContinueWork>();
+        let authored = continuation.is_none() && world.get::<CardResponseInput>(entity).is_none();
+        if continuation.is_none()
+            && let Some(mut observation) = world.get_mut::<LiveSources>(agent)
+        {
             observation.committed(entry, source.message_id);
         }
         let conversation = world
@@ -786,10 +880,15 @@ fn on_delivery(
             source,
             original,
             authored,
+            continuation: continuation.is_some(),
             had_attachments,
             desktop,
         });
         delivery.streams.extend(stream);
+        delivery.executions.extend(execution);
+        if let Some(continuation) = continuation {
+            turn.insert(continuation);
+        }
         turn.insert_if_new(DutyTurn::default());
     });
 }
@@ -798,29 +897,84 @@ fn on_turn(
     added: On<Add<TurnOf>>,
     turns: Query<&TurnOf>,
     roots: Query<(), With<BotAgent>>,
+    journal: Res<Journal>,
     mut commands: Commands,
 ) {
     if let Ok(&TurnOf(agent)) = turns.get(added.entity)
         && roots.contains(agent)
     {
-        commands.entity(added.entity).insert(ReplyTurn {
-            id: Uuid::new_v4(),
-            streamed: false,
-        });
+        // Report-only Turns can be admitted without any conversation_work row.
+        commands.entity(added.entity).insert((
+            ReplyTurn {
+                id: Uuid::new_v4(),
+                streamed: false,
+                started_reports: 0,
+                model: None,
+                last_interim: None,
+            },
+            journal.store.admit_execution(),
+        ));
     }
 }
 
 fn on_model_request(
     built: On<Add<ModelRequest>>,
-    calls: Query<(&CallOf, &Effect, &ModelRequest), With<TurnCall>>,
-    mut turns: Query<&mut TurnDelivery>,
+    calls: Query<(&CallOf, &ForAgent, &Effect, &ModelRequest), With<TurnCall>>,
+    mut turns: Query<(
+        &mut ReplyTurn,
+        Option<&DeliveredReports>,
+        Option<&mut TurnDelivery>,
+    )>,
+    roots: Query<&BotAgent>,
     writer: Res<ConversationWriter>,
+    journal: Res<Journal>,
     mut commands: Commands,
 ) {
-    let Ok((&CallOf(turn), effect, request)) = calls.get(built.entity) else {
+    let Ok((&CallOf(turn), &ForAgent(agent), effect, request)) = calls.get(built.entity) else {
         return;
     };
-    let Ok(mut delivery) = turns.get_mut(turn) else {
+    let (Ok(&BotAgent(bot)), Ok((mut reply, reports, mut delivery))) =
+        (roots.get(agent), turns.get_mut(turn))
+    else {
+        return;
+    };
+    let subscribers = delivery
+        .as_ref()
+        .map_or(0, |delivery| delivery.streams.len());
+    if let Some(previous) = reply.model.filter(|step| step.effect != effect.id()) {
+        // Steering can replace a streamed step before it commits an answer or any tools.
+        let streams = delivery
+            .as_ref()
+            .map_or(&[][..], |delivery| delivery.admitted_streams(previous));
+        discard_segment(&journal, bot, previous.position, streams);
+    }
+    reply.begin_model_step(effect.id(), subscribers);
+    let new_reports = reports.map_or(&[][..], |reports| &reports.0[reply.started_reports..]);
+    let new_sources = delivery
+        .as_ref()
+        .map_or(&[][..], |delivery| &delivery.messages[delivery.started..]);
+    if !new_sources.is_empty() || !new_reports.is_empty() {
+        let sources = new_sources.iter().map(|user| user.source).collect();
+        let Ok(started) = writer.started(bot, reply.id, sources, new_reports.to_vec()) else {
+            commands
+                .entity(built.entity)
+                .try_insert_if_new(Outcome::refused("work could not be stored"));
+            return;
+        };
+        let activity = if new_sources.is_empty() {
+            ActivityStart::DelegatedReport
+        } else {
+            ActivityStart::Message
+        };
+        journal
+            .store
+            .begin_activity(bot, reply.id, started, activity);
+        reply.started_reports += new_reports.len();
+        if let Some(delivery) = &mut delivery {
+            delivery.started = delivery.messages.len();
+        }
+    }
+    let Some(mut delivery) = delivery else {
         return;
     };
     let source = request.history.as_ref().and_then(|history| {
@@ -838,20 +992,6 @@ fn on_model_request(
             })
     });
     let mut call = commands.entity(built.entity);
-    if delivery.started < delivery.messages.len() {
-        let sources = delivery.messages[delivery.started..]
-            .iter()
-            .map(|user| user.source)
-            .collect();
-        if !writer.started(sources) {
-            call.try_insert_if_new(Outcome::refused("work could not be stored"));
-            return;
-        }
-        delivery.started = delivery.messages.len();
-    }
-    call.insert(ModelDelivery {
-        subscribers: delivery.streams.len(),
-    });
     delivery.source = source;
     if let Some((_, source, input, desktop)) = delivery.source {
         call.insert((source, input));
@@ -864,8 +1004,7 @@ fn on_model_request(
 fn on_tool_request(
     added: On<Add<ToolRequest>>,
     calls: Query<(&CallOf, &Effect, &ForAgent, &ToolRequest, &InReply)>,
-    turns: Query<&TurnDelivery>,
-    reports: Query<&DeliveredReports>,
+    turns: Query<(&ReplyTurn, Option<&TurnDelivery>, Option<&DeliveredReports>)>,
     roots: Query<&BotAgent>,
     mut journal: ResMut<Journal>,
     mut commands: Commands,
@@ -873,9 +1012,10 @@ fn on_tool_request(
     let Ok((&CallOf(turn), effect, &ForAgent(agent), tool, place)) = calls.get(added.entity) else {
         return;
     };
-    let input = turns
-        .get(turn)
-        .ok()
+    let Ok((reply, delivery, reports)) = turns.get(turn) else {
+        return;
+    };
+    let input = delivery
         .and_then(|delivery| delivery.source)
         .filter(|(id, ..)| effect.parent == Some(*id));
     let mut call = commands.entity(added.entity);
@@ -888,8 +1028,9 @@ fn on_tool_request(
     if let Ok(bot) = roots.get(agent)
         && let Some(origin) = journal.prepare_delegation(
             input.map(|(_, source, _, _)| source),
-            reports.get(turn).ok(),
+            reports,
             bot.0,
+            reply.id,
             tool,
             place,
         )
@@ -899,26 +1040,41 @@ fn on_tool_request(
 }
 
 #[derive(Component)]
-struct ProviderTurnFailure(TurnFailure);
+struct ModelTurnFailure(TurnFailure);
+
+type CurrentModelCall = (With<ModelRequest>, Without<SupersededBy>);
+type CurrentTurnCall = (With<TurnCall>, Without<SupersededBy>);
+type NewReplyCall = (Added<InReply>, Without<Admitted>);
 
 fn on_model_call_settled(
     added: On<Add<Settled>>,
-    calls: Query<(&ForAgent, &CallOf, &Outcome), With<ModelRequest>>,
+    calls: Query<(&ForAgent, &CallOf, &Outcome, Has<super::StreamedModelCall>), CurrentModelCall>,
     roots: Query<(), With<BotAgent>>,
     mut commands: Commands,
 ) {
-    let Ok((&ForAgent(agent), &CallOf(turn), outcome)) = calls.get(added.entity) else {
+    let Ok((&ForAgent(agent), &CallOf(turn), outcome, streamed)) = calls.get(added.entity) else {
         return;
     };
     if roots.get(agent).is_err() {
         return;
     }
-    let status = outcome.0.as_ref().err().and_then(|error| error.http_status);
-    let mut turn = commands.entity(turn);
-    if let Some(failure) = TurnFailure::from_provider_status(status) {
-        turn.try_insert(ProviderTurnFailure(failure));
+    let progress = if streamed {
+        StreamProgress::AfterOutput
     } else {
-        turn.try_remove::<ProviderTurnFailure>();
+        StreamProgress::BeforeOutput
+    };
+    let failure = match &outcome.0 {
+        Err(error) => Some(TurnFailure::from_model_error(error, progress)),
+        Ok(Answered::Completion(response)) if turn_delivered_no_answer(&response.choice) => {
+            Some(TurnFailure::EmptyModelReply)
+        }
+        Ok(_) => None,
+    };
+    let mut turn = commands.entity(turn);
+    if let Some(failure) = failure {
+        turn.try_insert(ModelTurnFailure(failure));
+    } else {
+        turn.try_remove::<ModelTurnFailure>();
     }
 }
 
@@ -929,7 +1085,7 @@ fn on_settled(
     settled: Query<&ForAgent, ReplySettlement>,
     mut deliveries: Query<&mut TurnDelivery>,
     mut roots: Query<(&mut Conversation, &mut LiveSources), With<BotAgent>>,
-    incomplete: Query<&IncompleteContext>,
+    incomplete: Query<&ContextRefusal>,
     mut conversations: ResMut<Conversations>,
 ) {
     let Ok(&ForAgent(agent)) = settled.get(added.entity) else {
@@ -949,7 +1105,7 @@ fn on_settled(
         // Keep durable input identity across settlement. Context refusals must
         // never feed the failed live entry into a later, independent Turn.
         for user in delivery.messages.drain(..) {
-            if context_refused {
+            if context_refused || user.continuation {
                 sources.retire([user.id]);
                 continue;
             }
@@ -972,31 +1128,35 @@ fn on_settled(
 
 fn stream_deltas(
     mut deltas: MessageReader<StreamDelta>,
-    calls: Query<(&CallOf, &ForAgent, Option<&ModelDelivery>), With<TurnCall>>,
+    calls: Query<(&CallOf, &ForAgent, &Effect), CurrentTurnCall>,
     roots: Query<&BotAgent>,
     mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>)>,
     journal: Res<Journal>,
 ) {
     for delta in deltas.read() {
-        let (StreamEvent::Text { text, .. }, Ok((&CallOf(turn), &ForAgent(agent), delivery))) =
+        let (StreamEvent::Text { text, .. }, Ok((&CallOf(turn), &ForAgent(agent), effect))) =
             (&delta.event, calls.get(delta.effect))
         else {
             continue;
         };
-        let (Ok(&BotAgent(bot)), Ok((mut turn, turn_delivery))) =
+        let (Ok(&BotAgent(bot)), Ok((mut turn, delivery))) =
             (roots.get(agent), turns.get_mut(turn))
         else {
             continue;
         };
+        let Some(step) = turn.model.filter(|step| step.effect == effect.id()) else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
         turn.streamed = true;
         let fragment = ReplyFragment {
-            turn_id: turn.id,
+            turn_id: step.position.turn_id,
+            segment: step.position.segment,
             text: text.clone(),
         };
-        let streams = match (delivery, turn_delivery) {
-            (Some(delivery), Some(turn)) => &turn.streams[..delivery.subscribers],
-            _ => &[],
-        };
+        let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
         let frame = (!streams.is_empty()).then(|| fragment.sse());
         journal.store.publish_fragment(bot, fragment);
         if let Some(frame) = frame {
@@ -1004,6 +1164,135 @@ fn stream_deltas(
                 stream.send(frame.clone());
             }
         }
+    }
+}
+
+fn discard_segment(journal: &Journal, bot: Uuid, position: ReplySegment, streams: &[ReplySink]) {
+    if journal.store.discard_reply_segment(bot, position) {
+        let frame = crate::conversation_writer::event("fragment_discarded", position);
+        for stream in streams {
+            stream.send(frame.clone());
+        }
+    }
+}
+
+#[derive(Component)]
+struct InterimReplySaveFailed;
+
+/// Rig adds InReply to the siblings in Commit, after appending their accepted
+/// assistant entry. BetweenStages runs before Admit builds or gates any of those calls.
+fn commit_interim_replies(
+    calls: Query<(Entity, &CallOf, &ForAgent, &Effect, &InReply), NewReplyCall>,
+    mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>, Option<&TurnOutcome>)>,
+    mut roots: Query<(&BotAgent, &Conversation, &mut LiveSources)>,
+    scopes: ExecutionScopes,
+    writer: Res<ConversationWriter>,
+    journal: Res<Journal>,
+    mut commands: Commands,
+) {
+    for (call, &CallOf(turn_entity), &ForAgent(agent), effect, place) in &calls {
+        let at = place.at();
+        // The first sibling is present even if Rig refused it. All siblings share its entry.
+        if at.index != 0 || scopes.for_call(call, agent).is_some() {
+            continue;
+        }
+        let (Ok((mut turn, delivery, ending)), Ok((&BotAgent(bot), history, mut sources))) =
+            (turns.get_mut(turn_entity), roots.get_mut(agent))
+        else {
+            continue;
+        };
+        if turn.last_interim == Some(at.reply)
+            || matches!(
+                ending,
+                Some(TurnOutcome::Failed(_) | TurnOutcome::Stopped(_))
+            )
+        {
+            continue;
+        }
+        let Some(step) = turn.model.filter(|step| effect.parent == Some(step.effect)) else {
+            continue;
+        };
+        let entry = history
+            .index_of(at.reply)
+            .and_then(|index| history.messages().get(index));
+        let Some(Message::Assistant(message)) = entry.map(|message| &**message) else {
+            continue;
+        };
+        let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
+        let Some(text) = interim_text(message) else {
+            discard_segment(&journal, bot, step.position, streams);
+            continue;
+        };
+        match writer.commit_interim_reply(bot, step.position, at.reply, text) {
+            Ok((record, id)) => {
+                sources.committed(at.reply, id);
+                turn.last_interim = Some(at.reply);
+                let frame = record.sse();
+                for stream in streams {
+                    stream.send(frame.clone());
+                }
+            }
+            Err(_) => {
+                let reason = "The Agent Daemon could not store the Interim Reply";
+                // A failed Turn blocks dispatch. Answer its new siblings before Gate too,
+                // so they never enter approval or other pre-dispatch processing.
+                for (sibling, &CallOf(owner), _, _, place) in &calls {
+                    if owner == turn_entity && place.at().reply == at.reply {
+                        commands
+                            .entity(sibling)
+                            .try_insert_if_new(Outcome::refused(reason));
+                    }
+                }
+                commands
+                    .entity(turn_entity)
+                    .insert((InterimReplySaveFailed, TurnOutcome::Failed(reason.into())));
+            }
+        }
+    }
+}
+
+pub(super) fn interim_text(message: &AssistantMessage) -> Option<String> {
+    let text = message.text();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut calls = message.tool_calls().peekable();
+    let first = calls.next()?;
+    if first.function.name.as_str() == SET_STATUS && calls.peek().is_none() {
+        return None;
+    }
+    let echoes_status = std::iter::once(first).chain(calls).any(|call| {
+        call.function.name.as_str() == SET_STATUS
+            && call
+                .function
+                .arguments
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|phrase| phrase.trim() == trimmed)
+    });
+    (!echoes_status).then(|| trimmed.to_owned())
+}
+
+fn terminal_reply(
+    message: &AssistantMessage,
+    staged: ReplyParts,
+    has_interim: bool,
+) -> Option<Option<Reply>> {
+    let failed = message.stop.as_ref().is_some_and(StopReason::is_failure);
+    let mut reply = Reply {
+        text: message.text(),
+        parts: if failed { Default::default() } else { staged },
+    };
+    if reply.is_image_only() {
+        reply.text.clear();
+    }
+    if !reply.is_empty() {
+        Some(Some(reply))
+    } else if has_interim && matches!(message.stop.as_ref(), Some(StopReason::Stop)) {
+        Some(None)
+    } else {
+        None
     }
 }
 
@@ -1044,44 +1333,42 @@ fn finish_turns(world: &mut World) {
             };
             let mut settled = world.entity_mut(settled);
             let answer = match settled.get::<TurnOutcome>() {
-                Some(TurnOutcome::Answered(Message::Assistant(message))) => {
-                    let parts = if message
-                        .stop
-                        .as_ref()
-                        .is_some_and(rig_core::message::StopReason::is_failure)
-                    {
-                        Default::default()
-                    } else {
-                        staged
-                    };
-                    let mut reply = Reply {
-                        text: message.text(),
-                        parts,
-                    };
-                    if reply.is_image_only() {
-                        reply.text.clear();
-                    }
-                    (!reply.is_empty()).then_some(reply)
-                }
+                Some(TurnOutcome::Answered(Message::Assistant(message))) => terminal_reply(
+                    message,
+                    staged,
+                    settled
+                        .get::<ReplyTurn>()
+                        .is_some_and(ReplyTurn::has_interim_reply),
+                ),
                 _ => None,
             };
             let answer = answer.ok_or_else(|| {
-                if let Some(context) = settled.get::<IncompleteContext>() {
-                    return if context.retryable {
-                        TurnFailure::ContextRetryable
-                    } else {
-                        TurnFailure::ContextAfterTools
+                if settled.contains::<InterimReplySaveFailed>() {
+                    return TurnFailure::InterimReplyUnsaved;
+                }
+                if let Some(context) = settled.get::<ContextRefusal>() {
+                    return match context {
+                        ContextRefusal::BeforeTools => TurnFailure::ContextRetryable,
+                        ContextRefusal::AfterTools => TurnFailure::ContextAfterTools,
                     };
                 }
-                settled
-                    .get::<ProviderTurnFailure>()
-                    .map_or(TurnFailure::IncompleteReply, |failure| failure.0)
+                if let Some(failure) = settled.get::<ModelTurnFailure>() {
+                    return failure.0;
+                }
+                if matches!(settled.get::<TurnOutcome>(), Some(TurnOutcome::Answered(_))) {
+                    TurnFailure::EmptyModelReply
+                } else {
+                    TurnFailure::BotFailed
+                }
             });
             let duties = settled.take::<DutyTurn>().and_then(|turn| turn.replacement);
             let turn = settled.take::<ReplyTurn>();
-            let mut streams = settled
+            let (mut streams, mut executions) = settled
                 .take::<TurnDelivery>()
-                .map_or_else(Vec::new, |delivery| delivery.streams);
+                .map_or_else(Default::default, |delivery| {
+                    (delivery.streams, delivery.executions)
+                });
+            executions.extend(settled.take::<ActiveExecution>());
             if let Some(stream) = settled.take::<ReplySink>() {
                 streams.push(stream);
             }
@@ -1093,6 +1380,8 @@ fn finish_turns(world: &mut World) {
                 || !started.is_empty()
                 || undelivered.is_some()
                 || !reports.is_empty()
+                || turn.as_ref().is_some_and(ReplyTurn::has_interim_reply)
+                || settled.contains::<InterimReplySaveFailed>()
             {
                 world.resource::<ConversationWriter>().settled(SettledTurn {
                     bot,
@@ -1106,6 +1395,7 @@ fn finish_turns(world: &mut World) {
                         reports,
                     },
                     streams,
+                    executions,
                 });
             } else if let Some(turn) = turn.filter(|turn| turn.streamed) {
                 world

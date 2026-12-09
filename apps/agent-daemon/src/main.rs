@@ -225,7 +225,6 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         wake.clone(),
         commands,
         recall,
-        desktops,
         conversation_writer::ConversationStartup {
             workspace: watched_workspace,
             runs,

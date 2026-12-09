@@ -97,17 +97,24 @@ pub(crate) struct SwitchConfirmation {
 }
 
 impl SwitchConfirmation {
-    fn required(self, db: &Connection, configured: bool) -> rusqlite::Result<bool> {
+    fn required(
+        self,
+        db: &Connection,
+        configured: bool,
+        active_executions: usize,
+    ) -> rusqlite::Result<bool> {
         if self.confirm_switch {
             return Ok(false);
+        }
+        if active_executions != 0 {
+            return Ok(true);
         }
         // Queued messages can already have a connection before Rig records the Turn start.
         db.query_row(
             "SELECT EXISTS (SELECT 1 FROM conversation_work
                             WHERE status IN ('running', 'waiting') OR (?1 AND status = 'queued'))
                     OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE running = 1)
-                    OR EXISTS (SELECT 1 FROM scheduled_precheck_runs)
-                    OR EXISTS (SELECT 1 FROM conversation_timeline WHERE settled = 0 AND kind = 'tool')",
+                    OR EXISTS (SELECT 1 FROM scheduled_precheck_runs)",
             [configured],
             |row| row.get(0),
         )
@@ -301,6 +308,7 @@ impl Settings {
         db: &mut Connection,
         update: SettingsUpdate,
         confirmation: SwitchConfirmation,
+        active_executions: usize,
     ) -> Result<Update> {
         let SettingsUpdate {
             provider,
@@ -330,7 +338,9 @@ impl Settings {
         let changes_selection = self.active.as_ref().is_none_or(|active| {
             active.selection.provider != provider.name() || active.selection.model != model
         });
-        if changes_selection && confirmation.required(&transaction, self.active.is_some())? {
+        if changes_selection
+            && confirmation.required(&transaction, self.active.is_some(), active_executions)?
+        {
             return Ok(Update::ConfirmationRequired);
         }
         let active = self.endpoints.connect(provider, model, Source::Saved, key);

@@ -7,11 +7,11 @@ use specta_util::Remapper;
 use uuid::Uuid;
 
 use super::{
-    Bot, CardOutcome, CardState, CardStatus, Content, ConversationSnapshot,
+    ActivityStatus, Bot, CardOutcome, CardState, CardStatus, Content, ConversationSnapshot,
     ConversationTimelinePage, Item, Message, ReplyFragment, Work,
 };
 use crate::attachments::Metadata;
-use crate::store::Role;
+use crate::store::{Role, recovery::ScheduledRunFailure};
 
 // The frontend receives response JSON, so keep only the serialization phase.
 struct DaemonResponses;
@@ -53,7 +53,8 @@ const UPDATE_COMMAND: &str =
 fn daemon_api_matches_the_checked_in_typescript() {
     let types = Types::default()
         .register::<ConversationSnapshot>()
-        .register::<ConversationTimelinePage>();
+        .register::<ConversationTimelinePage>()
+        .register::<ScheduledRunFailure>();
     let exported = Typescript::default()
         .header(format!("// Regenerate with {UPDATE_COMMAND}"))
         .export(&types, DaemonResponses)
@@ -134,8 +135,14 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
         work: vec![work],
         provisional: vec![ReplyFragment {
             turn_id: Uuid::from_u128(6),
+            segment: 2,
             text: "Draft reply".into(),
         }],
+        activity_status: Some(ActivityStatus {
+            turn_id: Uuid::from_u128(6),
+            text: "Reviewing the draft".into(),
+        }),
+        native_desktop_consent_pending: false,
         cursor: i64::MAX.to_string(),
     };
     // `bun run typecheck` checks the JSON literal against the generated response type.

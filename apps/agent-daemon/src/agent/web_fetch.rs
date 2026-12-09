@@ -5,8 +5,9 @@ mod page;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, LazyLock};
+use std::sync::{LazyLock, Mutex};
 
 use reqwest::{Client, Response, StatusCode};
 use rig_core::tool::{Scope, ToolErrorKind, ToolExecutionError, ToolResult};
@@ -17,12 +18,11 @@ use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use super::execution_permissions::ExecutionScopes;
-use super::host_approval::RetryBot;
+use super::read_retry::{ReadRetry, transient_http, transient_status};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
-use super::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 
@@ -53,7 +53,7 @@ pub(super) fn register(app: &mut App) {
 fn called(
     called: On<ToolCalled<FetchArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    sources: Query<&UserMessageSource>,
     scopes: ExecutionScopes,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
@@ -61,8 +61,8 @@ fn called(
 ) {
     static HTTP: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(network::client);
 
-    let (source, retry) = context.get(called.call).unwrap_or_default();
-    let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
+    let source = sources.get(called.call).ok();
+    let Some(bot) = owning_bot(called.agent, &agents) else {
         commands
             .entity(called.call)
             .insert(Outcome::refused("Web fetch requires a Bot Conversation."));
@@ -116,43 +116,77 @@ impl Call {
         Fut: Future<Output = Result<Response, Failure>> + Send,
     {
         let get = &get;
-        page::page(url, |url| async move {
-            // A redirect can change which approval rules apply, even within one origin.
-            self.authorize(&url).await?;
-            get(url).await
-        })
-        .await
+        let reviewed = Mutex::new(HashMap::new());
+        let mut retries = ReadRetry::default();
+        loop {
+            let reviewed = &reviewed;
+            let result = page::page(url, |url| async move {
+                // Approval applies to the exact URL, including each redirect target.
+                self.authorize(&url, reviewed).await?;
+                get(url).await
+            })
+            .await;
+            let repeatable = reviewed
+                .lock()
+                .expect("Web fetch approvals poisoned")
+                .values()
+                .all(|authorization| {
+                    matches!(authorization, approvals::Authorization::Automatic(_))
+                });
+            if !result.as_ref().is_err_and(|error| error.transient())
+                || !repeatable
+                || !retries.wait().await
+            {
+                return result;
+            }
+        }
     }
 
-    async fn authorize(&self, url: &Url) -> Result<(), Failure> {
+    async fn authorize(
+        &self,
+        url: &Url,
+        reviewed: &Mutex<HashMap<Url, approvals::Authorization>>,
+    ) -> Result<(), Failure> {
         let proposal = Proposal {
             bot: self.bot,
             source: self.source,
-            target: "Public Web".to_owned(),
+            target: "Public Web".into(),
             tool: NAME.to_owned(),
             operation: url.to_string(),
             arguments: ReviewArguments::PublicWeb(json!({"url": url.as_str()})),
         };
         let bot = self.bot;
-        let check: Check = Arc::new(move |db| {
+        let check = Check::database(move |db| {
             Ok(db.query_row(
                 "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
                 [bot.as_bytes()],
                 |row| row.get(0),
             )?)
         });
-        let revision = approvals::authorize(&self.store, proposal, check.clone())
-            .await
-            .map_err(|_| Failure::ApprovalUnavailable)?
-            .ok_or(Failure::Denied)?;
+        let prior = reviewed
+            .lock()
+            .expect("Web fetch approvals poisoned")
+            .get(url)
+            .copied();
+        let authorization = match prior {
+            Some(authorization) => authorization,
+            None => approvals::authorize_attempt(&self.store, proposal, check.clone())
+                .await
+                .map_err(|_| Failure::ApprovalUnavailable)?
+                .ok_or(Failure::Denied)?,
+        };
         if !self
             .store
-            .approval_is_current(Some(revision), check)
+            .approval_is_current(Some(authorization.revision()), check)
             .await
             .map_err(|_| Failure::ApprovalUnavailable)?
         {
             return Err(Failure::Denied);
         }
+        reviewed
+            .lock()
+            .expect("Web fetch approvals poisoned")
+            .insert(url.clone(), authorization);
         Ok(())
     }
 }
@@ -166,10 +200,29 @@ enum Failure {
     InvalidRedirect,
     RedirectLimit,
     Unavailable,
+    TransientTransport,
     AccessDenied,
     HttpStatus(StatusCode),
     UnsupportedContent,
     EmptyPage,
+}
+
+impl Failure {
+    fn transport(error: &reqwest::Error) -> Self {
+        if transient_http(error) {
+            Self::TransientTransport
+        } else {
+            Self::Unavailable
+        }
+    }
+
+    fn transient(self) -> bool {
+        match self {
+            Self::TransientTransport => true,
+            Self::HttpStatus(status) => transient_status(status),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Failure {
@@ -185,7 +238,9 @@ impl fmt::Display for Failure {
             Self::RedirectLimit => {
                 "The page exceeded the Web fetch redirect limit or redirected in a loop."
             }
-            Self::Unavailable => "The public page could not be reached or read.",
+            Self::Unavailable | Self::TransientTransport => {
+                "The public page could not be reached or read."
+            }
             Self::AccessDenied => {
                 "The server denied anonymous access. Use an authorized MCP Connection for private account data."
             }

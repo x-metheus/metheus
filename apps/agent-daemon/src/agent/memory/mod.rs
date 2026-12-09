@@ -2,6 +2,7 @@ mod budget;
 mod context;
 mod job;
 mod observer;
+mod tool_context;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use bevy_ecs::{query::QueryFilter, system::SystemParam};
 use bevy_tasks::{IoTaskPool, TaskPool};
 use rig_core::completion::Message;
+use rig_core::conversation::Conversation;
 use rig_harness::prelude::*;
 use rig_harness::rig_memory::request_tokens;
 use tokio::task::JoinHandle;
@@ -19,9 +21,9 @@ use uuid::Uuid;
 use crate::store::{MemorySnapshot, Store};
 
 use super::AbortOnDrop;
-use super::conversation::BotAgent;
+use super::conversation::{BotAgent, ContinueWork};
 use super::redirect::SupersededEntries;
-use super::subagent_retry::CommittedReport;
+use super::subagent_reports::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};
 use context::{Memory, Preparation, ReportSets, RequestHistory, WorkWait, observation_section};
 use job::{Job, JobState};
@@ -29,8 +31,9 @@ use job::{Job, JobState};
 pub(crate) const INCOMPLETE_CONTEXT: &str = "The Conversation and current Turn do not fit the model context. Choose a model with a larger context window, shorten the input, or retry after observation finishes.";
 
 #[derive(Component, Clone, Copy)]
-pub(crate) struct IncompleteContext {
-    pub(crate) retryable: bool,
+pub(crate) enum ContextRefusal {
+    BeforeTools,
+    AfterTools,
 }
 
 #[derive(Component, Default)]
@@ -69,7 +72,9 @@ pub(super) fn install(app: &mut App, store: &Store) {
         .add_observer(snapshot_done)
         .add_systems(
             AgentPass,
-            prepare::<Added<Admitted>>.in_set(PrepareSystems::Fit),
+            (prepare::<Added<Admitted>>, fit_subagent_tool_context)
+                .chain()
+                .in_set(PrepareSystems::Fit),
         )
         .add_systems(
             AgentPass,
@@ -132,7 +137,7 @@ struct SnapshotRead {
 #[derive(SystemParam)]
 struct PrepareMemory<'w, 's> {
     calls: Query<'w, 's, MemoryRequest, RootCalls>,
-    turns: Query<'w, 's, &'static Turn>,
+    turns: Query<'w, 's, (&'static Turn, Option<&'static ContinueWork>)>,
     bots: Query<'w, 's, (&'static BotAgent, &'static mut LiveSources)>,
     pending_reports:
         Query<'w, 's, (&'static ForAgent, &'static CommittedReport), Without<DeliveredAs>>,
@@ -190,7 +195,7 @@ impl PrepareMemory<'_, '_> {
         else {
             return;
         };
-        let (Ok(turn), Ok((&BotAgent(bot), mut sources))) =
+        let (Ok((turn, continuation)), Ok((&BotAgent(bot), mut sources))) =
             (turns.get(turn_entity), bots.get_mut(agent))
         else {
             return;
@@ -282,18 +287,36 @@ impl PrepareMemory<'_, '_> {
         let reserve = output_reserve(&model.spec, request.max_tokens);
         Arc::make_mut(request).max_tokens = Some(reserve);
         let input = input_limit(&model.spec, reserve);
-        let fixed = request_tokens(
-            (Some(&prompt.text()), tools.as_deref()),
-            &[] as &[Arc<Message>],
-            None,
-        ) + history.messages()[past..]
+        let base = prompt_tokens(prompt, tools.as_deref());
+        let historical_reports = reports
             .iter()
-            .map(message_tokens)
-            .sum::<u64>()
-            + reports
+            .map(|entry| message_tokens(&entry.message))
+            .sum::<u64>();
+        let current_turn = &history.messages()[past..];
+        let dispatched_tools = turn.reply.is_some()
+            || tool_context::has_results(current_turn)
+            || current_turn.iter().any(|message| {
+                matches!(&**message, Message::Assistant(reply) if reply.tool_calls().next().is_some())
+            });
+        let live_tokens = |history: &Conversation| {
+            history.messages()[past..]
                 .iter()
-                .map(|entry| message_tokens(&entry.message))
-                .sum::<u64>();
+                .map(message_tokens)
+                .sum::<u64>()
+        };
+        let fixed_before_tools = base + historical_reports;
+        let live_budget = input.saturating_sub(fixed_before_tools);
+        let mut live = live_tokens(history);
+        // Preserve the original request history while an observation or snapshot is pending.
+        let compacted = (dispatched_tools && live > live_budget).then(|| {
+            let mut projection = history.clone();
+            tool_context::compact(&mut projection, past, live_budget, |id| {
+                sources.committed.contains_key(&id)
+            });
+            live = live_tokens(&projection);
+            projection
+        });
+        let fixed = fixed_before_tools + live;
         let deadline = read
             .as_ref()
             .map(|read| read.deadline)
@@ -304,6 +327,7 @@ impl PrepareMemory<'_, '_> {
                 reserved,
                 superseded,
             },
+            retry_inputs: continuation.map_or_else(Vec::new, |work| work.0.messages.clone()),
             budget: input.saturating_sub(fixed),
             input_limit: input,
             deadline,
@@ -376,6 +400,9 @@ impl PrepareMemory<'_, '_> {
         }
         release_context_wait(commands, entity, waiting.as_deref());
         if let Preparation::Ready(context) = context {
+            if let Some(compacted) = compacted {
+                *history = compacted;
+            }
             for observation in context.observations {
                 prompt.sections.push(observation_section(&observation));
             }
@@ -413,32 +440,143 @@ impl PrepareMemory<'_, '_> {
                 })
                 .chain(reports)
                 .collect();
+            let projected_past = entries.len();
             history.restore(..past, entries, Author::plugin("memory"));
+            if !dispatched_tools
+                || fit_tool_context(
+                    history,
+                    projected_past,
+                    prompt,
+                    tools.as_deref(),
+                    input,
+                    |id| sources.committed.contains_key(&id),
+                )
+            {
+                return;
+            }
+        }
+        let refusal = if dispatched_tools {
+            ContextRefusal::AfterTools
         } else {
-            tracing::warn!(
-                code = "incomplete_context",
-                fixed_tokens = fixed,
-                input_limit = input,
-                "Model request refused before dispatch"
+            ContextRefusal::BeforeTools
+        };
+        refuse_context(commands, entity, turn_entity, refusal);
+    }
+}
+
+fn prompt_tokens(prompt: &rig_core::completion::SystemPrompt, tools: Option<&str>) -> u64 {
+    request_tokens((Some(&prompt.text()), tools), &[] as &[Arc<Message>], None)
+}
+
+fn fit_tool_context(
+    history: &mut Conversation,
+    past: usize,
+    prompt: &rig_core::completion::SystemPrompt,
+    tools: Option<&str>,
+    limit: u64,
+    committed: impl Fn(MessageId) -> bool,
+) -> bool {
+    let fixed = prompt_tokens(prompt, tools)
+        + history.messages()[..past]
+            .iter()
+            .map(message_tokens)
+            .sum::<u64>();
+    limit
+        .checked_sub(fixed)
+        .is_some_and(|budget| tool_context::compact(history, past, budget, committed))
+}
+
+type AdmittedModelCall = (RootCalls, Added<Admitted>);
+
+fn fit_subagent_tool_context(
+    mut calls: Query<(Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest), AdmittedModelCall>,
+    bots: Query<(), With<BotAgent>>,
+    turns: Query<&Turn>,
+    mut commands: Commands,
+) {
+    for (entity, &ForAgent(agent), &CallOf(turn_entity), Adapted(model), mut call) in &mut calls {
+        if bots.contains(agent) {
+            continue;
+        }
+        let (
+            Ok(turn),
+            ModelRequest {
+                request,
+                prompt: Some(prompt),
+                history: Some(history),
+                ..
+            },
+        ) = (turns.get(turn_entity), &mut *call)
+        else {
+            continue;
+        };
+        let past = history.start_of(turn.start);
+        if !tool_context::has_results(&history.messages()[past..]) {
+            continue;
+        }
+        let reserve = output_reserve(&model.spec, request.max_tokens);
+        Arc::make_mut(request).max_tokens = Some(reserve);
+        let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
+            serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
+        });
+        if !fit_tool_context(
+            history,
+            past,
+            prompt,
+            tools.as_deref(),
+            input_limit(&model.spec, reserve),
+            |_| false,
+        ) {
+            refuse_context(
+                &mut commands,
+                entity,
+                turn_entity,
+                ContextRefusal::AfterTools,
             );
-            let dispatched_tools = turn.reply.is_some()
-                || history.messages()[past..]
-                    .iter()
-                    .any(|message| match &**message {
-                        Message::Assistant(reply) => reply.tool_calls().next().is_some(),
-                        Message::User { content } => {
-                            content.iter().any(|part| part.as_tool_result().is_some())
-                        }
-                        Message::System { .. } => false,
-                    });
-            commands.entity(turn_entity).insert(IncompleteContext {
-                retryable: !dispatched_tools,
-            });
-            commands
-                .entity(entity)
-                .try_insert_if_new(Outcome::refused(INCOMPLETE_CONTEXT));
         }
     }
+}
+
+fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, refusal: ContextRefusal) {
+    let before_tools = matches!(refusal, ContextRefusal::BeforeTools);
+    tracing::warn!(
+        code = "incomplete_context",
+        retryable = before_tools,
+        "Model request refused before dispatch"
+    );
+    commands.entity(turn).insert(refusal);
+    let outcome = if before_tools {
+        Outcome::refused(INCOMPLETE_CONTEXT)
+    } else {
+        use rig_core::error::{ErrorKind, ErrorReport};
+        Outcome(Err(ErrorReport::new(
+            ErrorKind::Denied,
+            "The Turn exceeded the model context after tool execution.",
+        )
+        .refused()
+        .with_code("turn_context_after_tools")))
+    };
+    commands.entity(call).try_insert_if_new(outcome);
+}
+
+#[test]
+fn context_refusal_before_tools_keeps_the_recoverable_diagnostic() {
+    let mut world = World::new();
+    let call = world.spawn_empty().id();
+    let turn = world.spawn_empty().id();
+    refuse_context(
+        &mut world.commands(),
+        call,
+        turn,
+        ContextRefusal::BeforeTools,
+    );
+    world.flush();
+    assert!(matches!(
+        world.get::<ContextRefusal>(turn),
+        Some(ContextRefusal::BeforeTools)
+    ));
+    let refusal = world.get::<Outcome>(call).unwrap().0.as_ref().unwrap_err();
+    assert_eq!(refusal.message, INCOMPLETE_CONTEXT);
 }
 
 fn read_snapshot(

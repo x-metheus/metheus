@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type ToolProgress } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
@@ -30,6 +30,7 @@ import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
 import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
+import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
@@ -37,7 +38,7 @@ import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
-const protocol = { version: 6 };
+const protocol = { version: 7 };
 const service = "metheus-agent-daemon";
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
@@ -65,6 +66,7 @@ const plain: AgentMessage = { id: 12, role: "user", text: "Actually, just check 
 function messageSnapshot(messages: AgentMessage[], cursor = "21"): ConversationSnapshot {
   return {
     bot, cursor, hasEarlier: false, unsettled: [], work: [], provisional: [],
+    activityStatus: null, nativeDesktopConsentPending: false,
     items: messages.map((message, index) => ({ kind: "message", message, position: String(index + 1), settled: true })),
   };
 }
@@ -82,16 +84,84 @@ function inEnglish(content: ReactNode) {
   return createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children: content });
 }
 
-function conversationMarkup(feed: ConversationFeed) {
-  return renderToStaticMarkup(inEnglish(createElement(AgentConversationView, { baseUrl: "https://daemon.example",
-    bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
-  })));
+function conversationMarkup(feed: ConversationFeed, language = "en") {
+  return renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: [language], children: createElement(QueryClientProvider, {
+      client: new QueryClient(), children: createElement(AgentConversationView, { baseUrl: "https://daemon.example",
+        bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
+      }),
+    }),
+  }));
 }
 
 test.each([
-  ["interrupted", { code: "turn_context_retryable", message: "Operator diagnostic" }, enProblemControls.retry],
-  ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }, undefined],
-] as const)("a Turn with %s work renders the same explanation live, after reopening, and on an older page", async (status, problem, action) => {
+  ["en", "Working…"], ["zh-Hans", "处理中…"], ["zh-Hant", "處理中…"], ["ja", "処理中…"],
+] as const)("eligible queued work shows the Activity Status fallback in %s", (locale, label) => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), work: [{ messageId: user.id, status: "queued" }],
+  });
+  const markup = conversationMarkup(feed, locale);
+  expect(markup).toContain(label);
+  expect(markup).toContain("shimmer motion-reduce:shimmer-none");
+  applyConversationFrame(feed, messageFrame("22", "1", user, {
+    messageId: user.id, status: "queued", reason: "provider_unconfigured",
+  }));
+  expect(conversationMarkup(feed, locale)).not.toContain(label);
+});
+
+test("Activity Status hides during each kind of user input and restores the waiting phrase", () => {
+  const feed = createConversationFeed();
+  const activityStatus = { turnId: "root-turn", text: "Checking the report totals" };
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), activityStatus, nativeDesktopConsentPending: true,
+    provisional: [{ turnId: activityStatus.turnId, segment: 0, text: "A provisional reply" }],
+    work: [{ messageId: user.id, status: "waiting" }],
+  });
+  const phrase = activityStatus.text;
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  applyConversationFrame(feed, { event: "native_desktop_consent", data: false });
+  const visible = conversationMarkup(feed);
+  expect(visible.match(/Checking the report totals/g)).toHaveLength(1);
+  expect(visible.indexOf(phrase)).toBeGreaterThan(visible.indexOf("A provisional reply"));
+  expect(visible).toContain('data-slot="marker-icon"');
+
+  const approval = {
+    id: "approve-write", bot: bot.id, botName: bot.name, tool: "write", target: "Workspace",
+    operation: "Save report", status: "pending", reason: "Requires approval.",
+  } as const;
+  applyConversationFrame(feed, itemFrame("22", { kind: "approval", position: "2", settled: false, approval }));
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  applyConversationFrame(feed, itemFrame("23", {
+    kind: "approval", position: "2", settled: true, approval: { ...approval, status: "allowed" },
+  }));
+  expect(conversationMarkup(feed)).toContain(phrase);
+
+  const request: CredentialRequest = {
+    id: "capture", bot: bot.id, status: "pending", kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+  };
+  applyConversationFrame(feed, itemFrame("24", {
+    kind: "credential_request", position: "3", settled: false, credentialRequest: request,
+  }));
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  applyConversationFrame(feed, itemFrame("25", {
+    kind: "credential_request", position: "3", settled: true, credentialRequest: { ...request, status: "declined" },
+  }));
+  expect(conversationMarkup(feed)).toContain(phrase);
+  expect(feed.activityStatus).toEqual(activityStatus);
+
+  applyConversationFrame(feed, messageFrame("26", "1", user, { messageId: user.id, status: "completed" }));
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId: activityStatus.turnId, text: null } });
+  expect(conversationMarkup(feed)).not.toContain(phrase);
+  expect(conversationMarkup(feed)).not.toContain("Working…");
+  expect(feed.activityStatus).toBeNull();
+});
+
+test.each([
+  ["interrupted", { code: "turn_daemon_interrupted", message: "Operator diagnostic" }],
+  ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }],
+] as const)("a Turn with %s work renders the same retry notice live, after reopening, and on an older page", async (status, problem) => {
   const feed = createConversationFeed();
   const explanation = enProblems[problem.code];
   const browser = new Window();
@@ -103,15 +173,17 @@ test.each([
     browser.document.body.innerHTML = conversationMarkup(feed);
     const notice = [...browser.document.querySelectorAll('[role="alert"]')].find(alert => alert.textContent?.includes(explanation));
     expect(notice).toBeDefined();
-    expect(notice?.querySelector("button")?.textContent).toBe(action);
+    expect(notice?.querySelector("button")?.textContent).toBe(enProblemControls.retry);
     expect(browser.document.body.textContent).not.toContain(problem.message);
   };
 
-  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first" } });
-  expect(conversationMarkup(feed)).toContain(explanation);
-  expect(conversationMarkup(feed)).not.toContain(problem.message);
+  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first", messageId: user.id } });
+  assertNotice();
   applyConversationFrame(feed, itemFrame("20", failed));
   assertNotice();
+  expect(browser.document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  applyConversationFrame(feed, messageFrame("21", "1", user, { messageId: user.id, status: "queued" }));
+  expect(conversationMarkup(feed)).not.toContain(explanation);
 
   reconcileConversationSnapshot(feed, { ...messageSnapshot([]), items: [failed] });
   assertNotice();
@@ -128,7 +200,7 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
   const feed = createConversationFeed();
   const snapshot = messageSnapshot([user]);
   reconcileConversationSnapshot(feed, {
-    ...snapshot, provisional: [{ turnId: "unsaved", text: "Partial reply" }],
+    ...snapshot, provisional: [{ turnId: "unsaved", segment: 0, text: "Partial reply" }],
   });
   const restoreNative = installNativeFixture({
     protocol, baseUrl: "https://daemon.example",
@@ -152,14 +224,38 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
   }
 });
 
-test("legacy failed work keeps its message and status text", () => {
+test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("authentication and unconfigured work offer localized settings in %s", locale => {
   const feed = createConversationFeed();
-  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status: "failed" }));
-  expect(conversationMarkup(feed)).toContain(user.text);
-  expect(conversationMarkup(feed)).toContain("Work failed");
+  const problem = { code: "turn_provider_authentication_failed", message: "Operator diagnostic" } as const;
+  const browser = new Window();
+  function assertNotice(code: "turn_provider_authentication_failed" | "provider_unconfigured", retry: boolean) {
+    browser.document.body.innerHTML = conversationMarkup(feed, locale);
+    const alert = browser.document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain(problemCatalogs[locale][code]);
+    expect(alert?.querySelector('a[href="#/settings/providers"]')?.textContent).toBe(problemControls[locale].openProviders);
+    expect(alert?.querySelector("button")?.textContent).toBe(retry ? problemControls[locale].retry : undefined);
+  }
+  applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first", messageId: user.id } });
+  assertNotice(problem.code, true);
+  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status: "failed", problem }));
+  assertNotice(problem.code, true);
+  applyConversationFrame(feed, messageFrame("21", "1", user, { messageId: user.id, status: "queued", reason: "provider_unconfigured" }));
+  assertNotice("provider_unconfigured", false);
+});
 
-  applyConversationFrame(feed, { id: "21", event: "error", data: { code: "turn_failed", message: "Saved legacy explanation", turnId: "old" } });
-  expect(conversationMarkup(feed)).toContain("Saved legacy explanation");
+test.each([
+  ["queued", undefined], ["waiting", undefined], ["failed", undefined],
+  ["failed", "turn_context_after_tools"], ["interrupted", "turn_context_retryable"],
+  ["failed", "turn_empty_model_reply"], ["failed", "tool_subagent_failed"], ["failed", "request_invalid"],
+] as const)("hides a notice for %s work with %s", (status, code) => {
+  const feed = createConversationFeed();
+  const problem = code && { code, message: "Operator diagnostic" };
+  applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status, ...(problem && { problem }) }));
+  applyConversationFrame(feed, { id: "21", event: "error", data: { code: code ?? "turn_failed", message: "Operator diagnostic", turnId: "old" } });
+  const markup = conversationMarkup(feed);
+  expect(markup).toContain(user.text);
+  expect(markup).not.toContain('role="alert"');
+  expect(markup).not.toContain("Operator diagnostic");
 });
 
 test("a committed Bot Question can be answered or skipped by the next user input", () => {
@@ -185,7 +281,8 @@ test("a committed Bot Question can be answered or skipped by the next user input
   expect(answered).toContain(">Formal<");
   expect(answered).not.toContain("Casual");
   expect(answered).not.toContain(answer.text);
-  expect(answered).toContain("Retry interrupted work");
+  expect(answered).toContain(enProblemControls.retry);
+  expect(answered).toContain(enProblems.turn_daemon_interrupted);
 });
 
 test.each(["before", "after"])("a per-Bot Card Response item reconciles a submission %s its acknowledgment fails", async order => {
@@ -625,19 +722,48 @@ test("a fragment snapshot replaces stale provisional text before live fragments 
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, {
     ...messageSnapshot([user]),
-    provisional: [{ turnId, text: "The quick" }],
+    provisional: [{ turnId, segment: 3, text: "The quick" }],
   });
   const restoreNative = installNativeFixture({
     protocol, baseUrl: "https://daemon.example",
   });
-  const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, text })}\n\n`;
+  const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, segment: 3, text })}\n\n`;
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     sse("fragment_snapshot", "The quick fox") + sse("fragment", " jumps"),
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
     await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame));
-    expect(feed.provisional.get(turnId)).toBe("The quick fox jumps");
+    expect([...feed.provisional.values()]).toEqual([{ turnId, segment: 3, text: "The quick fox jumps" }]);
+  } finally {
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("the live stream refreshes Activity Status and ignores an earlier turn's clear", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), activityStatus: { turnId: "previous", text: "Reading the draft" },
+  });
+  expect(feed.activityStatus?.text).toBe("Reading the draft");
+  const restoreNative = installNativeFixture({ protocol, baseUrl: "https://daemon.example" });
+  const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const next = { turnId: "current", text: "Checking references" };
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+    frame("activity_status", null) + frame("activity_status", next) +
+    frame("native_desktop_consent", true) + frame("activity_status", { turnId: "previous", text: null }),
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  try {
+    const status: (ConversationFeed["activityStatus"])[] = [];
+    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, received => {
+      if (applyConversationFrame(feed, received) && received.event === "activity_status") status.push(feed.activityStatus);
+    });
+    expect(status).toEqual([null, next]);
+    expect(feed.activityStatus).toEqual(next);
+    expect(feed.nativeDesktopConsentPending).toBe(true);
+    expect(feed.cursor).toBe("21");
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -650,12 +776,12 @@ test.each(["committed", "error", "settled"])("%s clears only its Turn and drops 
   await withConversationSession(async open => {
     const { session, receive } = await open({
       ...messageSnapshot([user]),
-      provisional: [{ turnId, text: "First partial reply" }],
+      provisional: [{ turnId, segment: 0, text: "First partial reply" }],
     });
     expect([...session().provisional.values()]).toEqual(["First partial reply"]);
 
-    await receive({ event: "fragment", data: { turnId, text: " continues" } });
-    await receive({ event: "fragment", data: { turnId: otherId, text: "Second partial reply" } });
+    await receive({ event: "fragment", data: { turnId, segment: 0, text: " continues" } });
+    await receive({ event: "fragment", data: { turnId: otherId, segment: 0, text: "Second partial reply" } });
     expect([...session().provisional.values()]).toEqual(["First partial reply continues", "Second partial reply"]);
 
     if (event === "committed") {
@@ -664,17 +790,45 @@ test.each(["committed", "error", "settled"])("%s clears only its Turn and drops 
       await receive(messageFrame("23", "2", reply));
       expect(session().timeline).toContainEqual({ kind: "message", message: reply });
     } else {
-      const problem = event === "error" ? { code: "turn_reply_incomplete", message: "Reply failed" } : undefined;
+      const problem = event === "error" ? { code: "turn_stream_truncated", message: "Reply failed" } : undefined;
       const data = { turnId, ...problem };
       await receive({ id: "22", event, data });
       expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      if (problem) expect(session().error).toMatchObject(problem);
-      else expect(session().error).toBeUndefined();
+      if (problem) expect(session().turnError?.problem).toMatchObject(problem);
+      else expect(session().turnError).toBeUndefined();
     }
-    await receive({ event: "fragment_snapshot", data: { turnId, text: "Late snapshot" } });
-    await receive({ event: "fragment", data: { turnId, text: "Late text" } });
+    await receive({ event: "fragment_snapshot", data: { turnId, segment: 0, text: "Late snapshot" } });
+    await receive({ event: "fragment", data: { turnId, segment: 1, text: "Late text" } });
     expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
   });
+});
+
+test("an interim commit closes its segment while a later segment and another Turn keep streaming", () => {
+  const feed = createConversationFeed();
+  const turnId = "active";
+  const provisionalText = () => [...feed.provisional.values()].map(reply => reply.text);
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]),
+    provisional: [{ turnId, segment: 0, text: "Checking the draft" }],
+  });
+  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: "Found" } });
+  applyConversationFrame(feed, { event: "fragment", data: { turnId: "other", segment: 0, text: "Other reply" } });
+  applyConversationFrame(feed, { id: "22", event: "committed", data: { turnId, segment: 0, interim: true } });
+  expect(feed.settledTurns.has(turnId)).toBe(false);
+  expect(provisionalText()).toEqual(["Found", "Other reply"]);
+  applyConversationFrame(feed, messageFrame("23", "2", { ...reply, text: "Checking the draft" }));
+  expect(selectOrderedMessages(feed).map(message => message.text)).toEqual([user.text, "Checking the draft"]);
+
+  const discarded = { turnId, segment: 1 };
+  applyConversationFrame(feed, { event: "fragment_discarded", data: discarded });
+  expect(applyConversationFrame(feed, { event: "fragment_snapshot", data: { ...discarded, text: "Stale status" } })).toBe(false);
+  expect(applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 0, text: "Late text" } })).toBe(false);
+  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: " a typo" } });
+  expect(provisionalText()).toEqual(["Found a typo", "Other reply"]);
+
+  applyConversationFrame(feed, { id: "24", event: "settled", data: { turnId } });
+  expect(feed.settledTurns.has(turnId)).toBe(true);
+  expect(provisionalText()).toEqual(["Other reply"]);
 });
 
 const day = 24 * 60 * 60 * 1000;
@@ -692,15 +846,14 @@ function visibleMessages(session: Session): AgentMessage[] {
   return session.timeline.flatMap(part => part.kind === "message" ? [part.message] : []);
 }
 
-test("the Conversation refetches pages cached under protocol 5", async () => {
+test("the Conversation refetches pages cached under protocol 6 and removes the old namespace", async () => {
   const store = memoryTimelineCacheStore();
-  // Protocol 5 wrote the origin directly as the daemon key.
-  await store.withBot(cacheKey, "readwrite", async tx => {
-    await tx.remember({ item: timelineMessage(1), cachedAt: Date.now() });
-    tx.saveRanges([{ start: 0n, end: 2n }]);
+  await new TimelineCache(store, () => 6).forBot(cacheKey).savePage("3", {
+    items: [timelineMessage(1)], hasEarlier: false,
   });
+  expect(await store.bots(`6:${cacheKey.daemon}`)).toEqual([cacheKey.bot]);
 
-  const upgraded = new TimelineCache(store, () => 6);
+  const upgraded = new TimelineCache(store, () => protocol.version);
   const cache = upgraded.forBot(cacheKey);
   const history = timelineMessage(2);
   const latest = timelineMessage(3);
@@ -716,7 +869,7 @@ test("the Conversation refetches pages cached under protocol 5", async () => {
     expect(visibleMessages(session())).toEqual([history.message, latest.message]);
   });
   await upgraded.removeUnpairedDaemons(cacheKey.daemon);
-  expect(await store.bots(cacheKey.daemon)).toEqual([]);
+  expect(await store.bots(`6:${cacheKey.daemon}`)).toEqual([]);
   expect(await cache.readBefore("3", 30)).toEqual({ items: [history], hasEarlier: false });
 });
 
@@ -770,23 +923,26 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
   });
 });
 
-test("a credential recovery target pages past the gap into cached history and stops at the tool", async () => {
+test("a Credential Request target pages past the gap into cached history and stops at the request", async () => {
   const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
-  const tool = { id: "needs-credential", name: "http_request", status: "failed", credentialRecovery: true } as const;
-  const targetItem = { position: "30", kind: "tool", tool, settled: true } as const;
+  const request: CredentialRequest = {
+    id: "capture", bot: bot.id, status: "declined", kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+  };
+  const targetItem = { position: "30", kind: "credential_request", credentialRequest: request, settled: true } as const;
   await cache.savePage("61", { items: [targetItem], hasEarlier: true });
   const requested: string[] = [];
   await withConversationSession(async open => {
     const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
       cache,
-      target: { messageId: `tool-${tool.id}` },
+      target: { messageId: `credential-request-${request.id}` },
       timelinePage: async (_botId, before) => {
         requested.push(before);
         return { items: [timelineMessage(61)], hasEarlier: true };
       },
     });
     expect(requested).toEqual(["91"]);
-    expect(session().targetAnchor).toBe(`tools-${tool.id}`);
+    expect(session().targetAnchor).toBe(`credential-request-${request.id}`);
   });
 });
 
@@ -911,12 +1067,15 @@ test("Conversation Sync reports a terminal storage problem from the live stream"
 test("an older Timeline page uses the oldest loaded position and promotes pending items once", async () => {
   const feed = createConversationFeed();
   const snapshot = messageSnapshot([reply]);
-  const recentTool = { id: "recent-tool", name: "read", status: "completed" } as const;
+  const recent: CredentialRequest = {
+    id: "recent-request", bot: bot.id, status: "declined", kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+  };
   snapshot.items[0]!.position = "9007199254740994";
-  snapshot.items.unshift({ kind: "tool", position: "9007199254740993", settled: true, tool: recentTool });
+  snapshot.items.unshift({ kind: "credential_request", position: "9007199254740993", settled: true, credentialRequest: recent });
   snapshot.hasEarlier = true;
-  const tool = { id: "older-tool", name: "read", status: "running" } as const;
-  snapshot.unsettled = [{ kind: "tool", position: "2", settled: false, tool }];
+  const request: CredentialRequest = { ...recent, id: "older-request", status: "pending" };
+  snapshot.unsettled = [{ kind: "credential_request", position: "2", settled: false, credentialRequest: request }];
   reconcileConversationSnapshot(feed, snapshot);
 
   const page = Promise.withResolvers<Pick<ConversationSnapshot, "items" | "hasEarlier">>();
@@ -929,8 +1088,8 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   };
   const loading = loadEarlierTimelinePage(feed, fetchPage);
   await loadEarlierTimelinePage(feed, fetchPage);
-  const completed = { ...tool, status: "completed" } as const;
-  applyConversationFrame(feed, itemFrame("22", { kind: "tool", position: "2", settled: true, tool: completed }));
+  const closed = { ...request, status: "stale" } as const;
+  applyConversationFrame(feed, itemFrame("22", { kind: "credential_request", position: "2", settled: true, credentialRequest: closed }));
   page.resolve({ items: [snapshot.unsettled[0]!], hasEarlier: false });
   await loading;
   await loadEarlierTimelinePage(feed, fetchPage);
@@ -938,7 +1097,9 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   expect(requests).toBe(1);
   expect(selectConversationTimeline(feed, "pending")).toEqual([]);
   expect(selectConversationTimeline(feed)).toEqual([
-    { kind: "tools", tools: [completed] }, { kind: "tools", tools: [recentTool] }, { kind: "message", message: reply },
+    { kind: "credential_request", request: closed },
+    { kind: "credential_request", request: recent },
+    { kind: "message", message: reply },
   ]);
 });
 
@@ -1265,57 +1426,16 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
   }
 });
 
-test("a failed tool stays before its original reply when later messages arrive", () => {
-  const feed = createConversationFeed();
-  const later: AgentMessage = { id: 12, role: "user", text: "What is scheduled for today?" };
-  const laterReply: AgentMessage = { id: 13, role: "assistant", text: "Nothing yet." };
-  const tool: ToolProgress = { id: "attempt", name: "web_fetch", status: "running" };
-  const failure: ToolProgress = { ...tool, status: "failed", retry: { desktop: false, outcomeUnknown: false } };
-
-  const snapshot = messageSnapshot([user, reply], "21");
-  snapshot.items.splice(1, 0, { position: "2", kind: "tool", tool, settled: false });
-  snapshot.items[2]!.position = "3";
-  reconcileConversationSnapshot(feed, snapshot);
-  applyConversationFrame(feed, messageFrame("22", "4", later));
-  applyConversationFrame(feed, messageFrame("24", "5", laterReply));
-  applyConversationFrame(feed, itemFrame("25", { kind: "tool", position: "2", settled: true, tool: failure }));
-
-  expect(selectConversationTimeline(feed)).toEqual([
-    { kind: "message", message: user },
-    { kind: "tools", tools: [failure] },
-    { kind: "message", message: reply },
-    { kind: "message", message: later },
-    { kind: "message", message: laterReply },
-  ]);
-
-  applyConversationFrame(feed, itemFrame("26", {
-    kind: "tool", position: "6", settled: false, tool: { ...tool, id: "retry", retryOf: tool.id },
-  }));
-  expect(selectConversationTimeline(feed)[1]).toEqual({
-    kind: "tools", tools: [{ ...tool, status: "failed" }],
-  });
-});
-
-test("new tools remain visible while waiting for their reply", () => {
-  const feed = createConversationFeed();
-  const tool: ToolProgress = { id: "attempt", name: "scheduled_tasks", status: "running" };
-  applyConversationFrame(feed, messageFrame("21", "5", reply));
-  applyConversationFrame(feed, itemFrame("23", { kind: "tool", position: "6", settled: false, tool }));
-
-  expect(selectConversationTimeline(feed)).toEqual([
-    { kind: "message", message: reply },
-    { kind: "tools", tools: [tool] },
-  ]);
-});
-
 test("startup and reconnect request a live stream without a cursor", async () => {
   const controller = new AbortController();
   const baseUrl = "https://daemon.example";
   const otherUrl = "https://other-daemon.example";
   const marker = "event: caught_up\ndata: null\n\n";
   const alert = (sequence: string, kind: DeviceNotification["kind"], summary?: string) =>
-    `event: device_notification\ndata: ${JSON.stringify({ sequence, botName: "Another Bot", kind, summary })}\n\n`;
-  const liveAlert = alert("120", "approval_required");
+    `event: device_notification\ndata: ${JSON.stringify({ sequence, bot: "another-bot", botName: "Another Bot", kind, summary,
+      destination: kind === "actionable_failure" ? "scheduled_tasks" : "conversation",
+    })}\n\n`;
+  const liveAlert = alert("120", "actionable_failure");
   const summary = "Which build should I check?";
   const sse = (body: string) => new Response(body, { headers: { "content-type": "text/event-stream" } });
   let paired = true;
@@ -1376,8 +1496,8 @@ test("startup and reconnect request a live stream without a cursor", async () =>
       [`${baseUrl}/conversations/events`, "Bearer fixture-pairing", null, String(protocol.version)],
     ]);
     expect(notifications).toEqual([
-      { sequence: "120", botName: "Another Bot", kind: "approval_required" },
-      { sequence: "122", botName: "Another Bot", kind: "background_result", summary },
+      { sequence: "120", botName: "Another Bot", kind: "actionable_failure", bot: "another-bot", destination: "scheduled_tasks" },
+      { sequence: "122", bot: "another-bot", botName: "Another Bot", kind: "background_result", destination: "conversation", summary },
     ]);
   } finally {
     await disconnectService({ expectedOrigin: baseUrl, connectionGeneration: "0" });
@@ -1387,9 +1507,9 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 });
 
 test.each([
-  { name: "protocol-5 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 5 }, version: 5, guidance: "On the computer running the Agent Daemon" },
+  { name: "protocol-6 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
-  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "Check for updates" },
+  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 8 }, version: 8, guidance: "Check for updates" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;
@@ -1442,7 +1562,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
   const terminals = (["fulfilled", "declined", "stale"] as const).map(status => ({
     ...request(status, `bot-${status}`), status,
   }));
-  const address = { sequence: "50", kind: "credential_request_required", botName: "Other Bot", bot: pending.bot, requestId: pending.id } as const;
+  const address = { sequence: "50", kind: "credential_request_required", destination: "conversation", botName: "Other Bot", bot: pending.bot, requestId: pending.id } as const;
   const marker = "event: caught_up\ndata: null\n\n";
   const encode = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   const encoder = new TextEncoder();
@@ -1543,7 +1663,7 @@ test("Device Notifications deduplicate within each stream after an offline resto
   let stream = 0;
   await syncConversations(async (_signal, receive) => {
     const send = (sequence: string) => receive({
-      event: "device_notification", data: { sequence, kind: "background_result", botName: bot.name },
+      event: "device_notification", data: { sequence, kind: "background_result", destination: "conversation", bot: bot.id, botName: bot.name },
     });
     send("119");
     receive({ event: "caught_up" });
@@ -1559,30 +1679,6 @@ test("Device Notifications deduplicate within each stream after an offline resto
     }
   }, controller.signal, { notify: notification => seen.push(notification.sequence), reconnectDelayMs: 0 });
   expect(seen).toEqual(["120", "3", "4"]);
-});
-
-test("reconnect restores unresolved credential recovery without replaying native notifications", async () => {
-  const controller = new AbortController();
-  const missed = { bot: "reports", botName: "Reports", toolId: "missed" };
-  const settled = { bot: "reports", botName: "Reports", toolId: "settled" };
-  const snapshots: unknown[] = [];
-  let connections = 0;
-  await syncConversations(async (_signal, receive) => {
-    ++connections;
-    receive({ event: "caught_up" });
-    await Promise.resolve();
-  }, AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]), {
-    notify: () => { throw new Error("A recovery snapshot must not show another Device Notification"); },
-    reconnectDelayMs: 0,
-    recoveries: {
-      loadPending: async () => connections === 1 ? [settled] : [missed],
-      attention: pending => {
-        snapshots.push(pending);
-        if (connections === 2) controller.abort();
-      },
-    },
-  });
-  expect(snapshots).toEqual([[settled], [missed]]);
 });
 
 test("synced user attachments show up to three image tiles and count the dimmed tile in overflow", () => {

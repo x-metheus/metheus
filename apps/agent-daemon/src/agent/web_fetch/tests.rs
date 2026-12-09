@@ -205,6 +205,46 @@ async fn approval_controls_each_http_request_including_redirects() {
     assert_eq!(requests.load(Ordering::Relaxed), 1);
 }
 
+#[tokio::test]
+async fn a_transient_failure_does_not_repeat_a_manually_approved_fetch() {
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    let bot = store
+        .create_bot("Manual Web fetch".into())
+        .await
+        .unwrap()
+        .id;
+    let call = Call {
+        store: store.clone(),
+        bot,
+        source: None,
+    };
+    let requests = AtomicUsize::new(0);
+    let fetch = call.fetch("https://example.org/updates", |_| {
+        requests.fetch_add(1, Ordering::Relaxed);
+        ready(Ok(response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ("content-type", "text/plain"),
+            "busy",
+        )))
+    });
+    let approve = async {
+        let (_, approval) = pending_approval(&store, bot, 0).await;
+        assert!(
+            store
+                .resolve_approval(bot, approval.id, Decision::Approve, None)
+                .await
+                .unwrap()
+        );
+    };
+    let (result, ()) = tokio::join!(fetch, approve);
+    assert_eq!(
+        result.unwrap_err(),
+        Failure::HttpStatus(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+
 async fn pending_approval(store: &Store, bot: Uuid, after: i64) -> (i64, Event) {
     let mut changes = store.watch_events();
     tokio::time::timeout(Duration::from_secs(5), async {

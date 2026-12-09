@@ -23,6 +23,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "conversation/activity_status.rs"]
+mod activity_status;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
 #[path = "conversation/bot_questions.rs"]
@@ -55,8 +57,8 @@ mod request_problems;
 mod scheduled_tasks;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
-#[path = "conversation/subagent_retry.rs"]
-mod subagent_retry;
+#[path = "conversation/subagent_reports.rs"]
+mod subagent_reports;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
 #[path = "conversation/vault_http.rs"]
@@ -553,6 +555,15 @@ impl ReplyStream {
 
     async fn next(&mut self) -> Option<(String, Value)> {
         loop {
+            let (event, data) = self.next_frame().await?;
+            if !matches!(event.as_str(), "activity_status" | "native_desktop_consent") {
+                return Some((event, data));
+            }
+        }
+    }
+
+    async fn next_frame(&mut self) -> Option<(String, Value)> {
+        loop {
             if let Some(end) = self.buffer.windows(2).position(|bytes| bytes == b"\n\n") {
                 let frame: Vec<u8> = self.buffer.drain(..end + 2).collect();
                 let frame = std::str::from_utf8(&frame).expect("SSE frame is UTF-8");
@@ -572,9 +583,19 @@ impl ReplyStream {
                     .find_map(|line| line.strip_prefix("data: "))
                     .unwrap();
                 let data = serde_json::from_str(data).expect("SSE data is JSON");
-                if matches!(event, "fragment" | "fragment_snapshot") {
-                    assert_eq!(self.cursor, None, "live fragments do not have an SSE ID");
+                if matches!(
+                    event,
+                    "fragment" | "fragment_snapshot" | "fragment_discarded"
+                ) {
+                    assert_eq!(
+                        self.cursor, None,
+                        "live fragment frames do not have an SSE ID"
+                    );
                     turn_id(&data);
+                    assert!(data["segment"].is_u64(), "live fragment has a segment");
+                }
+                if matches!(event, "activity_status" | "native_desktop_consent") {
+                    assert_eq!(self.cursor, None, "live status has no SSE ID");
                 }
                 return Some((event.to_owned(), data));
             }
@@ -1012,7 +1033,11 @@ async fn a_bot_streams_replies_and_keeps_one_conversation_across_restart() {
     assert_eq!(bot["name"], "Lumen");
     assert_eq!(
         daemon.snapshot(&client, id).await,
-        json!({ "bot": bot, "items": [], "hasEarlier": false, "unsettled": [], "work": [], "provisional": [], "cursor": "0" })
+        json!({
+            "bot": bot, "items": [], "hasEarlier": false, "unsettled": [], "work": [],
+            "provisional": [], "activityStatus": null, "nativeDesktopConsentPending": false,
+            "cursor": "0",
+        })
     );
 
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Remember amber.").await);
@@ -1125,6 +1150,9 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     call.text("I read your messages.").await;
     let fragment = later.expect("fragment").await;
     assert_eq!(fragment["text"], "I read your messages.");
+    let discarded = resumed.expect_reply("fragment_discarded").await;
+    assert_eq!(discarded["turnId"], first["turnId"]);
+    assert_eq!(discarded["segment"], first["segment"]);
     assert_eq!(resumed.expect_reply("fragment").await, fragment);
     call.finish().await;
     let committed = later.expect("committed").await;
@@ -1332,7 +1360,7 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
     let fragment = empty.expect("fragment").await;
     assert_eq!(fragment["text"], " ");
     let error = empty.expect("error").await;
-    assert_eq!(error["code"], "turn_reply_incomplete");
+    assert_eq!(error["code"], "turn_empty_model_reply");
     assert_eq!(turn_id(&error), turn_id(&fragment));
     assert!(empty.next().await.is_none());
 
@@ -1364,7 +1392,7 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
         .await;
     assert_eq!(
         joined.expect("fragment_snapshot").await,
-        json!({"turnId": turn_id(&fragment), "text": "Hello"})
+        json!({"turnId": turn_id(&fragment), "segment": 0, "text": "Hello"})
     );
     assert_eq!(joined.cursor, None);
 
@@ -1481,7 +1509,14 @@ async fn an_incomplete_provider_reply_keeps_the_same_reason_live_and_in_history(
 
     let mut problem = stream.expect("error").await;
     problem.as_object_mut().unwrap().remove("turnId");
-    assert_eq!(problem["code"], "turn_reply_incomplete");
+    assert!(
+        problem
+            .as_object_mut()
+            .unwrap()
+            .remove("messageId")
+            .is_some()
+    );
+    assert_eq!(problem["code"], "turn_stream_truncated");
     assert!(problem.get("field").is_none());
     assert!(problem.get("output").is_none());
     assert!(stream.next().await.is_none());

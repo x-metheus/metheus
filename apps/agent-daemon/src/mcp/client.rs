@@ -3,7 +3,7 @@
 mod http;
 mod resources;
 #[cfg(test)]
-mod tests;
+pub(in crate::mcp) mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -46,6 +46,8 @@ pub(super) enum Error {
     TokenRejected,
     ScopeDenied,
     ResponseLost,
+    TransientResponseLost,
+    TransientUnavailable,
     RemoteCallFailed,
     Unavailable,
 }
@@ -55,9 +57,9 @@ impl fmt::Display for Error {
         f.write_str(match self {
             Self::Authorization | Self::TokenRejected => "MCP authorization required",
             Self::ScopeDenied => "MCP authorization lacks permission",
-            Self::ResponseLost => "MCP call outcome unknown",
+            Self::ResponseLost | Self::TransientResponseLost => "MCP call outcome unknown",
             Self::RemoteCallFailed => "MCP tool reported a failure",
-            Self::Unavailable => "MCP connection unavailable",
+            Self::Unavailable | Self::TransientUnavailable => "MCP connection unavailable",
         })
     }
 }
@@ -65,6 +67,17 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    pub(super) fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::TransientResponseLost | Self::TransientUnavailable
+        )
+    }
+
+    pub(super) fn outcome_unknown(self) -> bool {
+        matches!(self, Self::ResponseLost | Self::TransientResponseLost)
+    }
+
     fn during_discovery(self) -> Self {
         match self {
             Self::Authorization | Self::TokenRejected | Self::ScopeDenied => self,
@@ -318,32 +331,22 @@ impl Session {
         &self,
         name: &str,
         arguments: Map<String, Value>,
-    ) -> Result<Value, CallFailure> {
+    ) -> Result<Value, Error> {
         let _activity = Activity(self);
         if self.is_closed() || !self.has_tools {
-            return Err(Error::Unavailable.into());
+            return Err(Error::Unavailable);
         }
         let request = CallToolRequest::new(
             CallToolRequestParams::new(name.to_owned()).with_arguments(arguments),
         );
         // Send one request. MCP follow-up input and task polling need their own product flows.
         let deadline = Instant::now() + self.request_timeout;
-        let result = request_with_error(
-            self.service.peer(),
-            ClientRequest::CallToolRequest(request),
-            deadline,
-            |error| match error {
-                ServiceError::McpError(error) => CallFailure {
-                    kind: Error::RemoteCallFailed,
-                    output: (!error.message.trim().is_empty()).then(|| error.message.into_owned()),
-                },
-                error => request_error(error).into(),
-            },
-        )
-        .await?;
+        let result = self
+            .request(ClientRequest::CallToolRequest(request), deadline)
+            .await?;
         match result {
             ServerResult::CustomResult(result) => Ok(result.0),
-            _ => Err(Error::ResponseLost.into()),
+            _ => Err(Error::ResponseLost),
         }
     }
 
@@ -387,45 +390,24 @@ async fn connect_client<H: ClientHandler>(
         .map_err(|error| initialization_error(&error))
 }
 
-#[derive(Debug)]
-pub(super) struct CallFailure {
-    pub(super) kind: Error,
-    pub(super) output: Option<String>,
-}
-
-impl From<Error> for CallFailure {
-    fn from(kind: Error) -> Self {
-        Self { kind, output: None }
-    }
-}
-
 async fn request_peer(
     peer: &rmcp::service::Peer<RoleClient>,
     request: ClientRequest,
     deadline: Instant,
 ) -> Result<ServerResult, Error> {
-    request_with_error(peer, request, deadline, request_error).await
-}
-
-async fn request_with_error<E: From<Error>>(
-    peer: &rmcp::service::Peer<RoleClient>,
-    request: ClientRequest,
-    deadline: Instant,
-    map_error: impl FnOnce(ServiceError) -> E,
-) -> Result<ServerResult, E> {
     if deadline <= Instant::now() {
-        return Err(Error::Unavailable.into());
+        return Err(Error::Unavailable);
     }
     let mut handle = timeout_at(
         deadline,
         peer.send_request_with_option(request, PeerRequestOptions::no_options()),
     )
     .await
-    .map_err(|_| Error::Unavailable)?
+    .map_err(|_| Error::TransientUnavailable)?
     .map_err(|_| Error::Unavailable)?;
     // Give queueing and the response one deadline. The SDK retires the request on timeout.
     handle.options.timeout = Some(deadline.saturating_duration_since(Instant::now()));
-    handle.await_response().await.map_err(map_error)
+    handle.await_response().await.map_err(request_error)
 }
 
 fn request_error(error: ServiceError) -> Error {
@@ -434,6 +416,7 @@ fn request_error(error: ServiceError) -> Error {
             transport_error(&error).unwrap_or(Error::ResponseLost)
         }
         ServiceError::McpError(_) => Error::RemoteCallFailed,
+        ServiceError::Timeout { .. } => Error::TransientResponseLost,
         _ => Error::ResponseLost,
     }
 }

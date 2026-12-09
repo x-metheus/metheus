@@ -1,4 +1,4 @@
-//! Conversation SSE replay and live reply fragments.
+//! Conversation SSE replay and ephemeral live state.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -63,26 +63,48 @@ pub(super) async fn read(
             }
         },
     );
+    let snapshot = subscription.snapshot;
+    let initial = snapshot
+        .closed_segments
+        .into_iter()
+        .map(|position| event("fragment_discarded", position))
+        .chain(
+            snapshot
+                .provisional
+                .into_iter()
+                .map(|fragment| event("fragment_snapshot", fragment)),
+        )
+        .chain([
+            event("activity_status", snapshot.activity_status),
+            event(
+                "native_desktop_consent",
+                snapshot.native_desktop_consent_pending,
+            ),
+        ]);
     let events = stream::unfold(
-        Some((
-            Box::pin(durable),
-            subscription.provisional.into_iter(),
-            subscription.replies,
-            None,
-        )),
+        Some((Box::pin(durable), initial, subscription.replies, None)),
         |state| async move {
-            let (mut durable, mut provisional, mut replies, flush_at) = state?;
+            let (mut durable, mut initial, mut replies, flush_at) = state?;
             let next = async {
-                if let Some(fragment) = provisional.next() {
-                    return Some(Ok(event("fragment_snapshot", fragment)));
+                if let Some(frame) = initial.next() {
+                    return Some(Ok(frame));
                 }
-                // Poll live fragments independently of the durable stream's SQLite read.
+                // Poll live frames independently of the durable stream's SQLite read.
                 tokio::select! {
                     event = durable.next() => event,
                     reply = replies.recv() => match reply {
                         Ok(LiveReply::Fragment(fragment)) => Some(Ok(fragment.sse())),
+                        Ok(LiveReply::SegmentDiscarded(position)) => {
+                            Some(Ok(event("fragment_discarded", position)))
+                        }
+                        Ok(LiveReply::ActivityStatus(status)) => {
+                            Some(Ok(event("activity_status", status)))
+                        }
+                        Ok(LiveReply::NativeDesktopConsent(pending)) => {
+                            Some(Ok(event("native_desktop_consent", pending)))
+                        }
                         Ok(LiveReply::Unsaved(problem)) => Some(Ok(event("error", problem))),
-                        // A gap in the fragments requires a fresh snapshot on reconnect.
+                        // A gap in live state requires a fresh snapshot on reconnect.
                         Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => None,
                     },
                 }
@@ -99,7 +121,7 @@ pub(super) async fn read(
             };
             Some((
                 Ok::<_, Infallible>(event),
-                Some((durable, provisional, replies, flush_at)),
+                Some((durable, initial, replies, flush_at)),
             ))
         },
     );
@@ -171,12 +193,10 @@ impl LiveEvents {
                             "bot": notification.bot,
                             "botName": notification.bot_name,
                             "kind": notification.kind,
+                            "destination": notification.destination,
                         });
                         if let Some(request_id) = notification.request_id {
                             data["requestId"] = serde_json::json!(request_id);
-                        }
-                        if let Some(tool_id) = notification.tool_id {
-                            data["toolId"] = serde_json::json!(tool_id);
                         }
                         if let Some(summary) = notification.summary {
                             data["summary"] = serde_json::json!(summary);
@@ -267,7 +287,6 @@ impl ConversationEvent {
 #[cfg(test)]
 mod tests {
     use crate::approvals::Reason as ApprovalReason;
-    use std::sync::Arc;
 
     use axum::body::BodyDataStream;
     use futures::StreamExt;
@@ -364,7 +383,7 @@ mod tests {
         assert_eq!(snapshot["messages"], json!([expected]));
 
         let memory = store
-            .memory_snapshot(bot, &Default::default(), |_| None)
+            .memory_snapshot(bot, &Default::default(), &[], |_| None)
             .unwrap();
         let cards = memory.messages[0]
             .text
@@ -419,9 +438,10 @@ mod tests {
                         reason: ApprovalReason::Legacy("Requires approval".to_owned()),
                         resolution: None,
                         credential_detail: None,
+                        outcome_unknown: None,
                     },
                     None,
-                    Arc::new(|_| Ok(true)),
+                    crate::approvals::Check::database(|_| Ok(true)),
                     send,
                 )
                 .await

@@ -164,23 +164,8 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
     }
     chat_reply(call, &mut reply, "Fixture checked.").await;
 
-    let mut replay = daemon.events(&client, bot_id(&bot), 0).await;
-    let denied = loop {
-        let event = next_tool_event(&mut replay).await;
-        if event["name"] == "shell" && event["status"] == "failed" {
-            break event;
-        }
-    };
-    let response = client
-        .post(format!(
-            "{bot_url}/tools/{}/retry",
-            denied["id"].as_str().unwrap()
-        ))
-        .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let _repeat = send(&daemon, &client, &bot, "Run the fixture check again.").await;
+    tool(provider.next().await, 1, "shell", args(READ_FILE, handle)).await;
     let retry = approval(&mut events).await;
     assert_eq!(retry["status"], "pending");
     assert_ne!(retry["id"], previous);
@@ -383,8 +368,8 @@ async fn approve(client: &Client, bot_url: &str, pending: &Value) {
 }
 
 #[tokio::test]
-async fn host_tools_credentials_refuse_unattended_runs_and_offer_confirmed_retry() {
-    use super::super::scheduled_tasks::chat_tool;
+async fn host_tools_credentials_refuse_unattended_runs_and_surface_a_drawer_failure() {
+    use super::super::scheduled_tasks::{chat_tool, wait_for_failures};
 
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -430,7 +415,7 @@ async fn host_tools_credentials_refuse_unattended_runs_and_offer_confirmed_retry
             .unwrap(),
     );
     while alerts.next().await.unwrap().0 != "caught_up" {}
-    let mut events = daemon.events(&client, bot_id(&bot), 0).await;
+    let before = daemon.snapshot(&client, bot_id(&bot)).await;
     let triggered = client
         .post(format!(
             "{}{}",
@@ -444,21 +429,17 @@ async fn host_tools_credentials_refuse_unattended_runs_and_offer_confirmed_retry
         .unwrap();
     assert_eq!(triggered.status(), StatusCode::ACCEPTED);
     tool(provider.next().await, 1, "shell", call).await;
-    let failed = loop {
-        let (name, mut item) = events.next().await.unwrap();
-        assert_ne!(name, "approval");
-        if name == "item"
-            && let Some(tool) = item.get_mut("tool")
-            && tool["credentialRecovery"] == true
-            && tool["status"] == "failed"
-        {
-            break tool.take();
-        }
-    };
-    assert_eq!(failed["retry"]["outcomeUnknown"], false);
     let notification = alerts.until("device_notification").await;
     assert_eq!(notification["kind"], "actionable_failure");
-    assert_eq!(notification["toolId"], failed["id"]);
+    assert_eq!(notification["destination"], "scheduled_tasks");
+    assert!(notification.get("toolId").is_none());
+    let failures = wait_for_failures(&daemon, &client, bot_id(&bot), 1).await;
+    assert_eq!(failures[0]["task"], task);
+    assert_eq!(failures[0]["settingsShortcut"], "credentials");
+    assert_eq!(
+        daemon.snapshot(&client, bot_id(&bot)).await["items"],
+        before["items"]
+    );
     assert!(empty(&vault_files(directory.path())));
     daemon.stop().await;
 }

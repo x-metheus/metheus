@@ -568,6 +568,9 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "//other.example/bots"}),
         json!({"method": "GET", "path": "/bots?unexpected=1"}),
         json!({"method": "PUT", "path": "/bots"}),
+        json!({"method": "PATCH", "path": "/bots/abc/scheduled-tasks/failures/def"}),
+        json!({"method": "POST", "path": "/bots/abc/tools/def/retry"}),
+        json!({"method": "GET", "path": "/credential-recoveries"}),
     ] {
         let error = invoke(
             "main",
@@ -596,6 +599,25 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
         json!({"connectionGeneration": "0", "status": 200, "outcome": {"kind": "json", "body": []}})
     );
     server.join().expect("daemon served request");
+}
+
+#[test]
+fn scheduled_run_failure_dismissal_reaches_the_paired_daemon() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let path = "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/scheduled-tasks/failures/63864e01-c061-4b58-bc36-1383b333cef5";
+    let server = fixture.reply(
+        "DELETE /bots/ab193370-7814-45b9-9f33-6af3cf97818b/scheduled-tasks/failures/63864e01-c061-4b58-bc36-1383b333cef5 HTTP/1.1",
+        "204 No Content", "",
+    );
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "DELETE", "path": path}),
+    )
+    .expect("dismiss the exact scheduled Run through IPC");
+    assert_eq!(response["status"], 204);
+    server.join().expect("daemon received dismissal");
 }
 
 #[test]
@@ -684,13 +706,13 @@ fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
         (
             "200 OK",
             200,
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
             "json",
         ),
         (
             "400 Bad Request",
             400,
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
             "problem",
         ),
         (
@@ -702,7 +724,7 @@ fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
         (
             "409 Conflict",
             409,
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
             "protocol_mismatch",
         ),
     ] {
@@ -998,7 +1020,7 @@ fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
         (
             "409 Conflict",
             "protocol_mismatch",
-            r#"{"code":"protocol_version_mismatch","protocolVersion":5}"#,
+            r#"{"code":"protocol_version_mismatch","protocolVersion":6}"#,
         ),
     ] {
         let fixture = LocalFixture::new();

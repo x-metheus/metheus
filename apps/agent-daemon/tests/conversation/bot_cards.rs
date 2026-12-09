@@ -542,7 +542,7 @@ async fn bot_cards_from_a_failed_or_interrupted_reply_do_not_commit() {
     drop(call);
     assert_eq!(
         stream.expect("error").await["code"],
-        "turn_reply_incomplete"
+        "turn_stream_truncated"
     );
     assert!(stream.next().await.is_none());
 

@@ -8,6 +8,7 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, UserMessageSource};
+use super::effect_owners::InheritedTurn;
 use super::redirect::REDIRECT_WORK;
 use crate::conversation_writer::ConversationWriter;
 use crate::logging::agent_wait;
@@ -16,12 +17,13 @@ use crate::store::{Store, work::Report};
 #[derive(Resource)]
 pub(super) struct Journal {
     pub(super) store: Store,
-    messages: HashMap<String, UserMessageSource>,
+    messages: HashMap<String, (UserMessageSource, Uuid)>,
 }
 
 #[derive(Component)]
 pub(super) struct Delegation {
     source: UserMessageSource,
+    turn: Uuid,
     request: String,
 }
 
@@ -41,7 +43,7 @@ pub(super) fn register(app: &mut App, store: &Store) {
 
 impl Journal {
     pub(super) fn discard_bot(&mut self, bot: Uuid) {
-        self.messages.retain(|_, source| source.bot != bot);
+        self.messages.retain(|_, (source, _)| source.bot != bot);
     }
 
     pub(super) fn prepare_delegation(
@@ -49,6 +51,7 @@ impl Journal {
         source: Option<UserMessageSource>,
         reports: Option<&DeliveredReports>,
         bot: Uuid,
+        turn: Uuid,
         tool: &ToolRequest,
         place: &InReply,
     ) -> Option<Delegation> {
@@ -72,9 +75,13 @@ impl Journal {
         // This is the request identifier used by SubagentsPlugin::task and ::message.
         let request = format!("{bot}:{}", place.at().wire());
         if matches!(name, MESSAGE | REDIRECT_WORK) {
-            self.messages.insert(request.clone(), source);
+            self.messages.insert(request.clone(), (source, turn));
         }
-        Some(Delegation { source, request })
+        Some(Delegation {
+            source,
+            turn,
+            request,
+        })
     }
 }
 
@@ -94,6 +101,7 @@ fn on_spawned(
     };
     if !writer.delegated(
         origin.source,
+        origin.turn,
         Report {
             request: origin.request.clone(),
             agent: agent.0.clone(),
@@ -117,15 +125,19 @@ fn on_message(
     let (Some(request), Ok(agent)) = (&message.author.request, agents.get(target)) else {
         return;
     };
-    if let Some(source) = journal.messages.remove(&request.0)
-        && !writer.delegated(
-            source,
-            Report {
-                request: request.0.clone(),
-                agent: agent.0.clone(),
-            },
-        )
-    {
+    let Some((source, turn)) = journal.messages.remove(&request.0) else {
+        return;
+    };
+    if writer.delegated(
+        source,
+        turn,
+        Report {
+            request: request.0.clone(),
+            agent: agent.0.clone(),
+        },
+    ) {
+        commands.entity(target).insert(InheritedTurn(turn));
+    } else {
         commands
             .entity(added.entity)
             .try_insert_if_new(Outcome::refused("work could not be stored"));

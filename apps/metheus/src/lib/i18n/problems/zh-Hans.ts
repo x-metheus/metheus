@@ -67,11 +67,16 @@ export const zhHansProblems = problemMessages({
   turn_context_after_tools: "运行工具后，对话超出了这个模型的处理上限。重试可能会重复执行工具操作。请查看工具结果，然后用较短的消息或能处理更多文本的模型继续。",
   turn_reply_incomplete: "Bot 未能完成回复。请检查模型服务商和模型设置，然后重新发送消息。",
   turn_provider_authentication_failed: "服务商拒绝了凭据。请检查模型服务商设置后再继续。",
-  turn_provider_rate_limited: "服务商收到的请求过多。请稍等片刻再发送消息。",
+  turn_provider_rate_limited: "模型服务商收到的请求过多。请稍等片刻再试。",
+  turn_provider_unavailable: "模型服务商暂时不可用。请稍后重试。",
+  turn_stream_truncated: "回复尚未完成，与模型服务商的连接已中断。",
+  turn_daemon_interrupted: "工作尚未完成，Agent Daemon 已重启。",
+  turn_empty_model_reply: "模型未返回可用的回复。",
+  turn_bot_failed: "Bot 未能完成这项工作。",
+  turn_retry_unavailable: "这项工作在当前状态下无法重试。请在对话中查看工作状态。",
   turn_result_unsaved: "Agent Daemon 无法保存结果。请先查看对话，再决定是否重新发送消息。",
   turn_retry_not_found: "这项工作已不可用。请重新打开对话，查看最新活动。",
   turn_retry_not_interrupted: "这项工作已不再处于中断状态。请在对话中查看当前状态。",
-  turn_retry_desktop_required: "请在已配对桌面的对话活动中确认重试。原目标设备必须保持连接，才能再次批准操作。",
 
   // credentials and identity (#175)
   vault_host_invalid: "请输入主机名或类似 *.example.com 的通配符。HTTP 绑定仅允许私有网络或环回主机。",
@@ -137,15 +142,14 @@ export const zhHansProblems = problemMessages({
   tool_network_failed: "工具无法连接到服务。请检查连接后重试。",
   tool_failed: "工具未能完成操作。",
   tool_command_failed: "命令已退出，退出码为 {exit_code}。",
-  tool_credential_capture_interrupted: "凭据请求已结束。重试可发起新的凭据请求。",
+  tool_credential_capture_interrupted: "凭据请求已结束。如有需要，Bot 可以发起新的凭据请求。",
   tool_desktop_outcome_unknown: "桌面工具在获批后中断，操作结果未知。",
-  tool_interrupted_by_restart: "工具尚未完成，Agent Daemon 已重启。",
   tool_mcp_failed: "MCP 服务器未能完成工具调用。",
   tool_mcp_connection_unavailable: "请先在设置中检查 MCP 连接，再重试。",
   tool_mcp_connection_changed: "MCP 连接已更改。请使用当前配置后重试。",
   tool_mcp_selection_required: "请为此操作选择可用的 MCP 连接。",
   tool_mcp_blocked: "此应用已在设置中被阻止。请更改其 MCP 工具权限后再使用。",
-  tool_mcp_retry_required: "相同操作仍在执行，或结果未知。请查看对话动态。",
+  tool_mcp_retry_required: "相同的 MCP 操作仍在执行。请等待操作结束。",
   tool_mcp_outcome_unknown: "未收到 MCP 服务器的响应，操作结果未知。",
   tool_subagent_failed: "子 Agent 未能完成工作。",
   tool_vault_credential_missing: "缺少所需的已存凭据或字段。",
@@ -155,7 +159,6 @@ export const zhHansProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "此临时密钥已不可用。请发起新的凭据请求。",
   tool_shell_credential_approval_required: "此命令需要交互式批准才能使用凭据。请在对话中请求执行。",
   tool_credential_request_needs_conversation: "请在对话中让 Bot 发起凭据请求。",
-  tool_retry_unavailable: "无法在此处重试此操作。请查看对话动态。",
   approval_run_all: "Bot 权限允许执行所有操作。",
   approval_rules_conflict: "两条适用的 Bot 审批规则给出了不同的要求。",
   approval_rules_uncertain: "自动审核无法确定适用的 Bot 审批规则。",
@@ -170,6 +173,7 @@ export const zhHansProblems = problemMessages({
   approval_mcp_permission_required: "{connection} 的 MCP 工具权限要求批准此操作。",
   approval_mcp_registration_required: "请确认 {name} 的名称和地址。如需凭据，请在设置中添加。",
   approval_credential_required: "此请求需要批准后才能使用已存凭据。",
+  approval_outcome_unknown: "再次执行这项操作需要重新批准。",
   approval_card_credential_required: "根据卡片回复使用凭据时，需要另行批准。",
   approval_plaintext_credential_access: "此命令可以明文读取和复制随附的凭据，并在临时文件删除后保留副本。",
   approval_precheck_rules: "当前 Bot 审批规则要求批准此预检查。",
@@ -268,8 +272,8 @@ export const zhHansProblems = problemMessages({
   webhook_body_invalid: "请为此 Webhook 发送有效的 JSON 正文。",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "定时任务未能完成。请在对话活动中选择“重试”。",
-  scheduled_action_provider_setup_required: "请检查模型服务商配置和凭据，然后在对话活动中选择“重试”。",
+  scheduled_action_failed: "定时任务未能完成。",
+  scheduled_action_provider_setup_required: "请检查模型服务商设置和凭据。",
 });
 
 export const zhHansProblemControls = {

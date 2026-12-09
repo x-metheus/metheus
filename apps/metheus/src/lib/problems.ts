@@ -51,6 +51,18 @@ export function problemFromError(error: unknown): DisplayProblem {
 
 export type NextAction = "openProviders" | "openCredentialVault" | "retry" | "reload" | "pairAgain";
 
+const infrastructureAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
+  turn_provider_authentication_failed: "openProviders",
+  turn_provider_rate_limited: "retry",
+  turn_provider_unavailable: "retry",
+  turn_stream_truncated: "retry",
+  turn_daemon_interrupted: "retry",
+};
+
+export function isRetryableInfrastructure(problem: DisplayProblem): boolean {
+  return Object.hasOwn(infrastructureAction, problem.code);
+}
+
 const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   provider_unconfigured: "openProviders",
   provider_configuration_changed: "reload",
@@ -83,10 +95,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_update_check_failed: "retry",
   shell_update_install_failed: "retry",
   shell_mcp_callback_failed: "retry",
-  // Turn failures (#177)
-  turn_context_retryable: "retry",
-  turn_reply_incomplete: "openProviders",
-  turn_provider_authentication_failed: "openProviders",
+  ...infrastructureAction,
 
   // credentials and identity (#175)
   vault_credential_not_found: "reload",
