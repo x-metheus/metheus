@@ -2,15 +2,16 @@ use std::path::PathBuf;
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use tokio::time::{Duration, sleep, timeout};
 
-use super::{assert_rerun_brief, brief_data, chat_tool, plans, reply, run_brief, scheduled_result};
+use super::{
+    assert_rerun_brief, brief_data, chat_tool, plans, reply, run_brief, scheduled_result,
+    scheduled_tasks_list, wait_for_failures,
+};
 use crate::host_tools;
-use crate::subagent_retry::{confirm, offer};
 use crate::{
-    BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, Provider, ReplyStream, SETTINGS_TOKEN, bot_id,
-    chat_reply, http_client, transcript,
+    DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
+    transcript,
 };
 
 const REQUEST: &str = "Use a webhook to check release.json and report on releases.";
@@ -98,20 +99,6 @@ async fn wait_until_settled(daemon: &Daemon, client: &Client, bot: &str) {
     .expect("Scheduled Task Run settles");
 }
 
-async fn precheck_failure(events: &mut ReplyStream) -> Value {
-    timeout(DEADLINE, async {
-        loop {
-            let event = host_tools::next_tool_event(events).await;
-            if event["kind"] == "precheck" && event["status"] == "failed" {
-                assert!(event["retry"].is_object());
-                return event;
-            }
-        }
-    })
-    .await
-    .expect("failed Precheck activity")
-}
-
 #[tokio::test]
 async fn failed_precheck_reaches_the_model_and_commits_only_its_reply() {
     let directory = tempfile::tempdir().unwrap();
@@ -141,6 +128,19 @@ async fn failed_precheck_reaches_the_model_and_commits_only_its_reply() {
     assert!(run_brief(&call).contains("Conversation's language"));
     reply(call, REPORT).await;
     assert_eq!(scheduled_result(&mut events).await["text"], REPORT);
+    let snapshot = daemon.snapshot(&client, &check.bot).await;
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 3);
+    assert!(
+        snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["kind"] == "message")
+    );
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, &check.bot).await["failures"],
+        json!([])
+    );
     assert_eq!(
         transcript(&daemon.read(&client, &check.bot).await),
         [
@@ -169,34 +169,18 @@ async fn restart_delivers_the_original_precheck_failure_after_the_input_recovers
         "every_action",
     )
     .await;
-    daemon.stop().await;
-    // Keep the provider connection pending so no model handles the Action before restart.
-    let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut command = Daemon::command(&db, &provider);
-    command
-        .env(
-            "OPENAI_BASE_URL",
-            format!("http://{}/v1", stalled.local_addr().unwrap()),
-        )
-        .env("METHEUS_AGENT_MODEL", MODEL)
-        .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
-    let daemon = Daemon::launch(command).await;
-    let mut events = daemon.events(&client, &check.bot, 0).await;
     check.trigger(&daemon, &client).await;
-    let failed = precheck_failure(&mut events).await;
+    let original = provider.next().await;
+    let finding = brief_data(&original);
+    assert_eq!(finding["kind"], "failure");
     daemon.stop().await;
-    drop(stalled);
+    drop(original);
     std::fs::write(&check.source, r#"{"version":"2.0"}"#).unwrap();
-
-    let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let mut events = daemon.events(&client, &check.bot, 0).await;
     let call = provider.next().await;
     assert_rerun_brief(&call);
-    assert_eq!(
-        brief_data(&call),
-        json!({"kind": "failure", "problem": failed["problem"]})
-    );
+    assert_eq!(brief_data(&call), finding);
     reply(call, REPORT).await;
     assert_eq!(scheduled_result(&mut events).await["text"], REPORT);
     assert_eq!(
@@ -272,7 +256,7 @@ async fn new_findings_reports_identical_precheck_failures_and_keeps_the_last_suc
 }
 
 #[tokio::test]
-async fn precheck_retry_is_rejected_until_the_run_settles() {
+async fn the_next_webhook_rechecks_a_recovered_source() {
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
@@ -287,20 +271,13 @@ async fn precheck_retry_is_rejected_until_the_run_settles() {
     .await;
     let mut events = daemon.events(&client, &check.bot, 0).await;
     check.trigger(&daemon, &client).await;
-    let failed = precheck_failure(&mut events).await;
     let call = provider.next().await;
-    assert_eq!(
-        confirm(&daemon, &client, &check.bot, &failed).await,
-        StatusCode::CONFLICT
-    );
+    assert_eq!(brief_data(&call)["kind"], "failure");
     reply(call, REPORT).await;
     assert_eq!(scheduled_result(&mut events).await["text"], REPORT);
 
     std::fs::write(&check.source, r#"{"version":"2.0"}"#).unwrap();
-    assert_eq!(
-        confirm(&daemon, &client, &check.bot, &failed).await,
-        StatusCode::ACCEPTED
-    );
+    check.trigger(&daemon, &client).await;
     let call = provider.next().await;
     assert_eq!(brief_data(&call)["current"], "2.0");
     reply(call, "Version 2.0 is out.").await;
@@ -341,19 +318,24 @@ async fn no_model_settles_the_failed_precheck_report_as_a_failed_action() {
             .unwrap(),
     );
     assert_eq!(alerts.expect("caught_up").await, Value::Null);
-    let mut events = daemon.events(&client, &check.bot, 0).await;
     check.trigger(&daemon, &client).await;
-    let failed = precheck_failure(&mut events).await;
-    let action = offer(&mut events).await;
-    assert_eq!(action["kind"], "scheduled_task");
-    assert_eq!(action["status"], "failed");
-    assert_eq!(
-        action["problem"]["code"],
-        "scheduled_action_provider_setup_required"
-    );
     let notice = alerts.expect("device_notification").await;
     assert_eq!(notice["kind"], "actionable_failure");
+    assert_eq!(notice["destination"], "scheduled_tasks");
     assert_eq!(notice["bot"], check.bot);
+    let failures = wait_for_failures(&daemon, &client, &check.bot, 1).await;
+    assert_eq!(
+        failures[0]["problem"]["code"],
+        "scheduled_action_provider_setup_required"
+    );
+    assert_eq!(failures[0]["settingsShortcut"], "providers");
+    assert_eq!(
+        daemon.snapshot(&client, &check.bot).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(
         plans(&daemon, &client, &check.bot).await[0]["running"],
         false
@@ -364,24 +346,15 @@ async fn no_model_settles_the_failed_precheck_report_as_a_failed_action() {
     );
     daemon.stop().await;
 
-    // Restoring the provider allows the Action Retry to report the saved failure in plain text.
+    // The next successful Precheck can clear the retained failure without a model call.
+    std::fs::write(&check.source, r#"{"version":"1.0"}"#).unwrap();
     let daemon = Daemon::start(&db, &provider).await;
-    let mut events = daemon.events(&client, &check.bot, 0).await;
+    check.trigger(&daemon, &client).await;
+    wait_until_settled(&daemon, &client, &check.bot).await;
     assert_eq!(
-        confirm(&daemon, &client, &check.bot, &action).await,
-        StatusCode::ACCEPTED
+        scheduled_tasks_list(&daemon, &client, &check.bot).await["failures"],
+        json!([])
     );
-    let call = provider.next().await;
-    assert!(run_brief(&call).contains(failed["problem"]["code"].as_str().unwrap()));
-    reply(call, REPORT).await;
-    assert_eq!(scheduled_result(&mut events).await["text"], REPORT);
-    assert_eq!(
-        transcript(&daemon.read(&client, &check.bot).await),
-        [
-            ("user", REQUEST),
-            ("assistant", READY),
-            ("assistant", REPORT)
-        ]
-    );
+    assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }

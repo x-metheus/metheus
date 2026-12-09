@@ -221,33 +221,6 @@ async fn one_time_http_is_scoped_to_live_work() {
             .contains("fresh Credential Request")
     );
     chat_reply(old, &mut reply, "The previous login expired.").await;
-    let retry = loop {
-        let event = next_tool_event(&mut events).await;
-        if event["name"] == HTTP
-            && event["retry"].is_object()
-            && event["problem"]["code"] == "tool_ephemeral_credential_unavailable"
-        {
-            break event["id"].as_str().unwrap().to_owned();
-        }
-    };
-    let response = client
-        .post(chat.url(&format!("/tools/{retry}/retry")))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    loop {
-        let event = next_tool_event(&mut events).await;
-        if event["retryOf"] == retry && event["status"] != "running" {
-            assert_eq!(event["status"], "failed");
-            assert_eq!(
-                event["problem"]["code"],
-                "tool_ephemeral_credential_unavailable"
-            );
-            break;
-        }
-    }
     let _reply = chat
         .send("Capture a one-time login before restarting.")
         .await;

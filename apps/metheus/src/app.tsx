@@ -53,6 +53,9 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
+  useLayoutEffect(() => {
+    void resultOf(commands.setNativeDisplayLanguage(locale)).catch(console.error);
+  }, [locale]);
   useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
   useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);
   useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {

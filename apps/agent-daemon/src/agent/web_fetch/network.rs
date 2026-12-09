@@ -47,7 +47,7 @@ pub(super) async fn get(client: &Client, url: Url) -> Result<Response, Failure> 
         .header(ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(|_| Failure::Unavailable)
+        .map_err(|error| Failure::transport(&error))
 }
 
 struct PublicDns;

@@ -26,20 +26,24 @@ use zeroize::Zeroizing;
 
 use self::template::{Prepared, Template};
 use self::transport::Destination;
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use super::credential_scopes::CredentialScopes;
+use super::effect_owners::EffectOwners;
 use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL};
-use super::host_approval::RetryBot;
+use super::read_retry::{ReadRetry, transient_http, transient_status};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
-use super::tool_progress::owning_bot;
 use crate::activity_problems::{
     self, APPROVAL_DENIED, APPROVAL_REQUIRED, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL,
     READ_ONLY_CODE,
 };
 use crate::approvals::{self, CredentialDetail};
-use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
+use crate::ephemeral_credentials::{
+    CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
+};
 use crate::store::Store;
+use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
+use crate::store::recovery::{self, ReceiptOwner};
 use crate::store::vault::{ResolvedCredential, SavedRevisions, VaultStore};
 
 pub(super) const LIST: &str = "vault_list";
@@ -48,8 +52,11 @@ const MAX_REDIRECTS: usize = 5;
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) fn scheduled_credential_failure(result: &ToolResult) -> Option<&str> {
     let refusal = result.refusal()?;
-    matches!(refusal.code(), Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED))
-        .then(|| refusal.message())
+    matches!(
+        refusal.code(),
+        Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED | EPHEMERAL_UNAVAILABLE)
+    )
+    .then(|| refusal.message())
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -151,12 +158,11 @@ fn declare_reads(
 fn list_called(
     called: On<ToolCalled<ListArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    retries: Query<&RetryBot>,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    if owning_bot(called.agent, &agents).is_none() && retries.get(called.call).is_err() {
+    if owning_bot(called.agent, &agents).is_none() {
         commands.entity(called.call).insert(Outcome::refused(
             "Vault access requires a Bot Conversation.",
         ));
@@ -175,14 +181,14 @@ fn list_called(
 fn request_called(
     called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    sources: Query<&UserMessageSource>,
     agent_ids: Query<&AgentId>,
-    (scopes, credential_scopes): (ExecutionScopes, CredentialScopes),
+    (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let (source, retry) = context.get(called.call).unwrap_or_default();
-    let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
+    let source = sources.get(called.call).ok();
+    let Some(bot) = owning_bot(called.agent, &agents) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Vault access requires a Bot Conversation.",
         ));
@@ -199,7 +205,9 @@ fn request_called(
     }
     let store = journal.store.clone();
     let credential_scope = credential_scopes.for_call(called.call, called.agent);
+    let owner = owners.for_call(called.call, called.agent, scope);
     let args = called.args.clone();
+    let arguments = Value::Object(called.tool_call.function.arguments.clone());
     let source = source.map(|source| source.message_id);
     let delegated = if scope.is_none() && source.is_none() && !args.credentials.is_empty() {
         let mut agent = called.agent;
@@ -228,11 +236,15 @@ fn request_called(
                     .map_err(|_| Failure::Vault)?;
             execute(
                 &store,
-                bot,
-                scope.is_some(),
-                card_response,
-                credential_scope.as_ref(),
+                RequestContext {
+                    bot,
+                    unattended: scope.is_some(),
+                    card_response,
+                    scope: credential_scope.as_ref(),
+                    owner,
+                },
                 args,
+                arguments,
             )
             .await
             .map(|output| output.to_string())
@@ -255,22 +267,54 @@ fn answer(
     })
 }
 
-async fn execute(
-    store: &Store,
+struct RequestContext<'a> {
     bot: Uuid,
     unattended: bool,
     card_response: bool,
-    scope: Option<&CredentialScope>,
+    scope: Option<&'a CredentialScope>,
+    owner: Option<ReceiptOwner>,
+}
+
+async fn execute(
+    store: &Store,
+    context: RequestContext<'_>,
     args: RequestArgs,
+    arguments: Value,
 ) -> Result<Value, Failure> {
+    let RequestContext {
+        bot,
+        unattended,
+        card_response,
+        scope,
+        owner,
+    } = context;
     let Template {
         destination,
         references,
     } = Template::parse(&args)?;
+    let method = Method::from(args.method);
+    let mut effect = if !matches!(method, Method::GET | Method::HEAD) {
+        let url = destination.0.to_string();
+        let handles = args.credentials.clone();
+        Some(
+            store
+                .prepare_effect_with(bot, owner, move |db| {
+                    let handles: Vec<_> = handles.iter().map(String::as_str).collect();
+                    let scope = recovery::http_scope(db, &url, &handles)?;
+                    recovery::effect_key(db, scope, REQUEST, arguments)
+                })
+                .await
+                .map_err(Failure::Effect)?,
+        )
+    } else {
+        None
+    };
+    let outcome_unknown = effect
+        .as_ref()
+        .is_some_and(EffectPermit::requires_confirmation);
     let vault = store.vault();
     let mut resolved = resolve_credentials(&vault, scope, references.clone()).await?;
     check_bindings(&destination, &resolved)?;
-    let method = Method::from(args.method);
     let revisions: Arc<SavedRevisions> = Arc::new(
         resolved
             .iter()
@@ -281,12 +325,12 @@ async fn execute(
             })
             .collect(),
     );
-    if card_response
-        || resolved
-            .values()
-            .any(|credential| credential.require_approval_on_use)
-    {
-        if unattended {
+    let resolved_requires_approval = resolved
+        .values()
+        .any(|credential| credential.require_approval_on_use);
+    let single_use = outcome_unknown || card_response || resolved_requires_approval;
+    if single_use {
+        if unattended && (card_response || resolved_requires_approval) {
             return Err(Failure::Approval);
         }
         // Reject invalid substitutions before asking and discard the expanded request while waiting.
@@ -311,7 +355,7 @@ async fn execute(
             id: Uuid::new_v4(),
             bot,
             bot_name,
-            target: destination.0.origin().ascii_serialization(),
+            target: destination.0.origin().ascii_serialization().into(),
             tool: REQUEST.into(),
             operation: method.to_string(),
             status: approvals::Status::Pending,
@@ -319,6 +363,11 @@ async fn execute(
                 activity_problems::problem(
                     Problem::ApprovalCardCredentialRequired,
                     "Credential use requested from a Card Response requires separate approval.",
+                )
+            } else if outcome_unknown && !resolved_requires_approval {
+                activity_problems::problem(
+                    Problem::ApprovalOutcomeUnknown,
+                    "Fresh approval is required to repeat this operation.",
                 )
             } else {
                 activity_problems::problem(
@@ -328,6 +377,7 @@ async fn execute(
             }
             .into(),
             resolution: None,
+            outcome_unknown: outcome_unknown.then_some(approvals::OutcomeUnknown),
             credential_detail: Some(CredentialDetail {
                 credential_labels,
                 field_names,
@@ -343,7 +393,9 @@ async fn execute(
             store,
             event,
             None,
-            Arc::new(move |db| VaultStore::saved_revisions_current(db, &expected)),
+            approvals::Check::database(move |db| {
+                VaultStore::saved_revisions_current(db, &expected)
+            }),
         )
         .await
         .map_err(|_| Failure::Vault)?
@@ -363,13 +415,118 @@ async fn execute(
             return Err(Failure::CredentialChanged);
         }
     }
-    let prepared = Prepared::new(destination, &args, &resolved)?;
-    tokio::time::timeout(
-        CALL_TIMEOUT,
-        dispatch(&vault, method, prepared, &resolved, revisions),
-    )
-    .await
-    .map_err(|_| Failure::Transport)?
+    let repeatable = !single_use
+        && resolved
+            .values()
+            .all(|credential| credential.revision.is_some())
+        && matches!(method, Method::GET | Method::HEAD);
+    let dispatch_attempt = || {
+        let prepared = Prepared::new(Destination(destination.0.clone()), &args, &resolved);
+        let method = method.clone();
+        let revisions = Arc::clone(&revisions);
+        let (vault, resolved, handles) = (&vault, &resolved, &args.credentials);
+        let effect = effect.take();
+        async move {
+            let mut reservation = None;
+            let result = dispatch_with_deadline(dispatch(
+                vault,
+                method,
+                prepared?,
+                resolved,
+                revisions,
+                EffectDispatch {
+                    effect,
+                    reservation: &mut reservation,
+                    store,
+                    scope,
+                    handles,
+                },
+            ))
+            .await;
+            if let Some(reservation) = reservation {
+                let settlement = match &result {
+                    Ok((status, _)) if status.is_success() => Settlement::Completed,
+                    Ok((status, _))
+                        if status.is_client_error() && *status != StatusCode::REQUEST_TIMEOUT =>
+                    {
+                        Settlement::Rejected
+                    }
+                    _ => Settlement::Unknown,
+                };
+                reservation
+                    .settle(settlement)
+                    .await
+                    .map_err(Failure::Effect)?;
+                if matches!(settlement, Settlement::Unknown)
+                    && matches!(
+                        result,
+                        Err(Failure::Transport | Failure::TransientTransport)
+                    )
+                {
+                    return Err(Failure::Effect(DispatchError::OutcomeUnknown));
+                }
+            }
+            result
+        }
+    };
+    retry_reads(repeatable, dispatch_attempt).await
+}
+
+async fn dispatch_with_deadline<T>(
+    dispatch: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    tokio::time::timeout(CALL_TIMEOUT, dispatch)
+        .await
+        .unwrap_or(Err(Failure::TransientTransport))
+}
+
+async fn retry_reads<T, F: Future<Output = Result<(StatusCode, T), Failure>>>(
+    repeatable: bool,
+    mut attempt: impl FnMut() -> F,
+) -> Result<T, Failure> {
+    let mut retries = ReadRetry::default();
+    loop {
+        let result = attempt().await;
+        let transient = match &result {
+            Ok((status, _)) => transient_status(*status),
+            Err(Failure::TransientTransport) => true,
+            Err(_) => false,
+        };
+        // Dispatch rechecks the original saved revisions and pins DNS again on each attempt.
+        if !repeatable || !transient || !retries.wait().await {
+            return result.map(|(_, response)| response);
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn call_deadline_uses_both_retry_slots_only_for_repeatable_reads() {
+    for (repeatable, expected_attempts) in [(false, 1), (true, 3)] {
+        let mut attempts = 0;
+        let start = tokio::time::Instant::now();
+        let result = retry_reads(repeatable, || {
+            attempts += 1;
+            dispatch_with_deadline(std::future::pending::<Result<(StatusCode, ()), Failure>>())
+        })
+        .await;
+        assert!(matches!(result, Err(Failure::TransientTransport)));
+        assert_eq!(attempts, expected_attempts);
+        let backoff = if repeatable {
+            Duration::from_millis(300)
+        } else {
+            Duration::ZERO
+        };
+        assert_eq!(start.elapsed(), CALL_TIMEOUT * expected_attempts + backoff);
+    }
+}
+
+struct EffectDispatch<'a> {
+    effect: Option<EffectPermit>,
+    reservation: &'a mut Option<Reservation>,
+    store: &'a Store,
+    scope: Option<&'a CredentialScope>,
+    handles: &'a [String],
 }
 
 async fn dispatch(
@@ -378,7 +535,8 @@ async fn dispatch(
     prepared: Prepared,
     resolved: &BTreeMap<String, ResolvedCredential>,
     revisions: Arc<SavedRevisions>,
-) -> Result<Value, Failure> {
+    mut guard: EffectDispatch<'_>,
+) -> Result<(StatusCode, Value), Failure> {
     let Prepared {
         mut destination,
         headers,
@@ -408,7 +566,22 @@ async fn dispatch(
         check_bindings(&destination, resolved)?;
         let client = destination.client().await?;
         let outbound = request.try_clone().ok_or(Failure::Transport)?;
-        if let Some(revisions) = first_dispatch.take()
+        if let Some(effect) = guard.effect.take() {
+            let revisions = first_dispatch.take().unwrap_or_default();
+            let scope = guard.scope.cloned();
+            let handles = guard.handles.to_vec();
+            *guard.reservation = Some(
+                effect
+                    .reserve(guard.store, move |tx| {
+                        Ok(ephemeral_handles_current(
+                            scope.as_ref(),
+                            handles.iter().map(String::as_str),
+                        ) && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
+                    })
+                    .await
+                    .map_err(Failure::Effect)?,
+            );
+        } else if let Some(revisions) = first_dispatch.take()
             && !vault
                 .mark_used(revisions)
                 .await
@@ -420,7 +593,7 @@ async fn dispatch(
         let response = client
             .execute(outbound)
             .await
-            .map_err(|_| Failure::Transport)?;
+            .map_err(|error| Failure::transport(&error))?;
         let status = response.status();
         if !matches!(
             status,
@@ -430,14 +603,15 @@ async fn dispatch(
                 | StatusCode::TEMPORARY_REDIRECT
                 | StatusCode::PERMANENT_REDIRECT
         ) {
-            return transport::read_response(
+            let output = transport::read_response(
                 request.method().clone(),
                 response,
                 summary,
                 &scrubber,
                 |name| sensitive_header(resolved, name),
             )
-            .await;
+            .await?;
+            return Ok((status, output));
         }
         let location = response
             .headers()
@@ -517,7 +691,9 @@ enum Failure {
     Redirect(Value),
     RedirectLimit,
     Transport,
+    TransientTransport,
     Vault,
+    Effect(DispatchError),
 }
 
 impl From<ResolutionError> for Failure {
@@ -531,7 +707,18 @@ impl From<ResolutionError> for Failure {
 }
 
 impl Failure {
+    fn transport(error: &reqwest::Error) -> Self {
+        if transient_http(error) {
+            Self::TransientTransport
+        } else {
+            Self::Transport
+        }
+    }
+
     fn result(self, unattended: bool) -> ToolResult {
+        if let Self::Effect(error) = self {
+            return ToolResult::failed(error.tool_error());
+        }
         let (code, message) = match &self {
             Self::InvalidUrl => (
                 "invalid_url",
@@ -567,7 +754,7 @@ impl Failure {
             ),
             Self::Missing => (
                 MISSING_CREDENTIAL,
-                "A saved Vault Credential or required field is missing.",
+                "A saved Vault Credential or required field is missing. Ask the user to review the Credential Vault in Desktop Settings.",
             ),
             Self::EphemeralUnavailable => (
                 EPHEMERAL_UNAVAILABLE,
@@ -583,7 +770,7 @@ impl Failure {
             ),
             Self::CredentialChanged => (
                 "vault_credential_changed",
-                "A Vault Credential changed before dispatch. Confirm Retry to use current settings.",
+                "A Vault Credential changed before dispatch. Review it in Desktop Settings and request fresh approval with the current credential.",
             ),
             Self::ReadOnly => (READ_ONLY_CODE, READ_ONLY_REFUSAL),
             Self::InvalidRedirect => (
@@ -598,10 +785,11 @@ impl Failure {
                 "redirect_limit",
                 "The upstream exceeded five HTTP redirects.",
             ),
-            Self::Transport => (
+            Self::Transport | Self::TransientTransport => (
                 "http_transport_failed",
                 "The Agent Daemon could not reach the bound destination or read its response.",
             ),
+            Self::Effect(_) => unreachable!("effect errors are rendered before HTTP errors"),
             Self::Vault => (
                 "vault_unavailable",
                 "The Agent Daemon could not access the Credential Vault.",
@@ -610,11 +798,11 @@ impl Failure {
         let mut feedback = json!({"code": code, "message": message});
         if matches!(self, Self::Missing | Self::Approval) && unattended {
             feedback["recovery"] = json!(
-                "Add or adjust the credential in Desktop Settings, then select and confirm Retry in Conversation activity. Finish this attempt and wait for the user before trying another credential."
+                "Ask the user to add or adjust the credential in Desktop Settings. If a one-time credential is needed in interactive work, make a fresh Credential Request."
             );
         }
         let error = match self {
-            Self::Transport => ToolExecutionError::network(message),
+            Self::Transport | Self::TransientTransport => ToolExecutionError::network(message),
             Self::Vault => ToolExecutionError::other(message),
             Self::Redirect(target) => {
                 feedback["untrusted_redirect_target"] = target;

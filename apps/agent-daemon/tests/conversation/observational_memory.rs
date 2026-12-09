@@ -65,23 +65,14 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
         .send()
         .await
         .unwrap();
-    assert_eq!(retry.status(), reqwest::StatusCode::ACCEPTED);
-    let call = provider.next().await;
-    call.assert_request(CHAT_PATH, "gpt-4.1-mini", BOOTSTRAP_KEY);
-    let retried = daemon.snapshot(&client, bot).await;
-    assert_eq!(retried["items"][0]["work"]["status"], "running");
-    assert!(retried["items"][0]["work"].get("problem").is_none());
-    let messages = call.chat_messages();
+    assert_eq!(retry.status(), reqwest::StatusCode::CONFLICT);
+    let conflict: serde_json::Value = retry.json().await.unwrap();
+    assert_eq!(conflict["code"], "turn_retry_unavailable");
+    let after = daemon.snapshot(&client, bot).await;
     assert_eq!(
-        messages
-            .iter()
-            .filter(|message| message["content"].as_str() == Some(input.as_str()))
-            .count(),
-        1
+        after["items"][0]["work"]["problem"]["code"],
+        "turn_context_retryable"
     );
-    assert!(call.last_message()["content"].as_str() == Some(input.as_str()));
-    call.text("Accepted after switching models").await;
-    call.finish().await;
     daemon.stop().await;
 }
 
@@ -92,7 +83,7 @@ fn system_prompt(call: &ProviderCall) -> &str {
 }
 
 #[tokio::test]
-async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
+async fn dense_tool_result_is_compacted_without_replaying_a_completed_write() {
     use super::host_tools::{latest_result, start_for_model, tool};
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -119,31 +110,23 @@ async fn dense_tool_result_is_refused_without_replaying_a_completed_write() {
     let chat = provider.next().await;
     assert!(latest_result(&chat).contains("note.txt"));
     tool(chat, 2, "read", json!({"path":"dense.txt"})).await;
-    let error = tokio::select! {
-        error = stream.expect("error") => error,
-        _ = provider.next() => panic!("dense tool output must not reach the provider"),
+    let continued = tokio::select! {
+        error = stream.expect("error") => panic!("compaction should let this Turn continue: {error}"),
+        call = provider.next() => call,
     };
-    assert_eq!(error["code"], "turn_context_after_tools");
-    let snapshot = daemon.snapshot(&client, bot).await;
-    assert_eq!(snapshot["items"][0]["work"]["status"], "failed");
-    assert_eq!(
-        snapshot["items"][0]["work"]["problem"]["code"],
-        error["code"]
-    );
+    let result = latest_result(&continued);
+    assert!(result.contains("[Tool result truncated to fit the model context]"));
+    assert!(result.len() <= 1024);
+    chat_reply(
+        continued,
+        &mut stream,
+        "Saved the note and read an excerpt.",
+    )
+    .await;
     assert_eq!(
         std::fs::read_to_string(workspace.join("note.txt")).unwrap(),
         "saved"
     );
-    let history = daemon.read(&client, bot).await;
-    let source = &history["messages"][0]["id"];
-    let retry = client
-        .post(format!("{}/bots/{bot}/work/{source}/retry", daemon.url))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(retry.status(), reqwest::StatusCode::CONFLICT);
-    let rejection: serde_json::Value = retry.json().await.unwrap();
-    assert_eq!(rejection["code"], "turn_retry_not_interrupted");
     daemon.stop().await;
 }
 
@@ -1444,7 +1427,7 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     chat_reply(chat, &mut stream, "Label confirmed").await;
 
     // The live input fits with the observation and recent tail after activation.
-    let pending_text = "More background for the catalog. ".repeat(3_125);
+    let pending_text = "More background for the catalog. ".repeat(3_100);
     let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
     let mut other = ReplyStream::new(daemon.send(&client, second, "Independent request").await);
     let chat = tokio::select! {

@@ -70,11 +70,16 @@ export const zhHantProblems = problemMessages({
   turn_context_after_tools: "執行工具後，對話超出這個模型能處理的長度。再試一次可能會重複執行工具的操作。請查看工具結果，然後用較短的訊息或能處理更多文字的模型繼續。",
   turn_reply_incomplete: "Bot 無法完成回覆。請檢查模型供應商與模型設定，再重新傳送訊息。",
   turn_provider_authentication_failed: "供應商拒絕了憑證。請檢查模型供應商設定後再繼續。",
-  turn_provider_rate_limited: "供應商收到的請求過多。請稍候再傳送訊息。",
+  turn_provider_rate_limited: "模型供應商收到的請求過多。請稍候再試。",
+  turn_provider_unavailable: "模型供應商暫時無法使用。請稍後重試。",
+  turn_stream_truncated: "回覆尚未完成，與模型供應商的連線已中斷。",
+  turn_daemon_interrupted: "工作尚未完成，Agent Daemon 已重新啟動。",
+  turn_empty_model_reply: "模型未傳回可用的回覆。",
+  turn_bot_failed: "Bot 未能完成這項工作。",
+  turn_retry_unavailable: "這項工作在目前狀態下無法重試。請在對話中查看工作狀態。",
   turn_result_unsaved: "Agent Daemon 無法儲存結果。請先查看對話，再重新傳送訊息。",
   turn_retry_not_found: "這項工作已無法使用。請重新開啟對話，查看最新活動。",
   turn_retry_not_interrupted: "這項工作目前已解除中斷狀態。請在對話中查看目前的狀態。",
-  turn_retry_desktop_required: "請在已配對桌面的對話活動中確認重試。原目標裝置必須保持連線，才能再次核准操作。",
 
   // credentials and identity (#175)
   vault_host_invalid: "請輸入主機名稱或類似 *.example.com 的萬用字元。HTTP 繫結僅適用於私有網路或回送主機。",
@@ -140,15 +145,14 @@ export const zhHantProblems = problemMessages({
   tool_network_failed: "工具無法連線到服務。請檢查連線後再試一次。",
   tool_failed: "工具無法完成操作。",
   tool_command_failed: "指令已結束，結束代碼為 {exit_code}。",
-  tool_credential_capture_interrupted: "憑證請求已結束。重試即可開啟新的憑證請求。",
+  tool_credential_capture_interrupted: "憑證請求已結束。如有需要，Bot 可以發起新的憑證請求。",
   tool_desktop_outcome_unknown: "桌面工具在核准後中斷，操作結果未知。",
-  tool_interrupted_by_restart: "工具尚未完成，Agent Daemon 已重新啟動。",
   tool_mcp_failed: "MCP 伺服器無法完成工具呼叫。",
   tool_mcp_connection_unavailable: "請先在設定中檢查 MCP 連線，再試一次。",
   tool_mcp_connection_changed: "MCP 連線已變更。請選擇目前的設定後再試一次。",
   tool_mcp_selection_required: "請為此操作選擇可用的 MCP 連線。",
   tool_mcp_blocked: "此應用程式已在設定中封鎖。請更新其 MCP 工具權限後再使用。",
-  tool_mcp_retry_required: "相同操作仍在執行，或結果未知。請查看對話活動。",
+  tool_mcp_retry_required: "相同的 MCP 操作仍在執行。請等待操作結束。",
   tool_mcp_outcome_unknown: "未收到 MCP 伺服器的回應，操作結果未知。",
   tool_subagent_failed: "子 Agent 無法完成工作。",
   tool_vault_credential_missing: "缺少必要的已存憑證或欄位。",
@@ -158,7 +162,6 @@ export const zhHantProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "此臨時密鑰已無法使用。請發出新的憑證請求。",
   tool_shell_credential_approval_required: "此指令需要互動式核准才能使用憑證。請在對話中要求執行。",
   tool_credential_request_needs_conversation: "請在對話中要求 Bot 發出憑證請求。",
-  tool_retry_unavailable: "無法在這裡重試此操作。請查看對話活動。",
   approval_run_all: "Bot 權限允許執行所有操作。",
   approval_rules_conflict: "兩條適用的 Bot 核准規則有不同的要求。",
   approval_rules_uncertain: "自動審查無法判斷適用的 Bot 核准規則。",
@@ -173,6 +176,7 @@ export const zhHantProblems = problemMessages({
   approval_mcp_permission_required: "「{connection}」的 MCP 工具權限要求核准此操作。",
   approval_mcp_registration_required: "請確認「{name}」的名稱與位址。如需憑證，請在設定中新增。",
   approval_credential_required: "此請求必須經過核准才能使用已存憑證。",
+  approval_outcome_unknown: "再次執行這項操作需要重新核准。",
   approval_card_credential_required: "根據卡片回覆使用憑證時，需要另外核准。",
   approval_plaintext_credential_access: "此指令可讀取並複製隨附的明文憑證，也可在暫存檔刪除後保留副本。",
   approval_precheck_rules: "目前的 Bot 核准規則要求核准此預先檢查。",
@@ -271,8 +275,8 @@ export const zhHantProblems = problemMessages({
   webhook_body_invalid: "請為這個 Webhook 傳送有效的 JSON 本文。",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "排程任務未能完成。請在對話活動中選擇「重試」。",
-  scheduled_action_provider_setup_required: "請檢查模型供應商設定和憑證，再到對話活動中選擇「重試」。",
+  scheduled_action_failed: "排程任務未能完成。",
+  scheduled_action_provider_setup_required: "請檢查模型供應商設定和憑證。",
 });
 
 export const zhHantProblemControls = {

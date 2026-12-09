@@ -108,9 +108,25 @@ async fn authorize(
     headers: HeaderMap,
 ) -> Response {
     let native_approved = native_consent(&daemon, device, &headers, ingress).await;
+    let confirmation_headers = headers.get_all("x-metheus-native-confirmation");
+    let mut confirmation = confirmation_headers.iter();
+    let confirmation = match (confirmation.next(), confirmation.next()) {
+        (None, None) => None,
+        (Some(value), None) => {
+            let Some(id) = value
+                .to_str()
+                .ok()
+                .and_then(|value| Uuid::parse_str(value).ok())
+            else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            Some(id)
+        }
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
     match daemon
         .desktops
-        .authorize(device, session, call, native_approved)
+        .authorize(device, session, call, native_approved, confirmation)
         .await
     {
         Ok(None) => StatusCode::NO_CONTENT.into_response(),

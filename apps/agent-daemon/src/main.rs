@@ -247,7 +247,6 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
         wake.clone(),
         commands,
         recall,
-        desktops,
         conversation_writer::ConversationStartup {
             workspace: watched_workspace,
             runs,

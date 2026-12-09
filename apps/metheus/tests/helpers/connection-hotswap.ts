@@ -90,6 +90,7 @@ self.onmessage = async ({ data: mode }) => {
           localDaemon: { ...current.localDaemon, paired: true, managed: true } };
         return current;
       case "set_automatic_update_checks":
+      case "set_native_display_language":
       case "set_desktop_tools_enabled":
       case "register_daemon_request": return null;
       case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;
@@ -202,7 +203,7 @@ self.onmessage = async ({ data: mode }) => {
   }
   if (mode === "notification") {
     const workspaceBeforeClick = Boolean(root.querySelector("nav"));
-    await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: baseUrl, connectionGeneration: "0" }, bot: notificationBot.id, requestId: "request", toolId: null }));
+    await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: baseUrl, connectionGeneration: "0" }, bot: notificationBot.id, requestId: "request", destination: "conversation" }));
     await act(async () => protocolReady.resolve("0"));
     await waitForWorkspace("0");
     postMessage({ workspaceBeforeClick, selected: root.querySelector('nav [aria-current="page"]')?.textContent });

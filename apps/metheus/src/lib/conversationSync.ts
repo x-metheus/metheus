@@ -1,4 +1,4 @@
-import { DaemonError, type ConversationSyncFrame, type CredentialRecovery, type DeviceNotification } from "./agentDaemon.ts";
+import { DaemonError, type ConversationSyncFrame, type DeviceNotification } from "./agentDaemon.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
 import { waitFor } from "./daemonIpc.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
@@ -13,7 +13,7 @@ type FollowConversationSync = (
 export async function syncConversations(
   follow: FollowConversationSync,
   signal: AbortSignal,
-  { notify, credentials, recoveries, onProblem, reconnectDelayMs = 1000 }: {
+  { notify, credentials, onProblem, reconnectDelayMs = 1000 }: {
     notify?: (notification: DeviceNotification) => void;
     onProblem?: (problem: DisplayProblem | undefined) => void;
     credentials?: {
@@ -21,22 +21,16 @@ export async function syncConversations(
       receive: (request: CredentialRequest) => boolean;
       attention: (pending: ReadonlyMap<string, CredentialRequest>) => void;
     };
-    recoveries?: {
-      loadPending: (signal: AbortSignal) => Promise<CredentialRecovery[]>;
-      attention: (pending: CredentialRecovery[]) => void;
-    };
     reconnectDelayMs?: number;
   },
 ): Promise<void> {
   let lastNotification = 0n;
   const pending = new Map<string, CredentialRequest>();
-  const recoveryItems = new Map<string, CredentialRecovery>();
   while (!signal.aborted) {
     let caughtUp = false;
     const catchUp = new AbortController();
     const catchUpSignal = AbortSignal.any([signal, catchUp.signal]);
     const liveBots = new Set<string>();
-    const liveRecoveries = new Map<string, CredentialRecovery>();
     const report = (error: unknown) => {
       if (!catchUpSignal.aborted && error instanceof DaemonError) onProblem?.(error.problem);
     };
@@ -58,24 +52,12 @@ export async function syncConversations(
             }
             credentials.attention(new Map(pending));
           }, report);
-          if (recoveries) void recoveries.loadPending(catchUpSignal).then(snapshot => {
-            if (catchUpSignal.aborted) return;
-            recoveryItems.clear();
-            for (const entry of [...liveRecoveries.values(), ...snapshot]) recoveryItems.set(entry.toolId, entry);
-            recoveries.attention([...recoveryItems.values()]);
-          }, report);
         } else if (frame.event === "device_notification") {
           if (!caughtUp) return;
           const { sequence } = frame.data;
           if (!/^\d+$/.test(sequence) || BigInt(sequence) <= lastNotification) return;
           lastNotification = BigInt(sequence);
-          const item = frame.data;
-          if (recoveries && item.kind === "actionable_failure" && item.toolId) {
-            liveRecoveries.set(item.toolId, item);
-            recoveryItems.set(item.toolId, item);
-            recoveries.attention([...recoveryItems.values()]);
-          }
-          notify?.(item);
+          notify?.(frame.data);
         } else if (frame.event === "credential_request") {
           if (!caughtUp || !credentials) return;
           const request = frame.data;

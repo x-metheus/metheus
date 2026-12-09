@@ -94,8 +94,14 @@ export const conversationSnapshot = {
   "provisional": [
     {
       "turnId": "00000000-0000-0000-0000-000000000006",
+      "segment": 2,
       "text": "Draft reply"
     }
   ],
+  "activityStatus": {
+    "turnId": "00000000-0000-0000-0000-000000000006",
+    "text": "Reviewing the draft"
+  },
+  "nativeDesktopConsentPending": false,
   "cursor": "9223372036854775807"
 } satisfies ConversationSnapshot;

@@ -8,10 +8,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::autonomous_tasks::{self, ACTION_OUTPUT_TOKENS, BUDGET_EXHAUSTED};
-use super::conversation::{BotAgent, UserMessageSource};
+use super::conversation::{BotAgent, UserMessageSource, owning_bot};
 use super::recovery::Journal;
 use super::staged_reply::CARD_TOOLS;
-use super::tool_progress::owning_bot;
 use crate::approvals::Source;
 use crate::logging::agent_wait;
 use crate::store::scheduled_tasks::ReportingMode;
@@ -66,7 +65,7 @@ impl PermissionMode {
     }
 }
 
-/// The original Run and its approval context survive plan edits, deletion and retries.
+/// The original Run and its approval context survive plan edits or deletion.
 #[derive(Component, Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct ExecutionScope {
     pub(crate) task: Uuid,
@@ -101,7 +100,7 @@ impl ExecutionScope {
     }
 }
 
-/// Resolve scopes for live Agent work and independently dispatched retries.
+/// Resolve the Scheduled Task scope of a call or Agent.
 #[derive(SystemParam)]
 pub(crate) struct ExecutionScopes<'w, 's> {
     scopes: Query<'w, 's, &'static ExecutionScope>,
@@ -118,7 +117,7 @@ impl ExecutionScopes<'_, '_> {
         }
     }
 
-    /// Use a confirmed retry’s saved scope or inherit the calling Agent’s scope.
+    /// Use the scope attached to a Scheduled Action spawn or inherit the calling Agent’s scope.
     pub(crate) fn for_call(&self, call: Entity, agent: Entity) -> Option<ExecutionScope> {
         self.scopes
             .get(call)
@@ -352,8 +351,8 @@ mod tests {
                 },
             ))
             .id();
-        let retried_subagent = world.spawn(child_of(root)).id();
-        world.spawn((SpawnedAgent(retried_subagent), scope));
+        let scheduled_subagent = world.spawn(child_of(root)).id();
+        world.spawn((SpawnedAgent(scheduled_subagent), scope));
 
         let mut blocked = Vec::new();
         for (agent, name) in [
@@ -361,7 +360,7 @@ mod tests {
             (child, "shell"),
             (grandchild, "desktop_read"),
             (grandchild, "mcp_register"),
-            (retried_subagent, "edit"),
+            (scheduled_subagent, "edit"),
         ] {
             blocked.push(tool(world, agent, name, json!({})));
         }
@@ -371,12 +370,12 @@ mod tests {
             MESSAGE,
             json!({"agent": "chat-root"}),
         ));
-        let tool_retry = tool(world, root, "write", json!({}));
+        let scoped_call = tool(world, root, "write", json!({}));
         let encoded = serde_json::to_string(&scope).unwrap();
         world
-            .entity_mut(tool_retry)
+            .entity_mut(scoped_call)
             .insert(serde_json::from_str::<ExecutionScope>(&encoded).unwrap());
-        blocked.push(tool_retry);
+        blocked.push(scoped_call);
 
         let mut allowed = Vec::new();
         for name in [

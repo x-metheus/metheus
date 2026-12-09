@@ -8,9 +8,8 @@ dir = "apps/agent-daemon"
 run = "cargo run --locked -p metheus-agent-daemon --"
 
 [tasks.dev]
-description = "Open the Tauri development window"
-dir = "apps/metheus"
-run = "bun run tauri dev"
+description = "Build the local Agent Daemon and open the Tauri development window"
+run = "cargo build --locked -p metheus-agent-daemon && bun --cwd=apps/metheus run tauri dev"
 
 [tasks.test-daemon-unit]
 description = "Run Agent Daemon unit tests without compiling integration test binaries"
@@ -21,8 +20,24 @@ description = "Run Agent Daemon unit and integration tests without the local Rec
 run = "cargo test --locked -p metheus-agent-daemon --no-default-features"
 
 [tasks.check-rust]
-description = "Run workspace Clippy across default and daemon all-feature targets"
-run = "cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent-daemon -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent-daemon --all-targets --no-default-features -- -D warnings"
+description = "Check Rust formatting and workspace Clippy lints across default and daemon all-feature targets"
+run = "cargo fmt --all -- --check && cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent-daemon -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent-daemon --all-targets --no-default-features -- -D warnings"
+
+[tasks.clean-build-cache]
+description = "Prune stale per-worktree Cargo build-dir caches (override age with DAYS=7, or DAYS=0 for all)"
+run = """
+set -eu
+cache_root="${CARGO_HOME:-$HOME/.cargo}/build/metheus"
+days="${DAYS:-7}"
+[ -d "$cache_root" ] || { echo "No build cache at $cache_root"; exit 0; }
+if [ "$days" = "0" ]; then
+  rm -rf "$cache_root"
+  echo "Removed $cache_root"
+else
+  find "$cache_root" -mindepth 1 -maxdepth 1 -type d -mtime "+$days" -exec rm -rf {} +
+  echo "Pruned build caches older than ${days}d in $cache_root"
+fi
+"""
 
 [tasks.gen-types]
 description = "Regenerate the checked-in Tauri bindings.ts snapshot"

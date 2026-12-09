@@ -24,6 +24,7 @@ pub(super) fn stale_reason(
     db: &Connection,
     reviewed_revision: Option<i64>,
     check: &Check,
+    filesystem_current: bool,
 ) -> Result<Option<ProblemBody>> {
     if let Some(reviewed) = reviewed_revision
         && revision(db)? != reviewed
@@ -32,7 +33,7 @@ pub(super) fn stale_reason(
             Problem::ApprovalSettingsChanged,
             "Bot permissions changed. Request this operation again.",
         )))
-    } else if !check(db)? {
+    } else if !filesystem_current || !(check.database)(db)? {
         Ok(Some(activity_problems::problem(
             Problem::ApprovalScopeChanged,
             "The operation scope changed. Request this operation again.",
@@ -126,7 +127,7 @@ pub(super) fn expire_stale(
 ) -> Result<Vec<Uuid>> {
     let mut expired = Vec::new();
     for (&id, live) in requests {
-        if let Some(reason) = stale_reason(db, live.revision, &live.check)?
+        if let Some(reason) = stale_reason(db, live.revision, &live.check, true)?
             && let Some(mut event) = pending(db, id)?
         {
             mark_stale(&mut event, reason);
@@ -205,8 +206,17 @@ impl Store {
         reviewed_revision: Option<i64>,
         check: Check,
     ) -> Result<bool> {
-        self.run(move |db| Ok(stale_reason(&db.connection, reviewed_revision, &check)?.is_none()))
-            .await
+        let filesystem_current = check.filesystem_is_current().await?;
+        self.run(move |db| {
+            Ok(stale_reason(
+                &db.connection,
+                reviewed_revision,
+                &check,
+                filesystem_current,
+            )?
+            .is_none())
+        })
+        .await
     }
 
     pub(crate) async fn record_automatic_approval(
@@ -215,10 +225,11 @@ impl Store {
         reviewed_revision: i64,
         check: Check,
     ) -> Result<bool> {
+        let filesystem_current = check.filesystem_is_current().await?;
         let allowed = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                let stale = stale_reason(&tx, Some(reviewed_revision), &check)?;
+                let stale = stale_reason(&tx, Some(reviewed_revision), &check, filesystem_current)?;
                 let allowed = stale.is_none();
                 if let Some(reason) = stale {
                     mark_stale(&mut event, reason);
@@ -240,13 +251,14 @@ impl Store {
         response: oneshot::Sender<Decision>,
     ) -> Result<bool> {
         let id = event.id;
+        let filesystem_current = check.filesystem_is_current().await?;
         let recorded = self
             .run(move |db| {
                 if response.is_closed() {
                     return Ok(false);
                 }
                 let tx = db.connection.transaction()?;
-                let stale = stale_reason(&tx, reviewed_revision, &check)?;
+                let stale = stale_reason(&tx, reviewed_revision, &check, filesystem_current)?;
                 let recorded = stale.is_none();
                 if let Some(reason) = stale {
                     mark_stale(&mut event, reason);
@@ -287,6 +299,19 @@ impl Store {
         decision: Decision,
         device: Option<Uuid>,
     ) -> Result<bool> {
+        let check = self
+            .run(move |db| {
+                if pending(&db.connection, id)?.is_some_and(|event| event.bot == bot) {
+                    Ok(db.pending_approvals.get(&id).map(|live| live.check.clone()))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        let Some(check) = check else {
+            return Ok(false);
+        };
+        let filesystem_current = check.filesystem_is_current().await?;
         let resolved = self.run(move |db| {
             let tx = db.connection.transaction()?;
             let Some(mut event) = pending(&tx, id)?.filter(|event| event.bot == bot) else {
@@ -307,7 +332,7 @@ impl Store {
                     return Ok(None);
                 }
             }
-            if let Some(reason) = stale_reason(&tx, live.revision, &live.check)? {
+            if let Some(reason) = stale_reason(&tx, live.revision, &live.check, filesystem_current)? {
                 mark_stale(&mut event, reason);
             } else {
                 let (status, reason) = match decision {

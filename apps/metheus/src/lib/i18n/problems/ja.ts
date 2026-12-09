@@ -70,11 +70,16 @@ export const jaProblems = problemMessages({
   turn_context_after_tools: "ツールを実行した後、会話がこのモデルで処理できる長さを超えました。再試行すると、ツールの操作が繰り返される可能性があります。実行結果を確認し、短いメッセージを送るか、より長い文章を処理できるモデルで続けてください。",
   turn_reply_incomplete: "Bot は返信を完了できませんでした。プロバイダーとモデルの設定を確認してから、メッセージを送り直してください。",
   turn_provider_authentication_failed: "プロバイダーが認証情報を拒否しました。続行する前にプロバイダーの設定を確認してください。",
-  turn_provider_rate_limited: "プロバイダーへのリクエストが多すぎます。しばらく待ってからメッセージを送信してください。",
+  turn_provider_rate_limited: "モデルプロバイダーへのリクエストが多すぎます。しばらく待ってから再試行してください。",
+  turn_provider_unavailable: "モデルプロバイダーに一時的に接続できません。しばらくしてから再試行してください。",
+  turn_stream_truncated: "返信が完了する前にモデルプロバイダーとの接続が切れました。",
+  turn_daemon_interrupted: "作業が完了する前に Agent Daemon が再起動しました。",
+  turn_empty_model_reply: "モデルから有効な返信が返りませんでした。",
+  turn_bot_failed: "Bot はこの作業を完了できませんでした。",
+  turn_retry_unavailable: "この作業は現在の状態では再試行できません。会話で作業の状態を確認してください。",
   turn_result_unsaved: "Agent Daemon は結果を保存できませんでした。メッセージを送り直す前に、会話を確認してください。",
   turn_retry_not_found: "この作業は利用できなくなりました。会話を開き直して、最新のアクティビティを確認してください。",
   turn_retry_not_interrupted: "この作業は中断状態ではなくなりました。会話で現在の状態を確認してください。",
-  turn_retry_desktop_required: "ペアリング済みのデスクトップで、会話のアクティビティから再試行を確定してください。操作を再承認するには、元の対象デバイスが接続されている必要があります。",
 
   // credentials and identity (#175)
   vault_host_invalid: "ホスト名を入力してください。*.example.com のようなワイルドカードも使用できます。HTTP を使用できるのは、プライベートネットワークまたはループバック内のホストだけです。",
@@ -140,15 +145,14 @@ export const jaProblems = problemMessages({
   tool_network_failed: "ツールがサービスに接続できませんでした。接続を確認して再試行してください。",
   tool_failed: "ツールが操作を完了できませんでした。",
   tool_command_failed: "コマンドが終了コード {exit_code} で終了しました。",
-  tool_credential_capture_interrupted: "認証情報リクエストが終了しました。新しくリクエストするには再試行してください。",
+  tool_credential_capture_interrupted: "認証情報リクエストが終了しました。必要に応じて Bot が新しいリクエストを作成できます。",
   tool_desktop_outcome_unknown: "承認後にデスクトップツールが中断されました。操作結果は不明です。",
-  tool_interrupted_by_restart: "ツールの完了前に Agent Daemon が再起動しました。",
   tool_mcp_failed: "MCP サーバーがツールの呼び出しを完了できませんでした。",
   tool_mcp_connection_unavailable: "設定で MCP 接続を確認してから再試行してください。",
   tool_mcp_connection_changed: "MCP 接続が変更されました。現在の設定を選んでから再試行してください。",
   tool_mcp_selection_required: "この操作に使う MCP 接続を選んでください。",
   tool_mcp_blocked: "このアプリは設定でブロックされています。使うには MCP ツール権限を変更してください。",
-  tool_mcp_retry_required: "同じ操作が実行中か、結果が不明です。会話のアクティビティを確認してください。",
+  tool_mcp_retry_required: "同じ MCP 操作が実行中です。終了するまでお待ちください。",
   tool_mcp_outcome_unknown: "MCP サーバーの応答を受け取れませんでした。操作結果は不明です。",
   tool_subagent_failed: "サブエージェントが作業を完了できませんでした。",
   tool_vault_credential_missing: "必要な保存済み認証情報またはフィールドがありません。",
@@ -158,7 +162,6 @@ export const jaProblems = problemMessages({
   tool_ephemeral_credential_unavailable: "この一時シークレットは利用できなくなりました。新しい認証情報リクエストを開始してください。",
   tool_shell_credential_approval_required: "このコマンドで認証情報を使うには、その場での承認が必要です。会話で実行をリクエストしてください。",
   tool_credential_request_needs_conversation: "会話で Bot に認証情報リクエストを開始するよう依頼してください。",
-  tool_retry_unavailable: "ここからこの操作を再試行できません。会話のアクティビティを確認してください。",
   approval_run_all: "Bot の権限設定ですべての操作が許可されています。",
   approval_rules_conflict: "該当する 2 つの Bot 承認ルールの指示が一致しません。",
   approval_rules_uncertain: "自動審査では、適用する Bot 承認ルールを判断できませんでした。",
@@ -173,6 +176,7 @@ export const jaProblems = problemMessages({
   approval_mcp_permission_required: "「{connection}」の MCP ツール権限により、承認が必要です。",
   approval_mcp_registration_required: "「{name}」の名前とアドレスを確認してください。必要な認証情報は設定で追加できます。",
   approval_credential_required: "このリクエストで保存済み認証情報を使うには承認が必要です。",
+  approval_outcome_unknown: "この操作を繰り返すには、改めて承認が必要です。",
   approval_card_credential_required: "カードへの応答に基づいて認証情報を使うには、別途承認が必要です。",
   approval_plaintext_credential_access: "このコマンドは添付された認証情報を平文で読み取り、一時ファイルの削除後もコピーを保持できます。",
   approval_precheck_rules: "現在の Bot 承認ルールにより、この事前チェックには承認が必要です。",
@@ -271,8 +275,8 @@ export const jaProblems = problemMessages({
   webhook_body_invalid: "この Webhook の本文には有効な JSON を指定してください。",
 
   // Scheduled Action failures (#167 follow-up)
-  scheduled_action_failed: "スケジュールタスクを完了できませんでした。会話のアクティビティで「再試行」を選択してください。",
-  scheduled_action_provider_setup_required: "プロバイダー設定と認証情報を確認してから、会話のアクティビティで「再試行」を選択してください。",
+  scheduled_action_failed: "スケジュールタスクを完了できませんでした。",
+  scheduled_action_provider_setup_required: "モデルプロバイダーの設定と認証情報を確認してください。",
 });
 
 export const jaProblemControls = {

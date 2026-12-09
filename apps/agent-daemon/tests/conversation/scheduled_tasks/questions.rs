@@ -1,12 +1,11 @@
 use tempfile::TempDir;
 
 use super::super::host_tools::{latest_result, pair};
-use super::super::subagent_retry::{confirm, offer};
 use super::webhooks::Webhook;
 use super::{
     Client, DEADLINE, Daemon, Duration, Provider, ProviderCall, ReplyStream, StatusCode, Value,
     bot_id, chat_reply, chat_tool, http_client, json, reply, scheduled_result, timeout,
-    tool_definition,
+    tool_definition, wait_for_failures,
 };
 
 struct FindingsTask {
@@ -217,13 +216,7 @@ async fn findings_only_action_retry_publishes_a_question_with_empty_text() {
     let mut task = FindingsTask::start().await;
     let mut events = task.events().await;
     task.trigger().await;
-    task.provider.next().await.finish().await;
-    let failed = offer(&mut events).await;
-    assert_eq!(
-        confirm(&task.daemon, &task.client, &task.bot, &failed).await,
-        StatusCode::ACCEPTED
-    );
-
+    reply(task.provider.next().await, "Malformed findings").await;
     task.ask_about_logs().await.finish().await;
     let result = scheduled_result(&mut events).await;
     assert_eq!(result["text"], "");
@@ -232,10 +225,7 @@ async fn findings_only_action_retry_publishes_a_question_with_empty_text() {
         "Where are the build logs?"
     );
     let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
-    assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
-        let tool = &item["tool"];
-        tool["retryOf"] == failed["id"] && tool["status"] == "completed"
-    }));
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 3);
     task.daemon.stop().await;
 }
 
@@ -269,15 +259,18 @@ async fn cancelled_run_discards_its_staged_question() {
 #[tokio::test]
 async fn non_empty_malformed_findings_fail_even_with_a_question() {
     let mut task = FindingsTask::start().await;
-    let mut events = task.events().await;
     task.trigger().await;
-    reply(task.ask_about_logs().await, "Malformed findings").await;
-    let failed = offer(&mut events).await;
+    for _ in 0..2 {
+        reply(task.ask_about_logs().await, "Malformed findings").await;
+    }
+    let [failed]: [Value; 1] = wait_for_failures(&task.daemon, &task.client, &task.bot, 1)
+        .await
+        .try_into()
+        .unwrap();
     assert_eq!(
         failed["problem"]["code"],
         "scheduled_action_invalid_findings"
     );
-    assert_eq!(failed["retry"]["outcomeUnknown"], false);
     let messages = task.daemon.read(&task.client, &task.bot).await;
     assert_eq!(
         messages["messages"].as_array().unwrap().len(),
@@ -473,13 +466,7 @@ mod cards {
         let mut task = FindingsTask::start().await;
         let mut events = task.events().await;
         task.trigger().await;
-        task.provider.next().await.finish().await;
-        let failed = offer(&mut events).await;
-        assert_eq!(
-            confirm(&task.daemon, &task.client, &task.bot, &failed).await,
-            StatusCode::ACCEPTED
-        );
-
+        reply(task.provider.next().await, "Malformed findings").await;
         let call = task.provider.next().await;
         show(&mut task, call, "health", display_card("Build health"))
             .await
@@ -489,10 +476,7 @@ mod cards {
         assert_eq!(result["text"], "");
         assert_eq!(result["cards"][0]["summary"], "Build health");
         let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
-        assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
-            let tool = &item["tool"];
-            tool["retryOf"] == failed["id"] && tool["status"] == "completed"
-        }));
+        assert_eq!(snapshot["items"].as_array().unwrap().len(), 3);
         task.daemon.stop().await;
     }
 
@@ -527,20 +511,23 @@ mod cards {
     #[tokio::test]
     async fn non_empty_malformed_findings_fail_even_with_a_bot_card() {
         let mut task = FindingsTask::start().await;
-        let mut events = task.events().await;
         task.trigger().await;
-        let call = task.provider.next().await;
-        reply(
-            show(&mut task, call, "health", display_card("Build health")).await,
-            "Malformed findings",
-        )
-        .await;
-        let failed = offer(&mut events).await;
+        for _ in 0..2 {
+            let call = task.provider.next().await;
+            reply(
+                show(&mut task, call, "health", display_card("Build health")).await,
+                "Malformed findings",
+            )
+            .await;
+        }
+        let [failed]: [Value; 1] = wait_for_failures(&task.daemon, &task.client, &task.bot, 1)
+            .await
+            .try_into()
+            .unwrap();
         assert_eq!(
             failed["problem"]["code"],
             "scheduled_action_invalid_findings"
         );
-        assert_eq!(failed["retry"]["outcomeUnknown"], false);
         let messages = task.daemon.read(&task.client, &task.bot).await;
         assert_eq!(
             messages["messages"].as_array().unwrap().len(),

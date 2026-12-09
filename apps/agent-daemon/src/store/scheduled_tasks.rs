@@ -16,9 +16,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use events::{Event, EventData, EventTrigger, Registration};
-use metheus_protocol::Problem;
+use metheus_protocol::{NotificationDestination, Problem, ProblemBody};
 use recurrence::Recurrence;
-use rig_basics::subagents::SpawnSubagent;
 use rig_ecs::model::Connection as RigConnection;
 use run_inputs::{Attempt, TriggerInput};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -30,12 +29,16 @@ pub(crate) use pending::WebhookPendingFull;
 pub(super) use reporting::{FindingScope, findings_reply};
 pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
+#[cfg(test)]
+use super::SubagentFailure;
+use super::recovery::{self, ReceiptOwner, ScheduledRunFailure, SettingsShortcut};
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, SubagentFailure, autonomous_tasks,
-    events as conversation_events, restore_conversation, settle_reply, tools,
+    History, ReplyOrigin, RestoredConversation, Store, autonomous_tasks,
+    events as conversation_events, notifications, restore_conversation, settle_reply,
 };
 use crate::agent::conversation::UserMessageSource;
 use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
+use crate::logging::{ActivityKind, TerminalStatus};
 use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
 use crate::shutdown::Shutdown;
@@ -215,6 +218,13 @@ pub(crate) struct ActionRun {
     pub(crate) history: Option<RestoredConversation>,
     pub(crate) model: Option<RigConnection>,
     pub(crate) finding: Option<Finding>,
+    pub(crate) completed_effects: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ScheduledTasksList {
+    plans: Vec<Plan>,
+    failures: Vec<ScheduledRunFailure>,
 }
 
 const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
@@ -383,9 +393,54 @@ impl Plan {
     }
 }
 
-fn changed(db: &Connection, bot: Uuid) -> Result<()> {
+pub(super) fn changed(db: &Connection, bot: Uuid) -> Result<()> {
     conversation_events::append(db, bot, "scheduled_tasks", "null".to_owned())?;
     Ok(())
+}
+
+pub(super) fn run_is_active(db: &Connection, bot: Uuid, run: Uuid) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM scheduled_tasks WHERE bot_id = ?1 AND active_run = ?2)
+             OR EXISTS (SELECT 1 FROM scheduled_precheck_runs WHERE bot_id = ?1 AND id = ?2)",
+        params![bot.as_bytes(), run.as_bytes()],
+        |row| row.get(0),
+    )
+}
+
+fn record_interrupted_run(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Uuid,
+    task: Task,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let problem = crate::activity_problems::problem(
+        Problem::ScheduledRunInterrupted,
+        "The Agent Daemon restarted before the Run could finish, and the Run could not rerun.",
+    );
+    record_terminal_failure(tx, bot, run, &task, now, &problem)
+}
+
+fn record_terminal_failure(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Uuid,
+    task: &Task,
+    now: DateTime<Utc>,
+    problem: &ProblemBody,
+) -> Result<()> {
+    let failure = ScheduledRunFailure {
+        task: task.id,
+        run,
+        task_name: Some(task.name.clone()),
+        problem: problem.clone(),
+        failed_at: Some(now.timestamp_millis()),
+        deleted_one_time_plan: !task.recurring,
+        settings_shortcut: SettingsShortcut::for_problem(&problem.problem),
+    };
+    recovery::clear_effect_receipts(tx, bot, ReceiptOwner::ScheduledRun(run))?;
+    recovery::record_scheduled_failure(tx, bot, &failure)?;
+    notifications::append_actionable_failure(tx, bot, NotificationDestination::ScheduledTasks)
 }
 
 fn restart(
@@ -413,10 +468,10 @@ fn restart(
                 changed(tx, plan.bot)?;
                 continue;
             }
-            tools::interrupt_scheduled_run(tx, plan.bot, Some(id), &plan.name)?;
+            record_interrupted_run(tx, plan.bot, id, plan.task(), now)?;
             prechecks::clear(tx, id)?;
         } else if plan.running {
-            tools::interrupt_scheduled_run(tx, plan.bot, None, &plan.name)?;
+            record_interrupted_run(tx, plan.bot, Uuid::new_v4(), plan.task(), now)?;
         }
         if plan.is_ongoing() {
             tx.execute(
@@ -438,6 +493,29 @@ fn restart(
 impl Store {
     pub(crate) async fn scheduled_plans(&self, bot: Option<Uuid>) -> Result<Vec<Plan>> {
         self.run(move |db| list(&db.connection, bot)).await
+    }
+
+    pub(crate) async fn scheduled_tasks_list(&self, bot: Uuid) -> Result<ScheduledTasksList> {
+        self.run(move |db| {
+            Ok(ScheduledTasksList {
+                plans: list(&db.connection, Some(bot))?,
+                failures: recovery::scheduled_run_failures(&db.connection, bot)?,
+            })
+        })
+        .await
+    }
+
+    /// Arm confirmation for the completed effects of an Action before its next attempt.
+    pub(crate) fn prepare_scheduled_action_retry(
+        &self,
+        bot: Uuid,
+        run: Uuid,
+    ) -> Result<Vec<String>> {
+        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let owner = ReceiptOwner::ScheduledRun(run);
+        let receipts = recovery::effect_receipts(&db.connection, bot, owner)?;
+        recovery::require_completed_effect_confirmation(&db.connection, bot, owner)?;
+        Ok(recovery::completed_effect_labels(receipts))
     }
 
     /// At startup, admit interrupted Runs first, then Triggers for idle tasks.
@@ -486,7 +564,7 @@ impl Store {
                     return Ok(None);
                 };
                 if let Some(run) = plan.active_run {
-                    prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
+                    prechecks::clear(&tx, Uuid::from_bytes(run))?;
                 }
                 tx.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [id.as_bytes()])?;
                 changed(&tx, bot)?;
@@ -517,7 +595,7 @@ impl Store {
                 }
                 let disarm = plan.disarm();
                 if let Some(run) = plan.active_run {
-                    prechecks::cancel(&tx, bot, Uuid::from_bytes(run))?;
+                    prechecks::clear(&tx, Uuid::from_bytes(run))?;
                 }
                 if !enabled {
                     pending::clear(&tx, id)?;
@@ -929,7 +1007,7 @@ impl Store {
                         return Ok(None);
                     }
                 }
-                prechecks::cancel(&tx, bot, run)?;
+                prechecks::clear(&tx, run)?;
                 let release = plan
                     .map(|plan| release_plan(&tx, plan, db.settings.connection(), &shutdown))
                     .transpose()?
@@ -977,7 +1055,21 @@ impl Store {
                 let task_id = plan.as_ref().map(|plan| plan.id);
                 let mut scope = task.execution(run);
                 scope.precheck_failure = precheck_failure;
-                let published = publish(&tx, bot, &task, task_id, scope, report)?;
+                let (published, failure) = publish(&tx, bot, &task, task_id, scope, report)?;
+                let now = Utc::now();
+                if let Some(problem) = &failure {
+                    record_terminal_failure(&tx, bot, run, &task, now, problem)?;
+                } else {
+                    recovery::clear_effect_receipts(&tx, bot, ReceiptOwner::ScheduledRun(run))?;
+                    if task.recurring {
+                        recovery::clear_scheduled_failures(
+                            &tx,
+                            bot,
+                            task.id,
+                            now.timestamp_millis(),
+                        )?;
+                    }
+                }
                 prechecks::clear(&tx, run)?;
                 let release = plan
                     .map(|plan| release_plan(&tx, plan, db.settings.connection(), &shutdown))
@@ -985,13 +1077,25 @@ impl Store {
                     .unwrap_or_default();
                 changed(&tx, bot)?;
                 tx.commit()?;
-                Ok(Some(Finished { published, release }))
+                Ok(Some((Finished { published, release }, bot, failure)))
             })
             .await?;
-        if committed.is_some() {
+        Ok(committed.map(|(finished, bot, failure)| {
+            let status = if failure.is_some() {
+                TerminalStatus::Failed
+            } else {
+                TerminalStatus::Completed
+            };
+            self.activities.finish(
+                bot,
+                run,
+                ActivityKind::ScheduledTask,
+                status,
+                failure.as_ref().map(|problem| &problem.problem),
+            );
             self.events_changed();
-        }
-        Ok(committed)
+            finished
+        }))
     }
 }
 
@@ -1071,7 +1175,7 @@ fn admit_run(
     let stage = if let Some(definition) = plan.precheck.clone() {
         prechecks::admit(tx, id, bot, &task, definition)?
     } else {
-        action_stage(tx, bot, history, model, None)?
+        action_stage(tx, bot, id, history, model, None)?
     };
     Ok(Some(Run {
         id,
@@ -1094,6 +1198,7 @@ fn activate_run(db: &Connection, task: Uuid, id: Uuid, attempt: &Attempt) -> Res
 fn action_stage(
     db: &Connection,
     bot: Uuid,
+    run: Uuid,
     history: History,
     model: Option<RigConnection>,
     finding: Option<Finding>,
@@ -1106,6 +1211,11 @@ fn action_stage(
         history,
         model,
         finding,
+        completed_effects: recovery::completed_effect_labels(recovery::effect_receipts(
+            db,
+            bot,
+            ReceiptOwner::ScheduledRun(run),
+        )?),
     })))
 }
 
@@ -1126,15 +1236,18 @@ fn rerun(
     task.instructions = attempt.brief(task.instructions, precheck.is_some());
     let id = Uuid::new_v4();
     let bot = plan.bot;
+    recovery::transfer_effect_receipts(
+        tx,
+        bot,
+        ReceiptOwner::ScheduledRun(interrupted),
+        ReceiptOwner::ScheduledRun(id),
+    )?;
     prechecks::clear(tx, interrupted)?;
     activate_run(tx, task.id, id, &attempt)?;
     let stage = if let Some(input) = precheck {
-        if !input.failed() {
-            tools::rerun_precheck_attempt(tx, bot, interrupted, id, &task.name)?;
-        }
         prechecks::resume(tx, id, bot, input, &task, model)?
     } else {
-        action_stage(tx, bot, History::Restore, model, None)?
+        action_stage(tx, bot, id, History::Restore, model, None)?
     };
     Ok(Some(Run {
         id,
@@ -1151,10 +1264,10 @@ fn publish(
     task_id: Option<Uuid>,
     scope: ExecutionScope,
     report: Report,
-) -> Result<Option<Published>> {
+) -> Result<(Option<Published>, Option<ProblemBody>)> {
     let report = match report {
         Report::Completed(reply) if scope.autonomous && scope.reports_new_findings() => {
-            Report::findings(reply).unwrap_or(Report::InvalidFindings(scope))
+            Report::findings(reply).unwrap_or(Report::InvalidFindings)
         }
         report => report,
     };
@@ -1167,28 +1280,28 @@ fn publish(
                 FindingScope::Plan(task_id)
             };
             let Some(reply) = findings_reply(tx, scope, findings, reply)? else {
-                return Ok(None);
+                return Ok((None, None));
             };
             reply
         }
         Report::Failed(failure) => {
-            tools::settle_action_failure(tx, bot, *failure)?;
-            return Ok(None);
+            let problem = ProblemBody::new(
+                failure.problem_code,
+                "The Scheduled Task Action failed.".into(),
+            );
+            return Ok((None, Some(problem)));
         }
-        Report::InvalidFindings(scope) => {
-            let failure = SubagentFailure::new(
-                SpawnSubagent::task(task.name.clone(), task.instructions.clone()),
-                INVALID_FINDINGS.to_owned(),
-                scope.mode == PermissionMode::Normal,
-                Some(scope),
-            )
-            .with_problem(Problem::ScheduledActionInvalidFindings);
-            tools::settle_action_failure(tx, bot, failure)?;
-            return Ok(None);
+        Report::InvalidFindings => {
+            let problem = crate::activity_problems::problem(
+                Problem::ScheduledActionInvalidFindings,
+                INVALID_FINDINGS,
+            );
+            return Ok((None, Some(problem)));
         }
     };
-    Ok(settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask)?
-        .map(|(_, message)| Published::for_background_reply(message, &task.name, reply)))
+    let published = settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask)?
+        .map(|(_, message)| Published::for_background_reply(message, &task.name, reply));
+    Ok((published, None))
 }
 
 fn release_plan(
@@ -1360,10 +1473,7 @@ fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        History, PermissionMode, Report, ReportingMode, SpawnSubagent, Store, SubagentFailure,
-        deadline,
-    };
+    use super::{History, PermissionMode, Report, ReportingMode, Store, SubagentFailure, deadline};
     use chrono::{TimeDelta, Utc};
     use chrono_tz::America::New_York;
     use rusqlite::{Connection, params};
@@ -1660,7 +1770,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn action_failure_keeps_its_read_only_mode_after_plan_edit_and_restart() {
+    async fn action_failure_survives_plan_deletion_and_restart() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
@@ -1692,12 +1802,7 @@ mod tests {
             "action": "edit", "id": task, "permissionMode": "normal", "instructions": "New instructions",
         })).await;
         assert_eq!(updated["plan"]["permissionMode"], "normal");
-        let failure = SubagentFailure::new(
-            SpawnSubagent::task(run.task.name, run.task.instructions),
-            "The model request timed out.".to_owned(),
-            false,
-            Some(scope),
-        );
+        let failure = SubagentFailure::new("The model request timed out.".to_owned());
         let outcome = store
             .finish_scheduled(run.id, Report::Failed(Box::new(failure)))
             .await
@@ -1705,41 +1810,23 @@ mod tests {
             .unwrap();
         assert!(outcome.published.is_none());
         let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
-        let tool = snapshot.tools().next().expect("failed Action activity");
-        assert!(matches!(tool.status, crate::store::ToolStatus::Failed));
-        let retry = tool.retry.as_ref().expect("Action retry offer");
-        assert!(!retry.outcome_unknown);
-        let offer = tool.id;
+        assert_eq!(
+            serde_json::to_value(snapshot).unwrap()["items"],
+            serde_json::json!([])
+        );
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 
         let store = Store::open(file.path()).unwrap();
-        let settings = serde_json::from_value(serde_json::json!({
-            "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
-        }))
-        .unwrap();
-        assert!(matches!(
-            store
-                .update_settings(settings, Default::default())
-                .await
-                .unwrap(),
-            crate::settings::Update::Saved(_)
-        ));
-        let retry = store
-            .confirm_tool_retry(
-                bot,
-                offer,
-                None,
-                crate::desktop_tools::Desktops::new(store.clone()),
-                History::Live,
-            )
+        let [failure]: [crate::store::recovery::ScheduledRunFailure; 1] = store
+            .scheduled_run_failures(bot)
             .await
+            .unwrap()
+            .try_into()
             .unwrap();
-        let crate::store::ToolConfirmation::Subagent(retry) = retry else {
-            panic!("expected an Action retry after the plan was deleted");
-        };
-        assert_eq!(retry.input.execution, Some(scope));
-        assert_eq!(retry.input.spawn.brief, "Check for releases");
+        assert_eq!((failure.task, failure.run), (task, run.id));
+        assert_eq!(failure.task_name.as_deref(), Some("Releases"));
+        assert!(!failure.deleted_one_time_plan);
     }
 
     async fn create_task(store: &Store, bot: Uuid) -> Uuid {

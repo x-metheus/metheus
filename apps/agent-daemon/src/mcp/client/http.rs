@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
-use metheus_credential_redaction::Scrubber;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode};
 use rig_core::http_client::framing::SseFramer;
@@ -26,10 +25,10 @@ use rmcp::transport::streamable_http_client::{
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::timeout;
-use zeroize::Zeroizing;
 
 use super::{Error, LEGACY_VERSIONS};
-use crate::{activity_problems, network};
+use crate::agent::read_retry::{transient_http, transient_status};
+use crate::network;
 
 pub(super) const SESSION_ID: &str = "mcp-session-id";
 pub(super) const PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -42,7 +41,6 @@ type PostResponse = StreamableHttpPostResponse;
 #[derive(Clone)]
 pub(super) struct Http {
     client: Client,
-    credential: Option<Arc<Zeroizing<String>>>,
     expired: Arc<AtomicBool>,
     request_timeout: Duration,
     resource_stream: Option<watch::Sender<LegacyStream>>,
@@ -95,7 +93,6 @@ impl Http {
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
             client,
-            credential: credential.map(|value| Arc::new(Zeroizing::new(value.to_owned()))),
             expired: Arc::default(),
             request_timeout,
             resource_stream,
@@ -197,13 +194,18 @@ impl StreamableHttpClient for Http {
         let response = match post.timeout(request_timeout).send().await {
             Ok(response) => response,
             Err(error) if error.is_builder() || error.is_connect() => {
-                return Err(HttpError::Client(Error::Unavailable));
+                let kind = if transient_http(&error) {
+                    Error::TransientUnavailable
+                } else {
+                    Error::Unavailable
+                };
+                return Err(HttpError::Client(kind));
             }
             // A legacy endpoint can close the connection when it sees an unknown method.
-            Err(_) => {
+            Err(error) => {
                 return probe
                     .map(legacy_discovery_rejection)
-                    .ok_or(HttpError::Client(Error::ResponseLost));
+                    .ok_or_else(|| HttpError::Client(lost_response(&error)));
             }
         };
         let status = response.status();
@@ -214,9 +216,11 @@ impl StreamableHttpClient for Http {
                 self.expired.store(true, Ordering::Relaxed);
                 return Err(HttpError::Client(Error::Unavailable));
             }
-            StatusCode::TOO_MANY_REQUESTS => return Err(HttpError::Client(Error::ResponseLost)),
             StatusCode::NOT_IMPLEMENTED if let Some(id) = probe => {
                 return Ok(legacy_discovery_rejection(id));
+            }
+            status if transient_status(status) => {
+                return Err(HttpError::Client(Error::TransientResponseLost));
             }
             status if !(status.is_success() || (probe.is_some() && status.is_client_error())) => {
                 return Err(HttpError::Client(Error::ResponseLost));
@@ -235,11 +239,7 @@ impl StreamableHttpClient for Http {
         } else {
             None
         };
-        let secrets = [
-            self.credential.as_deref().map(|value| value.as_str()),
-            session_id.as_deref(),
-        ];
-        match read_reply(response, &request, modern, secrets).await {
+        match read_reply(response, &request, modern).await {
             Ok(reply) => Ok(PostResponse::Json(reply, new_session_id)),
             // Legacy middleware often returns an empty response or a plain HTTP 4xx.
             Err(_) if let Some(id) = probe => Ok(legacy_discovery_rejection(id)),
@@ -362,11 +362,18 @@ fn legacy_discovery_rejection(id: RequestId) -> PostResponse {
     PostResponse::Json(reply, None)
 }
 
+fn lost_response(error: &reqwest::Error) -> Error {
+    if transient_http(error) {
+        Error::TransientResponseLost
+    } else {
+        Error::ResponseLost
+    }
+}
+
 async fn read_reply(
     mut response: Response,
     request: &JsonRpcRequest<ClientRequest>,
     modern: bool,
-    secrets: [Option<&str>; 2],
 ) -> Result<ServerJsonRpcMessage, Error> {
     let media_type = response
         .headers()
@@ -396,9 +403,13 @@ async fn read_reply(
         && response.status().is_client_error();
     let decode = |bytes: &[u8]| {
         let message = serde_json::from_slice(bytes).map_err(|_| Error::ResponseLost)?;
-        decode_reply(message, request, &id, modern, rejections, secrets)
+        decode_reply(message, request, &id, modern, rejections)
     };
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::ResponseLost)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| lost_response(&error))?
+    {
         remaining = remaining
             .checked_sub(chunk.len())
             .ok_or(Error::ResponseLost)?;
@@ -428,7 +439,6 @@ fn decode_reply(
     id: &Value,
     modern: bool,
     rejections: bool,
-    secrets: [Option<&str>; 2],
 ) -> Result<Option<ServerJsonRpcMessage>, Error> {
     let Some(fields) = message.as_object_mut() else {
         return Ok(None);
@@ -451,23 +461,7 @@ fn decode_reply(
             let version_data = (matches!(request.request, ClientRequest::DiscoverRequest(_))
                 && code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION)
                 .then(|| error["data"].take());
-            // Only a tool request's JSON-RPC error message is display detail. The
-            // tool result's content and the error's arbitrary data stay out of it.
-            let message = if matches!(request.request, ClientRequest::CallToolRequest(_)) {
-                let scrubber = Scrubber::new(
-                    secrets
-                        .into_iter()
-                        .flatten()
-                        .map(|value| Zeroizing::new(value.to_owned())),
-                );
-                activity_problems::scrub_display_output(
-                    error["message"].as_str().unwrap_or_default(),
-                    &scrubber,
-                )
-            } else {
-                "MCP request rejected".to_owned()
-            };
-            let error = ErrorData::new(code, message, version_data);
+            let error = ErrorData::new(code, "MCP request rejected", version_data);
             Ok(Some(ServerJsonRpcMessage::error(error, Some(id))))
         }
         _ => Err(Error::ResponseLost),

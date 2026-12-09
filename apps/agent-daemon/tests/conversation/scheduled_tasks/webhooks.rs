@@ -9,7 +9,12 @@ pub(super) struct Webhook {
 }
 
 impl Webhook {
-    async fn create(daemon: &Daemon, client: &Client, bot: &str, provider: &mut Provider) -> Self {
+    pub(super) async fn create(
+        daemon: &Daemon,
+        client: &Client,
+        bot: &str,
+        provider: &mut Provider,
+    ) -> Self {
         let request = "Report build results when I send a webhook.";
         let (mut stream, call, saved) = chat_tool(
             daemon,
@@ -377,24 +382,24 @@ async fn a_second_webhook_interruption_reports_once_and_runs_pending_payloads() 
     assert_eq!(brief_data(&pending), json!([{"build":2}]));
     assert!(!run_brief(&pending).contains("rerun after an Agent Daemon restart"));
     let snapshot = daemon.snapshot(&client, id).await;
-    let interruptions: Vec<_> = snapshot["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| &item["tool"])
-        .filter(|tool| tool["kind"] == "scheduled_task" && tool["status"] == "interrupted")
-        .collect();
-    let [interruption] = interruptions.as_slice() else {
-        panic!("expected one interrupted Run in Conversation activity, got {interruptions:?}");
-    };
-    assert_eq!(interruption["name"], "Build results");
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 2);
+    let [interruption]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1)
+        .await
+        .try_into()
+        .unwrap();
+    assert_eq!(interruption["task"], webhook.task);
+    assert_eq!(interruption["taskName"], "Build results");
     assert_eq!(interruption["problem"]["code"], "scheduled_run_interrupted");
-    assert!(interruption["retry"].is_null());
+    assert_eq!(interruption["deletedOneTimePlan"], false);
     let mut events = daemon.events(&client, id, 0).await;
     reply(pending, "Reported build 2 after restart.").await;
     let report = "Reported build 2 after restart.";
     assert_eq!(scheduled_result(&mut events).await["text"], report);
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, id).await["failures"],
+        json!([])
+    );
     assert!(
         provider.calls.try_recv().is_err(),
         "the interrupted rerun started again"

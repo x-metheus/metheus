@@ -71,6 +71,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       case "bootstrap": return current;
       case "pending_pairing_request":
       case "set_automatic_update_checks":
+      case "set_native_display_language":
       case "set_desktop_tools_enabled":
       case "register_daemon_request":
       case "acknowledge_daemon_stream":
@@ -129,9 +130,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           return reply(created);
         }
         if (path === "/bots") return reply(bots);
-        if (path === "/credential-recoveries" || path === "/credential-requests" || path.endsWith("/credential-requests")) return reply([]);
+        if (path === "/credential-requests" || path.endsWith("/credential-requests")) return reply([]);
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
-        if (bot) return reply({ bot, cursor: "0", hasEarlier: false, items: [], unsettled: [], work: [], provisional: [] } satisfies ConversationSnapshot);
+        if (bot) return reply({
+          bot, cursor: "0", hasEarlier: false, items: [], unsettled: [], work: [], provisional: [],
+          activityStatus: null, nativeDesktopConsentPending: false,
+        } satisfies ConversationSnapshot);
         throw new Error(`Unexpected daemon request ${method} ${path}`);
       }
       case "stream_daemon_events": {
@@ -275,7 +279,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
     case "skip": {
       await element("#builtin-model");
-      await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: notifiedBot.id, requestId: "request", toolId: null }));
+      await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: notifiedBot.id, requestId: "request", destination: "conversation" }));
       assert.equal(root.querySelector("nav"), null);
       await click("Skip for now");
       await element(`${newBot}[disabled]`);
@@ -288,7 +292,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       });
       await element("#builtin-model");
       // The old notification targets the other Bot while the replacement is in Step 2.
-      const obsolete = { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: otherBot.id, requestId: "old", toolId: null };
+      const obsolete = { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: otherBot.id, requestId: "old", destination: "conversation" };
       await act(async () => emit("device-notification-opened", obsolete));
       await click("Skip for now");
       await element(`${newBot}[disabled]`);

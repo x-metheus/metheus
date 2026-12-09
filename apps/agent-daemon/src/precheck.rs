@@ -246,15 +246,16 @@ impl Definition {
                     "Could not load the Bot's current permissions for the Precheck.",
                 )
             })?;
-        let active: approvals::Check =
-            Arc::new(move |db| Ok(prechecks::is_checking(db, scope.run, Some(bot))?));
+        let active = approvals::Check::database(move |db| {
+            Ok(prechecks::is_checking(db, scope.run, Some(bot))?)
+        });
         if !settings.permits_precheck_read() {
             // User-authored rules need judgment. Keep the check model-free using manual approval.
             let event = Event {
                 id: Uuid::new_v4(),
                 bot,
                 bot_name,
-                target: "Agent Daemon workspace".to_owned(),
+                target: "Agent Daemon workspace".into(),
                 tool: "Scheduled Task Precheck".to_owned(),
                 operation: self.operation(),
                 status: Status::Pending,
@@ -265,6 +266,7 @@ impl Definition {
                 .into(),
                 resolution: None,
                 credential_detail: None,
+                outcome_unknown: None,
             };
             if !approvals::ask(store, event, Some(revision), active.clone())
                 .await

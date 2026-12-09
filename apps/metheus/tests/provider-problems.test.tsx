@@ -9,6 +9,7 @@ import { agentDaemon, DaemonError, type ProviderConfiguration } from "../src/lib
 import type { ProblemBody } from "../src/lib/generated/bindings.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../src/lib/i18n/problems/types.ts";
+import { isRetryableInfrastructure, renderProblem } from "../src/lib/problems.ts";
 
 const baseUrl = "https://daemon.example";
 const diagnostic = "English operator diagnostic";
@@ -179,13 +180,14 @@ type UnparameterizedProblem = Exclude<DisplayProblem, { params: unknown }>;
 
 const recoveryCodes = {
   "Open Provider settings": [
-    "provider_unconfigured", "turn_reply_incomplete", "turn_provider_authentication_failed",
+    "provider_unconfigured", "turn_provider_authentication_failed",
   ],
   "Open Credential Vault settings": [
     "credential_request_selection_hosts_invalid", "tool_vault_credential_missing",
   ],
   "Try again": [
-    "provider_discovery_failed", "turn_context_retryable",
+    "provider_discovery_failed", "turn_provider_rate_limited", "turn_provider_unavailable",
+    "turn_stream_truncated", "turn_daemon_interrupted",
     "shell_command_failed", "shell_pairing_code_unavailable", "shell_local_daemon_unverified",
     "shell_local_daemon_config_invalid", "shell_local_daemon_port_required", "shell_local_daemon_missing",
     "shell_local_daemon_start_failed", "shell_local_autostart_failed", "shell_local_login_autostart_failed", "shell_daemon_unreachable",
@@ -237,6 +239,23 @@ for (const [label, codes] of Object.entries(recoveryCodes)) {
     }, "en", <ProblemDisplay problem={problem} actions={actions} />);
   });
 }
+
+test("infrastructure failures keep retry eligibility and their primary action", () => {
+  const policies = {
+    turn_provider_authentication_failed: "openProviders",
+    turn_provider_rate_limited: "retry",
+    turn_provider_unavailable: "retry",
+    turn_stream_truncated: "retry",
+    turn_daemon_interrupted: "retry",
+  } as const;
+  for (const [code, action] of Object.entries(policies)) {
+    const problem = { code } as UnparameterizedProblem;
+    expect(isRetryableInfrastructure(problem)).toBe(true);
+    expect(renderProblem("en", problem).action).toBe(action);
+  }
+  expect(isRetryableInfrastructure({ code: "provider_discovery_failed" })).toBe(false);
+  expect(isRetryableInfrastructure({ code: "turn_context_after_tools" })).toBe(false);
+});
 
 test("asks for confirmation in the Display Language before switching providers", async () => {
   const code = "provider_switch_confirmation_required";

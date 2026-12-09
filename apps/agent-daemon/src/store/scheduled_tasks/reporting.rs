@@ -5,7 +5,6 @@ use rusqlite::{Transaction, params};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::agent::execution_permissions::ExecutionScope;
 use crate::cards::CardPart;
 use crate::store::{Reply, SubagentFailure};
 
@@ -16,7 +15,7 @@ pub(crate) enum Report {
     Completed(Reply),
     Findings(Vec<Finding>, Reply),
     Failed(Box<SubagentFailure>),
-    InvalidFindings(ExecutionScope),
+    InvalidFindings,
 }
 
 /// A stable source identity paired with the text the user should see.

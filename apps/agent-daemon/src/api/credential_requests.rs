@@ -20,18 +20,6 @@ pub(super) fn routes() -> Router<Daemon> {
         .route("/bots/{bot}/credential-requests", get(pending))
         .route("/bots/{bot}/credential-requests/{id}", post(resolve))
         .route("/credential-requests/host-bindings", post(host_bindings))
-        .route("/credential-recoveries", get(recoveries))
-}
-
-async fn recoveries(
-    State(daemon): State<Daemon>,
-) -> Result<impl axum::response::IntoResponse, ApiError> {
-    let entries = daemon
-        .store
-        .pending_credential_recoveries()
-        .await
-        .map_err(store_error)?;
-    Ok(Json(entries))
 }
 
 #[derive(Deserialize)]

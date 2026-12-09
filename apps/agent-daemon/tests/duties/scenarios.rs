@@ -326,7 +326,7 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
     tokio::select! {
         biased;
         _ = provider.next() => panic!("the continuation retried more than twice"),
-        failure = reply.expect("error") => assert_eq!(failure["code"], "turn_reply_incomplete"),
+        failure = reply.expect("error") => assert_eq!(failure["code"], "turn_provider_unavailable"),
     }
     let after = daemon.read(&client, id).await;
     assert_eq!(after["bot"]["duties"], DUTIES);

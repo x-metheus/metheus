@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type CredentialRecovery, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
   consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
@@ -278,8 +277,6 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   }, [baseUrl, queryClient]);
   const action = useAppUi(state => state.botAction);
   const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
-  const [credentialFailures, setCredentialFailures] = useState<CredentialRecovery[]>([]);
-  const credentialFailure = credentialFailures[0];
   const [notificationProblem, setNotificationProblem] = useState<ShellNotice>();
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
   const botId = bot?.id;
@@ -311,17 +308,6 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       {
         notify: notification => showNotification(notification),
         onProblem: setSyncProblem,
-        recoveries: {
-          loadPending: signal => agentDaemon.pendingCredentialRecoveries(signal, scope),
-          attention: pending => {
-            setCredentialFailures(pending);
-            const key = ["agent-bots", baseUrl];
-            const known = queryClient.getQueryData<AgentBot[]>(key);
-            if (pending.some(entry => !known?.some(bot => bot.id === entry.bot))) {
-              void queryClient.invalidateQueries({ queryKey: key });
-            }
-          },
-        },
         credentials: {
           loadPending: signal => agentDaemon.pendingCredentialRequests(signal, scope),
           receive: request => {
@@ -347,16 +333,22 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   const targetReached = useCallback((reached: { messageId: string }) => {
     setTarget(current => current === reached ? undefined : current);
-    setCredentialFailures(current => current.filter(entry => `tool-${entry.toolId}` !== reached.messageId));
   }, []);
 
   const notificationTarget = useNotificationTarget(scope);
   useEffect(() => {
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
-    const { bot, requestId, toolId } = notificationTarget.target;
-    select(bot, requestId ? `credential-request-${requestId}` : `tool-${toolId}`);
+    const { bot, destination, requestId } = notificationTarget.target;
+    if (destination === "scheduled_tasks") {
+      select(bot);
+      setTasksOpen(true);
+      refreshTasks(bot);
+    } else {
+      select(bot, requestId ? `credential-request-${requestId}` : undefined);
+      setTasksOpen(false);
+    }
     void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
-  }, [baseUrl, notificationTarget, queryClient, scope, select]);
+  }, [baseUrl, notificationTarget, queryClient, refreshTasks, scope, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -381,7 +373,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
-          <Button ref={tasksButton} variant="ghost" size="icon" aria-label="Scheduled Tasks" title="Scheduled Tasks"
+          <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "scheduledTasks.title")} title={translate(locale, "scheduledTasks.title")}
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
             onClick={() => setTasksOpen(!tasksOpen)}><ClockIcon /></Button>
           <DropdownMenu>
@@ -401,15 +393,6 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
           </DropdownMenu>
         </> : <h1 className="text-base font-semibold">{translate(locale, "conversation.nav.title")}</h1>}
       </header>
-      {credentialFailure && <Alert className="mx-4 mt-4 w-auto sm:mx-6" role="status">
-        <CircleAlertIcon />
-        <AlertTitle>{translate(locale, "conversation.activity.credentialRecovery", { bot: credentialFailure.botName })}</AlertTitle>
-        <AlertDescription>
-          <Button type="button" variant="outline" size="sm" onClick={() => {
-            select(credentialFailure.bot, `tool-${credentialFailure.toolId}`);
-          }}>{translate(locale, "conversation.activity.view")}</Button>
-        </AlertDescription>
-      </Alert>}
       {pairingProblem}
       {shellProblems}
       {notificationProblem && <ProblemDisplay problem={notificationProblem} />}

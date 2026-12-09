@@ -19,9 +19,9 @@ use super::*;
 const PATH: &str = "/custom/connector/mcp?workspace=fixture%20team";
 const DEADLINE: Duration = Duration::from_secs(2);
 
-struct Fixture {
-    endpoint: String,
-    requests: mpsc::Receiver<Request>,
+pub(in crate::mcp) struct Fixture {
+    pub(in crate::mcp) endpoint: String,
+    pub(in crate::mcp) requests: mpsc::Receiver<Request>,
     server: JoinHandle<()>,
 }
 
@@ -31,11 +31,11 @@ impl Drop for Fixture {
     }
 }
 
-struct Request {
+pub(in crate::mcp) struct Request {
     uri: String,
     method: Method,
     headers: HeaderMap,
-    body: Value,
+    pub(in crate::mcp) body: Value,
     reply: oneshot::Sender<Response>,
 }
 
@@ -68,11 +68,11 @@ async fn receive(
 }
 
 impl Request {
-    fn reply(self, response: impl IntoResponse) {
+    pub(in crate::mcp) fn reply(self, response: impl IntoResponse) {
         self.reply.send(response.into_response()).unwrap();
     }
 
-    fn result(self, result: Value) {
+    pub(in crate::mcp) fn result(self, result: Value) {
         let id = self.body["id"].clone();
         self.reply(Json(json!({"jsonrpc": "2.0", "id": id, "result": result})));
     }
@@ -95,7 +95,7 @@ impl Request {
 }
 
 impl Fixture {
-    async fn start() -> Self {
+    pub(in crate::mcp) async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}{PATH}", listener.local_addr().unwrap());
         let (send, requests) = mpsc::channel(8);
@@ -117,7 +117,7 @@ impl Fixture {
         request
     }
 
-    async fn next(&mut self, method: &str) -> Request {
+    pub(in crate::mcp) async fn next(&mut self, method: &str) -> Request {
         let request = self.request().await;
         assert_eq!(request.method, Method::POST);
         assert_eq!(request.body["jsonrpc"], "2.0");
@@ -130,7 +130,12 @@ impl Fixture {
         request
     }
 
-    async fn handshake(&mut self, token: Option<&str>, version: &str, session_id: Option<&str>) {
+    pub(in crate::mcp) async fn handshake(
+        &mut self,
+        token: Option<&str>,
+        version: &str,
+        session_id: Option<&str>,
+    ) {
         let probe = self.next("server/discover").await;
         probe.session_headers(token, Some("2026-07-28"), None);
         probe.reply(StatusCode::BAD_REQUEST);
@@ -172,10 +177,7 @@ impl Fixture {
 }
 
 async fn invoke_write(session: &Session) -> Result<Value, Error> {
-    session
-        .call("write", Map::new())
-        .await
-        .map_err(|error| error.kind)
+    session.call("write", Map::new()).await
 }
 
 #[tokio::test]
@@ -422,10 +424,7 @@ async fn dropped_invalid_and_oversize_call_responses_leave_the_outcome_unknown()
     let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
     let oversized_args = Map::from_iter([("text".into(), json!("x".repeat(BODY_LIMIT)))]);
     assert_eq!(
-        session
-            .call("write", oversized_args)
-            .await
-            .map_err(|error| error.kind),
+        session.call("write", oversized_args).await,
         Err(Error::Unavailable)
     );
     assert!(fixture.requests.try_recv().is_err());
@@ -521,7 +520,7 @@ async fn an_unfinished_sse_body_is_lost_and_not_replayed() {
             .await
             .reply(([(CONTENT_TYPE, "text/event-stream")], body));
     });
-    assert_eq!(result, Err(Error::ResponseLost));
+    assert!(result.is_err_and(|error| error.transient() && error.outcome_unknown()));
     assert!(fixture.requests.try_recv().is_err());
 
     // The matching reply ends at EOF before the blank line that would dispatch it.

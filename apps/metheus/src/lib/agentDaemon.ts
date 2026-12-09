@@ -6,19 +6,20 @@ import {
   type NativeResult,
 } from "./daemonIpc.ts";
 import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
-import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActionSelection, Bot as AgentBot, CardLink, CardPart as ReplyCard, ConversationSnapshot,
-  ConversationTimelinePage, CredentialKind, Item as ConversationItem, Message as AgentMessage, ReplyFragment,
-  SingleSelection, Work as AgentWork,
+  ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
+  ConversationSnapshot, ConversationTimelinePage, CredentialKind,
+  Item as ConversationItem, Message as AgentMessage, ReplyFragment,
+  ScheduledRunFailure, SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export type {
-  Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
+  ActivityStatus, Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
   ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
-  Question as BotQuestionPrompt, ToolProgress, Work as AgentWork,
+  Question as BotQuestionPrompt, ScheduledRunFailure, ScheduledTaskSettingsShortcut, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
@@ -52,6 +53,10 @@ export interface ScheduledTask {
     | { kind: "mcp_resource"; connection: string; uri: string };
   enabled?: boolean;
   running: boolean;
+}
+export interface ScheduledTasksList {
+  plans: ScheduledTask[];
+  failures: ScheduledRunFailure[];
 }
 export interface WebhookSetup { path: string; token: string }
 export interface BotPermissionSettings {
@@ -212,7 +217,7 @@ function reportProviderUnconfigured(scope: ConnectionScope) {
   for (const listener of providerListeners) listener(scope);
 }
 
-function workNeedsProvider(work?: AgentWork) {
+export function workNeedsProvider(work?: AgentWork) {
   return work?.reason === "provider_unconfigured" || work?.problem?.code === "provider_unconfigured";
 }
 
@@ -313,7 +318,10 @@ export const agentDaemon = {
   respondToCard: (id: string, response: CardResponseRequest, scope?: ConnectionScope) =>
     json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
   scheduledTasks: (id: string, signal: AbortSignal, scope?: ConnectionScope) =>
-    json<ScheduledTask[]>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
+    json<ScheduledTasksList>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
+  async dismissScheduledRunFailure(botId: string, runId: string, scope: ConnectionScope) {
+    await request(`${botPath(botId)}/scheduled-tasks/failures/${encodeURIComponent(runId)}`, { method: "DELETE" }, scope);
+  },
   webhookSetup: (botId: string, taskId: string, scope: ConnectionScope) =>
     json<WebhookSetup>(`${botPath(botId)}/scheduled-tasks/${encodeURIComponent(taskId)}/webhook`, {}, scope),
   async deleteScheduledTask(botId: string, taskId: string, scope?: ConnectionScope) {
@@ -331,9 +339,6 @@ export const agentDaemon = {
       path: attachmentPath(botId, id), filename,
     }, cancellationId), expectedScope),
   async retry(id: string, messageId: number, scope?: ConnectionScope) { await request(`${botPath(id)}/work/${messageId}/retry`, { method: "POST" }, scope); },
-  async retryTool(id: string, call: string, scope?: ConnectionScope) {
-    await request(`${botPath(id)}/tools/${encodeURIComponent(call)}/retry`, { method: "POST" }, scope);
-  },
   botPermissions: (signal: AbortSignal, scope?: ConnectionScope) =>
     json<BotPermissionSettings>("/settings/bot-permissions", { signal }, scope),
   saveBotPermissions: (permissions: BotPermissionSettings, scope?: ConnectionScope) =>
@@ -357,8 +362,6 @@ export const agentDaemon = {
     }));
     return requests.flat();
   },
-  pendingCredentialRecoveries: (signal: AbortSignal, scope: ConnectionScope) =>
-    json<CredentialRecovery[]>("/credential-recoveries", { signal }, scope),
   validateCredentialBindings: (allowedHosts: string[], signal: AbortSignal, scope: ConnectionScope) =>
     json<string[]>("/credential-requests/host-bindings", { method: "POST", body: JSON.stringify(allowedHosts), signal }, scope),
   async resolveCredentialRequest({ bot, id }: Pick<CredentialRequest, "bot" | "id">, resolution: CredentialResolution, scope: ConnectionScope) {
@@ -417,14 +420,17 @@ export const agentDaemon = {
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
 type ReplyFragmentFrame = { id?: never; event: "fragment" | "fragment_snapshot"; data: ReplyFragment };
+type DiscardedFragmentFrame = { id?: never; event: "fragment_discarded"; data: Omit<ReplyFragment, "text"> };
+type ActivityStatusFrame = { id?: never; event: "activity_status"; data: (Omit<ActivityStatus, "text"> & { text: string | null }) | null };
+type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; data: boolean };
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
-export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | TransientTurnErrorFrame;
-export interface CredentialRecovery { bot: string; botName: string; toolId: string }
-export type DeviceNotification = { sequence: string; botName: string } & (
-  | { kind: "credential_request_required"; bot: string; requestId: string }
-  | { kind: "actionable_failure"; bot: string; toolId: string }
-  | { kind: "background_result"; bot?: string; toolId?: never; summary?: string }
-  | { kind: "actionable_failure" | "approval_required" | "desktop_approval_required"; bot?: string; toolId?: never }
+export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
+  | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
+export type DeviceNotification = { sequence: string; bot: string; botName: string } & (
+  | { kind: "credential_request_required"; destination: "conversation"; requestId: string }
+  | { kind: "actionable_failure"; destination: NotificationDestination }
+  | { kind: "background_result"; destination: "conversation"; summary?: string }
+  | { kind: "approval_required" | "desktop_approval_required"; destination: "conversation" }
 );
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
@@ -459,6 +465,12 @@ export async function followConversation(
       cursor = id;
     } else if (event === "fragment" || event === "fragment_snapshot") {
       received({ event, data: readEventData<ReplyFragment>(data) });
+    } else if (event === "fragment_discarded") {
+      received({ event, data: readEventData<DiscardedFragmentFrame["data"]>(data) });
+    } else if (event === "activity_status") {
+      received({ event, data: readEventData<ActivityStatusFrame["data"]>(data) });
+    } else if (event === "native_desktop_consent") {
+      received({ event, data: readEventData<NativeDesktopConsentFrame["data"]>(data) });
     } else if (event === "error") {
       received({ event, data: readStreamError(data, scope) });
     }

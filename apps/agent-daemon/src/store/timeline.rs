@@ -9,7 +9,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
-use super::{Bot, Message, ReplyFragment, Store, events::LiveReplies, restore_conversation};
+use super::{
+    Bot, Message, ReplyFragment, Store,
+    events::{ActivityStatus, LiveReplies},
+    restore_conversation,
+};
 use crate::cards::{CardPart, CardResponse};
 
 // The initial snapshot size is also the maximum number of items per page.
@@ -33,22 +37,13 @@ pub(crate) struct ConversationSnapshot {
     unsettled: Vec<Item>,
     work: Vec<Work>,
     provisional: Vec<ReplyFragment>,
+    activity_status: Option<ActivityStatus>,
+    native_desktop_consent_pending: bool,
     cursor: String,
 }
 
 #[cfg(test)]
 impl ConversationSnapshot {
-    pub(super) fn tools(&self) -> impl Iterator<Item = &super::ToolProgress> {
-        self.page
-            .items
-            .iter()
-            .chain(&self.unsettled)
-            .filter_map(|item| match &item.content {
-                Content::Tool { tool } => Some(tool),
-                _ => None,
-            })
-    }
-
     pub(super) fn into_conversation(self) -> super::Conversation {
         super::Conversation {
             bot: self.bot,
@@ -100,9 +95,6 @@ enum Content {
     },
     CredentialRequest {
         credential_request: crate::credential_requests::Event,
-    },
-    Tool {
-        tool: super::ToolProgress,
     },
 }
 
@@ -254,17 +246,6 @@ pub(super) fn save_credential_request(
     )
 }
 
-pub(super) fn save_tool(db: &Connection, bot: Uuid, tool: &super::ToolProgress) -> Result<i64> {
-    save_activity(
-        db,
-        bot,
-        "tool",
-        tool.id,
-        tool,
-        !matches!(tool.status, super::ToolStatus::Running),
-    )
-}
-
 fn save_activity(
     db: &Connection,
     bot: Uuid,
@@ -399,12 +380,15 @@ fn load(
     let cursor: i64 = db
         .prepare_cached("SELECT coalesce(max(id), 0) FROM conversation_events WHERE bot_id = ?1")?
         .query_row([id.as_bytes()], |row| row.get(0))?;
+    let snapshot = live.snapshot(id);
     Ok(Some(ConversationSnapshot {
         bot: restored.bot,
         page,
         unsettled,
         work,
-        provisional: live.provisional(id),
+        provisional: snapshot.provisional,
+        activity_status: snapshot.activity_status,
+        native_desktop_consent_pending: snapshot.native_desktop_consent_pending,
         cursor: cursor.to_string(),
     }))
 }
@@ -441,9 +425,6 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
         },
         ("credential_request", _, Some(data)) => Content::CredentialRequest {
             credential_request: serde_json::from_str(data)?,
-        },
-        ("tool", _, Some(data)) => Content::Tool {
-            tool: serde_json::from_str(data)?,
         },
         _ => return Err(InvalidTimelineItem { position }.into()),
     };
@@ -594,6 +575,7 @@ mod tests {
                         reason: ApprovalReason::Legacy("Ask before writing".to_owned()),
                         resolution: None,
                         credential_detail: None,
+                        outcome_unknown: None,
                     },
                 )?;
                 let question = Reply {
@@ -621,16 +603,17 @@ mod tests {
                 Ok(source)
             })
             .await?;
-        store.start_work(vec![source]).await?;
+        let turn = Uuid::new_v4();
+        store.start_work(bot, turn, vec![source], vec![]).await?;
         store
             .fail_work(
                 bot,
-                Uuid::new_v4(),
+                turn,
                 super::super::work::Settlement {
                     started: vec![source.message_id],
                     ..Default::default()
                 },
-                TurnFailure::ContextRetryable,
+                TurnFailure::DaemonInterrupted,
             )
             .await?;
         let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;

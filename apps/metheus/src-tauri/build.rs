@@ -29,6 +29,7 @@ fn main() {
             "ensure_local_daemon",
             "set_local_daemon_mode",
             "set_desktop_tools_enabled",
+            "set_native_display_language",
             "local_daemon_pairing_code",
             "prepare_mcp_oauth_callback",
             "receive_mcp_oauth_callback",

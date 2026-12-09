@@ -7,6 +7,15 @@ use specta::Type;
 
 pub mod diagnostics;
 
+/// The desktop surface opened when an actionable Device Notification is activated.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDestination {
+    #[default]
+    Conversation,
+    ScheduledTasks,
+}
+
 /// Stable problem codes returned by the Agent Daemon and their display parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", content = "params", rename_all = "snake_case")]
@@ -53,24 +62,34 @@ pub enum Problem {
     WebSearchDefaultProviderUnconfigured,
 
     // Turn failures (#177)
-    /// The Turn exceeded the model context before any tool ran and can be retried.
+    /// The Turn exceeded the model context before any tool ran.
     TurnContextRetryable,
     /// The Turn exceeded the model context after tool execution and should not be rerun.
     TurnContextAfterTools,
-    /// A Turn ended without a complete reply.
+    /// Legacy problem retained for persisted Conversation events.
     TurnReplyIncomplete,
     /// The provider rejected the Turn's credentials.
     TurnProviderAuthenticationFailed,
     /// The provider is limiting the rate of model requests.
     TurnProviderRateLimited,
+    /// The provider's connection or service failed.
+    TurnProviderUnavailable,
+    /// The provider stopped streaming before the reply finished.
+    TurnStreamTruncated,
+    /// The Agent Daemon restarted before the Turn finished.
+    TurnDaemonInterrupted,
+    /// The model returned no usable reply or refused the request.
+    TurnEmptyModelReply,
+    /// The Bot's Turn failed without an infrastructure fault.
+    TurnBotFailed,
     /// The Agent Daemon could not save the Turn's result.
     TurnResultUnsaved,
     /// The work to retry could not be found.
     TurnRetryNotFound,
-    /// The work is no longer interrupted.
+    /// Legacy problems retained for persisted Conversation events.
     TurnRetryNotInterrupted,
-    /// Retrying requires approval through Conversation activity on a paired desktop.
-    TurnRetryDesktopRequired,
+    /// The work's current state does not admit message retry.
+    TurnRetryUnavailable,
     // credentials and identity (#175)
     /// The supplied host binding is invalid.
     VaultHostInvalid,
@@ -217,8 +236,6 @@ pub enum Problem {
     ToolCredentialCaptureInterrupted,
     /// The desktop tool was interrupted after approval.
     ToolDesktopOutcomeUnknown,
-    /// The Agent Daemon restarted before the tool finished.
-    ToolInterruptedByRestart,
     /// The MCP server could not complete the tool call.
     ToolMcpFailed,
     /// Check the MCP Connection in Settings before trying again.
@@ -249,8 +266,6 @@ pub enum Problem {
     ToolShellCredentialApprovalRequired,
     /// Open a Credential Request by asking the Bot in the Conversation.
     ToolCredentialRequestNeedsConversation,
-    /// This operation can no longer be retried here.
-    ToolRetryUnavailable,
     /// Bot permissions allow all operations.
     ApprovalRunAll,
     /// Two Bot Approval Rules apply and give different instructions.
@@ -285,6 +300,8 @@ pub enum Problem {
     },
     /// A Vault Credential requires approval for this request.
     ApprovalCredentialRequired,
+    /// The previous attempt may have taken effect and a repeat requires fresh approval.
+    ApprovalOutcomeUnknown,
     /// Using a credential in response to a Card Response requires separate approval.
     ApprovalCardCredentialRequired,
     /// This command can read and copy the attached credential in plaintext.
@@ -522,6 +539,21 @@ pub enum ShellProblem {
     ShellMcpCallbackLimit,
     ShellNotificationFailed,
     ShellApplicationMenuFailed,
+}
+
+impl Problem {
+    /// Whether a Turn failure is eligible for user-initiated message retry.
+    #[must_use]
+    pub const fn is_retryable_infrastructure(&self) -> bool {
+        matches!(
+            self,
+            Self::TurnProviderAuthenticationFailed
+                | Self::TurnProviderRateLimited
+                | Self::TurnProviderUnavailable
+                | Self::TurnStreamTruncated
+                | Self::TurnDaemonInterrupted
+        )
+    }
 }
 
 /// The source of a coded problem. Both variants flatten into the same wire fields.

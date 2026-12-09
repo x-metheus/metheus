@@ -230,6 +230,7 @@ async function exercise(entry: Entry) {
         } : [];
         return { connectionGeneration: scope.connectionGeneration, status: 200, outcome: { kind: "json", body } };
       }
+      case "set_native_display_language": return null;
       case "stream_daemon_events": return new Promise(() => {});
       default: throw new Error(`Unexpected native command ${command}`);
     }

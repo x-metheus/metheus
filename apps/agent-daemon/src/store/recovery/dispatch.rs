@@ -1,0 +1,441 @@
+//! Dispatch admission and settlement for mutating external effects.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::Mutex;
+
+use chrono::Utc;
+use rig_core::effect::Answered;
+use rig_core::serve::Reply;
+use rig_core::tool::{ToolExecutionError, ToolResult};
+use rusqlite::{Connection, Transaction, params};
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+use uuid::Uuid;
+
+use super::{EffectKey, EffectReceipt, EffectScope, GuardId, GuardState, ReceiptOwner, Store};
+use crate::approvals::Check;
+
+pub(crate) enum DispatchError {
+    AlreadyRunning,
+    OutcomeUnknown,
+    Stale,
+    Storage(anyhow::Error),
+}
+
+impl fmt::Debug for DispatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::AlreadyRunning => "AlreadyRunning",
+            Self::OutcomeUnknown => "OutcomeUnknown",
+            Self::Stale => "Stale",
+            Self::Storage(_) => "Storage(..)",
+        })
+    }
+}
+
+impl fmt::Display for DispatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::AlreadyRunning => "An identical operation is already running. Wait for it to settle.",
+            Self::OutcomeUnknown => "The operation may already have taken effect. Verify external state or consult the user in chat. Invoking the same operation again requires fresh manual approval.",
+            Self::Stale => "The operation's approval or credential binding changed before dispatch. Review the Credential Vault in Desktop Settings or make a fresh Credential Request if needed.",
+            Self::Storage(_) => "The Agent Daemon could not verify external effect recovery state.",
+        })
+    }
+}
+
+impl std::error::Error for DispatchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(cause) => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl DispatchError {
+    pub(crate) fn storage(cause: anyhow::Error) -> Self {
+        crate::logging::failure(
+            "effect_storage_unavailable",
+            "Could not access external effect recovery state",
+            &cause,
+        );
+        Self::Storage(cause)
+    }
+
+    pub(crate) fn tool_error(&self) -> ToolExecutionError {
+        let code = match self {
+            Self::AlreadyRunning => "already_running",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::Stale => "effect_approval_stale",
+            Self::Storage(_) => "effect_storage_unavailable",
+        };
+        let message = self.to_string();
+        ToolExecutionError::refused(message.clone())
+            .with_code(code)
+            .with_model_feedback(
+                json!({"status": "refused", "code": code, "message": message}).to_string(),
+            )
+    }
+
+    pub(crate) fn reply(self) -> Reply {
+        Reply::Outcome(Ok(Answered::ToolResult {
+            result: ToolResult::failed(self.tool_error()),
+        }))
+    }
+}
+
+/// Tracks reported unknown outcomes and cancellations waiting for durable recovery.
+#[derive(Default)]
+pub(crate) struct EffectRecovery {
+    reported: Mutex<HashSet<(Uuid, GuardId)>>,
+    abandoned: Mutex<HashSet<GuardId>>,
+}
+
+impl EffectRecovery {
+    fn persist_abandoned(&self, db: &mut Connection) -> anyhow::Result<()> {
+        let ids: Vec<_> = self
+            .abandoned
+            .lock()
+            .expect("effect recovery lock poisoned")
+            .iter()
+            .copied()
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = db.transaction()?;
+        for &id in &ids {
+            super::mark_guard_unknown(&tx, id)?;
+        }
+        tx.commit()?;
+        let mut abandoned = self
+            .abandoned
+            .lock()
+            .expect("effect recovery lock poisoned");
+        for id in ids {
+            abandoned.remove(&id);
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    pub(crate) async fn prepare_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        scope: EffectScope,
+        operation: String,
+        arguments: Value,
+    ) -> Result<EffectPermit, DispatchError> {
+        self.prepare_effect_with(bot, owner, move |db| {
+            if scope == EffectScope::Daemon && operation == "shell" {
+                super::shell_effect_key(db, bot, arguments)
+            } else {
+                super::effect_key(db, scope, &operation, arguments)
+            }
+        })
+        .await
+    }
+
+    pub(crate) async fn prepare_effect_with(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        key: impl FnOnce(&Connection) -> anyhow::Result<EffectKey> + Send + 'static,
+    ) -> Result<EffectPermit, DispatchError> {
+        let store = self.clone();
+        self.with_connection(move |db| {
+            store.effect_recovery.persist_abandoned(db)?;
+            let effect = key(db)?;
+            let guards = super::guards_for(db, &effect)?;
+            if guards
+                .iter()
+                .any(|guard| guard.state == GuardState::InFlight)
+            {
+                return Ok(Err(DispatchError::AlreadyRunning));
+            }
+            let unknown: Vec<_> = guards.into_iter().map(|guard| guard.id).collect();
+            if !unknown.is_empty() {
+                let mut reported = store
+                    .effect_recovery
+                    .reported
+                    .lock()
+                    .expect("effect recovery lock poisoned");
+                let mut first = false;
+                for &id in &unknown {
+                    first |= reported.insert((bot, id));
+                }
+                if first {
+                    return Ok(Err(DispatchError::OutcomeUnknown));
+                }
+            }
+            let completed = match owner {
+                Some(owner) => super::completed_effect_needs_confirmation(db, bot, owner, &effect)?,
+                None => false,
+            };
+            let tracked_turn = match owner {
+                Some(ReceiptOwner::Turn(turn)) => match work_active(db, turn)? {
+                    Some(true) => Some(turn),
+                    Some(false) => return Ok(Err(DispatchError::Stale)),
+                    None => None,
+                },
+                _ => None,
+            };
+            Ok(Ok(EffectPermit {
+                bot,
+                owner,
+                effect,
+                unknown,
+                completed,
+                tracked_turn,
+            }))
+        })
+        .await
+        .map_err(DispatchError::storage)?
+    }
+}
+
+fn work_active(db: &Connection, turn: Uuid) -> rusqlite::Result<Option<bool>> {
+    db.query_row(
+        "SELECT max(status IN ('running', 'waiting')) FROM conversation_work WHERE turn_id = ?1",
+        [turn.as_bytes()],
+        |row| row.get(0),
+    )
+}
+
+/// An effect inspected before approval. Only the dispatch transaction can consume its snapshot.
+#[derive(Debug)]
+pub(crate) struct EffectPermit {
+    bot: Uuid,
+    owner: Option<ReceiptOwner>,
+    effect: EffectKey,
+    unknown: Vec<GuardId>,
+    completed: bool,
+    tracked_turn: Option<Uuid>,
+}
+
+impl EffectPermit {
+    pub(crate) fn requires_confirmation(&self) -> bool {
+        !self.unknown.is_empty() || self.completed
+    }
+
+    /// Check and reserve inside the caller's transaction, after authorization succeeds.
+    pub(crate) fn reserve_in(
+        &self,
+        tx: &Transaction<'_>,
+        call: Uuid,
+    ) -> anyhow::Result<Result<(), DispatchError>> {
+        if let Some(turn) = self.tracked_turn
+            && work_active(tx, turn)? != Some(true)
+        {
+            return Ok(Err(DispatchError::Stale));
+        }
+        if let Some(ReceiptOwner::ScheduledRun(run)) = self.owner
+            && !super::super::scheduled_tasks::run_is_active(tx, self.bot, run)?
+        {
+            return Ok(Err(DispatchError::Stale));
+        }
+        if let Some(owner) = self.owner
+            && !self.completed
+            && super::completed_effect_needs_confirmation(tx, self.bot, owner, &self.effect)?
+        {
+            return Ok(Err(DispatchError::OutcomeUnknown));
+        }
+        let id = GuardId {
+            bot: self.bot,
+            call,
+        };
+        if super::reserve_guard(tx, id, &self.effect, &self.unknown)? {
+            if let Some(ReceiptOwner::Turn(turn)) = self.owner {
+                tx.execute(
+                    "UPDATE external_effect_guards SET receipt_turn_id = ?3 WHERE bot_id = ?1 AND call_id = ?2",
+                    params![id.bot.as_bytes(), id.call.as_bytes(), turn.as_bytes()],
+                )?;
+            }
+            return Ok(Ok(()));
+        }
+        let guards = super::guards_for(tx, &self.effect)?;
+        Ok(Err(
+            if guards
+                .iter()
+                .any(|guard| guard.state == GuardState::InFlight)
+            {
+                DispatchError::AlreadyRunning
+            } else if guards.is_empty() {
+                DispatchError::Stale
+            } else {
+                DispatchError::OutcomeUnknown
+            },
+        ))
+    }
+
+    /// Arm cancellation recovery immediately after the dispatch transaction commits.
+    pub(crate) fn committed(self, store: Store, call: Uuid, runtime: Handle) -> Reservation {
+        let replaced_unknown = !self.unknown.is_empty();
+        if replaced_unknown {
+            store
+                .effect_recovery
+                .reported
+                .lock()
+                .expect("effect recovery lock poisoned")
+                .retain(|(_, id)| !self.unknown.contains(id));
+        }
+        Reservation {
+            id: Some(GuardId {
+                bot: self.bot,
+                call,
+            }),
+            replaced_unknown,
+            owner: self.owner,
+            effect: self.effect,
+            store,
+            runtime,
+        }
+    }
+
+    pub(crate) async fn reserve_approved(
+        self,
+        store: &Store,
+        revision: Option<i64>,
+        check: Check,
+    ) -> Result<Reservation, DispatchError> {
+        if !check
+            .filesystem_is_current()
+            .await
+            .map_err(DispatchError::storage)?
+        {
+            return Err(DispatchError::Stale);
+        }
+        self.reserve(store, move |tx| {
+            Ok(super::super::approvals::stale_reason(tx, revision, &check, true)?.is_none())
+        })
+        .await
+    }
+
+    pub(crate) async fn reserve(
+        self,
+        store: &Store,
+        check: impl FnOnce(&Transaction<'_>) -> anyhow::Result<bool> + Send + 'static,
+    ) -> Result<Reservation, DispatchError> {
+        let runtime = Handle::current();
+        let recovery = store.clone();
+        let call = Uuid::new_v4();
+        store
+            .with_connection(move |db| {
+                let tx = db.transaction()?;
+                if !check(&tx)? {
+                    return Ok(Err(DispatchError::Stale));
+                }
+                if let Err(error) = self.reserve_in(&tx, call)? {
+                    return Ok(Err(error));
+                }
+                tx.commit()?;
+                // Construct the guard here so cancellation while waiting for SQLite also drops it.
+                Ok(Ok(self.committed(recovery, call, runtime)))
+            })
+            .await
+            .map_err(DispatchError::storage)?
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Settlement {
+    Completed,
+    Rejected,
+    Unknown,
+}
+
+/// Owns a committed reservation until a trusted execution result settles it.
+pub(crate) struct Reservation {
+    id: Option<GuardId>,
+    replaced_unknown: bool,
+    owner: Option<ReceiptOwner>,
+    effect: EffectKey,
+    store: Store,
+    runtime: Handle,
+}
+
+impl Reservation {
+    pub(crate) async fn settle(mut self, settlement: Settlement) -> Result<(), DispatchError> {
+        let id = self.id.expect("reservation is live until settled");
+        let owner = self.owner;
+        let effect = self.effect.clone();
+        // A rejected repeat cannot establish what happened during the original attempt.
+        let settlement = match settlement {
+            Settlement::Rejected if self.replaced_unknown => Settlement::Unknown,
+            settlement => settlement,
+        };
+        let result = self.store.with_connection(move |db| {
+            let tx = db.transaction()?;
+            match settlement {
+                Settlement::Unknown => {
+                    super::mark_guard_unknown(&tx, id)?;
+                }
+                Settlement::Completed | Settlement::Rejected => {
+                    if let (Settlement::Completed, Some(owner)) = (settlement, owner) {
+                        let current = match owner {
+                            ReceiptOwner::Turn(_) => tx.query_row(
+                                "SELECT receipt_turn_id FROM external_effect_guards WHERE bot_id = ?1 AND call_id = ?2",
+                                params![id.bot.as_bytes(), id.call.as_bytes()],
+                                |row| row.get::<_, Option<[u8; 16]>>(0),
+                            )?.map_or(Some(owner), |turn| Some(ReceiptOwner::Turn(Uuid::from_bytes(turn)))),
+                            // An Action can settle late after its Run has already ended.
+                            ReceiptOwner::ScheduledRun(run) => {
+                                super::super::scheduled_tasks::run_is_active(&tx, id.bot, run)?.then_some(owner)
+                            }
+                        };
+                        if let Some(current) = current {
+                            let receipt = EffectReceipt {
+                                effect,
+                                completed_at: Utc::now().timestamp_millis(),
+                            };
+                            super::record_effect_receipt(&tx, id.bot, current, &receipt)?;
+                            if current != owner {
+                                super::require_confirmation(&tx, id.bot, current, &receipt.effect)?;
+                            }
+                        }
+                    }
+                    super::clear_guard(&tx, id)?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await;
+        if let Err(cause) = result {
+            crate::logging::failure(
+                "effect_storage_unavailable",
+                "Could not settle an external effect",
+                &cause,
+            );
+            // A failed receipt write rolls back guard removal. The next dispatch or restart
+            // can persist the unknown outcome if storage remains unavailable during Drop.
+            return Err(DispatchError::OutcomeUnknown);
+        }
+        self.id = None;
+        Ok(())
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        let recovery = self.store.effect_recovery.clone();
+        recovery
+            .abandoned
+            .lock()
+            .expect("effect recovery lock poisoned")
+            .insert(id);
+        let store = self.store.clone();
+        self.runtime.spawn(async move {
+            if store.with_connection(move |db| recovery.persist_abandoned(db)).await.is_err() {
+                tracing::warn!(bot = %id.bot, call = %id.call, "Could not mark external effect outcome unknown");
+            }
+        });
+    }
+}

@@ -10,11 +10,10 @@ use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools};
+use super::conversation::{BotAgent, ConversationTools, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
-use super::tool_progress::owning_bot;
 use crate::credential_requests::{
     Admission, Answer, Event, Request, RequestValidationError, Status,
 };
@@ -61,7 +60,7 @@ fn called(
     let request = if scopes.for_call(called.call, called.agent).is_some() {
         Err(refused(
             UNATTENDED,
-            "A Scheduled Task cannot ask for a credential. Add or adjust it in Desktop Settings → Credential Vault, then confirm Retry in Conversation activity.",
+            "A Scheduled Task cannot ask for a credential. Ask the user to add or adjust it in Desktop Settings → Credential Vault.",
         ))
     } else {
         called
@@ -198,7 +197,8 @@ fn refused(code: &str, message: &str) -> ToolResult {
 }
 
 fn stale() -> ToolResult {
-    let message = "The credential request expired. Confirm Retry in Conversation activity to open a new request.";
+    let message =
+        "The credential request expired. Make a fresh Credential Request if it is still needed.";
     ToolResult::failed(
         ToolExecutionError::cancelled(message).with_model_feedback(
             json!({"status": "stale", "code": "credential_request_stale", "message": message})

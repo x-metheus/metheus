@@ -4,7 +4,6 @@
 mod tests;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -20,11 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use crate::agent::execution_permissions::ExecutionScopes;
-use crate::agent::host_approval::RetryBot;
+use crate::agent::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::agent::spawn_tool_answer;
-use crate::agent::tool_progress::owning_bot;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 use crate::store::web_search::Provider as WebSearchProvider;
@@ -82,13 +80,13 @@ fn called(
     called: On<ToolCalled<Args>>,
     search: Res<SearchTool>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<(Option<&UserMessageSource>, Option<&RetryBot>)>,
+    sources: Query<&UserMessageSource>,
     scopes: ExecutionScopes,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let (source, retry) = context.get(called.call).unwrap_or_default();
-    let Some(bot) = owning_bot(called.agent, &agents).or_else(|| retry.map(|retry| retry.0)) else {
+    let source = sources.get(called.call).ok();
+    let Some(bot) = owning_bot(called.agent, &agents) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Public Web search requires a Bot Conversation.",
         ));
@@ -107,7 +105,7 @@ fn called(
                 bot,
                 source,
                 args,
-                async |request| send(&search.client, request).await,
+                |request| send(&search.client, request),
             )
             .await
         },
@@ -126,13 +124,13 @@ fn called(
     ));
 }
 
-async fn execute(
+async fn execute<F: Future<Output = Result<Vec<u8>, AttemptFailure>>>(
     store: &Store,
     client: &Client,
     bot: Uuid,
     source: Option<approvals::Source>,
     args: Args,
-    send: impl AsyncFnOnce(Request) -> Result<Vec<u8>, ToolExecutionError>,
+    mut send: impl FnMut(Request) -> F,
 ) -> Result<SearchReply, ToolExecutionError> {
     let config = store.web_search_configuration().await.map_err(|_| {
         ToolExecutionError::new(
@@ -165,12 +163,12 @@ async fn execute(
     let proposal = Proposal {
         bot,
         source,
-        target: format!("Public Web · {}", kind.id()),
+        target: format!("Public Web · {}", kind.id()).into(),
         tool: NAME.into(),
         operation: query.into(),
         arguments: ReviewArguments::PublicWeb(json!({"query":query, "provider":kind})),
     };
-    let check: Check = Arc::new(move |db| {
+    let check = Check::database(move |db| {
         Ok(db.query_row(
             "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
             [bot.as_bytes()],
@@ -179,18 +177,19 @@ async fn execute(
     });
     let review_failed =
         |_| ToolExecutionError::refused("The daemon could not authorize the Web search.");
-    let revision = approvals::authorize(store, proposal, check.clone())
+    let denied =
+        || ToolExecutionError::refused("The Web search was denied or its approval expired.");
+    let authorization = approvals::authorize_attempt(store, proposal, check.clone())
         .await
-        .map_err(review_failed)?;
-    if revision.is_none()
-        || !store
-            .approval_is_current(revision, check)
-            .await
-            .map_err(review_failed)?
+        .map_err(review_failed)?
+        .ok_or_else(denied)?;
+    let revision = Some(authorization.revision());
+    if !store
+        .approval_is_current(revision, check.clone())
+        .await
+        .map_err(review_failed)?
     {
-        return Err(ToolExecutionError::refused(
-            "The Web search was denied or its approval expired.",
-        ));
+        return Err(denied());
     }
     // Re-read the reviewed provider's effective credential after approval so a removed or rotated key takes effect immediately.
     let current = store.web_search_configuration().await.map_err(|_| {
@@ -203,19 +202,52 @@ async fn execute(
         ToolExecutionError::refused("The chosen Web search provider is not configured.")
     })?;
     let provider = Provider { kind, key, client };
-    provider.search(query, send).await
+    let mut retries = ReadRetry::default();
+    let body = loop {
+        let request = provider.request(query)?;
+        match send(request).await {
+            Ok(body) => break body,
+            Err(failure) => {
+                if !failure.transient
+                    || !matches!(authorization, approvals::Authorization::Automatic(_))
+                    || !retries.wait().await
+                {
+                    return Err(failure.error);
+                }
+            }
+        }
+        let settings = store.web_search_configuration().await.map_err(|_| {
+            ToolExecutionError::other("The daemon could not read Web search settings.")
+        })?;
+        if settings.key(kind) != Some(key)
+            || (args.provider.is_none() && settings.default_provider != Some(kind))
+            || !store
+                .approval_is_current(revision, check.clone())
+                .await
+                .map_err(review_failed)?
+        {
+            return Err(denied());
+        }
+    };
+    provider.reply(&body)
 }
 
 fn search_client() -> Result<Client> {
     crate::network::public_service_client_builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(15))
         .build()
         .context("build the Web search HTTP client")
 }
 
-async fn send(client: &Client, request: Request) -> Result<Vec<u8>, ToolExecutionError> {
+struct AttemptFailure {
+    error: ToolExecutionError,
+    transient: bool,
+}
+
+async fn send(client: &Client, request: Request) -> Result<Vec<u8>, AttemptFailure> {
     let mut reply = client.execute(request).await.map_err(network_error)?;
     if !reply.status().is_success() {
         let (kind, message) = match reply.status() {
@@ -232,28 +264,32 @@ async fn send(client: &Client, request: Request) -> Result<Vec<u8>, ToolExecutio
                 "The Web search provider rejected the request.",
             ),
         };
-        return Err(ToolExecutionError::new(kind, message));
+        return Err(AttemptFailure {
+            error: ToolExecutionError::new(kind, message),
+            transient: transient_status(reply.status()),
+        });
     }
     crate::network::read_bounded(&mut reply, MAX_BODY_BYTES)
         .await
         .map_err(|error| match error {
             crate::network::ReadBoundedError::Transport(error) => network_error(error),
-            crate::network::ReadBoundedError::TooLarge => ToolExecutionError::new(
-                ToolErrorKind::Other,
-                "The Web search provider returned too much data.",
-            ),
+            crate::network::ReadBoundedError::TooLarge => AttemptFailure {
+                error: ToolExecutionError::other("The Web search provider returned too much data."),
+                transient: false,
+            },
         })
 }
 
-fn network_error(error: reqwest::Error) -> ToolExecutionError {
+fn network_error(error: reqwest::Error) -> AttemptFailure {
     // Reqwest errors can contain the full URL, including the search query.
-    if error.is_timeout() {
+    let message = if error.is_timeout() {
         ToolExecutionError::new(ToolErrorKind::Timeout, "The Web search provider timed out.")
     } else {
-        ToolExecutionError::new(
-            ToolErrorKind::Network,
-            "The Web search provider could not be reached.",
-        )
+        ToolExecutionError::network("The Web search provider could not be reached.")
+    };
+    AttemptFailure {
+        error: message,
+        transient: transient_http(&error),
     }
 }
 
@@ -264,7 +300,7 @@ struct Provider<'config> {
 }
 
 impl Provider<'_> {
-    fn request(&self, query: &str) -> Result<Request, reqwest::Error> {
+    fn request(&self, query: &str) -> Result<Request, ToolExecutionError> {
         let request = match self.kind {
             WebSearchProvider::Brave => {
                 // Both saved and environment keys are validated before use.
@@ -290,25 +326,27 @@ impl Provider<'_> {
         request
             .header(reqwest::header::ACCEPT, "application/json")
             .build()
+            .map_err(|_| {
+                ToolExecutionError::other("The daemon could not build the Web search request.")
+            })
     }
 
+    #[cfg(test)]
     async fn search(
         self,
         query: &str,
         send: impl AsyncFnOnce(Request) -> Result<Vec<u8>, ToolExecutionError>,
     ) -> Result<SearchReply, ToolExecutionError> {
-        let request = self.request(query).map_err(|_| {
-            ToolExecutionError::new(
-                ToolErrorKind::Other,
-                "The daemon could not build the Web search request.",
-            )
-        })?;
-        let body = send(request).await?;
+        let body = send(self.request(query)?).await?;
+        self.reply(&body)
+    }
+
+    fn reply(&self, body: &[u8]) -> Result<SearchReply, ToolExecutionError> {
         let entries = match self.kind {
-            WebSearchProvider::Brave => serde_json::from_slice::<BraveReply>(&body)
+            WebSearchProvider::Brave => serde_json::from_slice::<BraveReply>(body)
                 .map(|reply| reply.web.map_or_else(Vec::new, |web| web.results)),
             WebSearchProvider::Tavily => {
-                serde_json::from_slice::<TavilyReply>(&body).map(|reply| reply.results)
+                serde_json::from_slice::<TavilyReply>(body).map(|reply| reply.results)
             }
         }
         .map_err(|_| {

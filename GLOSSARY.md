@@ -65,15 +65,25 @@ The ordered record of original messages in a **Conversation**, shared by the cli
 
 **Conversation Timeline**
 
-The durable, ordered record of messages, approvals, **Credential Requests**, and tool activity in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.
+The durable, ordered record of messages, approvals, and **Credential Requests** in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.
 
 **Conversation Snapshot**
 
-The state returned when a client opens a **Conversation**. It contains the **Bot** profile, the newest page of timeline items, any older unsettled items, active work, and a cursor for following live events.
+The state returned when a client opens a **Conversation**. It contains the **Bot** profile, the newest page of timeline items, any older unsettled items, active work, any current **Activity Status**, and a cursor for following live events.
 
 **Conversation Sync**
 
 The connection-wide stream for live **Device Notifications** and **Credential Request** status. Each **Conversation** loads its own **Conversation Timeline** when it opens.
+
+**Activity Status**
+
+A short, transient status phrase describing what a **Bot** is currently doing while working in a **Conversation**. It is never stored in the **Conversation Timeline**, stays owned by the active turn (hidden by clients while waiting for user input), and clears once that work finishes.
+_Avoid_: tool trace, tool status
+
+**Interim Reply**
+
+A message a **Bot** commits to the **Conversation** partway through a turn before finishing its remaining work. Unlike **Activity Status**, it is durable and stays in the **Conversation Timeline**.
+_Avoid_: multi-turn message, progress bubble
 
 **Bot Question**
 

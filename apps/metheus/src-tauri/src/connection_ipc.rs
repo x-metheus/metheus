@@ -196,6 +196,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             agent_daemon::ensure_local_daemon,
             agent_daemon::set_local_daemon_mode,
             desktop_tools::set_desktop_tools_enabled,
+            desktop_tools::set_native_display_language,
             agent_daemon::local_daemon_pairing_code,
             mcp_oauth_callback::prepare_mcp_oauth_callback,
             mcp_oauth_callback::receive_mcp_oauth_callback,
