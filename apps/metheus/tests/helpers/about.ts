@@ -32,7 +32,7 @@ async function exercise(entry: string) {
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
   const readyV3 = { version: "3.0.0", protocolVersion: 8 };
   if (entry === "banner-restored") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
-  if (entry === "banner-restored" || entry === "banner-invalidated") {
+  if (["banner-restored", "banner-invalidated", "about-install-error"].includes(entry)) {
     updates = { activity: { kind: "idle", checked: false }, ready: readyV2 };
   }
   const baseUrl = ["settings", "waiting", "protocol"].includes(entry) ? "https://daemon.example" : null;
@@ -47,6 +47,7 @@ async function exercise(entry: string) {
       case "app_update_state": return updates;
       case "install_update": {
         installRequests.push(payload);
+        if (entry === "about-install-error") throw { code: "shell_update_install_failed", message: "fixture install error" };
         if (entry !== "banner-invalidated") return null;
         return (async () => {
           await publishUpdate({ activity: { kind: "idle", checked: false }, ready: null });
@@ -161,6 +162,13 @@ async function exercise(entry: string) {
     assert.equal(banner(), undefined);
     await click("Install and restart", dialog);
     assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+  }
+
+  if (entry === "about-install-error") {
+    await click("Install and restart", dialog);
+    assert.match(dialog.textContent ?? "", /Could not install the Metheus update/);
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: false }, ready: readyV2 }));
+    assert.match(dialog.textContent ?? "", /Could not install the Metheus update/);
   }
 
   if (entry === "update") {

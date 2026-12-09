@@ -32,24 +32,26 @@ export function AboutDialog({ appVersion }: { appVersion: string }) {
   </Dialog>;
 }
 
+type UpdateAction = "check" | "install";
+
 function AboutUpdateControls() {
   const { locale } = useDisplayLanguage();
   const [state, setState] = useState<UpdateState>();
-  const [requestProblem, setRequestProblem] = useState<DisplayProblem>();
-  const [requestPending, setRequestPending] = useState<"check" | "install">();
+  const [requestProblem, setRequestProblem] = useState<{ action: UpdateAction | "subscribe"; problem: DisplayProblem }>();
+  const [requestPending, setRequestPending] = useState<UpdateAction>();
 
   useEffect(() => watchAppUpdates(snapshot => {
     setState(snapshot);
-    setRequestProblem(undefined);
-  }, error => setRequestProblem(problemFromError(error))), []);
+    setRequestProblem(current => current?.action === "install" ? current : undefined);
+  }, error => setRequestProblem({ action: "subscribe", problem: problemFromError(error) })), []);
 
-  async function runUpdate(action: "check" | "install", request: () => Promise<void>) {
+  async function runUpdate(action: UpdateAction, request: () => Promise<void>) {
     setRequestProblem(undefined);
     setRequestPending(action);
     try {
       await request();
     } catch (error) {
-      setRequestProblem(problemFromError(error));
+      setRequestProblem({ action, problem: problemFromError(error) });
     } finally {
       setRequestPending(undefined);
     }
@@ -57,7 +59,7 @@ function AboutUpdateControls() {
 
   const activity = state?.activity;
   const ready = state?.ready;
-  const problem = requestProblem ?? (activity?.kind === "error" ? problemFromError(activity.error) : undefined);
+  const problem = requestProblem?.problem ?? (activity?.kind === "error" ? problemFromError(activity.error) : undefined);
   let status: string | undefined;
   if (activity?.kind === "checking") status = translate(locale, "about.updateChecking");
   if (activity?.kind === "downloading") status = translate(locale, "about.updateDownloading", { version: activity.version });

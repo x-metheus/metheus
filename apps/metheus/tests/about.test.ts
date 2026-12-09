@@ -48,3 +48,7 @@ test("the saved Later preference hides that version at startup and About still o
 test("an install error remains visible when the invalid cache removes the banner", async () => {
   await exerciseAbout("banner-invalidated");
 });
+
+test("About keeps an install error visible after a cache state event", async () => {
+  await exerciseAbout("about-install-error");
+});
