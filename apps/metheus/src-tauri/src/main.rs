@@ -350,8 +350,6 @@ fn run_desktop(
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             bindings.mount_events(app);
-            #[cfg(desktop)]
-            updates::initialize(app.handle());
             notifications::install(app.handle())?;
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path()
@@ -367,6 +365,8 @@ fn run_desktop(
             );
             let local = tauri::async_runtime::block_on(daemon.info());
             app.manage(daemon);
+            #[cfg(desktop)]
+            updates::initialize(app.handle());
             let revoked = if connection.is_none() {
                 std::fs::read_to_string(app.path().app_config_dir()?.join("revoked-agent-daemon"))
                     .ok()

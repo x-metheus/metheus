@@ -41,6 +41,7 @@
           "allow-resolve-pairing-request",
           "allow-save-remote-image",
           "allow-install-update",
+          "allow-resolve-install-recovery",
           "allow-app-update-state",
           "allow-check-for-app-update",
           "allow-set-automatic-update-checks",

@@ -789,9 +789,17 @@ impl LocalDaemon {
             .await
     }
 
-    /// Restore a daemon stopped by the update, including in manual or remote-paired mode.
+    /// Restore a daemon stopped by the update, including on an explicit Start in manual mode.
     #[cfg(desktop)]
-    pub(super) fn restart_after_failed_install(&self) -> Result<(), ShellError> {
+    pub(super) fn restore_after_update(&self) -> Result<(), ShellError> {
+        {
+            let mut child = self.child.lock().expect("local daemon child lock poisoned");
+            if let Some(local) = child.as_mut() {
+                if local.process.try_wait().map_err(launch_failed)?.is_none() {
+                    return Ok(());
+                }
+            }
+        }
         let process = self.spawn_child(daemon_binary(LaunchMode::Recover)?, false)?;
         *self.child.lock().expect("local daemon child lock poisoned") = Some(process);
         Ok(())
@@ -799,7 +807,9 @@ impl LocalDaemon {
 
     /// Interactive startup may proceed with a record left by a previous desktop process.
     #[cfg(desktop)]
-    pub(super) fn lock_interactive_launch(&self) -> Result<Option<File>, ShellError> {
+    pub(super) fn lock_interactive_launch(
+        &self,
+    ) -> Result<Option<crate::install_record::InstallLock>, ShellError> {
         let directory = self
             .profile_directory
             .parent()

@@ -9,7 +9,8 @@ type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "men
   | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error"
   | "banner-remote-mismatch" | "banner-remote-matching" | "banner-remote-missing" | "banner-local"
   | "protocol-update-mismatch" | "protocol-update-matching" | "protocol-update-missing" | "protocol-update-check"
-  | "report-protocol-refresh";
+  | "report-protocol-refresh"
+  | "update-retry" | "update-retry-remote" | "update-retry-replaced" | "update-daemon-start" | "update-daemon-dismiss";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -29,9 +30,10 @@ async function exercise(entry: Entry) {
   const savedOff = entry === "updates-off";
   if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
-  const remote = ["waiting", "protocol", "settings", "switch", "report-protocol-refresh"].includes(entry)
+  const remote = ["waiting", "protocol", "settings", "switch", "report-protocol-refresh", "update-retry-remote", "update-retry-replaced"].includes(entry)
     || entry.startsWith("banner-remote-") || entry.startsWith("protocol-update-");
-  const local = entry === "local" || entry === "banner-local";
+  const manualRecovery = entry === "update-daemon-start" || entry === "update-daemon-dismiss";
+  const local = entry === "local" || entry === "banner-local" || manualRecovery;
   const baseUrl = local ? localUrl : remote ? "https://daemon.example" : null;
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
@@ -64,9 +66,9 @@ async function exercise(entry: Entry) {
   const newHealth = Promise.withResolvers<string>();
   let newHealthStarted = false;
   const automaticPreferences: boolean[] = [];
-  let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null };
-  async function publishUpdate(state: UpdateState) {
-    updates = state;
+  let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null, recovery: null };
+  async function publishUpdate(state: Omit<UpdateState, "recovery"> & Partial<Pick<UpdateState, "recovery">>) {
+    updates = { ...updates, ...state };
     await emit("update-state-changed", updates);
   }
   const installRequests: unknown[] = [];
@@ -91,15 +93,32 @@ async function exercise(entry: Entry) {
   let protocolProbes = 0;
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
   const readyV3 = { version: "3.0.0", protocolVersion: 8 };
-  if (entry === "banner-restored") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
+  if (entry === "banner-restored" || entry === "update-retry") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
   if (["banner-restored", "banner-invalidated", "about-install-error"].includes(entry)) {
-    updates = { activity: { kind: "idle", checked: false }, ready: readyV2 };
+    updates.ready = readyV2;
   }
+  if (entry === "update-retry" || entry === "update-retry-remote" || entry === "update-retry-replaced") {
+    updates.recovery = { failedVersion: readyV2.version, manualDaemonStopped: false };
+    updates.ready = entry === "update-retry-replaced" ? readyV3
+      : entry === "update-retry-remote" ? { ...readyV2, protocolVersion: 8 } : readyV2;
+  } else if (manualRecovery) {
+    updates.recovery = { failedVersion: null, manualDaemonStopped: true };
+  }
+  const recoveryActions: unknown[] = [];
+  let daemonStarted = false;
+  let checkedAfterStart = false;
   mockWindows("main");
   mockIPC((command, payload) => {
     switch (command) {
       case "bootstrap": return { ...bootstrap };
       case "app_update_state": return updates;
+      case "resolve_install_recovery": return (async () => {
+        const action = (payload as { action: string }).action;
+        recoveryActions.push(action);
+        daemonStarted = action === "start";
+        await publishUpdate({ ...updates, recovery: null });
+        return null;
+      })();
       case "desktop_diagnostics": return {
         appVersion: "1.2.3", protocolVersion: 7, os: "macos", osVersion: "15.3", arch: "aarch64",
         recentErrors: [], lastPanic: null,
@@ -141,7 +160,11 @@ async function exercise(entry: Entry) {
       case "register_daemon_request":
       case "cancel_daemon_request":
       case "set_desktop_tools_enabled": return null;
-      case "ensure_local_daemon": return entry === "banner-local" ? { attached: true, managed: false, protocolVersion: null } : null;
+      case "ensure_local_daemon": {
+        checkedAfterStart = daemonStarted;
+        return daemonStarted || entry === "banner-local"
+          ? { attached: true, managed: daemonStarted, protocolVersion: null } : null;
+      }
       case "probe_daemon_protocol": {
         if (entry === "protocol" || entry.startsWith("protocol-update-")) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 };
         if (entry === "banner-remote-mismatch" && bootstrap.connectionGeneration === "1") {
@@ -283,6 +306,54 @@ async function exercise(entry: Entry) {
 
   const banner = () => [...root.querySelectorAll('[role="status"]')]
     .find(node => node.textContent?.includes("Metheus 2.0.0 is ready"))?.closest('[data-slot="alert"]');
+
+  if (entry === "update-retry") {
+    await until(() => root.textContent?.includes("Update 2.0.0 did not apply") || undefined, "failed update notice");
+    assert.doesNotMatch(root.textContent ?? "", /update stopped the Agent Daemon/);
+    assert.equal(banner(), undefined);
+    await click("Retry");
+    assert.deepEqual(installRequests, [expectedInstall]);
+    return;
+  }
+
+  if (entry === "update-retry-remote" || entry === "update-retry-replaced") {
+    await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
+    const warning = "Upgrade the remote Agent Daemon to 2.0.0 first so the updated Metheus can connect.";
+    const notice = await until(() => [...root.querySelectorAll('[data-slot="alert"]')]
+      .find(node => node.textContent?.includes("Update 2.0.0 did not apply")), "failed update notice");
+    if (entry === "update-retry-replaced") {
+      assert.doesNotMatch(notice.textContent ?? "", /Upgrade the remote Agent Daemon/);
+      await click("Retry", notice);
+      assert.match(root.textContent ?? "", /A newer version of Metheus is not available yet/);
+      assert.deepEqual(installRequests, []);
+      return;
+    }
+    assert.ok(notice.textContent?.includes(warning));
+    assert.equal(notice.querySelector("button")?.textContent?.trim(), "Upgrade instructions");
+    await click("Upgrade instructions", notice);
+    assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
+    await click("Retry", notice);
+    const confirmation = await until(() => document.querySelector('[role="alertdialog"]'), "retry confirmation");
+    assert.ok(confirmation.textContent?.includes(warning));
+    assert.deepEqual(installRequests, []);
+    await click("Retry", confirmation);
+    assert.deepEqual(installRequests, [expectedInstallWithWarning(warning)]);
+    assert.equal(diagnosticsRequests, 0);
+    return;
+  }
+
+  if (manualRecovery) {
+    const text = "The update stopped the Agent Daemon.";
+    const notice = await until(() => [...root.querySelectorAll('[data-slot="alert"]')]
+      .find(node => node.textContent?.includes(text)), "daemon recovery notice");
+    assert.deepEqual(recoveryActions, []);
+    const start = entry === "update-daemon-start";
+    await click(start ? "Start" : "Dismiss", notice);
+    assert.deepEqual(recoveryActions, [start ? "start" : "dismiss"]);
+    assert.doesNotMatch(root.textContent ?? "", /The update stopped the Agent Daemon/);
+    if (start) await until(() => checkedAfterStart || undefined, "connection check after Start");
+    return;
+  }
 
   if (entry === "banner-remote-mismatch") {
     await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");

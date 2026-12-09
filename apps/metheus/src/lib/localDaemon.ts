@@ -23,6 +23,7 @@ export function useLocalDaemon(
   daemon: LocalDaemonInfo,
   paired: boolean,
   connectionGeneration: ConnectionGeneration,
+  daemonRecoveryStarts = 0,
 ): LocalDaemonController {
   const [mode, setModeState] = useState(daemon.mode);
   const [modeProblem, setModeProblem] = useState(() => daemon.problem ? shellNotice(daemon.problem) : undefined);
@@ -58,7 +59,7 @@ export function useLocalDaemon(
 
   useEffect(() => {
     if (paired && daemon.paired) void check(false);
-  }, [check, daemon.paired, paired]);
+  }, [check, daemon.paired, daemonRecoveryStarts, paired]);
 
   const setMode = useCallback(async (next: LocalLifecycleMode) => {
     try {

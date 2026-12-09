@@ -381,12 +381,6 @@
           "markdownDescription": "Enables the check_for_app_update command without any pre-configured scope."
         },
         {
-          "description": "Enables the check_update command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-check-update",
-          "markdownDescription": "Enables the check_update command without any pre-configured scope."
-        },
-        {
           "description": "Enables the clear_connection command without any pre-configured scope.",
           "type": "string",
           "const": "allow-clear-connection",
@@ -489,6 +483,12 @@
           "markdownDescription": "Enables the register_daemon_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the resolve_install_recovery command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resolve-install-recovery",
+          "markdownDescription": "Enables the resolve_install_recovery command without any pre-configured scope."
+        },
+        {
           "description": "Enables the resolve_pairing_request command without any pre-configured scope.",
           "type": "string",
           "const": "allow-resolve-pairing-request",
@@ -583,12 +583,6 @@
           "type": "string",
           "const": "deny-check-for-app-update",
           "markdownDescription": "Denies the check_for_app_update command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the check_update command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-check-update",
-          "markdownDescription": "Denies the check_update command without any pre-configured scope."
         },
         {
           "description": "Denies the clear_connection command without any pre-configured scope.",
@@ -691,6 +685,12 @@
           "type": "string",
           "const": "deny-register-daemon-request",
           "markdownDescription": "Denies the register_daemon_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resolve_install_recovery command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resolve-install-recovery",
+          "markdownDescription": "Denies the resolve_install_recovery command without any pre-configured scope."
         },
         {
           "description": "Denies the resolve_pairing_request command without any pre-configured scope.",

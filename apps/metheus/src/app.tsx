@@ -48,6 +48,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const [link, setLink] = useState<PendingPairingInfo>();
   const [linksChecked, setLinksChecked] = useState(false);
   const [openingLink, setOpeningLink] = useState(false);
+  const [daemonRecoveryStarts, setDaemonRecoveryStarts] = useState(0);
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
@@ -99,8 +100,10 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   return (
     <TooltipProvider>
       <div className="flex h-full flex-col">
-        <AppUpdateBanner remoteScope={connection.paired && !connection.localDaemon.paired
-          ? { expectedOrigin: connection.serviceUrl, connectionGeneration: connection.connectionGeneration } : undefined} />
+        <AppUpdateBanner
+          remoteScope={connection.paired && !connection.localDaemon.paired
+            ? { expectedOrigin: connection.serviceUrl, connectionGeneration: connection.connectionGeneration } : undefined}
+          onDaemonStarted={() => setDaemonRecoveryStarts(count => count + 1)} />
         <div className="min-h-0 flex-1 overflow-auto">
           {!connection.paired && (checkingLinks || pairingFromLink)
             ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
@@ -111,7 +114,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
               daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
               connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
-              pairingError={connection.problem ?? pairingRequestProblem}
+              daemonRecoveryStarts={daemonRecoveryStarts} pairingError={connection.problem ?? pairingRequestProblem}
               pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
         </div>
         {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {

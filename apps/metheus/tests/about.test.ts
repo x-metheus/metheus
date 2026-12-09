@@ -78,3 +78,23 @@ test("an install error remains visible when the invalid cache removes the banner
 test("About keeps an install error visible after a cache state event", async () => {
   await exerciseAbout("about-install-error");
 });
+
+test("the recovery banner retries the failed cached version after Later", async () => {
+  await exerciseAbout("update-retry");
+});
+
+test("Retry uses the failed cached release for the remote warning and confirms before installing", async () => {
+  await exerciseAbout("update-retry-remote");
+});
+
+test("Retry does not use the warning or package from a newer cached release", async () => {
+  await exerciseAbout("update-retry-replaced");
+});
+
+test("Start clears the manual recovery notice and reconnects to the local Agent Daemon", async () => {
+  await exerciseAbout("update-daemon-start");
+});
+
+test("Dismiss clears the manual recovery notice without starting the Agent Daemon", async () => {
+  await exerciseAbout("update-daemon-dismiss");
+});
