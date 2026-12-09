@@ -1,4 +1,10 @@
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    future::{poll_fn, Future},
+    net::Ipv4Addr,
+    pin::pin,
+    task::Poll,
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -6,6 +12,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
+    sync::oneshot,
 };
 
 use super::*;
@@ -139,9 +146,9 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
     );
     result.unwrap();
     assert!(matches!(states[0].activity, UpdateActivity::Checking));
-    assert!(
-        matches!(&states[1].activity, UpdateActivity::Downloading { version } if version == "2.0.0")
-    );
+    assert!(states.iter().any(|state| matches!(
+        &state.activity, UpdateActivity::Downloading { version } if version == "2.0.0"
+    )));
     assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
     let persisted: Value =
         serde_json::from_slice(&std::fs::read(directory.join("2.0.0/manifest.json")).unwrap())
@@ -157,6 +164,49 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
     assert_eq!(verified.update.version, "2.0.0");
     assert_eq!(verified.bytes, PACKAGE_V2);
     assert_eq!(restarted.state().ready.unwrap().protocol_version, Some(7));
+}
+
+#[tokio::test]
+async fn concurrent_checks_wait_and_reuse_the_verified_package() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = AppUpdates::new(Ok(profile.path().join("updates")));
+    let feed = Feed::bind().await;
+    let manifest = feed.manifest("2.0.0", SIGNATURE_V2);
+    let (downloading, first_started) = oneshot::channel();
+    let (finish_download, finish) = oneshot::channel();
+    let mut downloading = Some(downloading);
+
+    let (first, second, ()) = tokio::join!(
+        cache.check(Ok(feed.updater(false)), move |state| {
+            if matches!(state.activity, UpdateActivity::Downloading { .. }) {
+                downloading.take().unwrap().send(()).unwrap();
+            }
+        }),
+        async {
+            first_started.await.unwrap();
+            let mut second = pin!(cache.check(Ok(feed.updater(false)), |_| {}));
+            poll_fn(|cx| {
+                assert!(second.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            assert!(matches!(
+                cache.state().activity,
+                UpdateActivity::Downloading { .. }
+            ));
+            finish_download.send(()).unwrap();
+            second.await
+        },
+        async {
+            feed.announce(&manifest).await;
+            finish.await.unwrap();
+            feed.reply("/package", "200 OK", PACKAGE_V2).await;
+            feed.announce(&manifest).await;
+        }
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
 }
 
 #[tokio::test]
@@ -209,6 +259,31 @@ async fn offline_restore_removes_a_corrupted_package() {
         .await
         .unwrap()
         .is_none());
+    assert!(cache.state().ready.is_none());
+    assert!(matches!(
+        cache.state().activity,
+        UpdateActivity::Idle { checked: false }
+    ));
+    assert!(!directory.join("2.0.0").exists());
+}
+
+#[tokio::test]
+async fn a_failed_feed_check_still_discards_a_corrupted_ready_package() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let cache = AppUpdates::new(Ok(directory.clone()));
+    let feed = Feed::bind().await;
+    feed.cache_v2(&cache).await;
+    std::fs::write(directory.join("2.0.0/package"), b"corrupt").unwrap();
+
+    let (result, ()) = tokio::join!(
+        cache.check(Ok(feed.updater(false)), |_| {}),
+        feed.reply("/latest.json", "404 Not Found", b"")
+    );
+    assert_eq!(
+        serde_json::to_value(result.unwrap_err()).unwrap()["code"],
+        "shell_update_check_failed"
+    );
     assert!(cache.state().ready.is_none());
     assert!(!directory.join("2.0.0").exists());
 }

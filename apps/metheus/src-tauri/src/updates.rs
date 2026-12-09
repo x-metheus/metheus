@@ -148,7 +148,14 @@ impl AppUpdates {
         self.change(
             |state| {
                 state.activity = match &result {
-                    Ok(()) => UpdateActivity::Idle { checked: true },
+                    Ok(ready) => {
+                        if let Some(ready) = ready {
+                            state.ready = Some(ready.clone());
+                        }
+                        UpdateActivity::Idle {
+                            checked: ready.is_none(),
+                        }
+                    }
                     Err(error) => UpdateActivity::Error {
                         error: error.clone(),
                     },
@@ -156,34 +163,37 @@ impl AppUpdates {
             },
             &mut notify,
         );
-        result
+        result.map(drop)
     }
 
     async fn check_and_cache(
         &self,
         updater: tauri_plugin_updater::Result<Updater>,
         notify: &mut impl FnMut(UpdateState),
-    ) -> Result<(), ShellError> {
+    ) -> Result<Option<ReadyUpdate>, ShellError> {
         let updater = Arc::new(updater.map_err(check_failed)?);
+        // Re-verify the cache even when the feed is unavailable.
+        let cached = self
+            .read_cache(Arc::clone(&updater))
+            .await
+            .map(|cached| cached.map(|verified| verified.ready()));
+        self.change(
+            |state| state.ready = cached.as_ref().ok().cloned().flatten(),
+            notify,
+        );
+
         let Some(mut update) = updater.check().await.map_err(check_failed)? else {
-            return Ok(());
+            return Ok(None);
         };
-        let directory = self.directory.clone()?;
-        let cached = read_cache(directory.clone(), Arc::clone(&updater)).await?;
-        let ready = cached.map(|cached| cached.ready());
-        if ready
-            .as_ref()
-            .is_some_and(|ready| ready.version == update.version)
-        {
-            self.change(|state| state.ready = ready, notify);
-            return Ok(());
+        if let Some(ready) = cached?.filter(|ready| ready.version == update.version) {
+            return Ok(Some(ready));
         }
+        let directory = self.directory.clone()?;
         self.change(
             |state| {
-                state.ready = ready;
                 state.activity = UpdateActivity::Downloading {
                     version: update.version.clone(),
-                };
+                }
             },
             notify,
         );
@@ -204,8 +214,7 @@ impl AppUpdates {
             .await
             .expect("update cache writer panicked")
             .map_err(download_failed)?;
-        self.change(|state| state.ready = Some(ready), notify);
-        Ok(())
+        Ok(Some(ready))
     }
 
     /// Restore and re-verify a cached release without requesting the feed or package.
@@ -217,7 +226,7 @@ impl AppUpdates {
         mut notify: impl FnMut(UpdateState),
     ) -> Result<Option<VerifiedUpdate>, ShellError> {
         let _operation = self.operation.lock().await;
-        let result = read_cache(self.directory.clone()?, Arc::new(updater)).await;
+        let result = self.read_cache(Arc::new(updater)).await;
         let ready = result
             .as_ref()
             .ok()
@@ -225,16 +234,17 @@ impl AppUpdates {
         self.change(|state| state.ready = ready, &mut notify);
         result
     }
-}
 
-async fn read_cache(
-    directory: PathBuf,
-    updater: Arc<Updater>,
-) -> Result<Option<VerifiedUpdate>, ShellError> {
-    tokio::task::spawn_blocking(move || restore_cache(&directory, &updater))
-        .await
-        .expect("update cache reader panicked")
-        .map_err(download_failed)
+    async fn read_cache(
+        &self,
+        updater: Arc<Updater>,
+    ) -> Result<Option<VerifiedUpdate>, ShellError> {
+        let directory = self.directory.clone()?;
+        tokio::task::spawn_blocking(move || restore_cache(&directory, &updater))
+            .await
+            .expect("update cache reader panicked")
+            .map_err(download_failed)
+    }
 }
 
 fn restore_cache(directory: &Path, updater: &Updater) -> io::Result<Option<VerifiedUpdate>> {
