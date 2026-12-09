@@ -1,0 +1,70 @@
+//! Frozen update routes for paired devices, independent of protocol compatibility.
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
+
+use super::{ApiError, Daemon, DaemonProblem, RequestJson};
+use crate::updates::{InstallError, Status, Updates};
+
+pub(super) fn routes(updates: Updates) -> Router<Daemon> {
+    Router::new()
+        .route("/update", get(read))
+        .route("/update/install", post(install))
+        .layer(Extension(updates))
+}
+
+async fn read(Extension(updates): Extension<Updates>) -> Json<Status> {
+    Json(updates.status())
+}
+
+#[derive(Deserialize, Serialize)]
+struct InstallVersion {
+    version: String,
+}
+
+async fn install(
+    State(daemon): State<Daemon>,
+    Extension(updates): Extension<Updates>,
+    RequestJson(confirmed): RequestJson<InstallVersion>,
+) -> Result<(StatusCode, Json<InstallVersion>), ApiError> {
+    let (_response_finished, wait_for_response) = oneshot::channel();
+    updates
+        .install(
+            &confirmed.version,
+            daemon.store.shutdown().clone(),
+            wait_for_response,
+        )
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(confirmed)))
+}
+
+impl From<InstallError> for ApiError {
+    fn from(error: InstallError) -> Self {
+        match error {
+            InstallError::NotReady => Self::coded(
+                StatusCode::CONFLICT,
+                DaemonProblem::UpdateNotReady,
+                "the requested Agent Daemon update is not ready",
+            ),
+            InstallError::InProgress => Self::coded(
+                StatusCode::CONFLICT,
+                DaemonProblem::UpdateInProgress,
+                "an Agent Daemon update is already in progress",
+            ),
+            InstallError::Preflight(_) => Self::coded(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                DaemonProblem::UpdatePreflightFailed,
+                "the Agent Daemon update did not report the expected version",
+            ),
+            InstallError::CacheRejected(_) | InstallError::Failed(_) => Self::coded(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                DaemonProblem::UpdateInstallFailed,
+                "the Agent Daemon could not install the update",
+            ),
+        }
+    }
+}

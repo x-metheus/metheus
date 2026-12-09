@@ -2,8 +2,8 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window } from "happy-dom";
 import { act } from "react";
-import type { BootstrapState, CancellationHandle, PendingPairingInfo } from "../../src/lib/generated/bindings.ts";
-import { nativeDefaults } from "./native-defaults.ts";
+import type { BootstrapState, CancellationHandle, DaemonHealthObservation, LocalReadiness, PendingPairingInfo } from "../../src/lib/generated/bindings.ts";
+import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
 self.onmessage = async ({ data: mode }) => {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -20,7 +20,10 @@ self.onmessage = async ({ data: mode }) => {
     IS_REACT_ACT_ENVIRONMENT: true,
   });
   const baseUrl = "https://daemon.example";
-  const protocolReady = Promise.withResolvers<string>();
+  const health = (connectionGeneration: string): DaemonHealthObservation => ({
+    connectionGeneration, protocolVersion: 8, instanceId: fixtureDaemonInstanceId,
+  });
+  const protocolReady = Promise.withResolvers<DaemonHealthObservation>();
   const notificationBot = { id: "notified", name: "Notification Bot", duties: null, allowAutonomousTaskCreation: false };
   const botNames = { "0": "Previous Bot", "1": "Replacement Bot" } as Record<string, string>;
   let current: BootstrapState = {
@@ -28,7 +31,7 @@ self.onmessage = async ({ data: mode }) => {
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
-    protocol: { version: 7 }, problem: null,
+    protocol: { version: 8, minDaemonVersion: 8 }, problem: null,
   };
   const opened: string[] = [];
   const cancelled: string[] = [];
@@ -37,7 +40,7 @@ self.onmessage = async ({ data: mode }) => {
   const candidate = "https://candidate.example";
   const pairingReady = Promise.withResolvers<BootstrapState | null>();
   const localExchangeReady = Promise.withResolvers<void>();
-  const localReady = Promise.withResolvers<{ attached: true; managed: true }>();
+  const localReady = Promise.withResolvers<LocalReadiness>();
   const localCodeReady = Promise.withResolvers<void>();
   const localCalls: { command: string; args: unknown }[] = [];
   const liveLink = mode === "onboarding-live-link";
@@ -73,7 +76,7 @@ self.onmessage = async ({ data: mode }) => {
       }
       case "ensure_local_daemon":
         if (args.connectionGeneration === "0") localCalls.push({ command, args });
-        if (liveLink || liveExchange) return { attached: false, managed: true };
+        if (liveLink || liveExchange) return { attached: false, managed: true, protocolVersion: 8 };
         if (mode !== "onboarding-local") throw new Error("Unexpected daemon check");
         return localReady.promise;
       case "local_daemon_pairing_code": {
@@ -90,7 +93,7 @@ self.onmessage = async ({ data: mode }) => {
         current = { ...current, paired: true, baseUrl: current.localDaemon.baseUrl, connectionGeneration: "1",
           localDaemon: { ...current.localDaemon, paired: true, managed: true } };
         return current;
-      case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;
+      case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : health(current.connectionGeneration);
       case "daemon_json_request": {
         const { connectionGeneration } = args.scope as CancellationHandle;
         if ((args.request as { path: string }).path === "/settings") return {
@@ -177,7 +180,7 @@ self.onmessage = async ({ data: mode }) => {
     const beforeRetry = localCalls.slice();
     await act(async () => start()?.click());
     const progress = root.querySelector('[role="status"]:not([aria-hidden="true"])')?.textContent?.trim();
-    await act(async () => localReady.resolve({ attached: true, managed: true }));
+    await act(async () => localReady.resolve({ attached: true, managed: true, protocolVersion: 8 }));
     const workspace = await waitForWorkspace("1");
     postMessage({ warning, beforeSubmit, modeError, selected, beforeRetry, progress, workspace, localCalls,
       sameWindow: browser.document.getElementById("root") === root,
@@ -201,7 +204,7 @@ self.onmessage = async ({ data: mode }) => {
   if (mode === "notification") {
     const workspaceBeforeClick = Boolean(root.querySelector("nav"));
     await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: baseUrl, connectionGeneration: "0" }, bot: notificationBot.id, requestId: "request", destination: "conversation" }));
-    await act(async () => protocolReady.resolve("0"));
+    await act(async () => protocolReady.resolve(health("0")));
     await waitForWorkspace("0");
     postMessage({ workspaceBeforeClick, selected: root.querySelector('nav [aria-current="page"]')?.textContent });
     return;

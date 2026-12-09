@@ -25,6 +25,9 @@ import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
 import { agentSettingsKey } from "../src/lib/providerSettings.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
+import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
+
+const daemonHealth = { service: "metheus-agent-daemon", protocolVersion: 8, instanceId: fixtureDaemonInstanceId };
 
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
 const local: LocalDaemonController = {
@@ -195,7 +198,7 @@ test("General switches local lifecycle modes, explains unmanaged attachment and 
   const restore = installNativeFixture({
     baseUrl, bootstrap,
     handlers: {
-      ensure_local_daemon: () => ({ attached: true, managed: false }),
+      ensure_local_daemon: () => ({ attached: true, managed: false, protocolVersion: 8 }),
       set_local_daemon_mode: args => {
         writes.push(args);
         bootstrap.localDaemon.mode = args.mode as LocalDaemonInfo["mode"];
@@ -209,6 +212,7 @@ test("General switches local lifecycle modes, explains unmanaged attachment and 
     return <GeneralSettings local={local} />;
   }
   try {
+    await daemonBootstrap();
     await withDesktop(async (browser, start) => {
       await start(["en"]);
       const getButton = (text: string) => [...browser.document.querySelectorAll("button")]
@@ -258,13 +262,13 @@ test("the open Conversation and composer follow a language change", async () => 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 7 },
+    protocol: { version: 8, minDaemonVersion: 8 },
     baseUrl: serviceUrl,
   });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
   const message = "message text must be nonempty";
   const fetcher = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ service: "metheus-agent-daemon", protocolVersion: 7 }))
+    .mockResolvedValueOnce(Response.json(daemonHealth))
     .mockResolvedValueOnce(Response.json({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] }))
     .mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } }))
     .mockResolvedValueOnce(Response.json({ code: "message_text_required", field: "text", message }, { status: 400 }));
@@ -360,11 +364,11 @@ test("Conversation navigation follows the Display Language", async () => {
   const baseUrl = "https://daemon.example";
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  client.setQueryData(["daemon-protocol", baseUrl], true);
+  client.setQueryData(["daemon-protocol", baseUrl, "0"], true);
   client.setQueryData(["agent-bots", baseUrl], []);
   client.setQueryData(agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }), configuredSettings);
   const restoreNative = installNativeFixture({
-    baseUrl, protocol: { version: 7 },
+    baseUrl, protocol: { version: 8, minDaemonVersion: 8 },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
@@ -452,7 +456,7 @@ const providerSettingsAccess = [["writable", true], ["read-only", false]] as con
 
 test.each(providerSettingsAccess)("an empty workspace requires a Provider Configuration with %s Settings", async (_, writable) => {
   await withSettingsResponses({
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
+    "/health": daemonHealth,
     "/bots": [],
     "/settings": { ...unconfiguredSettings, writable },
     "/settings/providers": { currentId: null, configurations: [] },
@@ -502,7 +506,7 @@ test.each(providerSettingsAccess)("an empty workspace requires a Provider Config
 test("pending and failed Agent Settings refreshes preserve the last confirmed provider state", async () => {
   const refreshedSettings = Promise.withResolvers<AgentSettings>();
   const responses: Record<string, unknown> = {
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
+    "/health": daemonHealth,
     "/bots": [],
     "/settings": configuredSettings,
   };
@@ -529,7 +533,7 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
 test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after provider removal with %s Settings", async (_, writable) => {
   let botCreations = 0;
   const responses: Record<string, unknown> = {
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
+    "/health": daemonHealth,
     "/bots": [],
     "/settings": configuredSettings,
     "/settings/providers": { currentId: null, configurations: [] },
@@ -615,7 +619,7 @@ function dispatchFileDrag(browser: Window, target: BrowserElement, type: "drop" 
 test.each(providerSettingsAccess)("provider removal preserves the Conversation draft and queued work with %s Settings", async (_, writable) => {
   const sent: unknown[] = [];
   const responses: Record<string, unknown> = {
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
+    "/health": daemonHealth,
     "/bots": [planner],
     "/bots/planner": plannerConversation,
     "/bots/planner/events": openEventStream,
@@ -703,7 +707,7 @@ async function withSettingsResponses(
   view: ReactNode,
 ) {
   const restoreNative = installNativeFixture({
-    protocol: { version: 7 },
+    protocol: { version: 8, minDaemonVersion: 8 },
     baseUrl,
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
@@ -808,7 +812,7 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
   const bot = { id: "planner", name: "Planner", duties: null };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
+    "/health": daemonHealth,
     "/bots": [bot],
     "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
     "/bots/planner/scheduled-tasks": { plans: [], failures: [] },
@@ -833,7 +837,7 @@ test("actionable notification destinations select the correct Bot and drawer", a
   const snapshot = (bot: typeof chat) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
-    "/health": { service: "metheus-agent-daemon", protocolVersion: 7 },
+    "/health": daemonHealth,
     "/bots": [chat, reports],
     "/bots/chat": snapshot(chat),
     "/bots/reports": snapshot(reports),

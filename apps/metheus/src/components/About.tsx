@@ -5,18 +5,23 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { agentDaemon } from "../lib/agentDaemon.ts";
+import type { DaemonUpdate } from "../hooks/use-daemon-update.ts";
+import { agentDaemon, type DaemonUpdateStatus } from "../lib/agentDaemon.ts";
 import { setAboutOpen, setAutomaticUpdateChecks, useAppUi } from "../lib/appUiStore.ts";
 import { checkForAppUpdate, installAppUpdate, syncAutomaticUpdateChecks, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { activeProtocolMismatch, ProtocolMismatch, subscribeProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { daemonUpdateManualHint } from "../lib/daemonUpdates.ts";
 import { commands, type LogFolder, type UpdateState } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { connectionState, isCurrentConnection, subscribeConnection } from "../lib/pairing.ts";
 import { problemFromError, renderProblem } from "../lib/problems.ts";
 import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
+import { DaemonUpdateInstallButton } from "./DaemonUpdateConfirmation.tsx";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ReportProblem } from "./ReportProblem.tsx";
 import { UpdateInstallActions, useRemoteUpdateWarning } from "./UpdateInstallActions.tsx";
 
@@ -27,7 +32,11 @@ export function AboutLink() {
   </Button>;
 }
 
-export function AboutDialog({ appVersion }: { appVersion: string }) {
+export function AboutDialog({ appVersion, daemonUpdate, ownsManagedDaemon }: {
+  appVersion: string;
+  daemonUpdate: DaemonUpdate | undefined;
+  ownsManagedDaemon: boolean;
+}) {
   const { locale } = useDisplayLanguage();
   const open = useAppUi(state => state.aboutOpen);
   return <Dialog open={open} onOpenChange={setAboutOpen}>
@@ -36,7 +45,7 @@ export function AboutDialog({ appVersion }: { appVersion: string }) {
         <DialogTitle>{translate(locale, "native.menu.about")}</DialogTitle>
         <DialogDescription>{translate(locale, "about.appVersion", { version: appVersion })}</DialogDescription>
       </DialogHeader>
-      {open && <DaemonVersion />}
+      {open && <AboutDaemonUpdate update={daemonUpdate} ownsManagedDaemon={ownsManagedDaemon} />}
       {open && <AboutUpdateControls />}
       {open && <AboutDiagnostics />}
     </DialogContent>
@@ -146,6 +155,36 @@ function AboutUpdateControls() {
         syncAutomaticUpdateChecks(enabled);
       }} />
     </Field>
+  </div>;
+}
+
+function daemonUpdateMessage(locale: Locale, state: DaemonUpdateStatus["state"], ownsManagedDaemon: boolean) {
+  switch (state.kind) {
+    case "idle": return translate(locale, "daemonUpdate.idle");
+    case "downloading": return translate(locale, "daemonUpdate.downloading", { version: state.version });
+    case "ready": return translate(locale, "daemonUpdate.bannerReady", { version: state.version });
+    case "unavailable": {
+      if (state.reason === "self_update_managed" && ownsManagedDaemon) return;
+      return translate(locale, daemonUpdateManualHint(state.reason) ?? "connection.upgrade.remoteHint");
+    }
+  }
+}
+
+function AboutDaemonUpdate({ update, ownsManagedDaemon }: { update: DaemonUpdate | undefined; ownsManagedDaemon: boolean }) {
+  const { locale } = useDisplayLanguage();
+  const message = update?.installing ? translate(locale, "daemonUpdate.installing")
+    : update?.status && daemonUpdateMessage(locale, update.status.state, ownsManagedDaemon);
+  return <div className="grid gap-2">
+    {update?.status
+      ? <p role="status" className="text-sm text-muted-foreground">
+        {translate(locale, "about.daemonVersion", { version: update.status.version })}
+      </p>
+      : <DaemonVersion />}
+    {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
+    {update?.status?.state.kind === "ready" && <div>
+      <DaemonUpdateInstallButton update={update} version={update.status.state.version} />
+    </div>}
+    {update?.problem && <ProblemDisplay problem={update.problem} />}
   </div>;
 }
 

@@ -23,6 +23,8 @@ type AppUiState = {
   appearanceMode: ColorMode;
   automaticUpdateChecks: boolean;
   dismissedUpdateVersion: string | null;
+  dismissedDaemonUpdateVersions: Readonly<Record<string, string | undefined>>;
+  dismissedCombinedUpdates: Readonly<Record<string, string | undefined>>;
   selectedBots: Readonly<Record<string, string | undefined>>;
   connectionGeneration?: ConnectionGeneration;
   providerStepSkipped: boolean;
@@ -35,11 +37,13 @@ type AppUiState = {
 const appearanceKey = "metheus.appearance";
 const automaticUpdateChecksKey = "metheus.automaticUpdateChecks";
 const dismissedUpdateVersionKey = "metheus.dismissedUpdateVersion";
+const dismissedDaemonUpdateKey = (origin: string) => `metheus.dismissedDaemonUpdateVersion:${origin}`;
+const dismissedCombinedUpdateKey = (origin: string) => `metheus.dismissedCombinedUpdate:${origin}`;
 const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
 const closedSettings: SettingsState = { open: false, section: "general" };
 const appUiStore = createStore<AppUiState>({
   settings: closedSettings, aboutOpen: false, appearanceMode: "system", automaticUpdateChecks: true, dismissedUpdateVersion: null,
-  selectedBots: {}, providerStepSkipped: false,
+  dismissedDaemonUpdateVersions: {}, dismissedCombinedUpdates: {}, selectedBots: {}, providerStepSkipped: false,
   onboardingConnectionTab: "local", notificationTargets: [], tasksOpen: false, botAction: undefined,
 });
 
@@ -134,6 +138,30 @@ export function restoreDismissedUpdatePreference() {
 export function dismissAppUpdate(dismissedUpdateVersion: string) {
   writePreference(dismissedUpdateVersionKey, dismissedUpdateVersion);
   appUiStore.setState(state => ({ ...state, dismissedUpdateVersion }));
+}
+
+export function useDismissedDaemonUpdateVersion(origin: string | undefined) {
+  const version = useAppUi(state => origin === undefined ? undefined : state.dismissedDaemonUpdateVersions[origin]);
+  return version ?? (origin === undefined ? null : readPreference(dismissedDaemonUpdateKey(origin)));
+}
+
+export function dismissDaemonUpdate(origin: string, version: string) {
+  writePreference(dismissedDaemonUpdateKey(origin), version);
+  appUiStore.setState(state => ({
+    ...state, dismissedDaemonUpdateVersions: { ...state.dismissedDaemonUpdateVersions, [origin]: version },
+  }));
+}
+
+export function useDismissedCombinedUpdate(origin: string | undefined, appVersion: string | undefined, daemonVersion: string | undefined) {
+  const pair = useAppUi(state => origin === undefined ? undefined : state.dismissedCombinedUpdates[origin]);
+  if (origin === undefined || appVersion === undefined || daemonVersion === undefined) return false;
+  return (pair ?? readPreference(dismissedCombinedUpdateKey(origin))) === JSON.stringify([appVersion, daemonVersion]);
+}
+
+export function dismissCombinedUpdate(origin: string, appVersion: string, daemonVersion: string) {
+  const pair = JSON.stringify([appVersion, daemonVersion]);
+  writePreference(dismissedCombinedUpdateKey(origin), pair);
+  appUiStore.setState(state => ({ ...state, dismissedCombinedUpdates: { ...state.dismissedCombinedUpdates, [origin]: pair } }));
 }
 
 export function restoreSelectedBot(baseUrl: string) {

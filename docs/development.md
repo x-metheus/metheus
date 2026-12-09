@@ -56,6 +56,10 @@ Run these commands from the repository root. With mise activated in your shell, 
 
 The Cargo tests behind `mise run gen-types` also refresh the `conversation-snapshot-wire.ts` fixture. The desktop typecheck includes `tests/`, so keep test fixtures aligned with wire changes.
 
+### Protocol compatibility
+
+An additive change raises only the shared protocol version. Bump it at most once per release. A breaking change also raises the applicable minimum peer version. To remove a value, first stop writing it and keep reading it. Drop the reader in a later release that raises the applicable minimum. Keep `/health` and the `protocol_version_mismatch` response body frozen. [ADR 0029](agents/adr/0029-minimum-protocol-version.md)
+
 
 ### Standalone daemon
 

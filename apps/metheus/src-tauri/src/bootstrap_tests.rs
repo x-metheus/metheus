@@ -36,7 +36,10 @@ fn bootstrap_returns_only_public_connection_metadata() {
             "baseUrl": "https://daemon.example",
             "connectionGeneration": "0",
             "localDaemon": {"baseUrl": "http://127.0.0.1:8765", "mode": "background", "paired": false, "managed": false},
-            "protocol": {"version": metheus_daemon_instance::PROTOCOL_VERSION},
+            "protocol": {
+                "version": metheus_daemon_instance::PROTOCOL_VERSION,
+                "minDaemonVersion": metheus_daemon_instance::MIN_DAEMON_PROTOCOL_VERSION,
+            },
             "problem": null,
             "revokedOrigin": null,
             "preferredLanguages": sys_locale::get_locales().collect::<Vec<_>>(),

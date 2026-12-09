@@ -260,9 +260,22 @@ mod tests {
             instance.id,
             Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
             Desktops::new(store.clone()),
-            crate::api::DiagnosticsSource {
-                started_at: std::time::Instant::now(),
-                diagnostics: metheus_logging::Diagnostics::default(),
+            crate::api::StatusSources {
+                diagnostics: crate::api::DiagnosticsSource {
+                    started_at: std::time::Instant::now(),
+                    diagnostics: metheus_logging::Diagnostics::default(),
+                },
+                updates: crate::updates::Updates::prepare(crate::updates::Startup {
+                    version: crate::BUILD_VERSION,
+                    enabled: false,
+                    managed: false,
+                    executable: None,
+                    update_bundled_model: true,
+                    target: None,
+                    feed: "",
+                    public_key: "",
+                })
+                .0,
             },
         );
         let setup_path = format!("/bots/{bot}/scheduled-tasks/{task}/webhook");

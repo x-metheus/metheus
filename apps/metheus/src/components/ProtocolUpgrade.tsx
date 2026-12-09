@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { appReleasesUrl, checkForAppUpdate, installAppUpdate, isUpdateProtocolMismatch, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
+import { agentDaemon } from "../lib/agentDaemon.ts";
+import { appReleasesUrl, checkForAppUpdate, installAppUpdate, isAppUpdateIncompatible, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { refreshDaemonHealthProtocol, type ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { daemonUpdateManualHint, installDaemonUpdate } from "../lib/daemonUpdates.ts";
 import { commands, type ReadyUpdate } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -12,15 +15,17 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError } from "../lib/problems.ts";
 import { AboutLink } from "./About.tsx";
 import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
+import { DaemonUpdateConfirmation } from "./DaemonUpdateConfirmation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ReportProblem } from "./ReportProblem.tsx";
 
-export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, shellProblems }: {
+export function ProtocolUpgrade({ mismatch, local, paired, checking, localError, retry, actions, shellProblems }: {
   mismatch: ProtocolMismatch;
   local: boolean;
+  paired: boolean;
   checking: boolean;
   localError: DisplayProblem | undefined;
-  retry: () => Promise<number | void>;
+  retry: (signal?: AbortSignal) => Promise<number | void>;
   actions: ReactNode;
   shellProblems?: ReactNode;
 }) {
@@ -28,10 +33,33 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<"connection.upgrade.checking" | "connection.upgrade.installing" | number>();
+  const [status, setStatus] = useState<"connection.upgrade.checking" | "connection.upgrade.installing" | "daemonUpdate.installing" | number>();
   const [error, setError] = useState<DisplayProblem>();
   const problem = error ?? localError;
-  const olderApp = mismatch.daemonVersion > mismatch.appVersion;
+  const olderApp = mismatch.reason === "app-too-old";
+  const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
+  const daemonUpdate = useQuery({
+    queryKey: ["daemon-update", scope],
+    queryFn: ({ signal }) => agentDaemon.updateStatus(scope, signal),
+    enabled: paired && !olderApp,
+    retry: false,
+  });
+  const daemonState = daemonUpdate.isError ? undefined : daemonUpdate.data?.state;
+  const daemonTarget = daemonState?.kind === "ready" ? daemonState.version : undefined;
+  const manualHint = (daemonState?.kind === "unavailable" ? daemonUpdateManualHint(daemonState.reason) : undefined) ??
+    (local && !daemonState ? "connection.upgrade.localHint" : "connection.upgrade.remoteHint");
+  const installController = useRef<AbortController>(null);
+  useEffect(() => () => installController.current?.abort(), []);
+  const retryDelay = useRef(2_000);
+  const backgroundRetry = useEffectEvent(() => { void retry(); });
+  useEffect(() => {
+    if (!local || olderApp || checking || busy) return;
+    const timer = setTimeout(() => {
+      retryDelay.current = Math.min(retryDelay.current * 2, 30_000);
+      backgroundRetry();
+    }, retryDelay.current);
+    return () => clearTimeout(timer);
+  }, [local, olderApp, checking, busy, mismatch]);
   const [ready, setReady] = useState<ReadyUpdate | null>(null);
   useEffect(() => {
     if (!olderApp) return;
@@ -51,7 +79,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
     return () => controller.abort();
   }, [olderApp, mismatch]);
   const checkingHealth = olderApp && health?.mismatch !== mismatch;
-  const warning = olderApp && health?.mismatch === mismatch && isUpdateProtocolMismatch(ready, health.protocol)
+  const warning = olderApp && health?.mismatch === mismatch && isAppUpdateIncompatible(ready, health.protocol)
     ? translate(locale, "connection.upgrade.incompatibleUpdate") : undefined;
   const versions = new Intl.NumberFormat(locale, { useGrouping: false });
 
@@ -59,6 +87,32 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
     setError(undefined);
     try { await resultOf(commands.openBrowser(appReleasesUrl)); }
     catch (cause) { setError(problemFromError(cause)); }
+  }
+
+  async function installDaemon(target: string) {
+    if (installController.current || checking) return;
+    const controller = new AbortController();
+    installController.current = controller;
+    const { signal } = controller;
+    setBusy(true);
+    setError(undefined);
+    setStatus("daemonUpdate.installing");
+    try {
+      await installDaemonUpdate(scope, target, signal);
+      const version = await retry(signal);
+      if (!signal.aborted) {
+        setStatus(version ?? undefined);
+        void daemonUpdate.refetch();
+      }
+    } catch (cause) {
+      if (!signal.aborted) {
+        setStatus(undefined);
+        setError(problemFromError(cause));
+      }
+    } finally {
+      installController.current = null;
+      if (!signal.aborted) setBusy(false);
+    }
   }
 
   async function recover() {
@@ -70,6 +124,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       if (!olderApp) {
         const version = await retry();
         if (version !== undefined) setStatus(version);
+        if (paired) void daemonUpdate.refetch();
         return;
       }
       if (!signal || signal.aborted) return;
@@ -86,7 +141,6 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         setError({ code: "shell_update_unavailable" });
         return;
       }
-      const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
       const knownProtocol = health?.mismatch === mismatch ? health.protocol : mismatch.daemonVersion;
       const protocol = await refreshDaemonHealthProtocol(scope, signal).catch(cause => {
         if (signal.aborted || problemFromError(cause).code === "desktop_connection_changed") throw cause;
@@ -94,8 +148,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       });
       signal.throwIfAborted();
       setHealth({ mismatch, protocol });
-      const incompatibleUpdate = isUpdateProtocolMismatch(update, protocol);
-      if (incompatibleUpdate && (!warning || ready?.version !== update.version || ready.protocolVersion !== update.protocolVersion)) {
+      const incompatibleUpdate = isAppUpdateIncompatible(update, protocol);
+      if (incompatibleUpdate && (!warning || ready?.version !== update.version || ready.minDaemonProtocol !== update.minDaemonProtocol)) {
         setReady(update);
         setStatus(undefined);
         return;
@@ -119,8 +173,9 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         <CardTitle><h1 ref={heading} id="upgrade-title" tabIndex={-1}>
           {translate(locale, olderApp ? "connection.upgrade.appTitle" : "connection.upgrade.daemonTitle")}
         </h1></CardTitle>
-        <CardDescription role={warning ? "status" : undefined}>{warning ?? translate(locale, olderApp
-          ? "connection.upgrade.appHint" : local ? "connection.upgrade.localHint" : "connection.upgrade.remoteHint")}</CardDescription>
+        <CardDescription role={warning ? "status" : undefined}>{warning ?? (olderApp
+          ? translate(locale, "connection.upgrade.appHint")
+          : daemonTarget ? translate(locale, "daemonUpdate.ready", { version: daemonTarget }) : translate(locale, manualHint))}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <p className="break-all text-muted-foreground">{new URL(mismatch.baseUrl).host}</p>
@@ -128,7 +183,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           <dt>Metheus</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.appVersion) })}</dd>
           <dt>Agent Daemon</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.daemonVersion) })}</dd>
         </dl>
-        {warning && <Button type="button" variant="link" className="w-fit px-0" disabled={busy} onClick={() => void openReleases()}>
+        {(warning || (!olderApp && !daemonTarget)) && <Button type="button" variant="link" className="w-fit px-0" disabled={busy} onClick={() => void openReleases()}>
           {translate(locale, "connection.upgrade.viewReleases")}
         </Button>}
         {status !== undefined && <p role="status" className="text-muted-foreground">
@@ -140,10 +195,15 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         <ReportProblem key={`report-${mismatch.connectionGeneration}`} protocolBlock={{ mismatch, local }} />
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
-        <Button disabled={busy || checking || checkingHealth} onClick={() => void recover()}>
+        {!olderApp && daemonTarget ? <DaemonUpdateConfirmation key={daemonTarget} version={daemonTarget}
+          label={translate(locale, "daemonUpdate.install")} onConfirm={() => void installDaemon(daemonTarget)}
+          trigger={<Button type="button" disabled={busy || checking}>
+            {busy && <Spinner data-icon="inline-start" />}
+            {translate(locale, "daemonUpdate.install")}
+          </Button>} /> : <Button disabled={busy || checking || checkingHealth} onClick={() => void recover()}>
           {(busy || checking || checkingHealth) && <Spinner data-icon="inline-start" />}
           {translate(locale, !olderApp ? "connection.upgrade.checkAgain" : ready ? "update.installAndRestart" : "connection.upgrade.checkUpdates")}
-        </Button>
+        </Button>}
         {actions}
         <AboutLink />
       </CardFooter>

@@ -5,7 +5,7 @@ import {
   assertActiveScope, connectionChanged, daemonBootstrap, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
   type NativeResult,
 } from "./daemonIpc.ts";
-import { probeDaemonProtocol, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
@@ -13,7 +13,7 @@ import type {
   Item as ConversationItem, Message as AgentMessage, ReplyFragment,
   ScheduledRunFailure, SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
-import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
+import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 
 export type {
@@ -21,6 +21,13 @@ export type {
   ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
   Question as BotQuestionPrompt, ScheduledRunFailure, ScheduledTaskSettingsShortcut, Work as AgentWork,
 } from "./generated/daemonApi.ts";
+
+// Future items still have positions and settlement state for paging and caching.
+export type WireTimelineItem = ConversationItem | { kind: string; position: string; settled: boolean };
+export type WireTimelinePage = Omit<ConversationTimelinePage, "items"> & { items: WireTimelineItem[] };
+export type WireConversationSnapshot = Omit<ConversationSnapshot, "items" | "unsettled"> & WireTimelinePage & {
+  unsettled: WireTimelineItem[];
+};
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
@@ -178,6 +185,13 @@ export function isRetryableMessageSendError(error: unknown): boolean {
 const messageSendRetryDelays = [250, 500];
 
 type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
+const updatePath = "/update";
+const installUpdatePath = "/update/install";
+
+export interface DaemonUpdateStatus {
+  version: string;
+  state: { kind: "idle" } | { kind: "downloading" | "ready"; version: string } | { kind: "unavailable"; reason: string };
+}
 
 async function pairedScope(): Promise<ConnectionScope> {
   const visible = visibleConnectionScope();
@@ -194,12 +208,16 @@ async function request(path: string, options: JsonRequestOptions = {}, expectedS
   const { signal } = options;
   signal?.throwIfAborted();
   const scope = expectedScope ?? await pairedScope();
+  const method = options.method ?? "GET";
+  const updateOperation = (method === "GET" && path === updatePath) || (method === "POST" && path === installUpdatePath);
   const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
-  if (mismatch) throw mismatch;
+  if (mismatch && !updateOperation) throw mismatch;
+  if (updateOperation) await assertActiveScope(scope);
   const response = await withDaemonCancellation(scope, signal, cancellationId => commands.daemonJsonRequest(scope, {
-    method: options.method ?? "GET", path, body: options.body ?? null,
-  }, cancellationId)).catch((cause: unknown) => {
+    method, path, body: options.body ?? null,
+  }, cancellationId)).catch(async (cause: unknown) => {
     signal?.throwIfAborted();
+    await throwNativeHealthMismatch(cause, scope, signal);
     if (cause instanceof DaemonError) throw cause;
     throw new DaemonError(undefined, problemFromError(cause), { cause });
   });
@@ -221,6 +239,14 @@ export function workNeedsProvider(work?: AgentWork) {
   return work?.reason === "provider_unconfigured" || work?.problem?.code === "provider_unconfigured";
 }
 
+async function throwNativeHealthMismatch(cause: unknown, scope: ConnectionScope, signal?: AbortSignal): Promise<void> {
+  if (typeof cause !== "object" || !cause || !("code" in cause) || cause.code !== "protocol_version_mismatch") return;
+  const appVersion = await assertActiveScope(scope);
+  signal?.throwIfAborted();
+  const mismatch = nativeProtocolMismatch(cause, scope.expectedOrigin, true, appVersion, scope.connectionGeneration);
+  if (mismatch) throw mismatch;
+}
+
 async function checkedResponse<T extends JsonResponse | AttachmentResponse<unknown>>(scope: ConnectionScope, response: T, signal?: AbortSignal): Promise<T> {
   if (response.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
   const protocolVersion = await assertActiveScope(scope);
@@ -231,8 +257,13 @@ async function checkedResponse<T extends JsonResponse | AttachmentResponse<unkno
     if (status === 401 && outcome.problem.code === "device_pairing_required") deviceRevoked(scope);
     throw new DaemonError(status, outcome.problem);
   }
+  if (outcome.kind === "unknown_daemon_problem") {
+    throw new DaemonError(status, {
+      code: "desktop_unknown_daemon_problem", daemonCode: outcome.code, message: outcome.message,
+    });
+  }
   if (outcome.kind === "protocol_mismatch") {
-    if (status === 409) throw reportProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocolVersion, scope.connectionGeneration);
+    if (status === 409) throw reportRequestProtocolMismatch(scope.expectedOrigin, outcome.protocolVersion, protocolVersion, scope.connectionGeneration);
     throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
   }
   return response;
@@ -253,7 +284,10 @@ async function requestAttachment<T>(
   const scope = expectedScope ?? await pairedScope();
   const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
   if (mismatch) throw mismatch;
-  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId));
+  const response = await withDaemonCancellation(scope, signal, cancellationId => run(scope, cancellationId)).catch(async (cause: unknown) => {
+    await throwNativeHealthMismatch(cause, scope, signal);
+    throw cause;
+  });
   const { status, outcome } = await checkedResponse(scope, response, signal);
   if (outcome.kind === "success") return outcome.value;
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
@@ -272,6 +306,18 @@ const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export const agentDaemon = {
+  async updateStatus(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonUpdateStatus> {
+    const status = await json<DaemonUpdateStatus>(updatePath, { signal }, scope);
+    if (typeof status?.version !== "string" || !status.version || typeof status.state?.kind !== "string" ||
+      (status.state.kind === "ready" && (typeof status.state.version !== "string" || !status.state.version))) {
+      throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+    }
+    return status;
+  },
+  async installUpdate(scope: ConnectionScope, version: string, signal: AbortSignal): Promise<void> {
+    const response = await request(installUpdatePath, { method: "POST", body: JSON.stringify({ version }), signal }, scope);
+    if (response.status !== 202) throw new DaemonError(response.status, { code: "shell_daemon_response_invalid" });
+  },
   async diagnostics(signal: AbortSignal, scope: ConnectionScope): Promise<DaemonDiagnostics> {
     const diagnostics = await json<DaemonDiagnostics>("/diagnostics", { signal }, scope);
     if (typeof diagnostics?.buildVersion !== "string" || diagnostics.buildVersion.trim() === "") {
@@ -283,12 +329,12 @@ export const agentDaemon = {
   create: (name: string, scope?: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
   async conversation(id: string, signal?: AbortSignal, expectedScope?: ConnectionScope) {
     const scope = expectedScope ?? await pairedScope();
-    const snapshot = await json<ConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
+    const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
     if (snapshot.work?.some(workNeedsProvider)) reportProviderUnconfigured(scope);
     return snapshot;
   },
   timelinePage: (id: string, before: string, limit: number, signal: AbortSignal, scope?: ConnectionScope) =>
-    json<ConversationTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
+    json<WireTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
   updateBot: (id: string, update: BotUpdate, scope?: ConnectionScope) =>
     json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope),
   async remove(id: string, scope?: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
@@ -458,7 +504,7 @@ export async function followConversation(
       if (event === "item") {
         const item = payload as ConversationItem;
         if (item?.kind === "message" && workNeedsProvider(item.work)) reportProviderUnconfigured(scope);
-      } else if (event === "error" && decodeProblem(payload)?.code === "provider_unconfigured") {
+      } else if (event === "error" && decodeDaemonProblem(payload)?.code === "provider_unconfigured") {
         reportProviderUnconfigured(scope);
       }
       received({ id, event, data: payload });
@@ -505,7 +551,7 @@ function readEventData<T>(data: string): T {
 
 function readStreamError(data: string, scope: ConnectionScope): unknown {
   const payload = readEventData<unknown>(data);
-  const problem = decodeProblem(payload);
+  const problem = decodeDaemonProblem(payload);
   if (problem?.code === "provider_unconfigured") reportProviderUnconfigured(scope);
   if (problem?.code === "storage_failed") throw new DaemonError(500, problem);
   return payload;
@@ -541,6 +587,7 @@ async function followDaemonEvents(
     });
   } catch (cause) {
     signal.throwIfAborted();
+    await throwNativeHealthMismatch(cause, scope, streamSignal);
     if (cause instanceof DaemonError) throw cause;
     throw new DaemonError(undefined, problemFromError(cause), { cause });
   } finally {

@@ -1,6 +1,6 @@
 //! Credential-free Agent Daemon connection metadata and its Tauri IPC bindings.
 
-use metheus_daemon_instance::PROTOCOL_VERSION;
+use metheus_daemon_instance::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use metheus_protocol::{diagnostics::DaemonDiagnostics, Problem, ProblemBody};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -79,10 +79,12 @@ pub(super) struct LocalDaemonInfo {
     pub(super) managed: bool,
 }
 
-/// The exact protocol version used by this desktop.
+/// The desktop protocol version and the oldest Agent Daemon it supports.
 #[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 struct DaemonProtocol {
     version: u32,
+    min_daemon_version: u32,
 }
 
 /// Connection metadata shared with the main WebView.
@@ -119,6 +121,7 @@ impl BootstrapState {
             local_daemon,
             protocol: DaemonProtocol {
                 version: PROTOCOL_VERSION,
+                min_daemon_version: MIN_DAEMON_PROTOCOL_VERSION,
             },
             problem,
             revoked_origin,

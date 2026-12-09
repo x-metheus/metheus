@@ -54,7 +54,11 @@ impl Connection {
         let verified;
         let client = match self.local_instance_id {
             Some(id) => {
-                verified = local.verified_client(id, &self.base_url).await?;
+                verified = if is_daemon_update_request(&method, path) {
+                    local.verified_connection(&self.base_url, Some(id)).await?.0
+                } else {
+                    local.verified_client(id, &self.base_url).await?
+                };
                 &verified
             }
             None => https.await?,
@@ -64,6 +68,13 @@ impl Connection {
             .bearer_auth(&self.token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION.to_string()))
     }
+}
+
+pub(super) fn is_daemon_update_request(method: &Method, path: &str) -> bool {
+    matches!(
+        (method.as_str(), path),
+        ("GET", "/update") | ("POST", "/update/install")
+    )
 }
 
 #[derive(Serialize, Type)]

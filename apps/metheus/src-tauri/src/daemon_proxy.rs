@@ -1,9 +1,11 @@
 //! Restricted native transport for desktop Agent Daemon requests.
 
 use std::collections::{hash_map::Entry, HashMap};
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
+use metheus_daemon_instance::MIN_DAEMON_PROTOCOL_VERSION;
 use metheus_protocol::{
     diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
 };
@@ -16,7 +18,8 @@ use tauri::{Manager, Runtime, State, Webview};
 use tokio::sync::{oneshot, OnceCell};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent_daemon::{daemon_request_error, probe_remote_protocol, LocalDaemon};
+use crate::agent_daemon::{daemon_request_error, probe_remote_health, LocalDaemon};
+use crate::connection::is_daemon_update_request;
 use crate::connection_ipc::{
     CancellationHandle, CancellationId, ConnectionGeneration, ConnectionScope,
 };
@@ -52,8 +55,15 @@ pub(super) struct Proxy {
     pub(super) connection: Option<Connection>,
     pub(super) generation: ConnectionGeneration,
     https: OnceCell<Client>,
+    protocol_mismatch: Mutex<Option<PeerProtocolMismatch>>,
     retired: CancellationToken,
     requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
+}
+
+#[derive(Clone, Copy)]
+enum PeerProtocolMismatch {
+    DaemonTooOld(u32),
+    AppTooOld(u32),
 }
 
 struct CancellableRequest {
@@ -80,6 +90,7 @@ impl Proxy {
             connection,
             generation,
             https: OnceCell::new(),
+            protocol_mismatch: Mutex::new(None),
             retired: CancellationToken::new(),
             requests: Mutex::new(HashMap::new()),
         }
@@ -112,6 +123,26 @@ impl Proxy {
             return Err(connection_changed());
         }
         Ok(())
+    }
+
+    fn remember_protocol_conflict(&self, version: u32) {
+        *self
+            .protocol_mismatch
+            .lock()
+            .expect("proxy protocol lock poisoned") =
+            Some(PeerProtocolMismatch::AppTooOld(version));
+    }
+
+    fn observe_remote_protocol(&self, version: u32) {
+        let mut mismatch = self
+            .protocol_mismatch
+            .lock()
+            .expect("proxy protocol lock poisoned");
+        // The daemon's advertised version does not tell us its minimum client version.
+        if !matches!(*mismatch, Some(PeerProtocolMismatch::AppTooOld(_))) {
+            *mismatch = (version < MIN_DAEMON_PROTOCOL_VERSION)
+                .then_some(PeerProtocolMismatch::DaemonTooOld(version));
+        }
     }
 
     fn requests(&self) -> MutexGuard<'_, HashMap<CancellationHandle, CancellableRequest>> {
@@ -320,6 +351,9 @@ impl JsonRequest {
         if self.body.is_some() && !matches!(method, Method::POST | Method::PUT | Method::PATCH) {
             return Err(request_denied("body"));
         }
+        if is_daemon_update_request(&method, &self.path) {
+            return Ok(method);
+        }
         let (path, query) = self
             .path
             .split_once('?')
@@ -437,6 +471,10 @@ enum JsonOutcome {
     Problem {
         problem: ProblemBody,
     },
+    UnknownDaemonProblem {
+        code: String,
+        message: String,
+    },
     ProtocolMismatch {
         protocol_version: u32,
     },
@@ -523,13 +561,79 @@ fn decode_json_outcome(status: StatusCode, bytes: &[u8]) -> JsonOutcome {
                 }
             }
         }
-        if let Ok(problem) = serde_json::from_slice::<ProblemBody>(bytes) {
-            if matches!(problem.problem, ProblemKind::Daemon(_)) {
+        match serde_json::from_slice::<ProblemBody>(bytes) {
+            Ok(problem) if matches!(problem.problem, ProblemKind::Daemon(_)) => {
                 return JsonOutcome::Problem { problem };
             }
+            Err(_) => {
+                if let Some(outcome) = decode_unknown_daemon_problem(bytes) {
+                    return outcome;
+                }
+            }
+            Ok(_) => {}
         }
     }
     invalid_json_outcome()
+}
+
+fn decode_unknown_daemon_problem(bytes: &[u8]) -> Option<JsonOutcome> {
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return None;
+    }
+
+    #[derive(Deserialize)]
+    struct Envelope {
+        code: String,
+        message: String,
+        #[serde(default, rename = "params")]
+        _params: serde_json::Map<String, Value>,
+        #[serde(rename = "field")]
+        _field: Option<String>,
+        #[serde(rename = "output")]
+        _output: Option<String>,
+    }
+
+    let Envelope { code, message, .. } = serde_json::from_slice(bytes).ok()?;
+    if !code.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        || !code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        || code.starts_with("shell_")
+        || code.starts_with("desktop_")
+        || code == "protocol_version_mismatch"
+    {
+        return None;
+    }
+
+    // Ask the typed reader whether it recognizes the tag, independent of its payload.
+    // A recognized code with invalid parameters must still fail validation.
+    let tag = serde::de::value::MapDeserializer::new(std::iter::once(("code", code.as_str())));
+    matches!(Problem::deserialize(tag), Err(ProblemTagError::Unknown))
+        .then_some(JsonOutcome::UnknownDaemonProblem { code, message })
+}
+
+#[derive(Debug)]
+enum ProblemTagError {
+    Unknown,
+    Invalid,
+}
+
+impl fmt::Display for ProblemTagError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("invalid daemon problem tag")
+    }
+}
+
+impl std::error::Error for ProblemTagError {}
+
+impl serde::de::Error for ProblemTagError {
+    fn custom<T: fmt::Display>(_message: T) -> Self {
+        Self::Invalid
+    }
+
+    fn unknown_variant(_variant: &str, _expected: &'static [&'static str]) -> Self {
+        Self::Unknown
+    }
 }
 
 fn invalid_json_outcome() -> JsonOutcome {
@@ -570,15 +674,22 @@ async fn send_json_request<R: Runtime>(
 ) -> Result<JsonResponse, ShellError> {
     let method = request.validate()?;
     let message_submission = method == Method::POST && request.path.ends_with("/messages");
-    let mut outgoing = paired_request(webview, proxy, connection, method, &request.path)
-        .await?
-        .header(ACCEPT, "application/json");
+    let update_request = is_daemon_update_request(&method, &request.path);
+    let outgoing = match paired_request(webview, proxy, connection, method, &request.path).await? {
+        ControlFlow::Continue(outgoing) => outgoing,
+        ControlFlow::Break(version) => return Ok(app_protocol_conflict(scope, version)),
+    };
+    let mut outgoing = outgoing.header(ACCEPT, "application/json");
     if let Some(body) = request.body {
         outgoing = outgoing.header(CONTENT_TYPE, "application/json").body(body);
     }
     let response = outgoing.send().await.map_err(daemon_request_error)?;
     let status = response.status().as_u16();
     let outcome = json_outcome(response, message_submission, &request.path).await?;
+    if let (false, JsonOutcome::ProtocolMismatch { protocol_version }) = (update_request, &outcome)
+    {
+        proxy.remember_protocol_conflict(*protocol_version);
+    }
     Ok(JsonResponse {
         connection_generation: scope.connection_generation,
         status,
@@ -586,19 +697,57 @@ async fn send_json_request<R: Runtime>(
     })
 }
 
+fn app_protocol_conflict(scope: &ConnectionScope, protocol_version: u32) -> JsonResponse {
+    JsonResponse {
+        connection_generation: scope.connection_generation,
+        status: StatusCode::CONFLICT.as_u16(),
+        outcome: JsonOutcome::ProtocolMismatch { protocol_version },
+    }
+}
+
+/// A cached App-too-old conflict returns the daemon version in `Break` before HTTP dispatch.
 async fn paired_request<R: Runtime>(
     webview: &Webview<R>,
     proxy: &Proxy,
     connection: &Connection,
     method: Method,
     path: &str,
-) -> Result<RequestBuilder, ShellError> {
+) -> Result<ControlFlow<u32, RequestBuilder>, ShellError> {
+    if !is_daemon_update_request(&method, path) {
+        let mismatch = *proxy
+            .protocol_mismatch
+            .lock()
+            .expect("proxy protocol lock poisoned");
+        match mismatch {
+            Some(PeerProtocolMismatch::DaemonTooOld(version)) => {
+                return Err(ShellError::protocol_mismatch(
+                    version,
+                    connection.base_url.clone(),
+                ));
+            }
+            Some(PeerProtocolMismatch::AppTooOld(version)) => {
+                return Ok(ControlFlow::Break(version))
+            }
+            None => {}
+        }
+    }
     connection
         .daemon_request(&webview.state::<LocalDaemon>(), method, path, proxy.https())
         .await
+        .map(ControlFlow::Continue)
 }
 
-/// Verify the Agent Daemon's protocol using its unauthenticated health endpoint.
+/// Protocol and Daemon Home identity from a successful scoped health probe.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DaemonHealthObservation {
+    connection_generation: ConnectionGeneration,
+    protocol_version: u32,
+    #[specta(type = String)]
+    instance_id: uuid::Uuid,
+}
+
+/// Read verified health, including the identity of an Agent Daemon below the protocol floor.
 #[tauri::command]
 #[specta::specta]
 pub(super) async fn probe_daemon_protocol<R: Runtime>(
@@ -606,19 +755,23 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
     proxy: State<'_, CurrentProxy>,
     scope: ConnectionScope,
     cancellation_id: Option<CancellationId>,
-) -> Result<ConnectionGeneration, ShellError> {
+) -> Result<DaemonHealthObservation, ShellError> {
     require_main(&webview)?;
     let proxy = proxy.get();
     proxy
         .run(&scope, cancellation_id, async {
             let url = proxy.probe_origin(&scope)?;
-            if url.scheme() == "https" {
-                probe_remote_protocol(
+            let health = if url.scheme() == "https" {
+                let health = probe_remote_health(
                     proxy.https().await?,
                     &scope.expected_origin,
                     Duration::from_secs(5),
                 )
                 .await?;
+                if proxy.connection.is_some() {
+                    proxy.observe_remote_protocol(health.protocol_version);
+                }
+                health
             } else {
                 let id = proxy
                     .connection
@@ -627,10 +780,15 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
                     .and_then(|connection| connection.local_instance_id);
                 webview
                     .state::<LocalDaemon>()
-                    .probe_verified_protocol(&scope.expected_origin, id)
-                    .await?;
-            }
-            Ok(scope.connection_generation)
+                    .verified_connection(&scope.expected_origin, id)
+                    .await?
+                    .1
+            };
+            Ok(DaemonHealthObservation {
+                connection_generation: scope.connection_generation,
+                protocol_version: health.protocol_version,
+                instance_id: health.instance_id,
+            })
         })
         .await
 }

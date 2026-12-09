@@ -4,7 +4,7 @@ import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 test("a failed send keeps one request ID through retries and reports the unconfirmed submission", async () => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 7 },
+    protocol: { version: 8, minDaemonVersion: 8 },
     baseUrl: "https://daemon.example",
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => new Response(null, { status: 504 })) as typeof fetch);

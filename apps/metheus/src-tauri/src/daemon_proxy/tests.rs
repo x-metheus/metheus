@@ -491,6 +491,14 @@ fn json_requests_require_the_active_origin_and_generation() {
         .expect_err("reject out-of-scope request");
         assert_eq!(error["code"], expected_code);
     }
+    let error = invoke(
+        "main",
+        Proxy::new(None, ConnectionGeneration::INITIAL),
+        "daemon_json_request",
+        json!({"scope": {"expectedOrigin": origin, "connectionGeneration": "0"}, "request": {"method": "GET", "path": "/update"}}),
+    )
+    .expect_err("update status requires a pairing");
+    assert_eq!(error["code"], "shell_connection_changed");
 }
 
 #[test]
@@ -506,9 +514,9 @@ fn same_origin_replacement_uses_the_new_token_and_rejects_the_old_generation() {
     let error = json_request(
         &window,
         &fixture.origin,
-        json!({"method": "GET", "path": "/bots"}),
+        json!({"method": "POST", "path": "/update/install", "body": "{\"version\":\"2.0.0\"}"}),
     )
-    .expect_err("old generation must be rejected even at the same origin");
+    .expect_err("an install from the old generation must be rejected even at the same origin");
     assert_eq!(error["code"], "shell_connection_changed");
     let server =
         fixture.serve_request_with_token("GET /bots HTTP/1.1", "replacement-token", |request| {
@@ -528,7 +536,7 @@ fn same_origin_replacement_uses_the_new_token_and_rejects_the_old_generation() {
 }
 
 #[test]
-fn health_probes_require_the_main_webview_and_an_allowed_origin_generation() {
+fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
     let origin = "https://daemon.example";
     let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
         .expect("valid fixture connection");
@@ -551,6 +559,36 @@ fn health_probes_require_the_main_webview_and_an_allowed_origin_generation() {
         .expect_err("reject out-of-scope probe before opening a connection");
         assert_eq!(error["code"], expected_code);
     }
+
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let listener = fixture
+        .listener
+        .try_clone()
+        .expect("share fixture listener");
+    let instance_id = fixture.id;
+    let old_protocol = PROTOCOL_VERSION - 1;
+    let server = thread::spawn(move || {
+        let mut request = accept_request(&listener);
+        assert_eq!(request.request, "GET /health HTTP/1.1");
+        assert!(!request.headers.contains_key("authorization"));
+        let health =
+            json!({"service": SERVICE, "instanceId": instance_id, "protocolVersion": old_protocol});
+        write_response(&mut request.wire, "200 OK", &health.to_string());
+    });
+    let observation = invoke_window(
+        &window,
+        "probe_daemon_protocol",
+        json!({"scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"}}),
+    )
+    .expect("probe verified local daemon");
+    assert_eq!(
+        observation,
+        json!({
+            "connectionGeneration": "0", "instanceId": instance_id, "protocolVersion": old_protocol,
+        })
+    );
+    server.join().expect("serve the health response");
 }
 
 #[test]
@@ -565,6 +603,10 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "HEAD", "path": "/diagnostics"}),
         json!({"method": "GET", "path": "/diagnostics?"}),
         json!({"method": "GET", "path": "/diagnostics?detail=true"}),
+        json!({"method": "POST", "path": "/update"}),
+        json!({"method": "GET", "path": "/update/install"}),
+        json!({"method": "GET", "path": "/update?"}),
+        json!({"method": "POST", "path": "/update/install?force=true"}),
         json!({"method": "POST", "path": "/api/pairing/exchange"}),
         json!({"method": "GET", "path": "/bots/abc/events"}),
         json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
@@ -710,7 +752,7 @@ fn desktop_diagnostics_works_without_pairing_and_requires_the_main_webview() {
         response,
         json!({
             "appVersion": window.package_info().version.to_string(),
-            "protocolVersion": 7,
+            "protocolVersion": PROTOCOL_VERSION,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "apps/metheus/src-tauri/src/main.rs:42"},
@@ -766,28 +808,49 @@ fn the_vault_route_accepts_the_encoded_handle_returned_by_the_daemon() {
 }
 
 #[test]
-fn a_different_loopback_instance_never_receives_the_device_bearer() {
+fn an_unverified_or_outdated_loopback_instance_never_receives_the_device_bearer() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
-    let listener = fixture
-        .listener
-        .try_clone()
-        .expect("share fixture listener");
-    let server = thread::spawn(move || {
-        let mut health = accept_request(&listener);
-        assert_eq!(health.request, "GET /health HTTP/1.1");
-        assert!(!health.headers.contains_key("authorization"));
-        let different = json!({"service": SERVICE, "instanceId": uuid::Uuid::new_v4(), "protocolVersion": PROTOCOL_VERSION});
-        write_response(&mut health.wire, "200 OK", &different.to_string());
-    });
-    let error = json_request(
-        &window,
-        &fixture.origin,
-        json!({"method": "GET", "path": "/bots"}),
-    )
-    .expect_err("reject a different daemon instance");
-    server.join().expect("finish unauthenticated health probe");
-    assert_eq!(error["code"], "shell_local_daemon_unverified");
+    for (id, version, path, expected) in [
+        (
+            uuid::Uuid::new_v4(),
+            PROTOCOL_VERSION,
+            "/bots",
+            "shell_local_daemon_unverified",
+        ),
+        (
+            uuid::Uuid::new_v4(),
+            PROTOCOL_VERSION - 1,
+            "/update",
+            "shell_local_daemon_unverified",
+        ),
+        (
+            fixture.id,
+            PROTOCOL_VERSION - 1,
+            "/bots",
+            "protocol_version_mismatch",
+        ),
+    ] {
+        let listener = fixture
+            .listener
+            .try_clone()
+            .expect("share fixture listener");
+        let server = thread::spawn(move || {
+            let mut health = accept_request(&listener);
+            assert_eq!(health.request, "GET /health HTTP/1.1");
+            assert!(!health.headers.contains_key("authorization"));
+            let body = json!({"service": SERVICE, "instanceId": id, "protocolVersion": version});
+            write_response(&mut health.wire, "200 OK", &body.to_string());
+        });
+        let error = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": "GET", "path": path}),
+        )
+        .expect_err("reject the loopback instance before sending a paired request");
+        server.join().expect("finish unauthenticated health probe");
+        assert_eq!(error["code"], expected);
+    }
     fixture
         .listener
         .set_nonblocking(true)
@@ -795,6 +858,43 @@ fn a_different_loopback_instance_never_receives_the_device_bearer() {
     assert!(
         matches!(fixture.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
     );
+}
+
+#[test]
+fn a_verified_outdated_loopback_instance_receives_paired_update_requests() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (method, path, status, code) in [
+        ("GET", "/update", "200 OK", 200),
+        ("POST", "/update/install", "202 Accepted", 202),
+    ] {
+        let listener = fixture
+            .listener
+            .try_clone()
+            .expect("share fixture listener");
+        let id = fixture.id;
+        let server =
+            thread::spawn(move || {
+                let mut health = accept_request(&listener);
+                assert_eq!(health.request, "GET /health HTTP/1.1");
+                assert!(!health.headers.contains_key("authorization"));
+                write_response(&mut health.wire, "200 OK", &json!({
+                "service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION - 1,
+            }).to_string());
+                let mut request = accept_request(&listener);
+                assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
+                assert_eq!(request.headers["authorization"], "Bearer fixture");
+                write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
+            });
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": method, "path": path}),
+        )
+        .expect("proxy the exact paired update operation");
+        assert_eq!(response["status"], code);
+        server.join().expect("serve the update request");
+    }
 }
 
 #[test]
@@ -868,6 +968,108 @@ fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
                 response["outcome"]["problem"]["code"],
                 "device_pairing_required"
             );
+        }
+    }
+}
+
+#[test]
+fn a_daemon_protocol_conflict_blocks_later_ordinary_requests_but_allows_updates() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.reply(
+        "GET /bots HTTP/1.1",
+        "409 Conflict",
+        r#"{"code":"protocol_version_mismatch","protocolVersion":9}"#,
+    );
+    let bots = || {
+        json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": "GET", "path": "/bots"}),
+        )
+    };
+    let mismatch = bots().expect("structured conflict from the daemon");
+    server.join().expect("daemon served the initial request");
+    assert_eq!(mismatch["status"], 409);
+    assert_eq!(
+        mismatch["outcome"],
+        json!({"kind": "protocol_mismatch", "protocolVersion": 9})
+    );
+
+    for (method, path, request_line, line, status) in [
+        ("GET", "/update", "GET /update HTTP/1.1", "200 OK", 200),
+        (
+            "POST",
+            "/update/install",
+            "POST /update/install HTTP/1.1",
+            "202 Accepted",
+            202,
+        ),
+    ] {
+        let server = fixture.reply(request_line, line, r#"{"version":"2.0.0"}"#);
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": method, "path": path}),
+        )
+        .expect("the paired update operation is still allowed");
+        assert_eq!(response["status"], status);
+        server.join().expect("daemon served the update operation");
+    }
+
+    assert_eq!(
+        bots().expect("the proxy returns the cached protocol conflict"),
+        mismatch
+    );
+    fixture.listener.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(fixture.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
+fn json_proxy_forwards_future_daemon_problems_and_rejects_invalid_problems() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (body, expected) in [
+        (
+            r#"{"code":"future_daemon_failure","message":"Diagnostic","params":{"seconds":8}}"#,
+            json!({"kind": "unknown_daemon_problem", "code": "future_daemon_failure", "message": "Diagnostic"}),
+        ),
+        (
+            r#"{"code":"shell_connection_changed","message":"Forged shell problem"}"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+        (
+            r#"{"code":"provider_model_list_too_large","message":"Missing limit"}"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+        (
+            r#"{"code":"future_daemon_failure","message":"Invalid parameters","params":[]}"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+        (
+            r#"["future_daemon_failure","Invalid body"]"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+    ] {
+        let server = fixture.reply("GET /bots HTTP/1.1", "409 Conflict", body);
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": "GET", "path": "/bots"}),
+        )
+        .expect("structured HTTP outcome");
+        server.join().expect("daemon served the request");
+        assert_eq!(response["status"], 409);
+        assert_eq!(response["outcome"]["kind"], expected["kind"]);
+        if expected["kind"] == "problem" {
+            assert_eq!(
+                response["outcome"]["problem"]["code"],
+                expected["problem"]["code"]
+            );
+        } else {
+            assert_eq!(response["outcome"], expected);
         }
     }
 }
@@ -1149,7 +1351,7 @@ fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
         ),
     ] {
         let fixture = LocalFixture::new();
-        let (_app, window, frames) = fixture.streaming_app();
+        let (_app, window, _) = fixture.streaming_app();
         let server = fixture.serve_request("GET /conversations/events HTTP/1.1", move |request| {
             write_response(&mut request.wire, status, body);
         });
@@ -1162,6 +1364,9 @@ fn a_retired_stream_does_not_return_a_revocation_or_protocol_mismatch() {
         assert_eq!(current["outcome"]["kind"], kind);
         server.join().expect("serve current response");
 
+        // A fresh pairing can dispatch before it receives any protocol conflict.
+        let fixture = LocalFixture::new();
+        let (_app, window, frames) = fixture.streaming_app();
         let (started, in_flight) = mpsc::channel();
         let (retired, release) = mpsc::channel();
         let server = fixture.serve_request("GET /conversations/events HTTP/1.1", move |request| {

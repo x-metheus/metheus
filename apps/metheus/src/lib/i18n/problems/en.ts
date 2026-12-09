@@ -60,6 +60,7 @@ export const enProblems = problemMessages({
   shell_update_unavailable: "A newer version of Metheus is not available yet.",
   shell_update_daemon_stop_failed: "Could not stop the Managed Agent Daemon for the update. Stop it and try again.",
   shell_update_install_failed: "Could not install the Metheus update. Try again or install the latest release manually.",
+  shell_daemon_update_timeout: "The Agent Daemon did not report version {target} within 60 seconds. Check the service status and logs on its host, then follow the rollback steps in the Agent Daemon guide.",
   shell_mcp_callback_failed: "Metheus could not receive the MCP authorization result. Start authorization again.",
   shell_mcp_callback_limit: "Too many MCP authorizations are pending. Cancel one and try again.",
   shell_notification_failed: "Could not show the Device Notification. Check the system notification settings for Metheus.",
@@ -232,9 +233,15 @@ export const enProblems = problemMessages({
   storage_failed: "The Agent Daemon could not read or save data.",
   storage_writer_unavailable: "The Agent Daemon could not confirm the change. Reload to check whether it was saved.",
 
+  update_not_ready: "The confirmed Agent Daemon update is no longer ready. Refresh the update status and try again.",
+  update_in_progress: "An Agent Daemon update is already in progress. Wait for the Agent Daemon to restart.",
+  update_preflight_failed: "The new Agent Daemon could not report the expected version. Check the Agent Daemon logs on the host.",
+  update_install_failed: "The Agent Daemon could not install its update. Check the Agent Daemon logs on the host.",
+
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address. Leave out paths and credentials.",
   desktop_not_agent_daemon: "This address does not point to an Agent Daemon. Use the address provided by your Agent Daemon.",
+  desktop_unknown_daemon_problem: "The Agent Daemon reported an error.",
   desktop_pairing_protocol_mismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",
   desktop_connection_changed: "The Agent Daemon connection changed. Reopen this screen and try again.",
   desktop_attachment_filename_too_long: "The file name “{name}” is too long. Shorten it and select the file again.",

@@ -23,6 +23,7 @@ import {
   activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
+import { refreshDaemonUpdateConnection } from "../lib/daemonUpdates.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
 import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -52,8 +53,10 @@ function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings
   return settingsFailed ? "settings-error" : "settings-loading";
 }
 
+export type DaemonReadiness = { scope: ConnectionScope; managed: boolean };
+
 export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
-  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0 }: {
+  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0, onDaemonReadiness }: {
   daemon: LocalDaemonInfo;
   paired: boolean;
   baseUrl: string;
@@ -64,6 +67,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   pairingPending?: boolean;
   menuProblem?: ShellNotice | undefined;
   notificationOpenProblem?: ShellNotice | undefined;
+  onDaemonReadiness?: (readiness: DaemonReadiness | undefined) => void;
 }) {
   const { locale } = useDisplayLanguage();
   const local = useLocalDaemon(daemon, paired, connectionGeneration, daemonRecoveryStarts);
@@ -74,15 +78,19 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
   const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
   const { check, checking } = local;
-  const retryDelay = useRef(2000);
   const [toolsProblem, setToolsProblem] = useState<ShellNotice>();
   const compatibility = useQuery({
-    queryKey: ["daemon-protocol", baseUrl],
+    queryKey: ["daemon-protocol", baseUrl, connectionGeneration],
     queryFn: ({ signal }) => probeDaemonProtocol(baseUrl, { signal, pairedScope: scope }),
     enabled: paired && !daemon.paired && !mismatch,
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
   const connectionReady = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  useEffect(() => {
+    if (!connectionReady || !onDaemonReadiness) return;
+    onDaemonReadiness({ scope, managed: daemon.paired && local.managed });
+    return () => onDaemonReadiness(undefined);
+  }, [connectionReady, daemon.paired, local.managed, onDaemonReadiness, scope]);
   const settings = useAgentSettings(scope, connectionReady);
   const queryClient = useQueryClient();
   useEffect(() => subscribeProviderUnconfigured(origin => {
@@ -115,40 +123,31 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     return () => { current = false; };
   }, [connectionGeneration, connectionReady]);
 
-  useEffect(() => {
-    if (!mismatch || !localMismatch || mismatch.daemonVersion >= mismatch.appVersion) {
-      retryDelay.current = 2000;
-      return;
-    }
-    if (checking) return;
-    const timer = setTimeout(() => {
-      retryDelay.current = Math.min(retryDelay.current * 2, 30_000);
-      void check(!paired, true);
-    }, retryDelay.current);
-    return () => clearTimeout(timer);
-  }, [check, checking, localMismatch, mismatch, paired]);
-
   const shellProblems = <>
     {menuProblem && <ProblemDisplay problem={menuProblem} />}
     {toolsProblem && <ProblemDisplay problem={toolsProblem} />}
     {notificationOpenProblem && <ProblemDisplay problem={notificationOpenProblem} />}
   </>;
   const pairingProblem = pairingError && <PairingProblem problem={pairingError} />;
-  if (mismatch) return <ProtocolUpgrade key={mismatch.baseUrl} mismatch={mismatch} local={localMismatch}
+  if (mismatch) return <ProtocolUpgrade key={JSON.stringify([mismatch.baseUrl, mismatch.reason])} mismatch={mismatch}
+    local={localMismatch} paired={paired}
     actions={paired ? <DisconnectService scope={scope} /> : <Button variant="outline" disabled={checking}
       onClick={() => clearProtocolMismatch(mismatch)}>{translate(locale, "connection.chooseAnother")}</Button>}
     shellProblems={<>{pairingProblem}{shellProblems}</>}
-    checking={localMismatch && checking} localError={localMismatch ? local.error : undefined} retry={async () => {
+    checking={localMismatch && checking} localError={localMismatch ? local.error : undefined} retry={async signal => {
       if (localMismatch) {
         await check(!paired, true);
-      } else {
-        try {
-          await probeDaemonProtocol(mismatch.baseUrl, { connectionGeneration });
+        return;
+      }
+      try {
+        if (paired) await refreshDaemonUpdateConnection(scope, signal);
+        else {
+          await probeDaemonProtocol(mismatch.baseUrl, { connectionGeneration, signal });
           clearProtocolMismatch(mismatch);
-        } catch (error) {
-          if (!(error instanceof ProtocolMismatch)) throw error;
-          return error.daemonVersion;
         }
+      } catch (error) {
+        if (!(error instanceof ProtocolMismatch)) throw error;
+        return error.daemonVersion;
       }
     }} />;
 

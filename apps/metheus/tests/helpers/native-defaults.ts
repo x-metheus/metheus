@@ -1,3 +1,5 @@
+export const fixtureDaemonInstanceId = "bd65c22d-6693-4ae6-a51d-349b28887223";
+
 export function nativeDefaults(command: string): null {
   switch (command) {
     case "set_automatic_update_checks":

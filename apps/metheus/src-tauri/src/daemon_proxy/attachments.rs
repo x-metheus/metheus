@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 
@@ -41,6 +42,7 @@ pub(crate) struct AttachmentResponse<T> {
 enum AttachmentOutcome<T> {
     Success { value: T },
     Problem { problem: ProblemBody },
+    UnknownDaemonProblem { code: String, message: String },
     ProtocolMismatch { protocol_version: u32 },
 }
 
@@ -181,8 +183,17 @@ async fn fetch_attachment<R: Runtime, T, F: Future<Output = Result<T, ShellError
 ) -> Result<AttachmentResponse<T>, ShellError> {
     let connection = proxy.paired_connection(scope)?;
     validate_path(path)?;
-    let response = paired_request(webview, proxy, connection, Method::GET, path)
-        .await?
+    let outgoing = match paired_request(webview, proxy, connection, Method::GET, path).await? {
+        ControlFlow::Continue(outgoing) => outgoing,
+        ControlFlow::Break(protocol_version) => {
+            return Ok(AttachmentResponse {
+                connection_generation: scope.connection_generation,
+                status: StatusCode::CONFLICT.as_u16(),
+                outcome: AttachmentOutcome::ProtocolMismatch { protocol_version },
+            })
+        }
+    };
+    let response = outgoing
         .header(CACHE_CONTROL, "no-store")
         .send()
         .await
@@ -195,6 +206,9 @@ async fn fetch_attachment<R: Runtime, T, F: Future<Output = Result<T, ShellError
     } else {
         attachment_failure(response).await?
     };
+    if let AttachmentOutcome::ProtocolMismatch { protocol_version } = &outcome {
+        proxy.remember_protocol_conflict(*protocol_version);
+    }
     Ok(AttachmentResponse {
         connection_generation: scope.connection_generation,
         status: status.as_u16(),
@@ -233,6 +247,9 @@ async fn attachment_failure<T>(response: Response) -> Result<AttachmentOutcome<T
     };
     match outcome {
         JsonOutcome::Problem { problem } => Ok(AttachmentOutcome::Problem { problem }),
+        JsonOutcome::UnknownDaemonProblem { code, message } => {
+            Ok(AttachmentOutcome::UnknownDaemonProblem { code, message })
+        }
         JsonOutcome::ProtocolMismatch { protocol_version } => {
             Ok(AttachmentOutcome::ProtocolMismatch { protocol_version })
         }

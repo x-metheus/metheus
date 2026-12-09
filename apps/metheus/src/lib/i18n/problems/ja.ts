@@ -61,6 +61,7 @@ export const jaProblems = problemMessages({
   shell_update_unavailable: "Metheus の新しいバージョンはまだ利用できません。",
   shell_update_daemon_stop_failed: "更新に必要な管理対象の Agent Daemon を停止できませんでした。Agent Daemon を停止してから、もう一度お試しください。",
   shell_update_install_failed: "Metheus の更新をインストールできませんでした。再試行するか、最新リリースを手動でインストールしてください。",
+  shell_daemon_update_timeout: "Agent Daemon は 60 秒以内にバージョン {target} を報告しませんでした。ホストのサービス状態とログを確認してから、Agent Daemon ガイドのロールバック手順に従ってください。",
   shell_mcp_callback_failed: "Metheus が MCP の認証結果を受け取れませんでした。認証をやり直してください。",
   shell_mcp_callback_limit: "進行中の MCP 認証が多すぎます。いずれかをキャンセルして再試行してください。",
   shell_notification_failed: "デバイス通知を表示できませんでした。システムで Metheus の通知設定を確認してください。",
@@ -233,9 +234,15 @@ export const jaProblems = problemMessages({
   storage_failed: "Agent Daemon はデータを読み込み、または保存できませんでした。",
   storage_writer_unavailable: "Agent Daemon は変更を確認できませんでした。再読み込みして、変更が保存されたか確認してください。",
 
+  update_not_ready: "確認した Agent Daemon の更新をインストールできる状態ではありません。更新の状態を再確認してからもう一度お試しください。",
+  update_in_progress: "Agent Daemon は更新中です。再起動が完了するまでお待ちください。",
+  update_preflight_failed: "新しい Agent Daemon が想定されたバージョンを報告できませんでした。ホストで Agent Daemon のログを確認してください。",
+  update_install_failed: "Agent Daemon の更新をインストールできませんでした。ホストで Agent Daemon のログを確認してください。",
+
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "Agent Daemon の HTTPS アドレスを入力してください。パスや認証情報は含めないでください。",
   desktop_not_agent_daemon: "このアドレスには Agent Daemon がありません。Agent Daemon が案内するアドレスを使用してください。",
+  desktop_unknown_daemon_problem: "Agent Daemon でエラーが発生しました。",
   desktop_pairing_protocol_mismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",
   desktop_connection_changed: "Agent Daemon への接続が変更されました。この画面を開き直して再試行してください。",
   desktop_attachment_filename_too_long: "ファイル名「{name}」が長すぎます。名前を短くしてから、ファイルを選び直してください。",

@@ -16,7 +16,7 @@ The Daemon Home is under the running account's home directory. On Linux and macO
 | `instance-id` | Stable UUID reported by `GET /health` and used by the desktop to detect a reset. |
 | `daemon.lock` | OS lock held for the lifetime of the process. A second launch using the same home fails with `daemon_already_running`. |
 | `workspace/` | Default Agent Workspace, shared by all Bots on the daemon. |
-| `cache/` and `logs/` | Created on demand for rebuildable Recall downloads and optional file logs. |
+| `cache/` and `logs/` | Created on demand for rebuildable Recall downloads, verified Agent Daemon update archives, and optional file logs. |
 
 Startup creates missing state under the lock and reuses valid existing files. Invalid identity or token files fail startup with `instance_id_invalid` or `settings_token_invalid`. On Unix, the daemon sets `0700` on the Daemon Home and managed subdirectories and `0600` on the database, its SQLite sidecars, the ID, and the token. On Windows it relies on the account's home directory permissions. Treat copies of the database and its sidecars as credentials. The earlier directory layout requires fresh setup, including Settings and device pairing. [Daemon Home specification](../../docs/specs/daemon-directory-layout.md)
 
@@ -26,10 +26,27 @@ Create or edit `config.toml` while the daemon is stopped. Changes apply on resta
 listen_port = 8765
 workspace = "workspace"
 host_tools_enabled = false
+self_update = true
 http_request_enabled = true
 ```
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
+
+### Standalone updates
+
+Use `metheus-agent-daemon --version` to print the executable's build version without opening a Daemon Home. A standalone release build checks the App release feed 15 seconds after startup and every six hours thereafter. It uses the host's proxy settings, verifies the signature of a newer release, and caches the archive and its signature in the Daemon Home. Paired desktops can read the running version and update status through `GET /update`.
+
+A paired desktop can install a ready release by confirming its version. The Agent Daemon verifies the cached archive again, runs the candidate's `--version`, and keeps the previous executable and its bundled `recall-model` directory, when used, with `.old` suffixes. It then drains work for up to five seconds and restarts in place with the same process ID. A model stored in the Daemon Home cache or at an override path stays in place.
+
+Set `self_update = false` in `config.toml` and restart the Agent Daemon to turn these checks off. Self-update is also unavailable on Windows and other platforms without a supported release archive, when the daemon account cannot write to the executable's directory, and in development builds without the release public key. Upgrade standalone installations in these cases from the [release archives](https://github.com/x-metheus/metheus/releases). A Managed Agent Daemon receives its updates with the App on its host.
+
+#### Roll back a standalone update
+
+1. Stop the Agent Daemon and disable automatic restarts. Confirm that the process has exited and its listener is down. Move the current executable to a spare path and rename the executable ending in `.old` back to its original name. If `recall-model.old` exists, move any current `recall-model` directory aside and rename `recall-model.old` to `recall-model`.
+2. If the new build migrated the database, restore the pre-migration `metheus.sqlite3.v<schema>-*.bak` snapshot from `backups/` in the Daemon Home. Choose the snapshot for the previous build's schema from immediately before that migration. Keep the stopped instance's existing `metheus.sqlite3` and any `-wal`, `-shm`, and `-journal` files together at a protected recovery path. Restore the snapshot as `metheus.sqlite3` with access limited to the daemon account, following [Offline backup and restore](#offline-backup-and-restore). This discards writes made after the migration. Keep the other Daemon Home files in place to preserve the instance identity and configuration.
+3. Check the restored executable with `--version`, start the Agent Daemon, and check that `/health` reports the previous instance ID. Re-enable your launcher after confirming the restored instance works.
+
+If the process stopped during the file swap, keep automatic restarts disabled while inspecting the install directory. The executable or model may be missing at its original path. Restore each `.old` file or directory that exists, moving any newly installed copy aside first. If you cannot identify a complete set of files from the previous release, reinstall that release's verified archive before restarting. Check whether the database was migrated and restore the snapshot if needed.
 
 <a id="replace-a-stopped-instance"></a>
 
@@ -333,7 +350,7 @@ The stream should wait for new events. Send a follow-up that asks for a longer r
 
 A Bot profile has `id`, `name`, `duties`, and `allowAutonomousTaskCreation`. Creating a Bot requires a nonempty name. Rename updates the name on the existing profile. The same ID opens the original Conversation before and after a restart.
 
-`GET /health` advertises `protocolVersion: 7`. Paired clients send `X-Metheus-Protocol-Version: 7` and require an exact match. Upgrade the Desktop App and Agent Daemon together. Startup migrates older databases to remove legacy tool rows and their replay events while preserving Conversation items and unresolved effect guards. The desktop uses a new protocol-versioned history cache namespace.
+`GET /health` advertises `protocolVersion: 8`. Paired clients send their own version in `X-Metheus-Protocol-Version`. This Agent Daemon accepts clients at protocol 8 or newer. The current Desktop App accepts daemons at protocol 8 or newer. Startup migrates older databases to remove legacy tool rows and their replay events while preserving Conversation items and unresolved effect guards. The desktop uses a new protocol-versioned history cache namespace.
 
 Deleting a Bot stops its Rig work and closes its Conversation and reply streams. The daemon removes its Conversation Timeline, Message History, events, work records, Observational Memory, Recall entries, and attachments with no remaining Conversation references. Shared UserMemory values and forgetting state survive. UserMemory inspection returns `source: null` if the original message was deleted.
 

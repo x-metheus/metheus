@@ -29,6 +29,8 @@ pub struct Config {
     pub listen_port: u16,
     pub workspace: PathBuf,
     pub host_tools_enabled: bool,
+    /// Whether a standalone Agent Daemon can prepare and install its own updates.
+    pub self_update: bool,
     /// Whether Bots can dispatch authenticated HTTP requests using bound Vault Credentials.
     pub http_request_enabled: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -44,6 +46,7 @@ impl Default for Config {
             listen_port: 8765,
             workspace: WORKSPACE.into(),
             host_tools_enabled: false,
+            self_update: true,
             http_request_enabled: true,
             mcp_read_tools: Vec::new(),
             mcp_oauth: McpOAuthConfig::default(),
@@ -157,7 +160,13 @@ pub const MANAGED_SHUTDOWN_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 pub const MANAGED_SESSION_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
+
+/// Oldest desktop protocol version accepted by the Agent Daemon.
+pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 8;
+
+/// Oldest Agent Daemon protocol version accepted by the desktop.
+pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 8;
 
 /// Header sent with paired-device requests to the Agent Daemon.
 pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";
@@ -225,6 +234,16 @@ mod tests {
         )
         .expect_err("Web search settings belong in SQLite");
         assert!(error.to_string().contains("unknown field `web_search`"));
+    }
+
+    #[test]
+    fn self_update_defaults_to_enabled_and_can_be_disabled() {
+        let existing: Config = toml::from_str("listen_port = 0").expect("existing config");
+        assert!(existing.self_update);
+        let opted_out: Config = toml::from_str("self_update = false").expect("update opt-out");
+        assert!(!opted_out.self_update);
+        let initialized = toml::to_string(&Config::default()).expect("default config");
+        assert!(initialized.contains("self_update = true"));
     }
 
     #[test]

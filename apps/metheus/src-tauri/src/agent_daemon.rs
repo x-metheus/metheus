@@ -15,8 +15,8 @@ use std::os::windows::process::CommandExt;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use metheus_daemon_instance::{
     Config, DaemonHome, DaemonHomeError, Health, ManagedSessionIdentity, MANAGED_SESSION_PATH_ENV,
-    MANAGED_SHUTDOWN_TOKEN_ENV, MANAGED_SHUTDOWN_TOKEN_HEADER, PROTOCOL_VERSION,
-    PROTOCOL_VERSION_HEADER, SERVICE,
+    MANAGED_SHUTDOWN_TOKEN_ENV, MANAGED_SHUTDOWN_TOKEN_HEADER, MIN_DAEMON_PROTOCOL_VERSION,
+    PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
 };
 use metheus_protocol::ShellProblem::*;
 use metheus_protocol::{ProblemBody, ProblemKind};
@@ -742,8 +742,7 @@ impl LocalDaemon {
         Ok(Some(LocalReadiness {
             attached,
             managed: managed_boot.is_some(),
-            protocol_version: (health.protocol_version != PROTOCOL_VERSION)
-                .then_some(health.protocol_version),
+            protocol_version: health.protocol_version,
         }))
     }
 
@@ -1091,10 +1090,7 @@ impl LocalDaemon {
             .readiness(address, intent)
             .await?
             .ok_or_else(unverified)?;
-        if let Some(version) = readiness.protocol_version {
-            check_pairing_protocol(version, &local_origin(address))?;
-        }
-        Ok(())
+        check_pairing_protocol(readiness.protocol_version, &local_origin(address))
     }
 
     /// Checks the saved origin and instance ID before the client can send device credentials.
@@ -1103,32 +1099,26 @@ impl LocalDaemon {
         id: Uuid,
         origin: &str,
     ) -> Result<Client, ShellError> {
+        let (client, health) = self.verified_connection(origin, Some(id)).await?;
+        check_pairing_protocol(health.protocol_version, origin)?;
+        Ok(client)
+    }
+
+    /// Verify the configured loopback origin and Daemon Home, including a saved pairing ID.
+    pub(super) async fn verified_connection(
+        &self,
+        origin: &str,
+        expected_id: Option<Uuid>,
+    ) -> Result<(Client, Health), ShellError> {
         let address = configured_address(self.home()?)?;
         if origin != local_origin(address) {
             return Err(unverified());
         }
         let (client, health) = self.verified_instance(address).await?;
-        if health.instance_id != id || health.protocol_version != PROTOCOL_VERSION {
-            return Err(unverified());
-        }
-        Ok(client)
-    }
-
-    /// Probe the configured loopback daemon and check its identity before reporting its protocol.
-    pub(super) async fn probe_verified_protocol(
-        &self,
-        origin: &str,
-        expected_id: Option<Uuid>,
-    ) -> Result<(), ShellError> {
-        let address = configured_address(self.home()?)?;
-        if origin != local_origin(address) {
-            return Err(unverified());
-        }
-        let (_, health) = self.verified_instance(address).await?;
         if expected_id.is_some_and(|id| id != health.instance_id) {
             return Err(unverified());
         }
-        check_pairing_protocol(health.protocol_version, origin)
+        Ok((client, health))
     }
 
     async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Health), ShellError> {
@@ -1349,12 +1339,21 @@ async fn exchange_remote_code(
     })
 }
 
-/// Read the frozen, credential-free HTTPS health contract with the native TLS client.
-pub(super) async fn probe_remote_protocol(
+async fn probe_remote_protocol(
     client: &Client,
     base_url: &str,
     timeout: Duration,
 ) -> Result<(), ShellError> {
+    let health = probe_remote_health(client, base_url, timeout).await?;
+    check_pairing_protocol(health.protocol_version, base_url)
+}
+
+/// Read the frozen, credential-free HTTPS health contract with the native TLS client.
+pub(super) async fn probe_remote_health(
+    client: &Client,
+    base_url: &str,
+    timeout: Duration,
+) -> Result<Health, ShellError> {
     let response = client
         .get(format!("{base_url}/health"))
         .timeout(timeout)
@@ -1382,14 +1381,7 @@ pub(super) async fn probe_remote_protocol(
         )
         .field("baseUrl"));
     }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ProtocolHealth {
-        #[serde(default)]
-        protocol_version: u32,
-    }
-    let health: ProtocolHealth = serde_json::from_value(health).map_err(|_| invalid_health())?;
-    check_pairing_protocol(health.protocol_version, base_url)
+    serde_json::from_value(health).map_err(|_| invalid_health())
 }
 
 pub(super) fn daemon_request_error(error: reqwest::Error) -> ShellError {
@@ -1492,7 +1484,7 @@ fn local_client() -> Result<Client, ShellError> {
 pub(super) async fn supports_protocol(client: &Client, origin: &str) -> bool {
     matches!(
         probe_health(client, origin, REQUEST_TIMEOUT).await,
-        Ok(HealthProbe::Ready(health)) if health.protocol_version == PROTOCOL_VERSION
+        Ok(HealthProbe::Ready(health)) if health.protocol_version >= MIN_DAEMON_PROTOCOL_VERSION
     )
 }
 
@@ -1520,7 +1512,7 @@ async fn probe_health(
 }
 
 fn check_pairing_protocol(version: u32, origin: &str) -> Result<(), ShellError> {
-    if version == PROTOCOL_VERSION {
+    if version >= MIN_DAEMON_PROTOCOL_VERSION {
         return Ok(());
     }
     Err(ShellError::protocol_mismatch(version, origin.into()))
@@ -1626,8 +1618,7 @@ enum HealthProbe {
 pub(super) struct LocalReadiness {
     attached: bool,
     managed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    protocol_version: Option<u32>,
+    protocol_version: u32,
 }
 
 #[tauri::command]
@@ -1684,10 +1675,7 @@ pub(super) async fn ensure_local_daemon(
     let Some(mut readiness) = state.readiness(address, intent).await? else {
         return Ok(None);
     };
-    if readiness
-        .protocol_version
-        .is_some_and(|version| version < PROTOCOL_VERSION)
-    {
+    if readiness.protocol_version < MIN_DAEMON_PROTOCOL_VERSION {
         let replacement = tauri::async_runtime::spawn_blocking(move || {
             app.state::<LocalDaemon>().replace_outdated_child(address)
         })
@@ -1705,9 +1693,7 @@ pub(super) async fn ensure_local_daemon(
             Err(error) => tracing::warn!(%error, "Could not run Agent Daemon recovery"),
         }
     }
-    *recovering = readiness
-        .protocol_version
-        .is_some_and(|version| version < PROTOCOL_VERSION);
+    *recovering = readiness.protocol_version < MIN_DAEMON_PROTOCOL_VERSION;
     commit.set_local_daemon_managed(readiness.attached && readiness.managed);
     Ok(Some(readiness))
 }

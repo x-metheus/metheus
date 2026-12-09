@@ -1,8 +1,8 @@
-import type { ConversationItem, ConversationSnapshot, ConversationTimelinePage } from "./agentDaemon.ts";
+import type { WireConversationSnapshot, WireTimelineItem, WireTimelinePage } from "./agentDaemon.ts";
 
 export type TimelineCacheKey = { daemon: string; bot: string };
 export type PositionRange = { start: bigint; end: bigint };
-export type CachedTimelineItem = { item: ConversationItem; cachedAt: number };
+export type CachedTimelineItem = { item: WireTimelineItem; cachedAt: number };
 
 export interface TimelineCacheTransaction {
   ranges(): Promise<PositionRange[]>;
@@ -22,13 +22,13 @@ export interface TimelineCacheStore {
 
 const retentionMs = 7 * 24 * 60 * 60 * 1000;
 
-type SnapshotPage = Pick<ConversationSnapshot, "items" | "unsettled" | "hasEarlier">;
+type SnapshotPage = Pick<WireConversationSnapshot, "items" | "unsettled" | "hasEarlier">;
 
 export interface CachedConversationTimeline {
   saveSnapshot(page: SnapshotPage): Promise<void>;
-  savePage(before: string, page: ConversationTimelinePage): Promise<void>;
-  saveLive(previousLatest: string, item: ConversationItem): Promise<void>;
-  readBefore(before: string, limit: number): Promise<ConversationTimelinePage | undefined>;
+  savePage(before: string, page: WireTimelinePage): Promise<void>;
+  saveLive(previousLatest: string, item: WireTimelineItem): Promise<void>;
+  readBefore(before: string, limit: number): Promise<WireTimelinePage | undefined>;
 }
 
 function mergeRanges(ranges: PositionRange[]): PositionRange[] {
@@ -52,7 +52,7 @@ function excludePosition(ranges: PositionRange[], position: bigint): PositionRan
   });
 }
 
-function pageRange(page: ConversationTimelinePage, end: bigint): PositionRange | undefined {
+function pageRange(page: WireTimelinePage, end: bigint): PositionRange | undefined {
   const first = page.items[0];
   if (!page.hasEarlier) return { start: 0n, end };
   if (first) return { start: BigInt(first.position), end };
@@ -154,7 +154,7 @@ export class TimelineCache {
   }
 
   private async save(
-    key: TimelineCacheKey, isCurrent: () => boolean, items: ConversationItem[], complete?: PositionRange, latest?: bigint,
+    key: TimelineCacheKey, isCurrent: () => boolean, items: WireTimelineItem[], complete?: PositionRange, latest?: bigint,
   ): Promise<void> {
     if (!isCurrent()) return;
     await this.use(() => this.store.withBot(key, "readwrite", async tx => {

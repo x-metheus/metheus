@@ -562,6 +562,14 @@ export type Problem =
 { code: "storage_failed" } |
 /**  The writer could not accept or acknowledge an operation. */
 { code: "storage_writer_unavailable" } |
+/**  The confirmed version does not match a ready update. */
+{ code: "update_not_ready" } |
+/**  An install has claimed the ready update. */
+{ code: "update_in_progress" } |
+/**  The staged executable could not report the target build version. */
+{ code: "update_preflight_failed" } |
+/**  The verified release could not be installed. */
+{ code: "update_install_failed" } |
 /**  The Action returned a report that did not follow the task's findings format. */
 { code: "scheduled_action_invalid_findings" } |
 /**  The Action reached its autonomous model budget. */
@@ -698,7 +706,11 @@ export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_key
 	max_kib: number,
 } } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
 	max_mib: number,
-} } | { code: "shell_update_check_failed" } | { code: "shell_update_download_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_daemon_stop_failed" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
+} } | { code: "shell_update_check_failed" } | { code: "shell_update_download_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_daemon_stop_failed" } | { code: "shell_update_install_failed" } |
+/**  The paired Agent Daemon did not report the installed version before the deadline. */
+{ code: "shell_daemon_update_timeout"; params: {
+	target: string,
+} } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 
 export type SingleSelection = {
 	questionId: string,

@@ -2,8 +2,8 @@ import * as tauriCore from "@tauri-apps/api/core";
 import * as tauriEvent from "@tauri-apps/api/event";
 import * as tauriWebview from "@tauri-apps/api/webview";
 import { mock } from "bun:test";
-import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonProtocol, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
-import { decodeProblem } from "../../src/lib/problems.ts";
+import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, DaemonProtocol, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
+import { decodeDaemonProblem } from "../../src/lib/problems.ts";
 
 const cancellations = new Map<string, AbortController>();
 const pendingFrames = new Map<string, { sequence: number; received: () => void }>();
@@ -19,7 +19,7 @@ interface NativeFixture {
 }
 
 let fixture: NativeFixture = {};
-const defaultProtocol = { version: 7 };
+const defaultProtocol = { version: 8, minDaemonVersion: 8 };
 const protocolHeader = "x-metheus-protocol-version";
 const defaultLocalDaemon = { baseUrl: "http://127.0.0.1:8765", mode: "manual" as const, managed: false, paired: false };
 
@@ -153,18 +153,24 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
     if (!request && !stream) {
       if (!response.ok || body === undefined) throw invalidResponse;
       if (record.service !== "metheus-agent-daemon") throw { ...invalidResponse, field: "baseUrl" };
-      const protocolVersion = record.protocolVersion ?? 0;
-      if (protocolVersion !== protocol.version) {
+      const { instanceId, protocolVersion = 0 } = record;
+      if (typeof instanceId !== "string" || typeof protocolVersion !== "number") throw invalidResponse;
+      if (protocolVersion < protocol.minDaemonVersion) {
         throw { code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion };
       }
-      return connectionGeneration;
+      return { connectionGeneration, protocolVersion, instanceId } satisfies DaemonHealthObservation;
     }
     let outcome: JsonResponse["outcome"];
     if (response.ok && text === "") outcome = { kind: "empty" };
     else if (response.ok && body !== undefined) outcome = { kind: "json", body };
     else if (status === 409 && record.code === "protocol_version_mismatch" && typeof record.protocolVersion === "number") {
       outcome = { kind: "protocol_mismatch", protocolVersion: record.protocolVersion };
-    } else outcome = { kind: "problem", problem: decodeProblem(body) ?? invalidResponse };
+    } else {
+      const decoded = decodeDaemonProblem(body);
+      outcome = decoded?.code === "desktop_unknown_daemon_problem"
+        ? { kind: "unknown_daemon_problem", code: decoded.daemonCode, message: String(record.message) }
+        : { kind: "problem", problem: decoded ?? invalidResponse };
+    }
     return { connectionGeneration, status, outcome } satisfies JsonResponse;
   } finally {
     if (cancellationId) cancellations.delete(cancellationId);

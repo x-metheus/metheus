@@ -23,8 +23,8 @@ export const commands = {
 	streamDaemonEvents: (handle: CancellationHandle, request: StreamRequest, frames: Channel<StreamFrame>, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("stream_daemon_events", { handle, request, frames }, options)),
 	/**  Release the next frame only after the WebView has processed this delivery. */
 	acknowledgeDaemonStream: (handle: CancellationHandle, sequence: number, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("acknowledge_daemon_stream", { handle, sequence }, options)),
-	/**  Verify the Agent Daemon's protocol using its unauthenticated health endpoint. */
-	probeDaemonProtocol: (scope: ConnectionScope, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<ConnectionGeneration, ShellError>(__TAURI_INVOKE("probe_daemon_protocol", { scope, cancellationId }, options)),
+	/**  Read verified health, including the identity of an Agent Daemon below the protocol floor. */
+	probeDaemonProtocol: (scope: ConnectionScope, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<DaemonHealthObservation, ShellError>(__TAURI_INVOKE("probe_daemon_protocol", { scope, cancellationId }, options)),
 	/**  Reserve a cancellation handle before starting the request so an early abort cannot race registration. */
 	registerDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("register_daemon_request", { handle }, options)),
 	/**  Cancel a registered request in its original connection scope. */
@@ -114,7 +114,7 @@ export type AttachmentDownload = {
 	filename: string,
 };
 
-export type AttachmentOutcome<T> = { kind: "success"; value: T } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
+export type AttachmentOutcome<T> = { kind: "success"; value: T } | { kind: "problem"; problem: ProblemBody } | { kind: "unknown_daemon_problem"; code: string; message: string } | { kind: "protocol_mismatch"; protocolVersion: number };
 
 /**  The original attachment MIME type and bounded binary data. */
 export type AttachmentPreview = {
@@ -187,9 +187,17 @@ export type DaemonDiagnostics = {
 	lastPanic: DiagnosticPanic | null,
 };
 
-/**  The exact protocol version used by this desktop. */
+/**  Protocol and Daemon Home identity from a successful scoped health probe. */
+export type DaemonHealthObservation = {
+	connectionGeneration: ConnectionGeneration,
+	protocolVersion: number,
+	instanceId: string,
+};
+
+/**  The desktop protocol version and the oldest Agent Daemon it supports. */
 export type DaemonProtocol = {
 	version: number,
+	minDaemonVersion: number,
 };
 
 /**  Diagnostics for the desktop process, independent of its Agent Daemon connection. */
@@ -251,7 +259,7 @@ export type InstallRecoveryAction = "start" | "dismiss";
 
 export type InstallRecoveryNotice = { kind: "update_failed"; version: string } | { kind: "manual_daemon_stopped" } | { kind: "update_failed_and_daemon_stopped"; version: string } | { kind: "daemon_recovery_failed" };
 
-export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
+export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "unknown_daemon_problem"; code: string; message: string } | { kind: "protocol_mismatch"; protocolVersion: number };
 
 export type JsonRequest = {
 	method: string,
@@ -281,7 +289,7 @@ export type LocalLifecycleMode = "background" | "app-bound" | "manual";
 export type LocalReadiness = {
 	attached: boolean,
 	managed: boolean,
-	protocolVersion?: number | null,
+	protocolVersion: number,
 };
 
 /**  The fixed log folders that may be opened from the main WebView. */
@@ -720,6 +728,14 @@ export type Problem =
 { code: "storage_failed" } |
 /**  The writer could not accept or acknowledge an operation. */
 { code: "storage_writer_unavailable" } |
+/**  The confirmed version does not match a ready update. */
+{ code: "update_not_ready" } |
+/**  An install has claimed the ready update. */
+{ code: "update_in_progress" } |
+/**  The staged executable could not report the target build version. */
+{ code: "update_preflight_failed" } |
+/**  The verified release could not be installed. */
+{ code: "update_install_failed" } |
 /**  The Action returned a report that did not follow the task's findings format. */
 { code: "scheduled_action_invalid_findings" } |
 /**  The Action reached its autonomous model budget. */
@@ -790,6 +806,8 @@ export type ReadyUpdate = {
 	version: string,
 	/**  Unsigned release metadata for compatibility messages. */
 	protocolVersion: number | null,
+	/**  Unsigned minimum Agent Daemon protocol accepted by this release. */
+	minDaemonProtocol: number | null,
 };
 
 /**  A command failure or the frozen protocol-mismatch response. */
@@ -802,7 +820,11 @@ export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_key
 	max_kib: number,
 } } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
 	max_mib: number,
-} } | { code: "shell_update_check_failed" } | { code: "shell_update_download_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_daemon_stop_failed" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
+} } | { code: "shell_update_check_failed" } | { code: "shell_update_download_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_daemon_stop_failed" } | { code: "shell_update_install_failed" } |
+/**  The paired Agent Daemon did not report the installed version before the deadline. */
+{ code: "shell_daemon_update_timeout"; params: {
+	target: string,
+} } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 
 /**  One delivery on a Conversation or Conversation Sync stream. */
 export type StreamFrame = {

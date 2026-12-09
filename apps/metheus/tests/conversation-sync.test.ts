@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
@@ -35,11 +35,13 @@ import { connectionState, disconnectService, initializeConnection, pairService }
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
+import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
-const protocol = { version: 7 };
+const protocol = { version: 8, minDaemonVersion: 8 };
 const service = "metheus-agent-daemon";
+const daemonHealth = { service, protocolVersion: protocol.version, instanceId: fixtureDaemonInstanceId };
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
 const reply: AgentMessage = { id: 9, role: "assistant", text: "The draft reads well." };
@@ -196,6 +198,32 @@ test.each([
   assertNotice();
 });
 
+test("a future Turn error stays readable when live and persisted Work reports it", () => {
+  const feed = createConversationFeed();
+  const problem = { code: "future_turn_failure", message: "English diagnostic from a newer daemon" };
+  const text = "The Agent Daemon reported an error.";
+  const assertNotice = () => {
+    const markup = conversationMarkup(feed);
+    expect(markup.match(/The Agent Daemon reported an error\./g)).toHaveLength(1);
+    expect(markup).not.toContain(problem.message);
+    expect(markup).not.toContain(`>${enProblemControls.retry}</button>`);
+  };
+
+  reconcileConversationSnapshot(feed, messageSnapshot([user]));
+  applyConversationFrame(feed, { id: "22", event: "error", data: { ...problem, turnId: "future", messageId: user.id } });
+  assertNotice();
+  expect(feed.cursor).toBe("22");
+
+  const work: AgentWork = { messageId: user.id, status: "failed", problem: problem as AgentWork["problem"] & object };
+  applyConversationFrame(feed, messageFrame("23", "1", user, work));
+  assertNotice();
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([user], "23"), work: [work] });
+  assertNotice();
+  applyConversationFrame(feed, { event: "error", data: { code: "shell_connection_changed", message: problem.message } });
+  expect(feed.error).toBeUndefined();
+  expect(conversationMarkup(feed)).toContain(text);
+});
+
 test("a live Turn write failure remains visible after reconnecting", async () => {
   const feed = createConversationFeed();
   const snapshot = messageSnapshot([user]);
@@ -330,7 +358,7 @@ test("a rejected Bot Question answer shows the localized problem on that questio
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "question_unknown_fixture", message: "Operator diagnostic only" }, { status: 400 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
-    expect(conversationMarkup(feed)).toContain("The address did not return a valid Agent Daemon response.");
+    expect(conversationMarkup(feed)).toContain("The Agent Daemon reported an error.");
     expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "request_invalid", message: "Operator diagnostic only" }, { status: 422 }));
@@ -618,7 +646,7 @@ type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send
 };
 
 type Session = ReturnType<typeof useConversationSession>;
-type OpenConversation = (snapshot: ConversationSnapshot, options?: SessionOptions) => Promise<{
+type OpenConversation = (snapshot: WireConversationSnapshot, options?: SessionOptions) => Promise<{
   session: () => Session;
   receive: (frame: ConversationFrame) => Promise<void>;
   scrollEarlier: () => Promise<void>;
@@ -923,6 +951,49 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
   });
 });
 
+test("Conversation history skips future item and card kinds while paging through their positions", async () => {
+  const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
+  const future = (position: string) => ({ kind: "future_item", position, settled: true });
+  const futureCard = { kind: "future_card", id: "future" } as unknown as NonNullable<AgentMessage["cards"]>[number];
+  const mixed: AgentMessage = { ...question, cards: [futureCard, card] };
+  const snapshot = {
+    ...messageSnapshot([]), hasEarlier: true,
+    items: [future("9"), { ...timelineMessage(10), message: mixed }],
+    unsettled: [{ ...future("1"), settled: false }],
+  } satisfies WireConversationSnapshot;
+  const requested: string[] = [];
+  const timelinePage: ConversationTransport["timelinePage"] = async (_bot, before) => {
+    requested.push(before);
+    if (before === "9") return { items: [future("6")], hasEarlier: true };
+    expect(before).toBe("6");
+    return { items: [timelineMessage(2)], hasEarlier: false };
+  };
+
+  await withConversationSession(async open => {
+    const active = await open(snapshot, { cache, timelinePage });
+    expect(visibleMessages(active.session())).toEqual([question]);
+    await active.receive({ id: "22", event: "item", data: future("11") });
+    await active.receive({ id: "22", event: "item", data: timelineMessage(11) });
+    await active.receive({ id: "23", event: "item", data: { ...timelineMessage(12), message: { ...mixed, id: 12 } } });
+    expect(visibleMessages(active.session())).toEqual([question, { ...question, id: 12 }]);
+    await active.scrollEarlier();
+    expect(visibleMessages(active.session())).toEqual([question, { ...question, id: 12 }]);
+    await active.scrollEarlier();
+    expect(visibleMessages(active.session()).map(({ id }) => id)).toEqual([2, 10, 12]);
+    expect(active.session().error).toBeUndefined();
+    expect(requested).toEqual(["9", "6"]);
+
+    expect(await cache.readBefore("12", 1)).toEqual({ items: [future("11")], hasEarlier: true });
+    const reopened = await open({
+      ...snapshot, cursor: "23", items: [...snapshot.items, future("11"), { ...timelineMessage(12), message: { ...mixed, id: 12 } }],
+    }, { cache, timelinePage });
+    await reopened.scrollEarlier();
+    expect(visibleMessages(reopened.session()).map(({ id }) => id)).toEqual([2, 10, 12]);
+    expect(reopened.session().error).toBeUndefined();
+    expect(requested).toEqual(["9", "6"]);
+  });
+});
+
 test("a Credential Request target pages past the gap into cached history and stops at the request", async () => {
   const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
   const request: CredentialRequest = {
@@ -1045,7 +1116,7 @@ test("Conversation Sync reports a terminal storage problem from the live stream"
   const restoreNative = installNativeFixture({ protocol, baseUrl });
   const problem = { code: "storage_failed", message: "English operator diagnostic" };
   const fetcher = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
+    .mockResolvedValueOnce(Response.json(daemonHealth))
     .mockResolvedValueOnce(new Response(`event: caught_up\ndata: null\n\nevent: error\ndata: ${JSON.stringify(problem)}\n\n`, {
       headers: { "content-type": "text/event-stream" },
     }));
@@ -1461,7 +1532,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   let streams = 0;
   fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${baseUrl}/bots`
     ? Response.json([bot])
-    : String(url) === `${baseUrl}/health` ? Response.json({ service, protocolVersion: protocol.version })
+    : String(url) === `${baseUrl}/health` ? Response.json(daemonHealth)
     : sse(++streams === 1
       ? alert("100", "background_result") + marker + liveAlert
       : alert("121", "actionable_failure") + marker + alert("122", "background_result", summary))) as typeof fetch);
@@ -1509,19 +1580,19 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 test.each([
   { name: "protocol-6 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
-  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 8 }, version: 8, guidance: "Check for updates" },
+  { name: "protocol-7 daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "On the computer running the Agent Daemon" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;
   const restoreNative = installNativeFixture({ protocol, baseUrl });
   const fetcher = spyOn(globalThis, "fetch");
   if (reconnect) {
-    fetcher.mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
+    fetcher.mockResolvedValueOnce(Response.json(daemonHealth))
       .mockResolvedValueOnce(new Response("", { headers: { "content-type": "text/event-stream" } }));
   }
   fetcher.mockImplementation((async (url: string | URL | Request) => {
     if (String(url) !== `${baseUrl}/health`) throw new Error("An incompatible daemon must not receive an authenticated request");
-    return Response.json({ service, ...health });
+    return Response.json({ service, instanceId: fixtureDaemonInstanceId, ...health });
   }) as typeof fetch);
   try {
     await syncConversations(
@@ -1584,7 +1655,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
     const headers = new Headers(options?.headers);
     if (url === `${baseUrl}/health`) {
       expect(headers.has("Authorization")).toBe(false);
-      return Response.json({ service, protocolVersion: protocol.version });
+      return Response.json(daemonHealth);
     }
     expect(headers.get("Authorization")).toBe("Bearer fixture-pairing");
     expect(headers.get("x-metheus-protocol-version")).toBe(String(protocol.version));

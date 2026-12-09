@@ -61,6 +61,7 @@ export const zhHansProblems = problemMessages({
   shell_update_unavailable: "暂时没有可用的 Metheus 新版本。",
   shell_update_daemon_stop_failed: "无法停止更新所需的受管理 Agent Daemon。请停止 Agent Daemon 后重试。",
   shell_update_install_failed: "无法安装 Metheus 更新。请重试，或手动安装最新版本。",
+  shell_daemon_update_timeout: "Agent Daemon 未在 60 秒内报告 {target} 版本。请先检查其所在计算机上的服务状态和日志，然后按 Agent Daemon 指南中的步骤回滚。",
   shell_mcp_callback_failed: "Metheus 无法接收 MCP 授权结果。请重新开始授权。",
   shell_mcp_callback_limit: "有太多 MCP 授权正在进行。请取消一项后重试。",
   shell_notification_failed: "无法显示设备通知。请检查 Metheus 的系统通知设置。",
@@ -233,9 +234,15 @@ export const zhHansProblems = problemMessages({
   storage_failed: "Agent Daemon 无法读取或保存数据。",
   storage_writer_unavailable: "Agent Daemon 无法确认这次更改。请重新加载以查看更改是否已保存。",
 
+  update_not_ready: "已确认的 Agent Daemon 更新尚无法安装。请刷新更新状态后重试。",
+  update_in_progress: "Agent Daemon 正在更新。请等待 Agent Daemon 重启。",
+  update_preflight_failed: "新版 Agent Daemon 未能报告预期版本。请在主机上查看 Agent Daemon 日志。",
+  update_install_failed: "Agent Daemon 无法安装更新。请在主机上查看 Agent Daemon 日志。",
+
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址，不要包含路径或凭据。",
   desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",
+  desktop_unknown_daemon_problem: "Agent Daemon 报告了错误。",
   desktop_pairing_protocol_mismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",
   desktop_connection_changed: "Agent Daemon 连接已更改。请重新打开此界面后重试。",
   desktop_attachment_filename_too_long: "文件名「{name}」太长。请缩短文件名，然后重新选择文件。",

@@ -22,12 +22,15 @@ mod recall_assets;
 mod settings;
 mod shutdown;
 mod store;
+mod updates;
 mod user_memory;
 mod web_search;
 mod workspace_path;
 
+use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 use std::{env, io};
 
@@ -43,8 +46,8 @@ use ring::{
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout_at;
 
+use crate::shutdown::Drain;
 use crate::store::{Store, schema};
 
 /// Build version shared by the daemon's diagnostics and release tooling.
@@ -55,8 +58,20 @@ const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
 const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn main() -> AppExit {
+    let arguments: Vec<_> = env::args_os().collect();
+    if let [_, argument] = arguments.as_slice()
+        && argument == "--version"
+    {
+        println!("{BUILD_VERSION}");
+        return AppExit::Success;
+    }
+
+    let launch = Launch {
+        executable: env::current_exe().ok(),
+        arguments,
+    };
     metheus_logging::install_panic_hook();
-    let command = command();
+    let command = command(&launch.arguments);
     let diagnostics = match &command {
         Ok(Command::Start { home, .. }) => metheus_logging::Diagnostics::new(Some(home.path())),
         _ => metheus_logging::Diagnostics::default(),
@@ -71,12 +86,44 @@ fn main() -> AppExit {
     };
     logging::init(log_directory, &diagnostics);
     tracing::info!(pid = std::process::id(), "Agent Daemon startup");
-    match command.and_then(|command| run(command, diagnostics)) {
+    match command.and_then(|command| run(command, diagnostics, &launch)) {
         Ok(exit) => exit,
         Err(error) => {
             logging::startup_failure(&error);
             AppExit::error()
         }
+    }
+}
+
+/// Executable path and arguments captured before opening the Daemon Home.
+struct Launch {
+    executable: Option<PathBuf>,
+    arguments: Vec<OsString>,
+}
+
+impl Launch {
+    #[cfg(unix)]
+    fn exec(&self) -> Result<AppExit> {
+        use std::os::unix::process::CommandExt;
+
+        let executable = self
+            .executable
+            .as_deref()
+            .context("missing captured executable path")?;
+        let (arg0, args) = self
+            .arguments
+            .split_first()
+            .context("missing captured argv[0]")?;
+        let error = std::process::Command::new(executable)
+            .arg0(arg0)
+            .args(args)
+            .exec();
+        Err(error).with_context(|| format!("exec {}", executable.display()))
+    }
+
+    #[cfg(not(unix))]
+    fn exec(&self) -> Result<AppExit> {
+        anyhow::bail!("exec is unavailable on this platform")
     }
 }
 
@@ -91,17 +138,14 @@ enum Command {
     },
 }
 
-fn command() -> Result<Command> {
-    let mut args = env::args_os().skip(1).peekable();
+fn command(arguments: &[OsString]) -> Result<Command> {
+    let mut args = arguments.iter().skip(1).peekable();
     if let Some(option @ ("--prepare-recall-model" | "--verify-recall-model")) =
         args.peek().and_then(|value| value.to_str())
     {
         let download = option == "--prepare-recall-model";
         args.next();
-        let directory = args
-            .next()
-            .context("missing_recall_model_directory")?
-            .into();
+        let directory = PathBuf::from(args.next().context("missing_recall_model_directory")?);
         anyhow::ensure!(args.next().is_none(), "unexpected_recall_argument");
         return Ok(Command::Recall {
             directory,
@@ -117,7 +161,11 @@ fn command() -> Result<Command> {
     Ok(Command::Start { home, file_logs })
 }
 
-fn run(command: Command, diagnostics: metheus_logging::Diagnostics) -> Result<AppExit> {
+fn run(
+    command: Command,
+    diagnostics: metheus_logging::Diagnostics,
+    launch: &Launch,
+) -> Result<AppExit> {
     match command {
         Command::Recall {
             directory,
@@ -136,14 +184,19 @@ fn run(command: Command, diagnostics: metheus_logging::Diagnostics) -> Result<Ap
                 })?;
             println!("Verified Recall model and CPU inference");
         }
-        Command::Start { home, .. } => return serve(home, diagnostics),
+        Command::Start { home, .. } => return serve(home, diagnostics, launch),
     }
     Ok(AppExit::Success)
 }
 
-fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) -> Result<AppExit> {
+fn serve(
+    mut home: LockedDaemonHome,
+    diagnostics: metheus_logging::Diagnostics,
+    launch: &Launch,
+) -> Result<AppExit> {
     let started_at = Instant::now();
     let instance = home.initialize(random_secret::<32>)?;
+    let home = Arc::new(home);
     let connection = schema::open(&home.database())?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
@@ -157,6 +210,12 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;
+    let managed_token = managed_session::shutdown_token()?;
+    let (updates, checker) = updates::Updates::prepare(updates::Startup::release(
+        &instance.config,
+        launch,
+        managed_token.as_ref().map(|token| token.as_str()),
+    ));
     let mcp = mcp::Registry::new(
         store.clone(),
         instance.config.mcp_read_tools,
@@ -211,9 +270,12 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
         instance.id,
         recall.clone(),
         desktops.clone(),
-        api::DiagnosticsSource {
-            started_at,
-            diagnostics,
+        api::StatusSources {
+            diagnostics: api::DiagnosticsSource {
+                started_at,
+                diagnostics,
+            },
+            updates,
         },
     )
     .layer(axum::Extension(mcp.clone()));
@@ -224,17 +286,15 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
         Err(env::VarError::NotPresent) => {}
         _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
     }
-    let managed_token = managed_session::shutdown_token()?;
     let shutdown = store.shutdown().clone();
+    app.insert_resource(shutdown.clone());
     let managed_session = if let Some(token) = managed_token {
         let session =
             managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
-        router = shutdown.mount(
-            router,
+        router = router.merge(shutdown.managed_routes(
             token_digest(&token),
             session.as_ref().map(|session| session.identity),
-        );
-        app.insert_resource(shutdown.clone());
+        ));
         session
     } else {
         None
@@ -252,6 +312,8 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
             runs,
         },
     ));
+    let updates =
+        checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));
     tracing::info!(port = address.port(), "Agent Daemon ready");
     let (close_http, http_closed) = oneshot::channel();
     let http = runtime.spawn(async move {
@@ -267,43 +329,24 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
     });
     let http_abort = http.abort_handle();
     let writer_abort = conversation_loop.abort_handle();
-    let drain = runtime.spawn({
-        let shutdown = shutdown.clone();
-        let writer_abort = writer_abort.clone();
-        let subscriptions_abort = subscriptions.abort_handle();
-        async move {
-            let deadline = shutdown.deadline().await;
-            if timeout_at(deadline, async {
-                shutdown.wait_for_streams().await;
-                shutdown.request_work_cancellation();
-                subscriptions_abort.abort();
-                wake.wake();
-                shutdown.wait_for_work_and_writes().await;
-                conversations.drain();
-                let _ = conversation_loop.await;
-                store.drain().await;
-                let _ = close_http.send(());
-                let _ = http.await;
-            })
-            .await
-            .is_err()
-            {
-                tracing::warn!("Agent Daemon shutdown deadline reached");
-                shutdown.request_work_cancellation();
-                subscriptions_abort.abort();
-                shutdown.close_storage();
-                writer_abort.abort();
-            }
-            shutdown.allow_exit();
-            wake.wake();
-        }
-    });
+    let drain = runtime.spawn(shutdown.clone().drain(Drain {
+        wake,
+        subscriptions: subscriptions.abort_handle(),
+        conversations,
+        writer: conversation_loop,
+        store,
+        close_http,
+        http,
+    }));
     println!("LISTENING http://{address}");
     let exit = app.run();
     drain.abort();
     http_abort.abort();
     subscriptions.abort();
     writer_abort.abort();
+    if let Some(updates) = updates {
+        updates.abort();
+    }
     if let Some(session) = managed_session {
         session.cleanup();
     }
@@ -311,6 +354,17 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
     if shutdown.requested() {
         // Tokio otherwise waits indefinitely for a blocking task after the drain deadline.
         runtime.shutdown_background();
+    }
+    if shutdown.exit_ready() && shutdown.restart_requested() {
+        drop(scratch);
+        return launch.exec().or_else(|error| {
+            logging::failure(
+                "update_exec_failed",
+                "Could not restart the Agent Daemon after installing an update",
+                &error,
+            );
+            Ok(AppExit::error())
+        });
     }
     Ok(exit)
 }

@@ -1,4 +1,7 @@
+mod updates;
+
 use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::{
@@ -13,6 +16,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::agent::AgentCommand;
 use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
+use crate::updates::{Checker, Startup, Updates};
 use crate::{random_secret, token_digest};
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -26,15 +30,20 @@ struct Fixture {
     diagnostics: metheus_logging::Diagnostics,
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
-    _home: LockedDaemonHome,
+    home: Arc<LockedDaemonHome>,
     directory: tempfile::TempDir,
 }
 
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with_updates(updates::startup()).await.0
+    }
+
+    async fn start_with_updates(startup: Startup<'_>) -> (Self, Option<Checker>) {
         let directory = tempfile::tempdir().unwrap();
         let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
         let instance = home.initialize(random_secret::<32>).unwrap();
+        let (updates, checker) = Updates::prepare(startup);
         let store = Store::open(&home.database()).unwrap();
         let (outgoing, commands) = conversation_writer::channel();
         let desktops = Desktops::new(store.clone());
@@ -49,9 +58,12 @@ impl Fixture {
             instance.id,
             recall.clone(),
             desktops.clone(),
-            DiagnosticsSource {
-                started_at: Instant::now() - Duration::from_secs(90),
-                diagnostics: diagnostics.clone(),
+            StatusSources {
+                diagnostics: DiagnosticsSource {
+                    started_at: Instant::now() - Duration::from_secs(90),
+                    diagnostics: diagnostics.clone(),
+                },
+                updates,
             },
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -73,7 +85,7 @@ impl Fixture {
             .json::<Value>()
             .await
             .unwrap();
-        Self {
+        let fixture = Self {
             url,
             operator: instance.token.to_string(),
             client,
@@ -82,9 +94,10 @@ impl Fixture {
             diagnostics,
             commands: Some(commands),
             bot: bot["id"].as_str().unwrap().parse().unwrap(),
-            _home: home,
+            home: Arc::new(home),
             directory,
-        }
+        };
+        (fixture, checker)
     }
 
     async fn pair(&self, name: &str) -> Value {
@@ -127,6 +140,44 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn standalone_shutdown_rejects_writes_and_closes_an_open_stream() {
+    let fixture = Fixture::start().await;
+    let internal = fixture
+        .client
+        .post(format!("{}/internal/shutdown", fixture.url))
+        .send()
+        .await
+        .expect("standalone internal route response");
+    assert_eq!(internal.status(), StatusCode::NOT_FOUND);
+
+    let device = fixture.pair("Shutdown desktop").await;
+    let stream = fixture
+        .client
+        .get(format!("{}/bots/{}/events", fixture.url, fixture.bot))
+        .bearer_auth(device["token"].as_str().unwrap())
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .expect("open a paired event stream")
+        .error_for_status()
+        .expect("event stream accepted before shutdown");
+    assert_eq!(stream.headers()[header::CONTENT_TYPE], "text/event-stream");
+
+    fixture.store.shutdown().request();
+
+    let write = fixture
+        .client
+        .post(format!("{}/bots", fixture.url))
+        .bearer_auth(&fixture.operator)
+        .json(&json!({"name":"During shutdown"}))
+        .send()
+        .await
+        .expect("write response during shutdown");
+    assert_eq!(write.status(), StatusCode::SERVICE_UNAVAILABLE);
+    stream.bytes().await.expect("event stream closed cleanly");
+}
+
+#[tokio::test]
 async fn diagnostics_requires_a_paired_device_and_protocol_header() {
     let fixture = Fixture::start().await;
     let url = format!("{}/diagnostics", fixture.url);
@@ -143,14 +194,32 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
     }
 
     let device = fixture.pair("Diagnostics desktop").await;
-    let response = request()
-        .bearer_auth(device["token"].as_str().unwrap())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["code"], "protocol_version_mismatch");
+    let paired = || request().bearer_auth(device["token"].as_str().unwrap());
+    for rejected in [
+        paired(),
+        paired().header(PROTOCOL_VERSION_HEADER, "invalid"),
+        paired().header(PROTOCOL_VERSION_HEADER, 7),
+        paired()
+            .header(PROTOCOL_VERSION_HEADER, 8)
+            .header(PROTOCOL_VERSION_HEADER, 8),
+    ] {
+        let response = rejected.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "protocol_version_mismatch");
+    }
+    for version in [8, PROTOCOL_VERSION, 9] {
+        let response = paired()
+            .header(PROTOCOL_VERSION_HEADER, version)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "client protocol {version}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -216,7 +285,7 @@ async fn diagnostics_returns_only_the_documented_fields() {
         body,
         json!({
             "buildVersion": expected_build_version,
-            "protocolVersion": 7,
+            "protocolVersion": 8,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "redacted"},
