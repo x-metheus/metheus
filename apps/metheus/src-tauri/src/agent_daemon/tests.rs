@@ -592,10 +592,37 @@ async fn stopping_a_managed_daemon_waits_for_process_exit_after_session_cleanup(
 }
 
 #[tokio::test]
-async fn a_managed_session_with_no_listener_is_stale() {
+async fn app_bound_exit_after_a_remote_switch_ignores_the_old_daemon_config() {
     let socket = reserve_loopback_port();
     let fixture = ManagedStopFixture::new(Some(socket.local_addr().unwrap()));
+    let home = fixture.profile.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("instance-id"), fixture.instance.to_string()).unwrap();
+    fs::write(home.join("config.toml"), "unknown-setting = true").unwrap();
+    let daemon = launcher(fixture.profile.path(), &home);
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::AppBound, &TestRegistrar::default())
+        .unwrap();
+    let remote =
+        crate::decode_connection(r#"{"baseUrl":"https://remote.example","token":"fixture"}"#)
+            .unwrap();
+    daemon.set_saved_instance(Some(&remote)).await;
+
+    daemon
+        .shutdown_on_exit(0, &crate::UpdateExit::default())
+        .await
+        .unwrap();
+    assert!(fixture.session().exists());
+}
+
+#[tokio::test]
+async fn a_managed_session_with_no_listener_is_stale() {
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let fixture = ManagedStopFixture::new(Some(listener.local_addr().unwrap()));
     let daemon = LocalDaemon::for_desktop(fixture.profile.path().into(), None, None);
+    drop(listener);
 
     assert_eq!(
         daemon

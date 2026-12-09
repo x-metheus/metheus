@@ -737,8 +737,10 @@ impl LocalDaemon {
 
     /// Stops the authenticated local boot and waits for its OS process to exit.
     ///
+    /// App-bound exit uses session cleanup for legacy daemons that omit the PID.
+    ///
     /// # Errors
-    /// Returns a coded error when shutdown is refused or process exit cannot be confirmed.
+    /// Returns a coded error if shutdown is refused or the required confirmation fails.
     pub(super) async fn stop_managed_daemon(
         &self,
         scope: ManagedStopScope<'_>,
@@ -771,7 +773,10 @@ impl LocalDaemon {
         else {
             return Ok(NotManaged);
         };
-        let client = local_client()?;
+        let client = local_client().map_err(|error| match scope {
+            ManagedStopScope::AppExit { .. } => error,
+            ManagedStopScope::Update => scope.failed(error),
+        })?;
         let origin = local_origin(address);
         let probe = match scope {
             ManagedStopScope::AppExit { .. } => {
@@ -798,46 +803,40 @@ impl LocalDaemon {
 
         // Attach to the process before sending shutdown. A PID looked up after
         // shutdown could already belong to a replacement process.
-        let mut exited = match active.pid {
-            Some(pid) => watch(pid).map_err(|error| scope.failed(error))?,
-            None if matches!(scope, ManagedStopScope::AppExit { .. }) => {
-                self.request_managed_shutdown(scope, &session, &client, &origin)
-                    .await?;
-                // Older daemons only report session cleanup. Preserve ordinary app exit for them.
-                self.wait_for_managed_exit(scope, || {
-                    Ok(!self
-                        .read_managed_session()
-                        .is_some_and(|active| active.boot_id == session.boot_id))
-                })
-                .await?;
-                return Ok(LegacyShutdownAccepted);
-            }
-            None => return Err(scope.failed("The Agent Daemon did not report a process ID")),
-        };
-        self.request_managed_shutdown(scope, &session, &client, &origin)
-            .await?;
-        self.wait_for_managed_exit(scope, &mut exited).await?;
-        Ok(Stopped)
+        let exited = active
+            .pid
+            .map(watch)
+            .transpose()
+            .map_err(|error| scope.failed(error))?;
+        if exited.is_none() && matches!(scope, ManagedStopScope::Update) {
+            return Err(scope.failed("The Agent Daemon did not report a process ID"));
+        }
+        Self::request_managed_shutdown(scope, &session, &client, &origin).await?;
+        if let Some(exited) = exited {
+            Self::wait_for_managed_exit(scope, exited).await?;
+            return Ok(Stopped);
+        }
+        // Older daemons only report session cleanup. Preserve ordinary app exit for them.
+        Self::wait_for_managed_exit(scope, || {
+            Ok(!self
+                .read_managed_session()
+                .is_some_and(|active| active.boot_id == session.boot_id))
+        })
+        .await?;
+        Ok(LegacyShutdownAccepted)
     }
 
     fn app_bound_shutdown_address(
         &self,
         session: &ManagedSession,
     ) -> Result<Option<SocketAddr>, ShellError> {
-        let Ok(home) = self.home() else {
-            return Ok(None);
-        };
-        if home.instance_id().ok() != Some(session.instance_id) {
-            return Ok(None);
-        }
-        let address = configured_address(home)?;
-        let owns_shutdown = match self
+        let saved = self
             .saved_instance
             .lock()
             .expect("saved daemon identity lock poisoned")
-            .as_ref()
-        {
-            Some((id, origin)) => *id == session.instance_id && *origin == local_origin(address),
+            .clone();
+        let owns_session = match &saved {
+            Some((id, _)) => *id == session.instance_id,
             None => {
                 *self
                     .onboarding_boot
@@ -846,7 +845,20 @@ impl LocalDaemon {
                     == Some(session.boot_id)
             }
         };
-        Ok(owns_shutdown.then_some(address))
+        if !owns_session {
+            return Ok(None);
+        }
+        let Ok(home) = self.home() else {
+            return Ok(None);
+        };
+        if home.instance_id().ok() != Some(session.instance_id) {
+            return Ok(None);
+        }
+        let address = configured_address(home)?;
+        if saved.is_some_and(|(_, origin)| origin != local_origin(address)) {
+            return Ok(None);
+        }
+        Ok(Some(address))
     }
 
     fn legacy_shutdown_address(&self, session: &ManagedSession) -> Option<SocketAddr> {
@@ -868,7 +880,6 @@ impl LocalDaemon {
     }
 
     async fn request_managed_shutdown(
-        &self,
         scope: ManagedStopScope<'_>,
         session: &ManagedSession,
         client: &Client,
@@ -889,7 +900,6 @@ impl LocalDaemon {
     }
 
     async fn wait_for_managed_exit(
-        &self,
         scope: ManagedStopScope<'_>,
         mut exited: impl FnMut() -> std::io::Result<bool>,
     ) -> Result<(), ShellError> {
