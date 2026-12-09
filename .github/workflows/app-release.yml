@@ -57,6 +57,7 @@ jobs:
             .lane/dist/metheus_${{ env.APP_VERSION }}_amd64.AppImage.sig
             .lane/dist/metheus_${{ env.APP_VERSION }}_amd64.AppImage.sha256
             .lane/dist/metheus-agent-daemon_${{ env.APP_VERSION }}_x86_64-unknown-linux-gnu.tar.gz
+            .lane/dist/metheus-agent-daemon_${{ env.APP_VERSION }}_x86_64-unknown-linux-gnu.tar.gz.sig
             .lane/dist/metheus-agent-daemon_${{ env.APP_VERSION }}_x86_64-unknown-linux-gnu.tar.gz.sha256
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -124,7 +125,8 @@ jobs:
           printf '%s\n' \
             "Metheus ${APP_VERSION} for Linux x86_64, macOS Apple Silicon and Intel, and Windows x64." \
             '' \
-            'Includes the desktop installers, macOS updater payloads, standalone Agent Daemon archives with pinned Recall assets, checksums, updater signatures, and one complete latest.json.' \
+            'Includes the desktop installers, macOS updater payloads, checksums, App updater signatures, and one complete latest.json.' \
+            'Each standalone Agent Daemon archive includes pinned Recall assets and comes with a SHA-256 checksum and a detached .sig signed with the App updater key.' \
             'Windows is an unsigned preview and may show SmartScreen warnings. The release requires the complete packaged WebView2 suite; macOS support additionally requires the recorded WKWebView checklist on both architectures.' \
             > "$RUNNER_TEMP/app-release-notes.md"
       - name: Publish complete immutable app release
