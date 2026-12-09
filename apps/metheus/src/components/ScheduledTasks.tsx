@@ -106,7 +106,7 @@ export function ScheduledTasks({ scope, botId, close }: {
 function FailureRow({ failure, locale, dismiss, busy }: {
   failure: ScheduledRunFailure; locale: Locale; dismiss: () => void; busy: boolean;
 }) {
-  const date = new Date(failure.failedAt);
+  const date = failure.failedAt != null ? new Date(failure.failedAt) : null;
   const taskName = failure.taskName ?? translate(locale, "scheduledTasks.unnamedTask");
   const shortcuts = {
     providers: { section: "providers", label: problemControls[locale].openProviders },
@@ -116,7 +116,7 @@ function FailureRow({ failure, locale, dismiss, busy }: {
   const shortcut = failure.settingsShortcut && shortcuts[failure.settingsShortcut];
   return <li className="flex flex-col gap-2 rounded-md border p-3">
     <h4 className="wrap-break-word text-sm font-medium">{taskName}</h4>
-    {failure.failedAt !== 0 && <time dateTime={date.toISOString()} className="text-xs text-muted-foreground">
+    {date && <time dateTime={date.toISOString()} className="text-xs text-muted-foreground">
       {new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date)}
     </time>}
     {failure.deletedOneTimePlan && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.oneTimePlanRemoved")}</p>}

@@ -398,6 +398,15 @@ pub(super) fn changed(db: &Connection, bot: Uuid) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn run_is_active(db: &Connection, bot: Uuid, run: Uuid) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM scheduled_tasks WHERE bot_id = ?1 AND active_run = ?2)
+             OR EXISTS (SELECT 1 FROM scheduled_precheck_runs WHERE bot_id = ?1 AND id = ?2)",
+        params![bot.as_bytes(), run.as_bytes()],
+        |row| row.get(0),
+    )
+}
+
 fn record_interrupted_run(
     tx: &Transaction<'_>, bot: Uuid, run: Uuid, task: Task, now: DateTime<Utc>,
 ) -> Result<()> {
@@ -421,10 +430,11 @@ fn record_terminal_failure(
         run,
         task_name: Some(task.name.clone()),
         problem: problem.clone(),
-        failed_at: now.timestamp_millis(),
+        failed_at: Some(now.timestamp_millis()),
         deleted_one_time_plan: !task.recurring,
         settings_shortcut: SettingsShortcut::for_problem(&problem.problem),
     };
+    recovery::clear_effect_receipts(tx, bot, ReceiptOwner::ScheduledRun(run))?;
     recovery::record_scheduled_failure(tx, bot, &failure)?;
     notifications::append_actionable_failure(tx, bot, NotificationDestination::ScheduledTasks)
 }

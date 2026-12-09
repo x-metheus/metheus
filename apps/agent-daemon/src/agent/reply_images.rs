@@ -2,7 +2,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
@@ -213,13 +212,13 @@ async fn load_images(
     paths: Vec<String>,
 ) -> Result<Vec<Stored>, String> {
     // Approval uses the canonical operation, while the read enforces the original relative path.
-    let check: approvals::Check = Arc::new(|_| Ok(true));
+    let check = approvals::Check::database(|_| Ok(true));
     let mut reviewed_revision = None;
     for path in &paths {
         let proposal = Proposal {
             bot,
             source,
-            target: format!("Agent Daemon host ({host})"),
+            target: approvals::Target::daemon_host(host),
             tool: READ.to_owned(),
             operation: format!("{:?}", Local.canonical(&workspace.join(path))),
             arguments: ReviewArguments::DaemonHost(json!({"path": path})),

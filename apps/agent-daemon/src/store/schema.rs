@@ -64,6 +64,26 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| {
+            let required: bool = tx.query_row(
+                r#"SELECT "notnull" FROM pragma_table_info('scheduled_run_failures') WHERE name = 'failed_at'"#,
+                [],
+                |row| row.get(0),
+            )?;
+            if required {
+                tx.execute_batch(include_str!("schema/v6_optional_scheduled_task_names.sql"))?;
+            }
+            tx.execute(
+                "DELETE FROM completed_effect_receipts AS receipt WHERE owner_kind = 'scheduled_run'
+                 AND NOT EXISTS (SELECT 1 FROM scheduled_tasks WHERE bot_id = receipt.bot_id AND active_run = receipt.owner_id)
+                 AND NOT EXISTS (SELECT 1 FROM scheduled_precheck_runs WHERE bot_id = receipt.bot_id AND id = receipt.owner_id)",
+                [],
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

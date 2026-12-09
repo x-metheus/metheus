@@ -181,6 +181,7 @@ export const zhHans = {
   "conversation.approval.details": "审批详情",
   "conversation.approval.outcomeUnknown": outcomeUnknown["zh-Hans"],
   "conversation.approval.target": "目标：{target}",
+  "conversation.approval.daemonHost": "Agent Daemon 主机（{id}）",
   "conversation.activityStatus.working": "处理中…",
   "conversation.activity.approvalRequestedFor": "请求批准 {tool}",
   "conversation.activity.botRequestsTool": "{bot} 请求使用 {tool}",

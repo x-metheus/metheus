@@ -24,7 +24,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
                     id: approval,
                     bot: bot.id,
                     bot_name: bot.name,
-                    target: "Daemon".to_owned(),
+                    target: "Daemon".into(),
                     tool: "write_file".to_owned(),
                     operation: "Write release notes".to_owned(),
                     status: approvals::Status::Pending,
@@ -34,7 +34,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
                     outcome_unknown: None,
                 },
                 None,
-                Arc::new(|_| Ok(true)),
+                crate::approvals::Check::database(|_| Ok(true)),
                 approval_response,
             )
             .await

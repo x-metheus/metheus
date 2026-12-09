@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::activity_status::SET_STATUS;
 use super::execution_permissions::ExecutionScopes;
-use super::memory::{IncompleteContext, LiveSources};
+use super::memory::{ContextRefusal, LiveSources};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
@@ -1041,7 +1041,7 @@ fn on_settled(
     settled: Query<&ForAgent, ReplySettlement>,
     mut deliveries: Query<&mut TurnDelivery>,
     mut roots: Query<(&mut Conversation, &mut LiveSources), With<BotAgent>>,
-    incomplete: Query<&IncompleteContext>,
+    incomplete: Query<&ContextRefusal>,
     mut conversations: ResMut<Conversations>,
 ) {
     let Ok(&ForAgent(agent)) = settled.get(added.entity) else {
@@ -1299,11 +1299,10 @@ fn finish_turns(world: &mut World) {
                 if settled.contains::<InterimReplySaveFailed>() {
                     return TurnFailure::InterimReplyUnsaved;
                 }
-                if let Some(context) = settled.get::<IncompleteContext>() {
-                    return if context.retryable {
-                        TurnFailure::ContextRetryable
-                    } else {
-                        TurnFailure::ContextAfterTools
+                if let Some(context) = settled.get::<ContextRefusal>() {
+                    return match context {
+                        ContextRefusal::BeforeTools => TurnFailure::ContextRetryable,
+                        ContextRefusal::AfterTools => TurnFailure::ContextAfterTools,
                     };
                 }
                 if let Some(failure) = settled.get::<ModelTurnFailure>() {

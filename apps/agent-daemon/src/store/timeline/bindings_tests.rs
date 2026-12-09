@@ -11,7 +11,7 @@ use super::{
     ConversationTimelinePage, Item, Message, ReplyFragment, Work,
 };
 use crate::attachments::Metadata;
-use crate::store::Role;
+use crate::store::{Role, recovery::ScheduledRunFailure};
 
 // The frontend receives response JSON, so keep only the serialization phase.
 struct DaemonResponses;
@@ -53,7 +53,8 @@ const UPDATE_COMMAND: &str =
 fn daemon_api_matches_the_checked_in_typescript() {
     let types = Types::default()
         .register::<ConversationSnapshot>()
-        .register::<ConversationTimelinePage>();
+        .register::<ConversationTimelinePage>()
+        .register::<ScheduledRunFailure>();
     let exported = Typescript::default()
         .header(format!("// Regenerate with {UPDATE_COMMAND}"))
         .export(&types, DaemonResponses)

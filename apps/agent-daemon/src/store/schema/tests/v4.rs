@@ -60,7 +60,8 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     let task = Uuid::from_u128(4);
     let run = Uuid::from_u128(5);
     let cases = [
-        (false, json!({"status":"running","name":"write"}), tool_input("write", json!("Daemon"), json!({"content": SECRET}), true)),
+        (false, json!({"status":"running","name":"shell"}), tool_input("shell", json!("Daemon"),
+            json!({"command": SECRET, "credentials": [], "cwd": ".", "timeout_secs": null}), true)),
         (true, json!({"status":"interrupted","name":"desktop_write","retry":{"desktop":true,"outcomeUnknown":true}}),
             tool_input("desktop_write", json!({"Desktop":device}), json!({"device":"this computer","content": SECRET}), true)),
         (false, json!({"status":"running","name":"mcp_call"}), tool_input("mcp_call", json!({"Mcp":{"connection":connection,"connection_revision":7}}),
@@ -87,7 +88,7 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
         Some(json!({"spawn":{"title":"Named task"},"execution":{"task":task,"run":run}})),
     );
     legacy_tool(&db, bot, Uuid::from_u128(31), true,
-        json!({"status":"interrupted","kind":"scheduled_task","name":"Legacy task"}), None,
+        json!({"status":"interrupted","kind":"scheduled_task","name":"Legacy task","failedAt":0}), None,
     );
     legacy_tool(&db, bot, Uuid::from_u128(32), true,
         json!({"status":"interrupted","kind":"scheduled_task"}), None,
@@ -111,6 +112,10 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     let desktop = recovery::effect_key(&db, EffectScope::Desktop { device }, "desktop_write", json!({"device":"alias","content":SECRET})).unwrap();
     let [guard]: [recovery::EffectGuard; 1] = recovery::guards_for(&db, &desktop).unwrap().try_into().unwrap();
     assert_eq!(guard.id.call, Uuid::from_u128(11));
+    assert_eq!(guard.state, GuardState::OutcomeUnknown);
+    let shell = recovery::effect_key(&db, EffectScope::Daemon, "shell", json!({"command":SECRET})).unwrap();
+    let [guard]: [recovery::EffectGuard; 1] = recovery::guards_for(&db, &shell).unwrap().try_into().unwrap();
+    assert_eq!(guard.id.call, Uuid::from_u128(10));
     assert_eq!(guard.state, GuardState::OutcomeUnknown);
     let mcp = recovery::effect_key(&db, EffectScope::Mcp { connection, account_revision: 6 },
         "create_record", json!({"token":SECRET})).unwrap();
@@ -141,9 +146,13 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
 
     let failures = store.scheduled_run_failures(bot).await.unwrap();
     assert_eq!(failures.len(), 3);
-    assert_eq!(failures[0].task_name, None);
-    assert_eq!(serde_json::to_value(&failures[0]).unwrap()["taskName"], Value::Null);
-    assert_eq!(failures[1].task_name.as_deref(), Some("Legacy task"));
+    assert_eq!(failures[0].task_name.as_deref(), Some("Legacy task"));
+    assert_eq!(failures[0].failed_at, Some(0));
+    assert_eq!(failures[1].task_name, None);
+    let unnamed = serde_json::to_value(&failures[1]).unwrap();
+    assert_eq!(unnamed["taskName"], Value::Null);
+    assert_eq!(unnamed["failedAt"], Value::Null);
+    assert!(unnamed.get("failedAt").is_some());
     assert_ne!(failures[1].task, failures[1].run);
     assert_eq!((failures[2].task, failures[2].run), (task, run));
     assert_eq!(failures[2].settings_shortcut, Some(SettingsShortcut::Providers));
@@ -153,6 +162,27 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     assert_eq!(store.scheduled_run_failures(bot).await.unwrap(), failures);
     assert!(store.dismiss_scheduled_run_failure(bot, failures[0].run).await.unwrap());
     assert_eq!(store.scheduled_run_failures(bot).await.unwrap(), failures[1..]);
+}
+
+#[test]
+fn preexisting_v6_failures_recover_missing_timestamps_without_losing_known_dates() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize(&mut db, None, &MIGRATIONS[..6]).unwrap();
+    let old_v6 = include_str!("../v6_optional_scheduled_task_names.sql")
+        .replace("failed_at INTEGER,", "failed_at INTEGER NOT NULL,");
+    db.execute_batch(&old_v6).unwrap();
+    db.execute_batch(
+        "INSERT INTO bots (id, name) VALUES (x'01', 'Watcher');
+         INSERT INTO scheduled_run_failures
+             (bot_id, task_id, run_id, problem, failed_at, deleted_one_time_plan)
+         VALUES (x'01', x'02', x'03', '{}', 0, 0), (x'01', x'02', x'04', '{}', 123, 0);",
+    ).unwrap();
+
+    initialize(&mut db, None, MIGRATIONS).unwrap();
+    let mut failures = db.prepare("SELECT failed_at FROM scheduled_run_failures ORDER BY rowid").unwrap();
+    let times = failures.query_map([], |row| row.get::<_, Option<i64>>(0)).unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(times, [None, Some(123)]);
 }
 
 #[test]

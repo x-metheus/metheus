@@ -7,7 +7,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 
 use reqwest::{Client, Response, StatusCode};
 use rig_core::tool::{Scope, ToolErrorKind, ToolExecutionError, ToolResult};
@@ -150,13 +150,13 @@ impl Call {
         let proposal = Proposal {
             bot: self.bot,
             source: self.source,
-            target: "Public Web".to_owned(),
+            target: "Public Web".into(),
             tool: NAME.to_owned(),
             operation: url.to_string(),
             arguments: ReviewArguments::PublicWeb(json!({"url": url.as_str()})),
         };
         let bot = self.bot;
-        let check: Check = Arc::new(move |db| {
+        let check = Check::database(move |db| {
             Ok(db.query_row(
                 "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
                 [bot.as_bytes()],

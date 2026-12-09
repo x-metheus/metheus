@@ -147,6 +147,18 @@ test.each([
   }, undefined, language);
 });
 
+test("only failures with a recorded timestamp render a date, including the Unix epoch", async () => {
+  const failures = [
+    { ...terminalFailure, run: "unknown-time", failedAt: null },
+    { ...terminalFailure, run: "epoch-time", failedAt: 0 },
+  ];
+  await withPanel({ plans: [], failures }, async browser => {
+    const [unknown, epoch] = browser.document.querySelectorAll("aside li");
+    expect(unknown?.querySelector("time")).toBeNull();
+    expect(epoch?.querySelector("time")?.getAttribute("datetime")).toBe("1970-01-01T00:00:00.000Z");
+  });
+});
+
 test("a retained failure opens the Credential Vault and dismisses only the selected Run", async () => {
   function SettingsSection() {
     const section = useAppUi(state => state.settings.open ? state.settings.section : undefined);

@@ -1,7 +1,6 @@
 //! MCP tools exposed to Bot Conversations, including approval and dispatch.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use anyhow::Result;
 use bevy_tasks::AsyncComputeTaskPool;
@@ -147,7 +146,7 @@ impl Registry {
         let check: Check = {
             let tool = tool.clone();
             let revision = entry.revision;
-            Arc::new(move |db| current_scope(db, connection, revision, &tool))
+            Check::database(move |db| current_scope(db, connection, revision, &tool))
         };
         if permission == Permission::AlwaysAllow && !outcome_unknown {
             return Ok(Authorized {
@@ -187,7 +186,7 @@ impl Registry {
                 let proposal = Proposal {
                     bot: call.bot,
                     source: call.source,
-                    target,
+                    target: target.into(),
                     tool: tool.name.clone(),
                     operation,
                     arguments: ReviewArguments::Mcp {
@@ -214,7 +213,7 @@ impl Registry {
                     id: Uuid::new_v4(),
                     bot: call.bot,
                     bot_name,
-                    target,
+                    target: target.into(),
                     tool: tool.name.clone(),
                     operation,
                     status: approvals::Status::Pending,

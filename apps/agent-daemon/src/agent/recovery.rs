@@ -8,6 +8,7 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, UserMessageSource};
+use super::effect_owners::InheritedTurn;
 use super::redirect::REDIRECT_WORK;
 use crate::conversation_writer::ConversationWriter;
 use crate::logging::agent_wait;
@@ -120,16 +121,10 @@ fn on_message(
     let (Some(request), Ok(agent)) = (&message.author.request, agents.get(target)) else {
         return;
     };
-    if let Some((source, turn)) = journal.messages.remove(&request.0)
-        && !writer.delegated(
-            source,
-            turn,
-            Report {
-                request: request.0.clone(),
-                agent: agent.0.clone(),
-            },
-        )
-    {
+    let Some((source, turn)) = journal.messages.remove(&request.0) else { return; };
+    if writer.delegated(source, turn, Report { request: request.0.clone(), agent: agent.0.clone() }) {
+        commands.entity(target).insert(InheritedTurn(turn));
+    } else {
         commands
             .entity(added.entity)
             .try_insert_if_new(Outcome::refused("work could not be stored"));

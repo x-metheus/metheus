@@ -1,9 +1,9 @@
 use std::fs;
 
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
-use super::host_tools::start;
+use super::host_tools::{latest_result, start};
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply,
     http_client, timeline_items, timeline_position,
@@ -29,6 +29,65 @@ async fn timeline_page_before(daemon: &Daemon, client: &Client, bot: &str, befor
         .json()
         .await
         .expect("decode Conversation Timeline page")
+}
+
+#[tokio::test]
+async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited() {
+    const TASK: &str = "Write the daily tally to tally.txt.";
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, TASK).await);
+    provider.next().await.tools(&[("delegate", "task", json!({
+        "description": "Record the daily tally", "prompt": TASK, "tools": ["write"],
+    }))]).await;
+    let (root, child) = provider.delegated_calls(TASK).await;
+    chat_reply(root, &mut reply, "The tally is underway.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let work = &timeline_items(&snapshot)[0]["work"];
+    assert_eq!(work["status"], "waiting");
+    let message = work["messageId"].as_i64().unwrap();
+    let mut events = daemon.events(&client, id, reply.cursor.unwrap()).await;
+
+    let write = json!({"path": "tally.txt", "content": "14"});
+    child.tools(&[("write-tally", "write", write.clone())]).await;
+    let child = provider.next().await;
+    assert_eq!(fs::read_to_string(workspace.join("tally.txt")).unwrap(), "14");
+    answer(child, "Recorded the daily tally.").await;
+    let report = provider.next().await;
+    assert!(report.last_message().to_string().contains("Recorded the daily tally."));
+    report.text("The tally was").await;
+    events.until("fragment").await;
+    drop(report);
+    assert_eq!(events.until("error").await["code"], "turn_stream_truncated");
+
+    let retried = client.post(format!("{}/bots/{id}/work/{message}/retry", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN).send().await.unwrap();
+    assert_eq!(retried.status(), StatusCode::ACCEPTED);
+    let continuation = provider.next().await;
+    assert!(continuation.last_message().to_string().contains("Completed external operations: write (Agent Daemon)"));
+    fs::write(workspace.join("tally.txt"), "16").unwrap();
+    continuation.tools(&[("repeat-tally", "write", write)]).await;
+    let pending = loop {
+        let item = events.until("item").await;
+        if item["approval"]["status"] == "pending" {
+            break item["approval"].clone();
+        }
+    };
+    assert_eq!(pending["outcomeUnknown"], true);
+    let approval = pending["id"].as_str().unwrap();
+    let denied = client.post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN).json(&json!({"decision": "deny"})).send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::ACCEPTED);
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("denied"));
+    answer(call, "The tally has already been recorded.").await;
+    assert_eq!(events.until("committed").await["text"], "The tally has already been recorded.");
+    assert_eq!(fs::read_to_string(workspace.join("tally.txt")).unwrap(), "16");
+    daemon.stop().await;
 }
 
 #[tokio::test]

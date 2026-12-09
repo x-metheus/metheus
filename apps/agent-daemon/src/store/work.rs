@@ -63,6 +63,7 @@ impl TurnFailure {
             Some(429) => Self::ProviderRateLimit,
             Some(500..=599) => Self::ProviderUnavailable,
             _ if error.refusal => Self::EmptyModelReply,
+            Some(_) => Self::BotFailed,
             _ if provider_unavailable && matches!(progress, StreamProgress::AfterOutput) => Self::StreamTruncated,
             _ if provider_unavailable => Self::ProviderUnavailable,
             _ => Self::BotFailed,

@@ -280,7 +280,6 @@ impl ConversationEvent {
 #[cfg(test)]
 mod tests {
     use crate::approvals::Reason as ApprovalReason;
-    use std::sync::Arc;
 
     use axum::body::BodyDataStream;
     use futures::StreamExt;
@@ -435,7 +434,7 @@ mod tests {
                         outcome_unknown: None,
                     },
                     None,
-                    Arc::new(|_| Ok(true)),
+                    crate::approvals::Check::database(|_| Ok(true)),
                     send,
                 )
                 .await

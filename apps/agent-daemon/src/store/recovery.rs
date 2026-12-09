@@ -62,8 +62,33 @@ pub(crate) fn effect_key(
     {
         arguments.remove("device");
     }
+    if scope == EffectScope::Daemon && operation == "shell" {
+        normalize_shell_arguments(&mut arguments);
+    }
+    fingerprint_effect(&fingerprint_key(db)?, scope, operation, arguments)
+}
+
+fn normalize_shell_arguments(arguments: &mut Value) {
+    let Some(arguments) = arguments.as_object_mut() else { return; };
+    for (field, defaults) in shell_defaults() {
+        if arguments.get(field).is_some_and(|value| defaults.contains(value)) {
+            arguments.remove(field);
+        }
+    }
+}
+
+fn shell_defaults() -> [(&'static str, Vec<Value>); 3] {
+    [
+        ("credentials", vec![Value::Array(Vec::new())]),
+        ("cwd", vec![Value::Null, ".".into(), "".into(), "./".into()]),
+        ("timeout_secs", vec![Value::Null]),
+    ]
+}
+
+fn fingerprint_effect(
+    key: &hmac::Key, scope: EffectScope, operation: &str, mut arguments: Value,
+) -> Result<EffectKey> {
     arguments.sort_all_objects();
-    let key = fingerprint_key(db)?;
     let label = match scope {
         EffectScope::Mcp { .. } => "mcp_call",
         _ => crate::logging::tool_name(operation),
@@ -72,9 +97,69 @@ pub(crate) fn effect_key(
     Ok(EffectKey {
         scope,
         operation: label.to_owned(),
-        operation_fingerprint: fingerprint(&key, b"operation\0", operation.as_bytes()),
-        argument_fingerprint: fingerprint(&key, b"arguments\0", &canonical_arguments),
+        operation_fingerprint: fingerprint(key, b"operation\0", operation.as_bytes()),
+        argument_fingerprint: fingerprint(key, b"arguments\0", &canonical_arguments),
     })
+}
+
+/// Databases already upgraded from v3 may contain hashes of the old argument forms.
+/// When an equivalent call next arrives, consolidate those hashes before inspecting its guard.
+fn shell_effect_key(db: &Connection, bot: Uuid, mut arguments: Value) -> Result<EffectKey> {
+    let key = fingerprint_key(db)?;
+    normalize_shell_arguments(&mut arguments);
+    let canonical = fingerprint_effect(&key, EffectScope::Daemon, "shell", arguments.clone())?;
+    let Value::Object(arguments) = arguments else { return Ok(canonical); };
+    let mut variants = vec![arguments];
+    for (field, defaults) in shell_defaults() {
+        if variants[0].contains_key(field) {
+            continue;
+        }
+        let explicit = variants.iter().flat_map(|arguments| defaults.iter().map(move |value| {
+            let mut arguments = arguments.clone();
+            arguments.insert(field.to_owned(), value.clone());
+            arguments
+        })).collect::<Vec<_>>();
+        variants.extend(explicit);
+    }
+    let aliases = variants.into_iter().skip(1).map(|arguments| {
+        serde_json::to_string(&fingerprint_effect(&key, EffectScope::Daemon, "shell", Value::Object(arguments))?)
+            .map_err(anyhow::Error::from)
+    }).collect::<Result<Vec<_>>>()?;
+    if aliases.is_empty() {
+        return Ok(canonical);
+    }
+    let legacy = serde_json::to_string(&aliases)?;
+    let has_alias: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM external_effect_guards WHERE effect_key IN (SELECT value FROM json_each(?1)))
+             OR EXISTS (SELECT 1 FROM completed_effect_receipts WHERE bot_id = ?2 AND effect_key IN (SELECT value FROM json_each(?1)))",
+        params![legacy, bot.as_bytes()],
+        |row| row.get(0),
+    )?;
+    if !has_alias {
+        return Ok(canonical);
+    }
+    let current = serde_json::to_string(&canonical)?;
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE external_effect_guards SET effect_key = ?2
+         WHERE effect_key IN (SELECT value FROM json_each(?1))",
+        params![legacy, current],
+    )?;
+    tx.execute(
+        "INSERT INTO completed_effect_receipts (bot_id, owner_kind, owner_id, effect_key, completed_at, requires_confirmation)
+         SELECT bot_id, owner_kind, owner_id, ?2, completed_at, requires_confirmation
+         FROM completed_effect_receipts WHERE bot_id = ?3 AND effect_key IN (SELECT value FROM json_each(?1))
+         ON CONFLICT (bot_id, owner_kind, owner_id, effect_key) DO UPDATE SET
+             completed_at = min(completed_at, excluded.completed_at),
+             requires_confirmation = max(requires_confirmation, excluded.requires_confirmation)",
+        params![legacy, current, bot.as_bytes()],
+    )?;
+    tx.execute(
+        "DELETE FROM completed_effect_receipts WHERE bot_id = ?2 AND effect_key IN (SELECT value FROM json_each(?1))",
+        params![legacy, bot.as_bytes()],
+    )?;
+    tx.commit()?;
+    Ok(canonical)
 }
 
 /// Bind an HTTP effect to its origin and credential handles without persisting either in plaintext.
@@ -390,7 +475,7 @@ pub(crate) fn transfer_effect_receipts(
     Ok(())
 }
 
-/// Forget receipts after the Turn or Run reaches terminal success.
+/// Forget receipts once the Turn or Run no longer has a continuation.
 pub(crate) fn clear_effect_receipts(
     tx: &Transaction<'_>,
     bot: Uuid,
@@ -405,7 +490,8 @@ pub(crate) fn clear_effect_receipts(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ScheduledTaskSettingsShortcut", rename_all = "snake_case")]
 pub(crate) enum SettingsShortcut {
     Providers,
     Credentials,
@@ -444,15 +530,17 @@ impl SettingsShortcut {
     }
 }
 
-/// A retained failure. Legacy rows with no recorded timestamp use zero (unknown).
+/// A retained failure. Older history can lack a recorded timestamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScheduledRunFailure {
     pub(crate) task: Uuid,
     pub(crate) run: Uuid,
     pub(crate) task_name: Option<String>,
     pub(crate) problem: ProblemBody,
-    pub(crate) failed_at: i64,
+    #[cfg_attr(test, specta(type = Option<specta_typescript::Number>))]
+    pub(crate) failed_at: Option<i64>,
     pub(crate) deleted_one_time_plan: bool,
     pub(crate) settings_shortcut: Option<SettingsShortcut>,
 }
@@ -490,7 +578,7 @@ pub(crate) fn clear_scheduled_failures(
     through: i64,
 ) -> rusqlite::Result<usize> {
     tx.execute(
-        "DELETE FROM scheduled_run_failures WHERE bot_id = ?1 AND task_id = ?2 AND failed_at <= ?3",
+        "DELETE FROM scheduled_run_failures WHERE bot_id = ?1 AND task_id = ?2 AND (failed_at IS NULL OR failed_at <= ?3)",
         params![bot.as_bytes(), task.as_bytes(), through],
     )
 }

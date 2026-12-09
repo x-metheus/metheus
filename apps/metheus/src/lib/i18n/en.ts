@@ -179,6 +179,7 @@ export const en = {
   "conversation.approval.details": "Approval details",
   "conversation.approval.outcomeUnknown": outcomeUnknown["en"],
   "conversation.approval.target": "Target: {target}",
+  "conversation.approval.daemonHost": "Agent Daemon host ({id})",
   "conversation.activityStatus.working": "Working…",
   "conversation.activity.approvalRequestedFor": "Approval requested for {tool}",
   "conversation.activity.botRequestsTool": "{bot} requests {tool}",

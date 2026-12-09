@@ -85,7 +85,7 @@ pub(crate) struct Event {
     pub(crate) id: Uuid,
     pub(crate) bot: Uuid,
     pub(crate) bot_name: String,
-    pub(crate) target: String,
+    pub(crate) target: Target,
     pub(crate) tool: String,
     pub(crate) operation: String,
     pub(crate) status: Status,
@@ -96,6 +96,39 @@ pub(crate) struct Event {
     pub(crate) credential_detail: Option<CredentialDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) outcome_unknown: Option<OutcomeUnknown>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(untagged, rename = "ApprovalTarget")]
+pub(crate) enum Target {
+    Host(HostTarget),
+    Label(String),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "snake_case", rename = "ApprovalHostTarget")]
+pub(crate) enum HostTarget {
+    DaemonHost { id: Uuid },
+}
+
+impl Target {
+    pub(crate) const fn daemon_host(id: Uuid) -> Self {
+        Self::Host(HostTarget::DaemonHost { id })
+    }
+}
+
+impl From<String> for Target {
+    fn from(label: String) -> Self {
+        Self::Label(label)
+    }
+}
+
+impl From<&str> for Target {
+    fn from(label: &str) -> Self {
+        Self::Label(label.to_owned())
+    }
 }
 
 /// Presence is the warning. On the wire it has always been represented by `true`.
@@ -177,7 +210,7 @@ pub(crate) enum ReviewRequest {
 pub(crate) struct Proposal {
     pub(crate) bot: Uuid,
     pub(crate) source: Option<Source>,
-    pub(crate) target: String,
+    pub(crate) target: Target,
     pub(crate) tool: String,
     pub(crate) operation: String,
     pub(crate) arguments: ReviewArguments,
@@ -242,8 +275,35 @@ fn omit_unauthored_text(
     }
 }
 
-/// Check the scope against committed state while the Daemon resolves an approval.
-pub(crate) type Check = Arc<dyn Fn(&rusqlite::Connection) -> Result<bool> + Send + Sync>;
+/// Database checks inspect committed state. Filesystem checks run before locking it.
+#[derive(Clone)]
+pub(crate) struct Check {
+    pub(crate) database: DatabaseCheck,
+    filesystem: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+type DatabaseCheck = Arc<dyn Fn(&rusqlite::Connection) -> Result<bool> + Send + Sync>;
+
+impl Check {
+    pub(crate) fn database(check: impl Fn(&rusqlite::Connection) -> Result<bool> + Send + Sync + 'static) -> Self {
+        Self { database: Arc::new(check), filesystem: None }
+    }
+
+    pub(crate) fn with_filesystem(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.filesystem = Some(Arc::new(check));
+        self
+    }
+
+    pub(crate) async fn filesystem_is_current(&self) -> Result<bool> {
+        match &self.filesystem {
+            Some(check) => {
+                let check = check.clone();
+                Ok(tokio::task::spawn_blocking(move || check()).await?)
+            }
+            None => Ok(true),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Authorization {

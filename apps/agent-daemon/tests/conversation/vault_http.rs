@@ -1198,6 +1198,7 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
     for (index, (handle, code)) in [
         (gated, "tool_vault_approval_required"),
         (missing, "tool_vault_credential_missing"),
+        ("ephemeral:3781395a-231c-4c78-aa81-5dea42f56a2e", "tool_ephemeral_credential_unavailable"),
     ].into_iter().enumerate() {
         tool(call, 8, HTTP, auth(url.clone(), "GET", handle)).await;
         let notification = sync_event(&mut global, "device_notification").await;

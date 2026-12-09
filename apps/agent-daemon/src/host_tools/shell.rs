@@ -136,12 +136,12 @@ impl Tool for CredentialShell {
             ));
         }
         let references = references(&credentials)?;
-        let path = args.cwd.as_deref().unwrap_or(".");
-        let canonical = resolve(&self.place, path)?;
+        let path = args.cwd.as_deref().unwrap_or(".").to_owned();
+        let canonical = resolve(&self.place, &path)?;
         let operation = format!("{canonical:?}\n{}", args.command);
         let approved = self.clone();
-        let checked_path = path.to_owned();
-        let dispatch_path = checked_path.clone();
+        let checked_path = path.clone();
+        let dispatch_path = path.clone();
         let checked_target = canonical.clone();
         let task = self.runtime.spawn(async move {
             let effect = approved.store.prepare_effect(
@@ -162,7 +162,7 @@ impl Tool for CredentialShell {
         let _abort = AbortOnDrop(task.abort_handle());
         let (credentials, (resolved, revisions), effect) =
             task.await.map_err(|_| approval_unavailable())??;
-        if resolve(&self.place, path)? != canonical {
+        if resolve(&self.place, &path)? != canonical {
             return Err(ToolExecutionError::refused(
                 "The Workspace path changed while waiting for approval.",
             ));
@@ -216,15 +216,24 @@ impl Tool for CredentialShell {
         let scope = self.scope.clone();
         let handles: Vec<_> = credentials.into_iter().map(|entry| entry.handle).collect();
         let dispatch_place = self.place.clone();
+        let dispatch_target = canonical.clone();
         let record = self.runtime.spawn(async move {
+            if !resolve(&dispatch_place, &dispatch_path).is_ok_and(|current| current == dispatch_target) {
+                return Err(DispatchError::Stale);
+            }
             effect.reserve(&store, move |tx| {
-                Ok(resolve(&dispatch_place, &dispatch_path).is_ok_and(|current| current == canonical)
-                    && ephemeral_handles_current(scope.as_ref(), handles.iter().map(String::as_str))
+                Ok(ephemeral_handles_current(scope.as_ref(), handles.iter().map(String::as_str))
                     && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
             }).await
         });
         let _abort = AbortOnDrop(record.abort_handle());
         let reservation = record.await.map_err(|_| approval_unavailable())?.map_err(|error| error.tool_error())?;
+        if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
+            let settle = self.runtime.spawn(reservation.settle(Settlement::Rejected));
+            settle.await.map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
+                .map_err(|error| error.tool_error())?;
+            return Err(DispatchError::Stale.tool_error());
+        }
         let output = shell.call(context, args).await;
         drop(lease);
         let settlement = match &output {
@@ -280,7 +289,7 @@ impl CredentialShell {
             id: Uuid::new_v4(),
             bot: self.bot,
             bot_name,
-            target: format!("Agent Daemon host ({})", self.host),
+            target: approvals::Target::daemon_host(self.host),
             tool: Shell::NAME.into(),
             operation,
             status: approvals::Status::Pending,
@@ -301,12 +310,8 @@ impl CredentialShell {
             &self.store,
             event,
             None,
-            Arc::new(move |db| {
-                Ok(
-                    resolve(&place, &path).is_ok_and(|current| current == canonical)
-                        && VaultStore::saved_revisions_current(db, &expected)?,
-                )
-            }),
+            approvals::Check::database(move |db| VaultStore::saved_revisions_current(db, &expected))
+                .with_filesystem(move || resolve(&place, &path).is_ok_and(|current| current == canonical)),
         )
         .await
         .map_err(|_| approval_unavailable())?

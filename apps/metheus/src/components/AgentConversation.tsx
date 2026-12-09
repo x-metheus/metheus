@@ -19,6 +19,7 @@ import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } f
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
+import type { Locale } from "../lib/i18n/locale.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemField } from "../lib/problems.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
@@ -290,6 +291,14 @@ const approvalLabel = {
   stale: "conversation.approval.expired",
 } as const;
 
+function approvalTargetLabel(locale: Locale, target: BotApproval["target"]) {
+  if (typeof target !== "string") {
+    return translate(locale, "conversation.approval.daemonHost", { id: target.id });
+  }
+  const legacyId = /^Agent Daemon host \(([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\)$/i.exec(target)?.[1];
+  return legacyId ? translate(locale, "conversation.approval.daemonHost", { id: legacyId }) : target;
+}
+
 export function ConversationApproval({ approval, disabled, respond }: {
   approval: BotApproval;
   disabled: boolean;
@@ -298,9 +307,10 @@ export function ConversationApproval({ approval, disabled, respond }: {
   const { locale } = useDisplayLanguage();
   if (approval.status === "pending") return <ApprovalPrompt approval={approval} disabled={disabled} respond={respond} />;
 
+  const target = approvalTargetLabel(locale, approval.target);
   const summary = translate(locale, "conversation.approval.summary", {
     tool: approval.tool,
-    target: approval.target,
+    target,
     operation: approval.credentialDetail?.method ?? approval.operation,
   });
   return <Collapsible className="min-w-0">
@@ -317,7 +327,7 @@ export function ConversationApproval({ approval, disabled, respond }: {
     </CollapsibleTrigger>
     <CollapsibleContent className="flex flex-col gap-1 px-3 pt-1 text-sm text-muted-foreground">
       <ItemDescription className="line-clamp-none wrap-break-word">
-        {translate(locale, "conversation.approval.target", { target: approval.target })}
+        {translate(locale, "conversation.approval.target", { target })}
       </ItemDescription>
       <ApprovalDetails approval={approval} />
     </CollapsibleContent>
@@ -362,7 +372,7 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
     <ItemContent className="min-w-0 basis-52">
       <ItemTitle>{translate(locale, "conversation.activity.botRequestsTool", { bot: approval.botName, tool: approval.tool })}</ItemTitle>
       <div className="text-muted-foreground">
-        <ItemDescription className="line-clamp-none wrap-break-word">{approval.target}</ItemDescription>
+        <ItemDescription className="line-clamp-none wrap-break-word">{approvalTargetLabel(locale, approval.target)}</ItemDescription>
         <ApprovalDetails approval={approval} />
       </div>
       {"outcomeUnknown" in approval && approval.outcomeUnknown === true && <Alert variant="destructive">
