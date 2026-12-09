@@ -2,7 +2,7 @@ import * as tauriCore from "@tauri-apps/api/core";
 import * as tauriEvent from "@tauri-apps/api/event";
 import * as tauriWebview from "@tauri-apps/api/webview";
 import { mock } from "bun:test";
-import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonProtocol, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
+import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, DaemonProtocol, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
 import { decodeProblem } from "../../src/lib/problems.ts";
 
 const cancellations = new Map<string, AbortController>();
@@ -153,11 +153,12 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
     if (!request && !stream) {
       if (!response.ok || body === undefined) throw invalidResponse;
       if (record.service !== "metheus-agent-daemon") throw { ...invalidResponse, field: "baseUrl" };
-      const protocolVersion = record.protocolVersion ?? 0;
+      const { instanceId, protocolVersion = 0 } = record;
+      if (typeof instanceId !== "string" || typeof protocolVersion !== "number") throw invalidResponse;
       if (protocolVersion !== protocol.version) {
         throw { code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion };
       }
-      return connectionGeneration;
+      return { connectionGeneration, protocolVersion, instanceId } satisfies DaemonHealthObservation;
     }
     let outcome: JsonResponse["outcome"];
     if (response.ok && text === "") outcome = { kind: "empty" };

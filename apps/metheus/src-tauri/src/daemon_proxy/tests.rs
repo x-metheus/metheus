@@ -528,7 +528,7 @@ fn same_origin_replacement_uses_the_new_token_and_rejects_the_old_generation() {
 }
 
 #[test]
-fn health_probes_require_the_main_webview_and_an_allowed_origin_generation() {
+fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
     let origin = "https://daemon.example";
     let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
         .expect("valid fixture connection");
@@ -551,6 +551,34 @@ fn health_probes_require_the_main_webview_and_an_allowed_origin_generation() {
         .expect_err("reject out-of-scope probe before opening a connection");
         assert_eq!(error["code"], expected_code);
     }
+
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let listener = fixture
+        .listener
+        .try_clone()
+        .expect("share fixture listener");
+    let instance_id = fixture.id;
+    let server = thread::spawn(move || {
+        let mut request = accept_request(&listener);
+        assert_eq!(request.request, "GET /health HTTP/1.1");
+        assert!(!request.headers.contains_key("authorization"));
+        let health = json!({"service": SERVICE, "instanceId": instance_id, "protocolVersion": PROTOCOL_VERSION});
+        write_response(&mut request.wire, "200 OK", &health.to_string());
+    });
+    let observation = invoke_window(
+        &window,
+        "probe_daemon_protocol",
+        json!({"scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"}}),
+    )
+    .expect("probe verified local daemon");
+    assert_eq!(
+        observation,
+        json!({
+            "connectionGeneration": "0", "instanceId": instance_id, "protocolVersion": PROTOCOL_VERSION,
+        })
+    );
+    server.join().expect("serve the health response");
 }
 
 #[test]

@@ -742,8 +742,7 @@ impl LocalDaemon {
         Ok(Some(LocalReadiness {
             attached,
             managed: managed_boot.is_some(),
-            protocol_version: (health.protocol_version != PROTOCOL_VERSION)
-                .then_some(health.protocol_version),
+            protocol_version: health.protocol_version,
         }))
     }
 
@@ -1091,10 +1090,7 @@ impl LocalDaemon {
             .readiness(address, intent)
             .await?
             .ok_or_else(unverified)?;
-        if let Some(version) = readiness.protocol_version {
-            check_pairing_protocol(version, &local_origin(address))?;
-        }
-        Ok(())
+        check_pairing_protocol(readiness.protocol_version, &local_origin(address))
     }
 
     /// Checks the saved origin and instance ID before the client can send device credentials.
@@ -1119,7 +1115,7 @@ impl LocalDaemon {
         &self,
         origin: &str,
         expected_id: Option<Uuid>,
-    ) -> Result<(), ShellError> {
+    ) -> Result<Health, ShellError> {
         let address = configured_address(self.home()?)?;
         if origin != local_origin(address) {
             return Err(unverified());
@@ -1128,7 +1124,8 @@ impl LocalDaemon {
         if expected_id.is_some_and(|id| id != health.instance_id) {
             return Err(unverified());
         }
-        check_pairing_protocol(health.protocol_version, origin)
+        check_pairing_protocol(health.protocol_version, origin)?;
+        Ok(health)
     }
 
     async fn verified_instance(&self, address: SocketAddr) -> Result<(Client, Health), ShellError> {
@@ -1354,7 +1351,7 @@ pub(super) async fn probe_remote_protocol(
     client: &Client,
     base_url: &str,
     timeout: Duration,
-) -> Result<(), ShellError> {
+) -> Result<Health, ShellError> {
     let response = client
         .get(format!("{base_url}/health"))
         .timeout(timeout)
@@ -1382,14 +1379,9 @@ pub(super) async fn probe_remote_protocol(
         )
         .field("baseUrl"));
     }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ProtocolHealth {
-        #[serde(default)]
-        protocol_version: u32,
-    }
-    let health: ProtocolHealth = serde_json::from_value(health).map_err(|_| invalid_health())?;
-    check_pairing_protocol(health.protocol_version, base_url)
+    let health: Health = serde_json::from_value(health).map_err(|_| invalid_health())?;
+    check_pairing_protocol(health.protocol_version, base_url)?;
+    Ok(health)
 }
 
 pub(super) fn daemon_request_error(error: reqwest::Error) -> ShellError {
@@ -1626,8 +1618,7 @@ enum HealthProbe {
 pub(super) struct LocalReadiness {
     attached: bool,
     managed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    protocol_version: Option<u32>,
+    protocol_version: u32,
 }
 
 #[tauri::command]
@@ -1684,10 +1675,7 @@ pub(super) async fn ensure_local_daemon(
     let Some(mut readiness) = state.readiness(address, intent).await? else {
         return Ok(None);
     };
-    if readiness
-        .protocol_version
-        .is_some_and(|version| version < PROTOCOL_VERSION)
-    {
+    if readiness.protocol_version < PROTOCOL_VERSION {
         let replacement = tauri::async_runtime::spawn_blocking(move || {
             app.state::<LocalDaemon>().replace_outdated_child(address)
         })
@@ -1705,9 +1693,7 @@ pub(super) async fn ensure_local_daemon(
             Err(error) => tracing::warn!(%error, "Could not run Agent Daemon recovery"),
         }
     }
-    *recovering = readiness
-        .protocol_version
-        .is_some_and(|version| version < PROTOCOL_VERSION);
+    *recovering = readiness.protocol_version < PROTOCOL_VERSION;
     commit.set_local_daemon_managed(readiness.attached && readiness.managed);
     Ok(Some(readiness))
 }

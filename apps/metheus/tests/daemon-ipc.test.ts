@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, followConversation, followConversationSync } from "../src/lib/agentDaemon.ts";
-import { clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { clearProtocolMismatch, daemonHealthProtocol, daemonSupportsProtocol, probeDaemonProtocol, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { commands, events, type BootstrapState, type StreamFrame } from "../src/lib/generated/bindings.ts";
 import { initializeConnection, watchConnection } from "../src/lib/pairing.ts";
+import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 
 const baseUrl = "https://native-daemon.example";
 const snapshot: BootstrapState = {
@@ -19,6 +20,7 @@ const snapshot: BootstrapState = {
 };
 
 const scope = { expectedOrigin: baseUrl, connectionGeneration: "12" };
+const daemonHealth = { connectionGeneration: "12", protocolVersion: 7, instanceId: fixtureDaemonInstanceId };
 
 const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
@@ -215,7 +217,7 @@ test.each([
   ["Conversation Sync", "/conversations/events", null, { kind: "event", id: null, event: "caught_up", data: "null" }, { event: "caught_up" }],
 ] as const)("%s consumes native frames and acknowledges them after delivery", async (name, path, lastEventId, payload, expected) => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "ok", data: "12" });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "ok", data: daemonHealth });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
   const delivered: unknown[] = [];
@@ -318,7 +320,7 @@ test("Conversation Sync cannot probe a replacement pairing at the same origin", 
 
 test.each([401, 409])("an SSE HTTP %d from a previous generation has no terminal effect", async status => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "ok", data: "12" });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "ok", data: daemonHealth });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
   const stream = spyOn(commands, "streamDaemonEvents").mockImplementation(async () => {
     bootstrap.mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
@@ -335,6 +337,45 @@ test.each([401, 409])("an SSE HTTP %d from a previous generation has no terminal
     probe.mockRestore();
     register.mockRestore();
     stream.mockRestore();
+  }
+});
+
+test("a successful native health probe records the observed protocol for its connection scope", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "ok", data: { ...daemonHealth, protocolVersion: 9 } });
+  try {
+    await expect(probeDaemonProtocol(baseUrl, { pairedScope: scope })).resolves.toBe(true);
+    expect(daemonHealthProtocol(scope)).toBe(9);
+    expect(daemonSupportsProtocol(scope, 8)).toBe(true);
+    expect(daemonSupportsProtocol(scope, 9)).toBe(true);
+    expect(daemonSupportsProtocol(scope, 10)).toBe(false);
+    expect(daemonSupportsProtocol({ ...scope, connectionGeneration: "13" }, 0)).toBe(false);
+    expect(daemonSupportsProtocol({ ...scope, expectedOrigin: "https://other.example" }, 0)).toBe(false);
+  } finally {
+    bootstrap.mockRestore();
+    probe.mockRestore();
+  }
+});
+
+test.each(["ok", "error"] as const)("a late health %s cannot change observations after same-origin reconnect", async status => {
+  const expectedOrigin = "https://stale-health.example";
+  const staleScope = { expectedOrigin, connectionGeneration: "12" };
+  const original = { ...snapshot, baseUrl: expectedOrigin };
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: original });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockImplementation(async () => {
+    bootstrap.mockResolvedValue({ status: "ok", data: { ...original, connectionGeneration: "13" } });
+    return status === "ok" ? { status, data: daemonHealth }
+      : { status, error: { code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion: 6 } };
+  });
+  try {
+    await expect(probeDaemonProtocol(expectedOrigin, { pairedScope: staleScope }))
+      .rejects.toMatchObject({ code: "desktop_connection_changed" });
+    expect(daemonHealthProtocol(staleScope)).toBeUndefined();
+    expect(daemonHealthProtocol({ expectedOrigin, connectionGeneration: "13" })).toBeUndefined();
+    expect(protocolMismatch(expectedOrigin)).toBeUndefined();
+  } finally {
+    bootstrap.mockRestore();
+    probe.mockRestore();
   }
 });
 
