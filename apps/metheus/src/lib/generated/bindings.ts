@@ -9,6 +9,8 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Read the latest committed native connection metadata. */
 	bootstrap: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("bootstrap", undefined, options)),
+	/**  Read desktop diagnostics from the main WebView, regardless of pairing state. */
+	desktopDiagnostics: (options?: InvokeOptions) => typedError<DesktopDiagnostics, ShellError>(__TAURI_INVOKE("desktop_diagnostics", undefined, options)),
 	/**  Send a permitted JSON request to the currently paired Agent Daemon. */
 	daemonJsonRequest: (scope: ConnectionScope, request: JsonRequest, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("daemon_json_request", { scope, request, cancellationId }, options)),
 	/**  Load a bounded attachment preview from the currently paired Agent Daemon. */
@@ -155,15 +157,70 @@ export type ConnectionScope = {
 	connectionGeneration: ConnectionGeneration,
 };
 
+/**  Response to paired `GET /diagnostics` with the current protocol header. */
+export type DaemonDiagnostics = {
+	/**  Release version embedded in this binary, or the crate version in development. */
+	buildVersion: string,
+	protocolVersion: number,
+	/**  Rust target operating system, such as `macos`, `linux`, or `windows`. */
+	os: string,
+	/**  Platform version when available. */
+	osVersion: string | null,
+	/**  Rust target architecture, such as `aarch64` or `x86_64`. */
+	arch: string,
+	/**  Whole seconds elapsed since the daemon began startup. */
+	uptimeSeconds: number,
+	/**  Up to 50 recent coded errors. Empty until diagnostics capture is installed. */
+	recentErrors: DiagnosticError[],
+	/**  Null when no panic has been recorded. */
+	lastPanic: DiagnosticPanic | null,
+};
+
 /**  The exact protocol version used by this desktop. */
 export type DaemonProtocol = {
 	version: number,
+};
+
+/**  Diagnostics for the desktop process, independent of its Agent Daemon connection. */
+export type DesktopDiagnostics = {
+	appVersion: string,
+	protocolVersion: number,
+	/**  Rust target operating system, such as `macos`, `linux`, or `windows`. */
+	os: string,
+	/**  Platform version when available. */
+	osVersion: string | null,
+	/**  Rust target architecture, such as `aarch64` or `x86_64`. */
+	arch: string,
+	/**  Up to 50 recent coded errors. Empty until diagnostics capture is installed. */
+	recentErrors: DiagnosticError[],
+	/**  Null when no panic has been recorded. */
+	lastPanic: DiagnosticPanic | null,
 };
 
 /**  The Conversation target of an activated Device Notification. */
 export type DeviceNotificationOpened = {
 	scope: ConnectionScope,
 } & NotificationTarget;
+
+/**  One recent first-party error event, with its stable code and no message text. */
+export type DiagnosticError = {
+	/**  Stable error code or `invalid` if it fails validation. */
+	errorCode: string,
+	/**  First-party tracing target or `invalid` if it fails validation. */
+	target: string,
+	/**  UTC event time in RFC 3339 format. */
+	timestamp: string,
+};
+
+/**  The most recent panic recorded by the process. */
+export type DiagnosticPanic = {
+	/**  UTC panic time in RFC 3339 format. */
+	timestamp: string,
+	/**  Build version of the process that panicked. */
+	version: string,
+	/**  Workspace-relative `file:line`, or `redacted`. */
+	location: string,
+};
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 

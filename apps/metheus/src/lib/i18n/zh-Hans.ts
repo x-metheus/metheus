@@ -21,6 +21,9 @@ export const zhHans = {
   "about.title": "关于",
   "about.open": "打开关于页面",
   "about.appVersion": "应用版本 {version}",
+  "about.daemonVersion": "Agent Daemon 版本 {version}",
+  "about.daemonVersionLoading": "正在检查 Agent Daemon 版本…",
+  "about.daemonVersionUnavailable": "无法获取 Agent Daemon 版本（{code}）",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "后台操作已有结果，可在对话中查看。",

@@ -25,8 +25,16 @@ test("the protocol block page opens About with the App version", async () => {
   await exerciseAbout("protocol");
 });
 
-test("the Desktop Settings About section opens the root About dialog", async () => {
+test("the Desktop Settings About section shows the remote Agent Daemon version", async () => {
   await exerciseAbout("settings");
+});
+
+test("About shows the local Agent Daemon version", async () => {
+  await exerciseAbout("local");
+});
+
+test("About ignores a delayed version from a previous pairing at the same origin", async () => {
+  await exerciseAbout("switch");
 });
 
 test("the macOS About menu event opens About without a workspace", async () => {

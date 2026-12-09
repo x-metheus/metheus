@@ -19,6 +19,9 @@ export const en = {
   "about.title": "About",
   "about.open": "Open About",
   "about.appVersion": "App version {version}",
+  "about.daemonVersion": "Agent Daemon version {version}",
+  "about.daemonVersionLoading": "Checking the Agent Daemon version…",
+  "about.daemonVersionUnavailable": "Agent Daemon version unavailable ({code})",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "A background result is ready in the Conversation.",

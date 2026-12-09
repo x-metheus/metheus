@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, future::Future};
 
 use metheus_daemon_instance::{
@@ -52,6 +52,7 @@ impl Fixture {
             instance.id,
             recall.clone(),
             desktops.clone(),
+            Instant::now() - Duration::from_secs(90),
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let url = format!("http://{address}");
@@ -172,6 +173,72 @@ impl Fixture {
             ConversationStartup::default(),
         ))
     }
+}
+
+#[tokio::test]
+async fn diagnostics_requires_a_paired_device_and_protocol_header() {
+    let fixture = Fixture::start().await;
+    let url = format!("{}/diagnostics", fixture.url);
+    let request = || fixture.client.get(&url);
+    for unpaired in [request(), request().bearer_auth(&fixture.operator)] {
+        let response = unpaired
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "device_pairing_required");
+    }
+
+    let device = fixture.pair("Diagnostics desktop").await;
+    let response = request()
+        .bearer_auth(device["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], "protocol_version_mismatch");
+}
+
+#[tokio::test]
+async fn diagnostics_returns_only_the_documented_fields() {
+    let fixture = Fixture::start().await;
+    let device = fixture.pair("Diagnostics desktop").await;
+    let response = fixture
+        .client
+        .get(format!("{}/diagnostics", fixture.url))
+        .bearer_auth(device["token"].as_str().unwrap())
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let mut body: Value = response.json().await.unwrap();
+    let fields = body.as_object_mut().unwrap();
+    assert!(fields.remove("uptimeSeconds").unwrap().as_u64().unwrap() >= 90);
+    let os_version = fields.remove("osVersion").unwrap();
+    assert!(
+        os_version
+            .as_str()
+            .is_some_and(|version| !version.is_empty())
+    );
+    let expected_build_version =
+        option_env!("METHEUS_DAEMON_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        body,
+        json!({
+            "buildVersion": expected_build_version,
+            "protocolVersion": 7,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "recentErrors": [],
+            "lastPanic": null,
+        })
+    );
 }
 
 #[tokio::test]

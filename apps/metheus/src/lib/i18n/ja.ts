@@ -21,6 +21,9 @@ export const ja = {
   "about.title": "このアプリについて",
   "about.open": "アプリ情報を表示",
   "about.appVersion": "アプリのバージョン {version}",
+  "about.daemonVersion": "Agent Daemon のバージョン {version}",
+  "about.daemonVersionLoading": "Agent Daemon のバージョンを確認しています…",
+  "about.daemonVersionUnavailable": "Agent Daemon のバージョンを取得できません（{code}）",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "バックグラウンド作業の結果を会話で確認できます。",

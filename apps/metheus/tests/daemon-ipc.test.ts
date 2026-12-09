@@ -11,7 +11,7 @@ const snapshot: BootstrapState = {
   baseUrl,
   connectionGeneration: "12",
   localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
-  protocol: { version: 6 },
+  protocol: { version: 7 },
   problem: null,
   revokedOrigin: null,
   preferredLanguages: [],

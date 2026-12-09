@@ -387,6 +387,12 @@
           "markdownDescription": "Enables the daemon_json_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the desktop_diagnostics command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-diagnostics",
+          "markdownDescription": "Enables the desktop_diagnostics command without any pre-configured scope."
+        },
+        {
           "description": "Enables the download_daemon_attachment command without any pre-configured scope.",
           "type": "string",
           "const": "allow-download-daemon-attachment",
@@ -559,6 +565,12 @@
           "type": "string",
           "const": "deny-daemon-json-request",
           "markdownDescription": "Denies the daemon_json_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the desktop_diagnostics command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-diagnostics",
+          "markdownDescription": "Denies the desktop_diagnostics command without any pre-configured scope."
         },
         {
           "description": "Denies the download_daemon_attachment command without any pre-configured scope.",
