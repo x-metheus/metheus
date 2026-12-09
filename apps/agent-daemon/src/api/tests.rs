@@ -1,4 +1,7 @@
+mod updates;
+
 use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::{
@@ -13,6 +16,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::agent::AgentCommand;
 use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
+use crate::updates::{Checker, Startup, Updates};
 use crate::{random_secret, token_digest};
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -26,15 +30,20 @@ struct Fixture {
     diagnostics: metheus_logging::Diagnostics,
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
-    _home: LockedDaemonHome,
+    home: Arc<LockedDaemonHome>,
     directory: tempfile::TempDir,
 }
 
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with_updates(updates::startup()).await.0
+    }
+
+    async fn start_with_updates(startup: Startup<'_>) -> (Self, Option<Checker>) {
         let directory = tempfile::tempdir().unwrap();
         let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
         let instance = home.initialize(random_secret::<32>).unwrap();
+        let (updates, checker) = Updates::prepare(startup);
         let store = Store::open(&home.database()).unwrap();
         let (outgoing, commands) = conversation_writer::channel();
         let desktops = Desktops::new(store.clone());
@@ -49,9 +58,12 @@ impl Fixture {
             instance.id,
             recall.clone(),
             desktops.clone(),
-            DiagnosticsSource {
-                started_at: Instant::now() - Duration::from_secs(90),
-                diagnostics: diagnostics.clone(),
+            StatusSources {
+                diagnostics: DiagnosticsSource {
+                    started_at: Instant::now() - Duration::from_secs(90),
+                    diagnostics: diagnostics.clone(),
+                },
+                updates,
             },
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -73,7 +85,7 @@ impl Fixture {
             .json::<Value>()
             .await
             .unwrap();
-        Self {
+        let fixture = Self {
             url,
             operator: instance.token.to_string(),
             client,
@@ -82,9 +94,10 @@ impl Fixture {
             diagnostics,
             commands: Some(commands),
             bot: bot["id"].as_str().unwrap().parse().unwrap(),
-            _home: home,
+            home: Arc::new(home),
             directory,
-        }
+        };
+        (fixture, checker)
     }
 
     async fn pair(&self, name: &str) -> Value {

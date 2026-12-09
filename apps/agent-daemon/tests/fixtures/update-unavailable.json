@@ -1,0 +1,22 @@
+{
+  "self_update_disabled": {
+    "version": "1.0.0",
+    "state": { "kind": "unavailable", "reason": "self_update_disabled" }
+  },
+  "self_update_unsupported_platform": {
+    "version": "1.0.0",
+    "state": { "kind": "unavailable", "reason": "self_update_unsupported_platform" }
+  },
+  "self_update_managed": {
+    "version": "1.0.0",
+    "state": { "kind": "unavailable", "reason": "self_update_managed" }
+  },
+  "self_update_not_writable": {
+    "version": "1.0.0",
+    "state": { "kind": "unavailable", "reason": "self_update_not_writable" }
+  },
+  "self_update_unconfigured": {
+    "version": "1.0.0",
+    "state": { "kind": "unavailable", "reason": "self_update_unconfigured" }
+  }
+}
