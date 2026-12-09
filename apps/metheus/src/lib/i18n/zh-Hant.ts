@@ -22,6 +22,7 @@ export const zhHant = {
   "about.open": "開啟關於頁面",
   "about.appVersion": "應用程式版本 {version}",
   "about.checkForUpdates": "檢查更新",
+  "about.automaticUpdateChecks": "自動檢查更新",
   "about.updateChecking": "正在檢查更新…",
   "about.updateDownloading": "正在下載 Metheus {version}…",
   "about.updateReady": "Metheus {version} 已準備就緒",
@@ -36,6 +37,7 @@ export const zhHant = {
 
   "native.menu.application": "Metheus",
   "native.menu.about": "關於 Metheus",
+  "native.menu.checkForUpdates": "檢查更新…",
   "native.menu.services": "服務",
   "native.menu.hide": "隱藏 Metheus",
   "native.menu.hideOthers": "隱藏其他 App",

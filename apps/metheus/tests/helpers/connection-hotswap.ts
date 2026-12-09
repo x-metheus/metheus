@@ -89,6 +89,7 @@ self.onmessage = async ({ data: mode }) => {
         current = { ...current, paired: true, baseUrl: current.localDaemon.baseUrl, connectionGeneration: "1",
           localDaemon: { ...current.localDaemon, paired: true, managed: true } };
         return current;
+      case "set_automatic_update_checks":
       case "set_desktop_tools_enabled":
       case "register_daemon_request": return null;
       case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;

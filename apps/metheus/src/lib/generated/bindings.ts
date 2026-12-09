@@ -38,6 +38,7 @@ export const commands = {
 	installUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", undefined, options)),
 	appUpdateState: (options?: InvokeOptions) => typedError<UpdateState, ShellError>(__TAURI_INVOKE("app_update_state", undefined, options)),
 	checkForAppUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("check_for_app_update", undefined, options)),
+	setAutomaticUpdateChecks: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_automatic_update_checks", { enabled }, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
 	setDesktopToolsEnabled: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled, connectionGeneration }, options)),
@@ -79,6 +80,7 @@ export type AboutRequested = null;
 export type ApplicationMenuLabels = {
 	application: string,
 	about: string,
+	checkForUpdates: string,
 	services: string,
 	hide: string,
 	hideOthers: string,

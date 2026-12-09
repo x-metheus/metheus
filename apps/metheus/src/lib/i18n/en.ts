@@ -20,6 +20,7 @@ export const en = {
   "about.open": "Open About",
   "about.appVersion": "App version {version}",
   "about.checkForUpdates": "Check for updates",
+  "about.automaticUpdateChecks": "Automatically check for updates",
   "about.updateChecking": "Checking for updates…",
   "about.updateDownloading": "Downloading Metheus {version}…",
   "about.updateReady": "Metheus {version} is ready",
@@ -34,6 +35,7 @@ export const en = {
 
   "native.menu.application": "Metheus",
   "native.menu.about": "About Metheus",
+  "native.menu.checkForUpdates": "Check for Updates…",
   "native.menu.services": "Services",
   "native.menu.hide": "Hide Metheus",
   "native.menu.hideOthers": "Hide Others",

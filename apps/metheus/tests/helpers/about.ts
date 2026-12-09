@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { Window, type Element as DomElement } from "happy-dom";
+import { Window, type Element as DomElement, type HTMLElement as DomHTMLElement } from "happy-dom";
 import { act } from "react";
 import type { BootstrapState, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 
@@ -22,12 +22,15 @@ async function exercise(entry: string) {
   });
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
+  const automaticPreferences: boolean[] = [];
   let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null };
   async function publishUpdate(state: UpdateState) {
     updates = state;
     await emit("update-state-changed", updates);
   }
-  const baseUrl = entry === "onboarding" || entry === "menu" || entry === "update" ? null : "https://daemon.example";
+  const savedOff = entry === "updates-off";
+  if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
+  const baseUrl = entry === "onboarding" || entry === "menu" || entry === "update" || savedOff ? null : "https://daemon.example";
   mockWindows("main");
   mockIPC((command, payload) => {
     switch (command) {
@@ -37,6 +40,9 @@ async function exercise(entry: string) {
         preferredLanguages: ["en"], macos: entry === "menu", protocol: { version: 6 }, problem: null, appVersion: "1.2.3",
       } satisfies BootstrapState;
       case "app_update_state": return updates;
+      case "set_automatic_update_checks":
+        automaticPreferences.push((payload as { enabled: boolean }).enabled);
+        return null;
       case "check_for_app_update": return (async () => {
         const { ready } = updates;
         await publishUpdate({ activity: { kind: "checking" }, ready });
@@ -74,6 +80,7 @@ async function exercise(entry: string) {
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());
+  assert.deepEqual(automaticPreferences, [!savedOff]);
 
   async function until<T>(find: () => T | null | undefined, description: string): Promise<T> {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -105,7 +112,17 @@ async function exercise(entry: string) {
     .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
   assert.match(dialog.textContent ?? "", /App version 1\.2\.3/);
 
-  if (entry === "update") {
+  if (entry === "update" || savedOff) {
+    const toggle = await until(() => dialog.querySelector<DomHTMLElement>('[role="switch"]'), "automatic update checks switch");
+    const label = document.getElementById(toggle.getAttribute("aria-labelledby") ?? "");
+    assert.equal(label?.textContent, "Automatically check for updates");
+    assert.equal(toggle.getAttribute("aria-checked"), String(!savedOff));
+    if (savedOff) return;
+    await act(async () => toggle.click());
+    assert.equal(toggle.getAttribute("aria-checked"), "false");
+    assert.equal(localStorage.getItem("metheus.automaticUpdateChecks"), "false");
+    assert.deepEqual(automaticPreferences, [true, false]);
+
     await click("Check for updates", dialog);
     await until(() => dialog.textContent?.includes("Checking for updates…") || undefined, "checking status");
     assert.ok([...dialog.querySelectorAll("button")].find(button => button.textContent === "Check for updates")?.disabled);

@@ -281,11 +281,24 @@ async fn receive_startup_links<R: tauri::Runtime>(
     }
 }
 
+#[cfg(desktop)]
+fn dispatch_startup<T>(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+    context: T,
+    daemon_only: impl FnOnce(T),
+    desktop: impl FnOnce(T),
+) {
+    if arguments
+        .into_iter()
+        .any(|arg| arg == agent_daemon::DAEMON_ONLY_ARG)
+    {
+        daemon_only(context);
+    } else {
+        desktop(context);
+    }
+}
+
 fn main() {
-    #[cfg(desktop)]
-    let daemon_only = std::env::args_os()
-        .skip(1)
-        .any(|arg| arg == agent_daemon::DAEMON_ONLY_ARG);
     logging::install_panic_hook();
     let context = tauri::generate_context!();
     #[cfg(windows)]
@@ -301,17 +314,26 @@ fn main() {
     let log_directory = logging::directory(&context.config().identifier);
     let close_log_file = logging::init(log_directory.as_deref());
     #[cfg(desktop)]
-    if daemon_only {
-        let result = run_daemon_only(&context);
-        if let Err(error) = &result {
-            tracing::error!(?error, "Could not start the local Agent Daemon at sign-in");
-        }
-        close_log_file();
-        if result.is_err() {
-            std::process::exit(1);
-        }
-        return;
-    }
+    dispatch_startup(
+        std::env::args_os().skip(1),
+        context,
+        |context| {
+            let result = run_daemon_only(&context);
+            if let Err(error) = &result {
+                tracing::error!(?error, "Could not start the local Agent Daemon at sign-in");
+            }
+            close_log_file();
+            if result.is_err() {
+                std::process::exit(1);
+            }
+        },
+        |context| run_desktop(context, close_log_file),
+    );
+    #[cfg(not(desktop))]
+    run_desktop(context, close_log_file);
+}
+
+fn run_desktop(context: tauri::Context<tauri::Wry>, close_log_file: fn()) {
     tracing::info!(pid = std::process::id(), "startup");
     let loaded = read_connection();
     let error = loaded.as_ref().err().cloned();
@@ -517,6 +539,19 @@ fn pairing_links_require_the_metheus_scheme() {
         "metheus://pair?service=http%3A%2F%2Fdaemon.example&code=fixture-code"
     )
     .is_none());
+}
+
+#[cfg(desktop)]
+#[test]
+fn daemon_only_start_dispatches_without_entering_interactive_setup() {
+    let daemon_started = std::cell::Cell::new(false);
+    dispatch_startup(
+        [std::ffi::OsString::from("--start-daemon-only")],
+        (),
+        |()| daemon_started.set(true),
+        |()| panic!("interactive setup would initialize app updates"),
+    );
+    assert!(daemon_started.get());
 }
 
 #[test]

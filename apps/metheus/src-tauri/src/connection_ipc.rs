@@ -190,6 +190,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             crate::install_update,
             crate::updates::app_update_state::<tauri::Wry>,
             crate::updates::check_for_app_update::<tauri::Wry>,
+            crate::updates::set_automatic_update_checks::<tauri::Wry>,
             agent_daemon::ensure_local_daemon,
             agent_daemon::set_local_daemon_mode,
             desktop_tools::set_desktop_tools_enabled,
