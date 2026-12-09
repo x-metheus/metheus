@@ -36,7 +36,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
     return watchAppUpdates(state => setReady(state.ready), () => {});
   }, [olderApp]);
   const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
-  const daemonProtocol = useSyncExternalStore(subscribeDaemonHealthProtocol, () => daemonHealthProtocol(scope));
+  const getDaemonProtocol = () => daemonHealthProtocol(scope);
+  const daemonProtocol = useSyncExternalStore(subscribeDaemonHealthProtocol, getDaemonProtocol, getDaemonProtocol);
   const incompatibleUpdate = olderApp && isUpdateProtocolMismatch(ready, daemonProtocol);
   const versions = new Intl.NumberFormat(locale, { useGrouping: false });
 

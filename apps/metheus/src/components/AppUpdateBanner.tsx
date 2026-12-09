@@ -20,7 +20,8 @@ export function AppUpdateBanner({ remoteScope }: { remoteScope?: ConnectionScope
   const [pending, setPending] = useState<"install" | "releaseNotes">();
   const [problem, setProblem] = useState<DisplayProblem>();
   const dismissed = useAppUi(state => state.dismissedUpdateVersion);
-  const daemonProtocol = useSyncExternalStore(subscribeDaemonHealthProtocol, () => remoteScope && daemonHealthProtocol(remoteScope));
+  const getDaemonProtocol = () => remoteScope && daemonHealthProtocol(remoteScope);
+  const daemonProtocol = useSyncExternalStore(subscribeDaemonHealthProtocol, getDaemonProtocol, getDaemonProtocol);
   useEffect(() => watchAppUpdates(state => setReady(state.ready), () => {}), []);
 
   async function runAction(action: NonNullable<typeof pending>, request: () => Promise<unknown>) {
