@@ -22,6 +22,7 @@ type AppUiState = {
   aboutOpen: boolean;
   appearanceMode: ColorMode;
   automaticUpdateChecks: boolean;
+  dismissedUpdateVersion: string | null;
   selectedBots: Readonly<Record<string, string | undefined>>;
   connectionGeneration?: ConnectionGeneration;
   providerStepSkipped: boolean;
@@ -33,10 +34,11 @@ type AppUiState = {
 
 const appearanceKey = "metheus.appearance";
 const automaticUpdateChecksKey = "metheus.automaticUpdateChecks";
+const dismissedUpdateVersionKey = "metheus.dismissedUpdateVersion";
 const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
 const closedSettings: SettingsState = { open: false, section: "general" };
 const appUiStore = createStore<AppUiState>({
-  settings: closedSettings, aboutOpen: false, appearanceMode: "system", automaticUpdateChecks: true,
+  settings: closedSettings, aboutOpen: false, appearanceMode: "system", automaticUpdateChecks: true, dismissedUpdateVersion: null,
   selectedBots: {}, providerStepSkipped: false,
   onboardingConnectionTab: "local", notificationTargets: [], tasksOpen: false, botAction: undefined,
 });
@@ -122,6 +124,16 @@ export function restoreAutomaticUpdateChecksPreference() {
 export function setAutomaticUpdateChecks(enabled: boolean) {
   writePreference(automaticUpdateChecksKey, String(enabled));
   appUiStore.setState(state => ({ ...state, automaticUpdateChecks: enabled }));
+}
+
+export function restoreDismissedUpdatePreference() {
+  const dismissedUpdateVersion = readPreference(dismissedUpdateVersionKey);
+  appUiStore.setState(state => state.dismissedUpdateVersion === dismissedUpdateVersion ? state : { ...state, dismissedUpdateVersion });
+}
+
+export function dismissAppUpdate(dismissedUpdateVersion: string) {
+  writePreference(dismissedUpdateVersionKey, dismissedUpdateVersion);
+  appUiStore.setState(state => ({ ...state, dismissedUpdateVersion }));
 }
 
 export function restoreSelectedBot(baseUrl: string) {

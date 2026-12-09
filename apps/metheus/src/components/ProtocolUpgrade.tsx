@@ -2,13 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
+import { checkForAppUpdate, installAppUpdate, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
 import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError } from "../lib/problems.ts";
-import { resultOf } from "../lib/daemonIpc.ts";
-import { commands } from "../lib/generated/bindings.ts";
 import { AboutLink } from "./About.tsx";
 import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -30,6 +29,11 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
   const [error, setError] = useState<DisplayProblem>();
   const problem = error ?? localError;
   const olderApp = mismatch.daemonVersion > mismatch.appVersion;
+  const [readyVersion, setReadyVersion] = useState<string>();
+  useEffect(() => {
+    if (!olderApp) return;
+    return watchAppUpdates(state => setReadyVersion(state.ready?.version), () => {});
+  }, [olderApp]);
   const versions = new Intl.NumberFormat(locale, { useGrouping: false });
 
   async function recover() {
@@ -42,15 +46,19 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         if (version !== undefined) setStatus(version);
         return;
       }
-      setStatus("connection.upgrade.checking");
-      const version = await resultOf(commands.checkUpdate());
+      let version = readyVersion ?? (await readAppUpdateState()).ready?.version;
+      if (!version) {
+        setStatus("connection.upgrade.checking");
+        await checkForAppUpdate();
+        version = (await readAppUpdateState()).ready?.version;
+      }
       if (!version) {
         setStatus(undefined);
         setError({ code: "shell_update_unavailable" });
         return;
       }
       setStatus("connection.upgrade.installing");
-      await resultOf(commands.installUpdate());
+      await installAppUpdate(version);
     } catch (cause) {
       setStatus(undefined);
       setError(problemFromError(cause));
@@ -59,7 +67,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
     }
   }
 
-  return <main className="grid min-h-dvh place-items-center bg-muted/35 p-4 sm:p-8">
+  return <main className="grid min-h-full place-items-center bg-muted/35 p-4 sm:p-8">
     <Card className="w-full max-w-lg" aria-labelledby="upgrade-title">
       <CardHeader>
         <CardTitle><h1 ref={heading} id="upgrade-title" tabIndex={-1}>
@@ -84,7 +92,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       <CardFooter className="flex flex-wrap gap-2">
         <Button disabled={busy || checking} onClick={() => void recover()}>
           {(busy || checking) && <Spinner data-icon="inline-start" />}
-          {translate(locale, olderApp ? "connection.upgrade.checkUpdates" : "connection.upgrade.checkAgain")}
+          {translate(locale, !olderApp ? "connection.upgrade.checkAgain" : readyVersion ? "update.installAndRestart" : "connection.upgrade.checkUpdates")}
         </Button>
         {actions}
         <AboutLink />

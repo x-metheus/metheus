@@ -6,6 +6,7 @@ export function applicationMenuLabels(locale: Locale): ApplicationMenuLabels {
   return {
     application: translate(locale, "native.menu.application"),
     about: translate(locale, "native.menu.about"),
+    checkForUpdates: translate(locale, "native.menu.checkForUpdates"),
     services: translate(locale, "native.menu.services"),
     hide: translate(locale, "native.menu.hide"),
     hideOthers: translate(locale, "native.menu.hideOthers"),

@@ -585,21 +585,27 @@ test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch
   }
 });
 
-test("the protocol upgrade screen checks for and applies the native update", async () => {
+test.each([
+  { alreadyReady: true, action: "Install and restart", expected: [{ version: "0.2.0" }] },
+  { alreadyReady: false, action: "Check for updates", expected: ["check", { version: "0.2.0" }] },
+])("the protocol upgrade screen uses the shared installer ($action)", async ({ alreadyReady, action, expected }) => {
   const baseUrl = "https://newer-daemon.example";
-  const updateCalls: string[] = [];
+  const updateCalls: unknown[] = [];
+  const release = { version: "0.2.0", protocolVersion: 7 };
+  let ready = alreadyReady ? release : null;
   recordNative({ handlers: {
-    check_update: () => { updateCalls.push("check"); return "0.2.0"; },
-    install_update: () => { updateCalls.push("install"); return null; },
+    app_update_state: () => ({ activity: { kind: "idle", checked: false }, ready }),
+    check_for_app_update: () => { updateCalls.push("check"); ready = release; return null; },
+    install_update: args => { updateCalls.push(args); return null; },
   } });
   const bootstrap = await bootstrapConnection();
   const mismatch = reportProtocolMismatch(baseUrl, 8, bootstrap.protocol.version);
   try {
     await withNativeDesktop(bootstrap, { paired: false, baseUrl }, async browser => {
-      const button = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Check for updates");
+      const button = [...browser.document.querySelectorAll("button")].find(button => button.textContent?.trim() === action);
       expect(button).toBeDefined();
       await act(async () => button!.click());
-      expect(updateCalls).toEqual(["check", "install"]);
+      expect(updateCalls).toEqual([...expected]);
     });
   } finally {
     clearProtocolMismatch(mismatch);

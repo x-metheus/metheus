@@ -1,10 +1,13 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { agentDaemon } from "../lib/agentDaemon.ts";
-import { setAboutOpen, useAppUi } from "../lib/appUiStore.ts";
-import { checkForAppUpdate, watchAppUpdates } from "../lib/appUpdates.ts";
+import { setAboutOpen, setAutomaticUpdateChecks, useAppUi } from "../lib/appUiStore.ts";
+import { checkForAppUpdate, installAppUpdate, syncAutomaticUpdateChecks, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { commands, type LogFolder, type UpdateState } from "../lib/generated/bindings.ts";
@@ -78,37 +81,40 @@ function LogFolders({ localFolder, remote }: { localFolder: LogFolder | undefine
   </div>;
 }
 
+type UpdateAction = "check" | "install";
+
 function AboutUpdateControls() {
   const { locale } = useDisplayLanguage();
+  const automaticUpdateChecks = useAppUi(state => state.automaticUpdateChecks);
   const [state, setState] = useState<UpdateState>();
-  const [requestProblem, setRequestProblem] = useState<DisplayProblem>();
-  const [requestPending, setRequestPending] = useState(false);
+  const [requestProblem, setRequestProblem] = useState<{ action: UpdateAction | "subscribe"; problem: DisplayProblem }>();
+  const [requestPending, setRequestPending] = useState<UpdateAction>();
 
   useEffect(() => watchAppUpdates(snapshot => {
     setState(snapshot);
-    setRequestProblem(undefined);
-  }, error => setRequestProblem(problemFromError(error))), []);
+    setRequestProblem(current => current?.action === "install" ? current : undefined);
+  }, error => setRequestProblem({ action: "subscribe", problem: problemFromError(error) })), []);
 
-  async function check() {
+  async function runUpdate(action: UpdateAction, request: () => Promise<void>) {
     setRequestProblem(undefined);
-    setRequestPending(true);
+    setRequestPending(action);
     try {
-      await checkForAppUpdate();
+      await request();
     } catch (error) {
-      setRequestProblem(problemFromError(error));
+      setRequestProblem({ action, problem: problemFromError(error) });
     } finally {
-      setRequestPending(false);
+      setRequestPending(undefined);
     }
   }
 
   const activity = state?.activity;
   const ready = state?.ready;
-  const problem = requestProblem ?? (activity?.kind === "error" ? problemFromError(activity.error) : undefined);
+  const problem = requestProblem?.problem ?? (activity?.kind === "error" ? problemFromError(activity.error) : undefined);
   let status: string | undefined;
   if (activity?.kind === "checking") status = translate(locale, "about.updateChecking");
   if (activity?.kind === "downloading") status = translate(locale, "about.updateDownloading", { version: activity.version });
   if (activity?.kind === "idle" && activity.checked && !ready) status = translate(locale, "about.updateUpToDate");
-  const busy = requestPending || activity?.kind === "checking" || activity?.kind === "downloading";
+  const busy = requestPending !== undefined || activity?.kind === "checking" || activity?.kind === "downloading";
 
   return <div className="grid gap-2">
     <div role="status" className="grid gap-1 text-sm text-muted-foreground empty:hidden">
@@ -116,9 +122,21 @@ function AboutUpdateControls() {
       {ready && <p>{translate(locale, "about.updateReady", { version: ready.version })}</p>}
     </div>
     {problem && <Alert variant="destructive"><AlertDescription>{renderProblem(locale, problem).text}</AlertDescription></Alert>}
-    <Button type="button" variant="outline" className="justify-self-start" disabled={busy || (!state && !problem)} onClick={check}>
-      {translate(locale, "about.checkForUpdates")}
-    </Button>
+    <div className="flex flex-wrap gap-2">
+      {ready && <Button type="button" disabled={requestPending !== undefined} onClick={() => void runUpdate("install", () => installAppUpdate(ready.version))}>
+        {requestPending === "install" && <Spinner data-icon="inline-start" />} {translate(locale, "update.installAndRestart")}
+      </Button>}
+      <Button type="button" variant="outline" disabled={busy || (!state && !problem)} onClick={() => void runUpdate("check", checkForAppUpdate)}>
+        {translate(locale, "about.checkForUpdates")}
+      </Button>
+    </div>
+    <Field orientation="horizontal" className="mt-2 justify-between">
+      <FieldLabel htmlFor="automatic-update-checks">{translate(locale, "about.automaticUpdateChecks")}</FieldLabel>
+      <Switch id="automatic-update-checks" checked={automaticUpdateChecks} onCheckedChange={enabled => {
+        setAutomaticUpdateChecks(enabled);
+        syncAutomaticUpdateChecks(enabled);
+      }} />
+    </Field>
   </div>;
 }
 

@@ -5,7 +5,8 @@ import { Window, type Element as DomElement, type HTMLElement as DomHTMLElement 
 import { act } from "react";
 import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 
-type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update";
+type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
+  | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -22,8 +23,11 @@ async function exercise(entry: Entry) {
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+  const savedOff = entry === "updates-off";
+  if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
-  const baseUrl = entry === "onboarding" || entry === "menu" || entry === "update" ? null : entry === "local" ? localUrl : "https://daemon.example";
+  const remote = ["waiting", "protocol", "settings", "switch"].includes(entry);
+  const baseUrl = entry === "local" ? localUrl : remote ? "https://daemon.example" : null;
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: entry === "local" },
@@ -46,10 +50,19 @@ async function exercise(entry: Entry) {
   });
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
+  const automaticPreferences: boolean[] = [];
   let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null };
   async function publishUpdate(state: UpdateState) {
     updates = state;
     await emit("update-state-changed", updates);
+  }
+  const installRequests: unknown[] = [];
+  const browserRequests: unknown[] = [];
+  const readyV2 = { version: "2.0.0", protocolVersion: 7 };
+  const readyV3 = { version: "3.0.0", protocolVersion: 8 };
+  if (entry === "banner-restored") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
+  if (["banner-restored", "banner-invalidated", "about-install-error"].includes(entry)) {
+    updates = { activity: { kind: "idle", checked: false }, ready: readyV2 };
   }
   mockWindows("main");
   mockIPC((command, payload) => {
@@ -61,6 +74,19 @@ async function exercise(entry: Entry) {
         recentErrors: [], lastPanic: null,
       };
       case "open_log_folder": opened.push((payload as { folder: unknown }).folder); return null;
+      case "install_update": {
+        installRequests.push(payload);
+        if (entry === "about-install-error") throw { code: "shell_update_install_failed", message: "fixture install error" };
+        if (entry !== "banner-invalidated") return null;
+        return (async () => {
+          await publishUpdate({ activity: { kind: "idle", checked: false }, ready: null });
+          throw { code: "shell_update_unavailable", message: "fixture install error" };
+        })();
+      }
+      case "open_browser": browserRequests.push(payload); return null;
+      case "set_automatic_update_checks":
+        automaticPreferences.push((payload as { enabled: boolean }).enabled);
+        return null;
       case "check_for_app_update": return (async () => {
         const { ready } = updates;
         await publishUpdate({ activity: { kind: "checking" }, ready });
@@ -113,6 +139,7 @@ async function exercise(entry: Entry) {
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());
+  assert.deepEqual(automaticPreferences, [!savedOff]);
 
   async function until<T>(find: () => T | null | undefined, description: string): Promise<T> {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -128,6 +155,40 @@ async function exercise(entry: Entry) {
       .find(button => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label), label);
     await act(async () => { button.focus(); button.click(); });
   }
+
+  const banner = () => [...root.querySelectorAll('[role="status"]')]
+    .find(node => node.textContent?.includes("Metheus 2.0.0 is ready"))?.closest('[data-slot="alert"]');
+
+  if (entry === "banner-invalidated") {
+    await click("Install and restart", await until(banner, "ready update banner"));
+    assert.equal(banner(), undefined);
+    assert.match(root.textContent ?? "", /A newer version of Metheus is not available yet/);
+    return;
+  }
+
+  if (entry === "banner") {
+    assert.equal(banner(), undefined);
+    await act(async () => publishUpdate({ activity: { kind: "downloading", version: readyV2.version }, ready: null }));
+    assert.equal(banner(), undefined);
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: false }, ready: readyV2 }));
+    const visible = await until(banner, "ready update banner");
+    await click("Release notes", visible);
+    assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
+    await click("Install and restart", visible);
+    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    await click("Later", visible);
+    assert.equal(banner(), undefined);
+    assert.equal(browser.localStorage.getItem("metheus.dismissedUpdateVersion"), "2.0.0");
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: false }, ready: readyV3 }));
+    assert.match(root.textContent ?? "", /Metheus 3\.0\.0 is ready/);
+    return;
+  }
+
+  if (["onboarding", "waiting", "protocol", "settings"].includes(entry)) {
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: false }, ready: readyV2 }));
+    await until(() => root.textContent?.includes("Metheus 2.0.0 is ready") || undefined, "ready update banner");
+  }
+  if (entry === "banner-restored") assert.doesNotMatch(root.textContent ?? "", /Metheus 2\.0\.0 is ready/);
 
   if (entry === "menu" || entry === "local" || entry === "switch") {
     await act(async () => emit("about-requested"));
@@ -160,7 +221,8 @@ async function exercise(entry: Entry) {
   const daemonVersion = {
     onboarding: "device_pairing_required", menu: "device_pairing_required", protocol: "protocol_version_mismatch",
     waiting: "shell_daemon_unreachable", settings: "Agent Daemon version 3.4.5", local: "Agent Daemon version 2.3.4",
-    switch: "Agent Daemon version 3.4.5", update: "device_pairing_required",
+    switch: "Agent Daemon version 3.4.5", update: "device_pairing_required", "updates-off": "device_pairing_required",
+    "banner-restored": "device_pairing_required", "about-install-error": "device_pairing_required",
   }[entry];
   await until(() => dialog.textContent?.includes(daemonVersion) || undefined, daemonVersion);
   if (entry === "switch") {
@@ -174,7 +236,17 @@ async function exercise(entry: Entry) {
   }
   assert.doesNotMatch(dialog.textContent ?? "", /private transport detail/);
 
-  if (entry === "update") {
+  if (entry === "update" || savedOff) {
+    const toggle = await until(() => dialog.querySelector<DomHTMLElement>('[role="switch"]'), "automatic update checks switch");
+    const label = document.getElementById(toggle.getAttribute("aria-labelledby") ?? "");
+    assert.equal(label?.textContent, "Automatically check for updates");
+    assert.equal(toggle.getAttribute("aria-checked"), String(!savedOff));
+    if (savedOff) return;
+    await act(async () => toggle.click());
+    assert.equal(toggle.getAttribute("aria-checked"), "false");
+    assert.equal(localStorage.getItem("metheus.automaticUpdateChecks"), "false");
+    assert.deepEqual(automaticPreferences, [true, false]);
+
     await click("Check for updates", dialog);
     await until(() => dialog.textContent?.includes("Checking for updates…") || undefined, "checking status");
     assert.ok([...dialog.querySelectorAll("button")].find(button => button.textContent === "Check for updates")?.disabled);
@@ -189,6 +261,22 @@ async function exercise(entry: Entry) {
     assert.match(alert.textContent ?? "", /Could not check for a Metheus update/);
     assert.match(dialog.textContent ?? "", /Metheus 2\.0\.0 is ready/);
     assert.doesNotMatch(dialog.textContent ?? "", /fixture check error/);
+    await click("Install and restart", dialog);
+    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+  }
+
+  if (entry === "banner-restored") {
+    assert.match(dialog.textContent ?? "", /Metheus 2\.0\.0 is ready/);
+    assert.equal(banner(), undefined);
+    await click("Install and restart", dialog);
+    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+  }
+
+  if (entry === "about-install-error") {
+    await click("Install and restart", dialog);
+    assert.match(dialog.textContent ?? "", /Could not install the Metheus update/);
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: false }, ready: readyV2 }));
+    assert.match(dialog.textContent ?? "", /Could not install the Metheus update/);
   }
 
   if (entry === "local" || entry === "settings") {

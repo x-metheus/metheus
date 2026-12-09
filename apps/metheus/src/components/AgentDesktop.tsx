@@ -153,7 +153,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     }} />;
 
   if (phase === "checking") {
-    return <main className="grid min-h-dvh place-items-center p-4">
+    return <main className="grid min-h-full place-items-center p-4">
       <div className="flex flex-col items-center gap-3">
         {(daemon.paired ? !checking : compatibility.isError && !compatibility.isFetching)
           ? <>
@@ -371,7 +371,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <SidebarProvider className="h-dvh overflow-hidden">
+  return <SidebarProvider className="relative h-full min-h-0 overflow-hidden">
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
@@ -479,7 +479,7 @@ function AgentBotNav({ bots, selected, select, create, createDisabled, settingsB
     action();
   }
   const host = new URL(baseUrl).host;
-  return <Sidebar collapsible="icon" mobileTitle={translate(locale, "conversation.nav.sidebar")}
+  return <Sidebar collapsible="icon" className="absolute h-full" mobileTitle={translate(locale, "conversation.nav.sidebar")}
     mobileDescription={translate(locale, "conversation.nav.sidebarDescription")}>
     <SidebarHeader>
       <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:p-0">

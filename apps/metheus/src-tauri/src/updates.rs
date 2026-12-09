@@ -2,25 +2,35 @@
 
 use std::{
     fs::{self, File},
+    future::Future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 
-use metheus_protocol::ShellProblem::{ShellUpdateCheckFailed, ShellUpdateDownloadFailed};
+use metheus_protocol::ShellProblem::{
+    ShellUpdateCheckFailed, ShellUpdateDownloadFailed, ShellUpdateInstallFailed,
+    ShellUpdateUnavailable,
+};
 use semver::Version;
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, EventTarget, Manager, Runtime, State, Webview};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tauri_specta::Event;
+use tokio::{
+    sync::watch,
+    time::{Instant, MissedTickBehavior},
+};
 
-use crate::{daemon_proxy::require_main, shell_error::ShellError};
+use crate::{daemon_proxy::require_main, shell_error::ShellError, UpdateExit, RESTART_EXIT_CODE};
 
 const MANIFEST: &str = "manifest.json";
 const PACKAGE: &str = "package";
 const STAGING_PREFIX: &str = ".download-";
+const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -97,8 +107,37 @@ impl VerifiedUpdate {
     }
 }
 
+enum CheckTrigger<'a> {
+    Manual,
+    Automatic(&'a mut watch::Receiver<bool>),
+}
+
+impl CheckTrigger<'_> {
+    async fn request<T>(
+        &mut self,
+        request: impl Future<Output = Result<T, ShellError>>,
+    ) -> Result<Option<T>, ShellError> {
+        match self {
+            Self::Manual => request.await.map(Some),
+            Self::Automatic(preference) => tokio::select! {
+                biased;
+                // Check before polling each request. Cache operations finish under the lock.
+                _ = preference.changed() => Ok(None),
+                result = request => result.map(Some),
+            },
+        }
+    }
+}
+
+enum CheckOutcome {
+    UpToDate,
+    Ready(ReadyUpdate),
+    Cancelled,
+}
+
 pub(super) struct AppUpdates {
     directory: Result<PathBuf, ShellError>,
+    automatic_checks: watch::Sender<bool>,
     operation: tokio::sync::Mutex<()>,
     state: Mutex<UpdateState>,
 }
@@ -107,6 +146,8 @@ impl AppUpdates {
     fn new(directory: Result<PathBuf, ShellError>) -> Self {
         Self {
             directory,
+            // Wait for the main WebView to restore its desktop-local preference.
+            automatic_checks: watch::Sender::new(false),
             operation: tokio::sync::Mutex::new(()),
             state: Mutex::new(UpdateState {
                 activity: UpdateActivity::Idle { checked: false },
@@ -137,25 +178,41 @@ impl AppUpdates {
     pub(super) async fn check(
         &self,
         updater: tauri_plugin_updater::Result<Updater>,
+        notify: impl FnMut(UpdateState),
+    ) -> Result<(), ShellError> {
+        self.run_check(updater, CheckTrigger::Manual, notify).await
+    }
+
+    async fn run_check(
+        &self,
+        updater: tauri_plugin_updater::Result<Updater>,
+        trigger: CheckTrigger<'_>,
         mut notify: impl FnMut(UpdateState),
     ) -> Result<(), ShellError> {
         let _operation = self.operation.lock().await;
+        let automatic = matches!(trigger, CheckTrigger::Automatic(_));
+        if let CheckTrigger::Automatic(preference) = &trigger {
+            // The preference can change while a manual check owns the operation lock.
+            if !*preference.borrow() || preference.has_changed().unwrap_or(true) {
+                return Ok(());
+            }
+        }
+        let previous_activity = self.state().activity;
         self.change(
             |state| state.activity = UpdateActivity::Checking,
             &mut notify,
         );
-        let result = self.check_and_cache(updater, &mut notify).await;
+        let result = self.check_and_cache(updater, trigger, &mut notify).await;
         self.change(
             |state| {
                 state.activity = match &result {
-                    Ok(ready) => {
-                        if let Some(ready) = ready {
-                            state.ready = Some(ready.clone());
-                        }
-                        UpdateActivity::Idle {
-                            checked: ready.is_none(),
-                        }
+                    Ok(CheckOutcome::UpToDate) => UpdateActivity::Idle { checked: true },
+                    Ok(CheckOutcome::Ready(ready)) => {
+                        state.ready = Some(ready.clone());
+                        UpdateActivity::Idle { checked: false }
                     }
+                    Ok(CheckOutcome::Cancelled) => previous_activity,
+                    Err(_) if automatic => previous_activity,
                     Err(error) => UpdateActivity::Error {
                         error: error.clone(),
                     },
@@ -169,8 +226,9 @@ impl AppUpdates {
     async fn check_and_cache(
         &self,
         updater: tauri_plugin_updater::Result<Updater>,
+        mut trigger: CheckTrigger<'_>,
         notify: &mut impl FnMut(UpdateState),
-    ) -> Result<Option<ReadyUpdate>, ShellError> {
+    ) -> Result<CheckOutcome, ShellError> {
         let updater = Arc::new(updater.map_err(check_failed)?);
         // Re-verify the cache even when the feed is unavailable.
         let cached = self
@@ -182,11 +240,16 @@ impl AppUpdates {
             notify,
         );
 
-        let Some(mut update) = updater.check().await.map_err(check_failed)? else {
-            return Ok(None);
+        let release = trigger
+            .request(async { updater.check().await.map_err(check_failed) })
+            .await?;
+        let mut update = match release {
+            Some(Some(update)) => update,
+            Some(None) => return Ok(CheckOutcome::UpToDate),
+            None => return Ok(CheckOutcome::Cancelled),
         };
         if let Some(ready) = cached?.filter(|ready| ready.version == update.version) {
-            return Ok(Some(ready));
+            return Ok(CheckOutcome::Ready(ready));
         }
         let directory = self.directory.clone()?;
         self.change(
@@ -204,17 +267,24 @@ impl AppUpdates {
             .map_err(download_failed)?;
         let update =
             restored.ok_or_else(|| download_failed("Release no longer qualifies as an update"))?;
-        let bytes = update
-            .download(|_, _| {}, || {})
-            .await
-            .map_err(download_failed)?;
+        let Some(bytes) = trigger
+            .request(async {
+                update
+                    .download(|_, _| {}, || {})
+                    .await
+                    .map_err(download_failed)
+            })
+            .await?
+        else {
+            return Ok(CheckOutcome::Cancelled);
+        };
         let verified = VerifiedUpdate { update, bytes };
         let ready = verified.ready();
         tokio::task::spawn_blocking(move || verified.store(&directory))
             .await
             .expect("update cache writer panicked")
             .map_err(download_failed)?;
-        Ok(Some(ready))
+        Ok(CheckOutcome::Ready(ready))
     }
 
     /// Restore and re-verify a cached release without requesting the feed or package.
@@ -223,9 +293,42 @@ impl AppUpdates {
     pub(super) async fn restore(
         &self,
         updater: Updater,
-        mut notify: impl FnMut(UpdateState),
+        notify: impl FnMut(UpdateState),
     ) -> Result<Option<VerifiedUpdate>, ShellError> {
         let _operation = self.operation.lock().await;
+        self.restore_and_publish(updater, notify).await
+    }
+
+    /// Pin the requested release offline and serialize its installation with cache replacement.
+    pub(super) async fn install_cached<F>(
+        &self,
+        updater: Updater,
+        version: &str,
+        notify: impl FnMut(UpdateState),
+        install: impl FnOnce(VerifiedUpdate) -> F,
+    ) -> Result<(), ShellError>
+    where
+        F: Future<Output = Result<(), ShellError>>,
+    {
+        let _operation = self.operation.lock().await;
+        let verified = self
+            .restore_and_publish(updater, notify)
+            .await?
+            .filter(|verified| verified.update.version == version)
+            .ok_or_else(|| {
+                ShellError::new(
+                    ShellUpdateUnavailable,
+                    "The requested app update is not in the verified cache",
+                )
+            })?;
+        install(verified).await
+    }
+
+    async fn restore_and_publish(
+        &self,
+        updater: Updater,
+        mut notify: impl FnMut(UpdateState),
+    ) -> Result<Option<VerifiedUpdate>, ShellError> {
         let result = self.read_cache(Arc::new(updater)).await;
         let ready = result
             .as_ref()
@@ -350,6 +453,14 @@ fn download_failed(error: impl std::fmt::Display) -> ShellError {
     .detail(error)
 }
 
+fn install_failed(error: tauri_plugin_updater::Error) -> ShellError {
+    ShellError::new(
+        ShellUpdateInstallFailed,
+        "Could not verify and install the app update",
+    )
+    .detail(error)
+}
+
 fn updater<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<Updater> {
     let timeout = Duration::from_secs(30);
     app.updater_builder()
@@ -361,13 +472,58 @@ fn publish<R: Runtime>(app: &AppHandle<R>, state: UpdateState) {
     let _ = UpdateStateChanged(state).emit_to(app, EventTarget::webview("main"));
 }
 
+async fn run_schedule<F: Future<Output = ()>>(
+    started: Instant,
+    mut preference: watch::Receiver<bool>,
+    mut check: impl FnMut(watch::Receiver<bool>) -> F,
+) {
+    let mut ticks = tokio::time::interval_at(started + FIRST_CHECK_DELAY, CHECK_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    while preference.wait_for(|enabled| *enabled).await.is_ok() {
+        tokio::select! {
+            biased;
+            change = preference.changed() => {
+                if change.is_err() {
+                    return;
+                }
+            }
+            _ = ticks.tick() => check(preference.clone()).await,
+        }
+    }
+}
+
 pub(super) fn initialize<R: Runtime>(app: &AppHandle<R>) {
+    let started = Instant::now();
     let directory = app
         .path()
         .app_cache_dir()
         .map(|directory| directory.join("updates"))
         .map_err(download_failed);
-    app.manage(AppUpdates::new(directory));
+    let updates = AppUpdates::new(directory);
+    let preference = updates.automatic_checks.subscribe();
+    app.manage(updates);
+    let scheduler_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        run_schedule(started, preference, move |mut preference| {
+            let app = scheduler_app.clone();
+            async move {
+                let result = app
+                    .state::<AppUpdates>()
+                    .run_check(
+                        updater(&app),
+                        CheckTrigger::Automatic(&mut preference),
+                        |state| {
+                            publish(&app, state);
+                        },
+                    )
+                    .await;
+                if let Err(error) = result {
+                    tracing::warn!(?error, "Automatic app update check failed");
+                }
+            }
+        })
+        .await;
+    });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = async {
@@ -387,6 +543,22 @@ pub(super) fn initialize<R: Runtime>(app: &AppHandle<R>) {
 
 #[tauri::command]
 #[specta::specta]
+pub(super) fn set_automatic_update_checks<R: Runtime>(
+    webview: Webview<R>,
+    updates: State<'_, AppUpdates>,
+    enabled: bool,
+) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    updates.automatic_checks.send_if_modified(|current| {
+        let changed = *current != enabled;
+        *current = enabled;
+        changed
+    });
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(super) fn app_update_state<R: Runtime>(
     webview: Webview<R>,
     updates: State<'_, AppUpdates>,
@@ -400,12 +572,56 @@ pub(super) fn app_update_state<R: Runtime>(
 pub(super) async fn check_for_app_update<R: Runtime>(
     webview: Webview<R>,
     app: AppHandle<R>,
+) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    check_manually(&app).await
+}
+
+pub(super) async fn check_manually<R: Runtime>(app: &AppHandle<R>) -> Result<(), ShellError> {
+    app.state::<AppUpdates>()
+        .check(updater(app), |state| publish(app, state))
+        .await
+}
+
+/// Install the requested release from the verified cache and restart Metheus.
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn install_update<R: Runtime>(
+    webview: Webview<R>,
+    app: AppHandle<R>,
     updates: State<'_, AppUpdates>,
+    version: String,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
     updates
-        .check(updater(&app), |state| publish(&app, state))
+        .install_cached(
+            updater(&app).map_err(install_failed)?,
+            &version,
+            |state| publish(&app, state),
+            |verified| install_verified(app.clone(), verified),
+        )
         .await
+}
+
+async fn install_verified<R: Runtime>(
+    app: AppHandle<R>,
+    VerifiedUpdate { update, bytes }: VerifiedUpdate,
+) -> Result<(), ShellError> {
+    tokio::task::spawn_blocking(move || {
+        let exit = app.state::<UpdateExit>();
+        if exit.0.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        // On Windows the updater may exit the process from inside install.
+        if let Err(error) = update.install(bytes) {
+            exit.0.store(false, Ordering::Release);
+            return Err(install_failed(error));
+        }
+        app.exit(RESTART_EXIT_CODE);
+        Ok(())
+    })
+    .await
+    .expect("app installer panicked")
 }
 
 #[cfg(test)]
