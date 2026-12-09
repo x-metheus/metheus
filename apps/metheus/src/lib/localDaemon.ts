@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { daemonBootstrap, resultOf } from "./daemonIpc.ts";
 import { commands, type ConnectionGeneration, type LocalDaemonInfo, type LocalLifecycleMode } from "./generated/bindings.ts";
-import { clearProtocolMismatch, nativeProtocolMismatch, protocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { clearProtocolMismatch, nativeProtocolMismatch, protocolMismatch, reportHealthProtocolMismatch } from "./daemonProtocol.ts";
 import { pairService } from "./pairing.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeProblem, shellNotice } from "./problems.ts";
@@ -39,7 +39,7 @@ export function useLocalDaemon(
       const readiness = await resultOf(commands.ensureLocalDaemon(initialize, retry ?? null, connectionGeneration));
       setError(initialize && !readiness ? { code: "shell_local_daemon_missing" } : undefined);
       const version = readiness?.protocolVersion ?? undefined;
-      if (version !== undefined) reportProtocolMismatch(daemon.baseUrl, version, undefined, connectionGeneration);
+      if (version !== undefined) reportHealthProtocolMismatch(daemon.baseUrl, version, undefined, connectionGeneration);
       setAttached(readiness?.attached === true && version === undefined);
       setManaged(readiness?.managed === true && version === undefined);
       if (readiness && version === undefined && mismatch) {

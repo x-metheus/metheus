@@ -8,13 +8,16 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { agentDaemon } from "../lib/agentDaemon.ts";
 import { setAboutOpen, setAutomaticUpdateChecks, useAppUi } from "../lib/appUiStore.ts";
 import { checkForAppUpdate, installAppUpdate, syncAutomaticUpdateChecks, watchAppUpdates } from "../lib/appUpdates.ts";
+import { resultOf } from "../lib/daemonIpc.ts";
 import { ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch } from "../lib/daemonProtocol.ts";
-import type { UpdateState } from "../lib/generated/bindings.ts";
+import { commands, type LogFolder, type UpdateState } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { connectionState, isCurrentConnection, subscribeConnection } from "../lib/pairing.ts";
 import { problemFromError, renderProblem } from "../lib/problems.ts";
+import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
+import { ReportProblem } from "./ReportProblem.tsx";
 
 export function AboutLink() {
   const { locale } = useDisplayLanguage();
@@ -27,15 +30,57 @@ export function AboutDialog({ appVersion }: { appVersion: string }) {
   const { locale } = useDisplayLanguage();
   const open = useAppUi(state => state.aboutOpen);
   return <Dialog open={open} onOpenChange={setAboutOpen}>
-    <DialogContent closeLabel={translate(locale, "conversation.close")}>
+    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" closeLabel={translate(locale, "conversation.close")}>
       <DialogHeader className="pr-8">
         <DialogTitle>{translate(locale, "native.menu.about")}</DialogTitle>
         <DialogDescription>{translate(locale, "about.appVersion", { version: appVersion })}</DialogDescription>
       </DialogHeader>
       {open && <DaemonVersion />}
       {open && <AboutUpdateControls />}
+      {open && <AboutDiagnostics />}
     </DialogContent>
   </Dialog>;
+}
+
+function AboutDiagnostics() {
+  const { connectionGeneration, paired, localDaemon } = useSyncExternalStore(subscribeConnection, connectionState);
+  return <section key={connectionGeneration} className="grid gap-3 border-t pt-3">
+    <CopyDiagnostics />
+    <ReportProblem />
+    <LogFolders localFolder={localDaemon.paired ? { kind: "local-daemon", connectionGeneration } : undefined}
+      remote={paired && !localDaemon.paired} />
+  </section>;
+}
+
+function LogFolders({ localFolder, remote }: { localFolder: LogFolder | undefined; remote: boolean }) {
+  const { locale } = useDisplayLanguage();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<DisplayProblem>();
+
+  async function open(folder: LogFolder) {
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      await resultOf(commands.openLogFolder(folder));
+    } catch (error) {
+      setProblem(problemFromError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="grid gap-2">
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" variant="outline" disabled={busy} onClick={() => void open({ kind: "app" })}>
+        {translate(locale, "diagnostics.openLogFolder")}
+      </Button>
+      {localFolder && <Button type="button" variant="outline" disabled={busy} onClick={() => void open(localFolder)}>
+        {translate(locale, "diagnostics.openDaemonLogFolder")}
+      </Button>}
+    </div>
+    {remote && <p className="text-sm text-muted-foreground">{translate(locale, "diagnostics.remoteLogs")}</p>}
+    {problem && <Alert variant="destructive"><AlertDescription>{renderProblem(locale, problem).text}</AlertDescription></Alert>}
+  </div>;
 }
 
 type UpdateAction = "check" | "install";

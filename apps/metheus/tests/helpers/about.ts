@@ -7,7 +7,10 @@ import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "
 
 type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
   | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error"
-  | "update-retry" | "update-daemon-start" | "update-daemon-dismiss";
+  | "banner-remote-mismatch" | "banner-remote-matching" | "banner-remote-missing" | "banner-local"
+  | "protocol-update-mismatch" | "protocol-update-matching" | "protocol-update-missing" | "protocol-update-check"
+  | "report-protocol-refresh"
+  | "update-retry" | "update-retry-remote" | "update-retry-replaced" | "update-daemon-start" | "update-daemon-dismiss";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -27,8 +30,10 @@ async function exercise(entry: Entry) {
   const savedOff = entry === "updates-off";
   if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
-  const remote = ["waiting", "protocol", "settings", "switch"].includes(entry);
-  const local = entry === "local" || entry === "update-daemon-start" || entry === "update-daemon-dismiss";
+  const remote = ["waiting", "protocol", "settings", "switch", "report-protocol-refresh", "update-retry-remote", "update-retry-replaced"].includes(entry)
+    || entry.startsWith("banner-remote-") || entry.startsWith("protocol-update-");
+  const manualRecovery = entry === "update-daemon-start" || entry === "update-daemon-dismiss";
+  const local = entry === "local" || entry === "banner-local" || manualRecovery;
   const baseUrl = local ? localUrl : remote ? "https://daemon.example" : null;
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
@@ -36,7 +41,19 @@ async function exercise(entry: Entry) {
     preferredLanguages: ["en"], macos: entry === "menu" || entry === "local" || entry === "switch",
     protocol: { version: 7 }, problem: null, appVersion: "1.2.3",
   };
-  let oldRequestStarted = false;
+  const copied: string[] = [];
+  const opened: unknown[] = [];
+  let requestedProviders = false;
+  let finishClipboardWrite: Promise<void> | undefined;
+  async function writeText(text: string) {
+    await finishClipboardWrite;
+    copied.push(text);
+  }
+  Object.defineProperty(browser.navigator, "clipboard", { value: {
+    writeText,
+    write: async ([item]: ClipboardItem[]) => writeText(await (await item!.getType("text/plain")).text()),
+  } });
+  let oldRequests = 0;
   const { promise: oldResponse, resolve: finishOldResponse } = Promise.withResolvers<void>();
   const diagnostics = (buildVersion: string, connectionGeneration: string) => ({
     connectionGeneration, status: 200, outcome: { kind: "json", body: {
@@ -46,6 +63,8 @@ async function exercise(entry: Entry) {
   });
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
+  const newHealth = Promise.withResolvers<string>();
+  let newHealthStarted = false;
   const automaticPreferences: boolean[] = [];
   let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null, recovery: null };
   async function publishUpdate(state: Omit<UpdateState, "recovery"> & Partial<Pick<UpdateState, "recovery">>) {
@@ -62,17 +81,27 @@ async function exercise(entry: Entry) {
       cancel: "Cancel",
     },
   };
+  function expectedInstallWithWarning(warning: string) {
+    return {
+      ...expectedInstall,
+      confirmation: { ...expectedInstall.confirmation, message: `${warning}\n\n${expectedInstall.confirmation.message}` },
+    };
+  }
   const browserRequests: unknown[] = [];
+  let diagnosticsRequests = 0;
+  const protocolRefresh = Promise.withResolvers<void>();
+  let protocolProbes = 0;
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
   const readyV3 = { version: "3.0.0", protocolVersion: 8 };
   if (entry === "banner-restored" || entry === "update-retry") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
   if (["banner-restored", "banner-invalidated", "about-install-error"].includes(entry)) {
     updates.ready = readyV2;
   }
-  if (entry === "update-retry") {
+  if (entry === "update-retry" || entry === "update-retry-remote" || entry === "update-retry-replaced") {
     updates.recovery = { failedVersion: readyV2.version, manualDaemonStopped: false };
-    updates.ready = readyV2;
-  } else if (entry === "update-daemon-start" || entry === "update-daemon-dismiss") {
+    updates.ready = entry === "update-retry-replaced" ? readyV3
+      : entry === "update-retry-remote" ? { ...readyV2, protocolVersion: 8 } : readyV2;
+  } else if (manualRecovery) {
     updates.recovery = { failedVersion: null, manualDaemonStopped: true };
   }
   const recoveryActions: unknown[] = [];
@@ -90,10 +119,11 @@ async function exercise(entry: Entry) {
         await publishUpdate({ ...updates, recovery: null });
         return null;
       })();
-      case "ensure_local_daemon": {
-        checkedAfterStart = daemonStarted;
-        return daemonStarted ? { attached: true, managed: true } : null;
-      }
+      case "desktop_diagnostics": return {
+        appVersion: "1.2.3", protocolVersion: 7, os: "macos", osVersion: "15.3", arch: "aarch64",
+        recentErrors: [], lastPanic: null,
+      };
+      case "open_log_folder": opened.push((payload as { folder: unknown }).folder); return null;
       case "install_update": {
         installRequests.push(payload);
         if (entry === "about-install-error") throw { code: "shell_update_install_failed", message: "fixture install error" };
@@ -108,6 +138,10 @@ async function exercise(entry: Entry) {
         automaticPreferences.push((payload as { enabled: boolean }).enabled);
         return null;
       case "check_for_app_update": return (async () => {
+        if (entry === "protocol-update-check") {
+          await publishUpdate({ activity: { kind: "idle", checked: true }, ready: readyV2 });
+          return null;
+        }
         const { ready } = updates;
         await publishUpdate({ activity: { kind: "checking" }, ready });
         if (ready) {
@@ -126,24 +160,43 @@ async function exercise(entry: Entry) {
       case "register_daemon_request":
       case "cancel_daemon_request":
       case "set_desktop_tools_enabled": return null;
+      case "ensure_local_daemon": {
+        checkedAfterStart = daemonStarted;
+        return daemonStarted || entry === "banner-local"
+          ? { attached: true, managed: daemonStarted, protocolVersion: null } : null;
+      }
       case "probe_daemon_protocol": {
-        if (entry === "protocol") throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 };
+        if (entry === "protocol" || entry.startsWith("protocol-update-")) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 };
+        if (entry === "banner-remote-mismatch" && bootstrap.connectionGeneration === "1") {
+          newHealthStarted = true;
+          return newHealth.promise;
+        }
+        if (entry === "report-protocol-refresh") {
+          if (++protocolProbes === 1) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 6 };
+          return protocolRefresh.promise.then(() => { throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 }; });
+        }
         return entry === "waiting" ? new Promise(() => {}) : bootstrap.connectionGeneration;
       }
       case "daemon_json_request": {
         const { request, scope } = payload as { request: JsonRequest; scope: ConnectionScope };
         if (request.path === "/diagnostics") {
+          diagnosticsRequests++;
           assert.equal(request.method, "GET");
           assert.deepEqual(scope, { expectedOrigin: baseUrl, connectionGeneration: bootstrap.connectionGeneration });
-          assert.notEqual(entry, "protocol", "the known incompatible Agent Daemon has no diagnostics contract");
+          assert.ok(entry !== "protocol" && entry !== "report-protocol-refresh",
+            "the known incompatible Agent Daemon has no diagnostics contract");
           if (entry === "waiting") throw { code: "shell_daemon_unreachable", message: "private transport detail" };
           if (entry === "switch" && scope.connectionGeneration === "0") {
-            oldRequestStarted = true;
+            oldRequests++;
             return oldResponse.then(() => diagnostics("1.0.0", scope.connectionGeneration));
           }
           return diagnostics(entry === "local" ? "2.3.4" : "3.4.5", scope.connectionGeneration);
         }
-        const body = request.path === "/settings" ? {
+        if (request.path === "/settings/providers") requestedProviders = true;
+        const body = request.path === "/settings/providers" ? {
+          configurations: [{ name: "private provider", model: "private model", baseUrl: "https://private.example" }],
+          currentId: null,
+        } : request.path === "/settings" ? {
           active: { provider: "openai", model: "fixture-model", source: "saved" },
           storedCredentials: { openai: true, anthropic: false }, writable: true,
         } : [];
@@ -172,6 +225,85 @@ async function exercise(entry: Entry) {
     await act(async () => { button.focus(); button.click(); });
   }
 
+  async function openReportPreview(container: DomElement) {
+    await click("Report a problem", container);
+    return until(() => [...document.querySelectorAll('[role="dialog"]')]
+      .find(candidate => candidate.querySelector("h2")?.textContent === "Report a problem"), "Report a problem dialog");
+  }
+
+  async function reportProblem(container: DomElement, protocolBlocked: boolean) {
+    const copyCount = copied.length;
+    const preview = await openReportPreview(container);
+    assert.match(preview.textContent ?? "", /GitHub issue will be public/);
+    assert.deepEqual(browserRequests, []);
+    assert.equal(copied.length, copyCount);
+
+    const checkbox = await until(() => preview.querySelector<DomHTMLElement>('[role="checkbox"]'), "provider type checkbox in the preview");
+    assert.equal(checkbox.getAttribute("aria-label"), "Include provider type");
+    assert.equal(checkbox.getAttribute("aria-checked"), "false");
+    const initial = await until(() => preview.querySelector("pre")?.textContent, "displayed report");
+    assert.match(initial, /^Metheus Diagnostics Report\n/);
+    assert.doesNotMatch(initial, /Provider types:|daemon\.example/);
+    let displayed = initial;
+    if (protocolBlocked) {
+      assert.match(displayed, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 8/);
+    } else {
+      const label = checkbox.closest("label");
+      assert.ok(label instanceof browser.HTMLElement);
+      await act(async () => label.click());
+      displayed = await until(() => {
+        const text = preview.querySelector("pre")?.textContent;
+        return text?.includes("Provider types: openai, openai-compatible") ? text : undefined;
+      }, "displayed report with provider types");
+      assert.match(displayed, /Build version: 3\.4\.5/);
+      assert.doesNotMatch(displayed, /fixture-model|private model|private\.example/);
+    }
+
+    if (protocolBlocked) {
+      const failedWrite = Promise.withResolvers<void>();
+      finishClipboardWrite = failedWrite.promise;
+      await click("Copy and open GitHub", preview);
+      await act(async () => failedWrite.reject(new Error("fixture clipboard failure")));
+      assert.ok(preview.querySelector('[role="alert"]'), "the clipboard failure is visible in the dialog");
+      assert.deepEqual(browserRequests, []);
+      assert.equal(copied.length, copyCount);
+      assert.equal(preview.querySelector("pre")?.textContent, displayed);
+    }
+
+    const clipboardWrite = Promise.withResolvers<void>();
+    finishClipboardWrite = clipboardWrite.promise;
+    await click("Copy and open GitHub", preview);
+    assert.deepEqual(browserRequests, [], "the browser waits for the clipboard write");
+    await act(async () => clipboardWrite.resolve());
+    await until(() => browserRequests.length > 0 || undefined, "GitHub issue form opened");
+    assert.equal(copied[copyCount], displayed);
+    // Exact equality rules out report content in any part of the URL or IPC payload.
+    assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/issues/new?template=bug_report.yml" }]);
+  }
+
+  if (entry === "report-protocol-refresh") {
+    await click("Check again");
+    await until(() => protocolProbes === 2 || undefined, "pending protocol recheck");
+    const preview = await openReportPreview(root);
+    const original = await until(() => preview.querySelector("pre")?.textContent, "original report");
+    assert.match(original, /Protocol version \(\/health\): 6/);
+
+    const clipboardWrite = Promise.withResolvers<void>();
+    finishClipboardWrite = clipboardWrite.promise;
+    await click("Copy and open GitHub", preview);
+    await act(async () => protocolRefresh.resolve());
+    const refreshed = await until(() => {
+      const text = preview.querySelector("pre")?.textContent;
+      return text?.includes("Protocol version (/health): 8") ? text : undefined;
+    }, "report for the refreshed protocol version");
+    await act(async () => clipboardWrite.resolve());
+    assert.deepEqual(browserRequests, [], "a superseded report does not open GitHub");
+    await click("Copy and open GitHub", preview);
+    await until(() => browserRequests.length === 1 || undefined, "GitHub opened for the refreshed report");
+    assert.equal(copied.at(-1), refreshed);
+    return;
+  }
+
   const banner = () => [...root.querySelectorAll('[role="status"]')]
     .find(node => node.textContent?.includes("Metheus 2.0.0 is ready"))?.closest('[data-slot="alert"]');
 
@@ -184,7 +316,33 @@ async function exercise(entry: Entry) {
     return;
   }
 
-  if (entry === "update-daemon-start" || entry === "update-daemon-dismiss") {
+  if (entry === "update-retry-remote" || entry === "update-retry-replaced") {
+    await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
+    const warning = "Upgrade the remote Agent Daemon to 2.0.0 first so the updated Metheus can connect.";
+    const notice = await until(() => [...root.querySelectorAll('[data-slot="alert"]')]
+      .find(node => node.textContent?.includes("Update 2.0.0 did not apply")), "failed update notice");
+    if (entry === "update-retry-replaced") {
+      assert.doesNotMatch(notice.textContent ?? "", /Upgrade the remote Agent Daemon/);
+      await click("Retry", notice);
+      assert.match(root.textContent ?? "", /A newer version of Metheus is not available yet/);
+      assert.deepEqual(installRequests, []);
+      return;
+    }
+    assert.ok(notice.textContent?.includes(warning));
+    assert.equal(notice.querySelector("button")?.textContent?.trim(), "Upgrade instructions");
+    await click("Upgrade instructions", notice);
+    assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
+    await click("Retry", notice);
+    const confirmation = await until(() => document.querySelector('[role="alertdialog"]'), "retry confirmation");
+    assert.ok(confirmation.textContent?.includes(warning));
+    assert.deepEqual(installRequests, []);
+    await click("Retry", confirmation);
+    assert.deepEqual(installRequests, [expectedInstallWithWarning(warning)]);
+    assert.equal(diagnosticsRequests, 0);
+    return;
+  }
+
+  if (manualRecovery) {
     const text = "The update stopped the Agent Daemon.";
     const notice = await until(() => [...root.querySelectorAll('[data-slot="alert"]')]
       .find(node => node.textContent?.includes(text)), "daemon recovery notice");
@@ -194,6 +352,81 @@ async function exercise(entry: Entry) {
     assert.deepEqual(recoveryActions, [start ? "start" : "dismiss"]);
     assert.doesNotMatch(root.textContent ?? "", /The update stopped the Agent Daemon/);
     if (start) await until(() => checkedAfterStart || undefined, "connection check after Start");
+    return;
+  }
+
+  if (entry === "banner-remote-mismatch") {
+    await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion: 8 } }));
+    const visible = await until(banner, "ready update banner");
+    const warning = "Upgrade the remote Agent Daemon to 2.0.0 first so the updated Metheus can connect.";
+    assert.match(visible.textContent ?? "", /Upgrade the remote Agent Daemon to 2\.0\.0 first/);
+    assert.match(visible.querySelectorAll("button")[0]?.textContent ?? "", /Upgrade instructions/);
+    await click("Upgrade instructions", visible);
+    assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
+    await click("Install and restart", visible);
+    const findConfirmation = () => document.querySelector('[role="alertdialog"]');
+    const confirmation = await until(findConfirmation, "install confirmation");
+    assert.ok(confirmation.textContent?.includes(warning));
+    const focusedButton = await until(() => confirmation.contains(document.activeElement) ? document.activeElement : null, "focus in confirmation");
+    assert.equal(focusedButton.textContent?.trim(), "Cancel");
+    assert.deepEqual(installRequests, []);
+    await click("Cancel", confirmation);
+    await until(() => !confirmation.isConnected || undefined, "confirmation to close");
+    assert.deepEqual(installRequests, []);
+    await click("Install and restart", visible);
+    await until(findConfirmation, "install confirmation");
+    bootstrap.connectionGeneration = "1";
+    await act(async () => emit("connection-changed", { ...bootstrap }));
+    await until(() => newHealthStarted || undefined, "new pairing health probe");
+    assert.equal(findConfirmation(), null);
+    assert.doesNotMatch(banner()?.textContent ?? "", /Upgrade instructions/);
+    assert.deepEqual(installRequests, []);
+
+    await act(async () => newHealth.resolve("1"));
+    await click("Install and restart", await until(banner, "ready update banner"));
+    await click("Install and restart", await until(findConfirmation, "install confirmation"));
+    assert.deepEqual(installRequests, [expectedInstallWithWarning(warning)]);
+    assert.equal(diagnosticsRequests, 0);
+    return;
+  }
+
+  if (entry === "banner-remote-matching" || entry === "banner-remote-missing" || entry === "banner-local") {
+    await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
+    const protocolVersion = entry === "banner-remote-matching" ? 7 : entry === "banner-local" ? 8 : null;
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion } }));
+    const visible = await until(banner, "ready update banner");
+    assert.doesNotMatch(visible.textContent ?? "", /Upgrade the remote Agent Daemon|Upgrade instructions/);
+    await click("Install and restart", visible);
+    assert.deepEqual(installRequests, [expectedInstall]);
+    assert.equal(diagnosticsRequests, 0);
+    return;
+  }
+
+  if (entry === "protocol-update-mismatch" || entry === "protocol-update-matching"
+    || entry === "protocol-update-missing" || entry === "protocol-update-check") {
+    const page = await until(() => root.querySelector("main:has(#upgrade-title)"), "protocol block page");
+    if (entry === "protocol-update-check") {
+      await click("Check for updates", page);
+      assert.deepEqual(installRequests, []);
+    } else {
+      const protocolVersion = entry === "protocol-update-mismatch" ? 7 : entry === "protocol-update-matching" ? 8 : null;
+      await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion } }));
+    }
+    const warning = "The latest Metheus release is incompatible with this Agent Daemon.";
+    const warns = entry === "protocol-update-mismatch" || entry === "protocol-update-check";
+    if (warns) {
+      assert.ok(page.textContent?.includes(warning));
+      await click("View releases", page);
+      assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases" }]);
+    } else {
+      assert.ok(!page.textContent?.includes(warning));
+      assert.ok(!page.textContent?.includes("View releases"));
+    }
+    await click("Install and restart", page);
+    assert.deepEqual(installRequests, [warns ? expectedInstallWithWarning(warning) : expectedInstall]);
+    assert.doesNotMatch(page.textContent ?? "", /Installing the Metheus update/);
+    assert.equal(diagnosticsRequests, 0);
     return;
   }
 
@@ -237,13 +470,23 @@ async function exercise(entry: Entry) {
   } else {
     const pageText = entry === "protocol" ? "Update Metheus" : entry === "waiting" ? "Checking the Agent Daemon" : "Connect to an Agent Daemon";
     await until(() => root.textContent?.includes(pageText) || undefined, pageText);
+    if (entry === "protocol") {
+      await click("Copy diagnostics");
+      const report = await until(() => copied[0], "protocol block diagnostics on the clipboard");
+      assert.match(report, /App version: 1\.2\.3/);
+      assert.match(report, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 8/);
+      assert.doesNotMatch(report, /daemon\.example|Build version:/);
+      await reportProblem(root, true);
+    }
     await click("About");
   }
   const dialog = await until(() => [...document.querySelectorAll('[role="dialog"]')]
     .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
   assert.match(dialog.textContent ?? "", /App version 1\.2\.3/);
   if (entry === "switch") {
-    await until(() => oldRequestStarted || undefined, "diagnostics request from the previous pairing");
+    await until(() => oldRequests === 1 || undefined, "version request from the previous pairing");
+    await click("Copy diagnostics", dialog);
+    await until(() => oldRequests === 2 || undefined, "report request from the previous pairing");
     bootstrap.connectionGeneration = "1";
     await act(async () => emit("connection-changed", { ...bootstrap }));
   }
@@ -258,6 +501,10 @@ async function exercise(entry: Entry) {
     await act(async () => finishOldResponse());
     assert.match(dialog.textContent ?? "", /Agent Daemon version 3\.4\.5/);
     assert.doesNotMatch(dialog.textContent ?? "", /Agent Daemon version 1\.0\.0/);
+    assert.equal(copied.length, 0);
+    await click("Copy diagnostics", dialog);
+    const report = await until(() => copied[0], "diagnostics for the current pairing");
+    assert.match(report, /Build version: 3\.4\.5/);
   }
   assert.doesNotMatch(dialog.textContent ?? "", /private transport detail/);
 
@@ -304,13 +551,47 @@ async function exercise(entry: Entry) {
     assert.match(dialog.textContent ?? "", /Could not install the Metheus update/);
   }
 
+  if (entry === "local" || entry === "settings") {
+    await click("Open log folder", dialog);
+    assert.deepEqual(opened, [{ kind: "app" }]);
+    if (entry === "local") {
+      await click("Open local Agent Daemon log folder", dialog);
+      assert.deepEqual(opened[1], { kind: "local-daemon", connectionGeneration: "0" });
+    } else {
+      assert.match(dialog.textContent ?? "", /Remote Agent Daemon logs are on the daemon host/);
+      assert.doesNotMatch(dialog.textContent ?? "", /Open local Agent Daemon log folder/);
+    }
+  }
   if (entry === "settings") {
+    await click("Copy diagnostics", dialog);
+    const report = await until(() => copied[0], "remote diagnostics on the clipboard");
+    assert.match(report, /Connection: remote/);
+    assert.match(report, /Build version: 3\.4\.5/);
+    assert.doesNotMatch(report, /Provider types:|daemon\.example/);
+    assert.equal(requestedProviders, false);
+    const checkbox = await until(() => dialog.querySelector<DomHTMLElement>('[role="checkbox"]:not([aria-disabled="true"])'), "enabled provider type checkbox");
+    assert.equal(checkbox.getAttribute("aria-label"), "Include provider type");
+    assert.equal(checkbox.getAttribute("aria-checked"), "false");
+    const label = checkbox.closest("label");
+    assert.ok(label instanceof browser.HTMLElement);
+    await act(async () => { label.click(); });
+    assert.equal(checkbox.getAttribute("aria-checked"), "true");
+    await click("Copy diagnostics", dialog);
+    const reportWithProviders = await until(() => copied[1], "diagnostics with provider kinds on the clipboard");
+    assert.match(reportWithProviders, /Provider types: openai, openai-compatible/);
+    assert.doesNotMatch(reportWithProviders, /fixture-model|private provider|private model|private\.example/);
     const focused = await until(() => dialog.contains(document.activeElement) ? document.activeElement : null, "focus in About");
     await act(async () => {
       focused.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     await until(() => !dialog.isConnected || undefined, "About dialog to close");
     assert.ok(document.querySelector('[role="dialog"] [role="region"][aria-label="About"]'), "About section is still open");
+    await click("Open About");
+    const reopened = await until(() => document.querySelector('[role="checkbox"]'), "provider type checkbox after reopening");
+    assert.equal(reopened.getAttribute("aria-checked"), "false");
+    const reopenedAbout = reopened.closest('[role="dialog"]');
+    assert.ok(reopenedAbout);
+    await reportProblem(reopenedAbout, false);
   }
 }
 

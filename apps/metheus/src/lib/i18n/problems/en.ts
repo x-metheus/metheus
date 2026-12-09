@@ -47,6 +47,7 @@ export const enProblems = problemMessages({
   shell_browser_url_invalid: "Use an HTTP or HTTPS link without a username or password.",
   shell_browser_link_authenticated: "Metheus cannot open a link containing an access token in the system browser.",
   shell_browser_open_failed: "Could not open the link in the system browser.",
+  shell_log_folder_open_failed: "Could not open the log folder.",
   shell_attachment_too_large: "This attachment exceeds the {max_kib} KiB limit.",
   shell_filename_invalid: "The file name is invalid. Use a name without a path or control characters.",
   shell_download_save_failed: "Could not save the file. Check that Metheus can write to Downloads and try again.",

@@ -48,6 +48,7 @@ export const jaProblems = problemMessages({
   shell_browser_url_invalid: "ユーザー名やパスワードを含まない HTTP または HTTPS のリンクを使用してください。",
   shell_browser_link_authenticated: "アクセストークンを含むリンクは、Metheus からシステムのブラウザーで開けません。",
   shell_browser_open_failed: "システムのブラウザーでリンクを開けませんでした。",
+  shell_log_folder_open_failed: "ログフォルダーを開けませんでした。",
   shell_attachment_too_large: "この添付ファイルは上限の {max_kib} KiB を超えています。",
   shell_filename_invalid: "ファイル名が無効です。パスや制御文字を含まない名前を使用してください。",
   shell_download_save_failed: "ファイルを保存できませんでした。Metheus がダウンロードフォルダーに書き込めることを確認して再試行してください。",

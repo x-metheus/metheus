@@ -22,6 +22,7 @@
           "core:event:allow-unlisten",
           "allow-bootstrap",
           "allow-desktop-diagnostics",
+          "allow-open-log-folder",
           "allow-daemon-json-request",
           "allow-preview-daemon-attachment",
           "allow-download-daemon-attachment",

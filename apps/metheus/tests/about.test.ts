@@ -21,19 +21,23 @@ test("the waiting-for-daemon page opens About while the daemon is unavailable", 
   await exerciseAbout("waiting");
 });
 
-test("the protocol block page opens About with the App version", async () => {
+test("the protocol block page copies diagnostics, previews a problem report, and opens About", async () => {
   await exerciseAbout("protocol");
 });
 
-test("the Desktop Settings About section shows the remote Agent Daemon version", async () => {
+test("the protocol block report stays usable when a recheck changes the daemon protocol during a copy", async () => {
+  await exerciseAbout("report-protocol-refresh");
+});
+
+test("remote About copies diagnostics, reports problems with a temporary provider opt-in, and opens only App logs", async () => {
   await exerciseAbout("settings");
 });
 
-test("About shows the local Agent Daemon version", async () => {
+test("local About offers both log folders and shows the Agent Daemon version", async () => {
   await exerciseAbout("local");
 });
 
-test("About ignores a delayed version from a previous pairing at the same origin", async () => {
+test("About ignores a delayed version and copy from a previous pairing at the same origin", async () => {
   await exerciseAbout("switch");
 });
 
@@ -53,6 +57,16 @@ test("the update banner opens release notes, installs the ready version, and sav
   await exerciseAbout("banner");
 });
 
+test("a remote protocol change prioritizes upgrade instructions and warns again before installing", async () => {
+  await exerciseAbout("banner-remote-mismatch");
+});
+
+test.each(["banner-remote-matching", "banner-remote-missing", "banner-local"])("the banner keeps its usual actions (%s)", exerciseAbout);
+
+test.each(["protocol-update-mismatch", "protocol-update-matching", "protocol-update-missing", "protocol-update-check"])(
+  "the protocol block compares the cached update against the daemon health protocol (%s)", exerciseAbout,
+);
+
 test("the saved Later preference hides that version at startup and About still offers install", async () => {
   await exerciseAbout("banner-restored");
 });
@@ -67,6 +81,14 @@ test("About keeps an install error visible after a cache state event", async () 
 
 test("the recovery banner retries the failed cached version after Later", async () => {
   await exerciseAbout("update-retry");
+});
+
+test("Retry uses the failed cached release for the remote warning and confirms before installing", async () => {
+  await exerciseAbout("update-retry-remote");
+});
+
+test("Retry does not use the warning or package from a newer cached release", async () => {
+  await exerciseAbout("update-retry-replaced");
 });
 
 test("Start clears the manual recovery notice and reconnects to the local Agent Daemon", async () => {
