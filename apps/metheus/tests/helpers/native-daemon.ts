@@ -3,7 +3,7 @@ import * as tauriEvent from "@tauri-apps/api/event";
 import * as tauriWebview from "@tauri-apps/api/webview";
 import { mock } from "bun:test";
 import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, DaemonProtocol, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
-import { decodeProblem } from "../../src/lib/problems.ts";
+import { decodeDaemonProblem } from "../../src/lib/problems.ts";
 
 const cancellations = new Map<string, AbortController>();
 const pendingFrames = new Map<string, { sequence: number; received: () => void }>();
@@ -165,7 +165,12 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
     else if (response.ok && body !== undefined) outcome = { kind: "json", body };
     else if (status === 409 && record.code === "protocol_version_mismatch" && typeof record.protocolVersion === "number") {
       outcome = { kind: "protocol_mismatch", protocolVersion: record.protocolVersion };
-    } else outcome = { kind: "problem", problem: decodeProblem(body) ?? invalidResponse };
+    } else {
+      const decoded = decodeDaemonProblem(body);
+      outcome = decoded?.code === "desktop_unknown_daemon_problem"
+        ? { kind: "unknown_daemon_problem", code: decoded.daemonCode, message: String(record.message) }
+        : { kind: "problem", problem: decoded ?? invalidResponse };
+    }
     return { connectionGeneration, status, outcome } satisfies JsonResponse;
   } finally {
     if (cancellationId) cancellations.delete(cancellationId);

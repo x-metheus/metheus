@@ -26,6 +26,20 @@ export function decodeProblem(body: unknown): ProblemBody | undefined {
   return body as ProblemBody;
 }
 
+type UnknownDaemonProblem = Extract<DesktopProblem, { code: "desktop_unknown_daemon_problem" }>;
+
+export function decodeDaemonProblem(body: unknown): ProblemBody | UnknownDaemonProblem | undefined {
+  if (typeof body !== "object" || body === null) return;
+  const { code, message, field, output, params } = body as Record<string, unknown>;
+  if (typeof code !== "string" || !/^[a-z][a-z0-9_]*$/.test(code) || code === "protocol_version_mismatch"
+    || code.startsWith("shell_") || code.startsWith("desktop_")) return;
+  if (Object.hasOwn(enProblems, code)) return decodeProblem(body);
+  if (typeof message !== "string" || (field !== undefined && typeof field !== "string")
+    || (output !== undefined && typeof output !== "string")
+    || (params !== undefined && (params === null || typeof params !== "object" || Array.isArray(params)))) return;
+  return { code: "desktop_unknown_daemon_problem", daemonCode: code };
+}
+
 export class ProblemError extends Error {
   constructor(readonly problem: DisplayProblem, message: string = problem.code, options?: ErrorOptions) {
     super(message, options);
@@ -164,7 +178,11 @@ export function problemField(problem: DisplayProblem | undefined, field: string,
 }
 
 export function renderProblem(locale: Locale, problem: DisplayProblem) {
-  const template = problemCatalogs[locale][problem.code];
+  const catalog = problemCatalogs[locale];
+  if (!Object.hasOwn(catalog, problem.code)) {
+    return { text: catalog.desktop_unknown_daemon_problem, action: undefined, output: undefined };
+  }
+  const template = catalog[problem.code];
   const text = "params" in problem
     ? fillPlaceholders(locale, template, problem.params)
     : template;

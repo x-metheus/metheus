@@ -901,6 +901,53 @@ fn json_proxy_distinguishes_revocation_from_a_protocol_conflict() {
 }
 
 #[test]
+fn json_proxy_forwards_future_daemon_problems_and_rejects_invalid_problems() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (body, expected) in [
+        (
+            r#"{"code":"future_daemon_failure","message":"Diagnostic","params":{"seconds":8}}"#,
+            json!({"kind": "unknown_daemon_problem", "code": "future_daemon_failure", "message": "Diagnostic"}),
+        ),
+        (
+            r#"{"code":"shell_connection_changed","message":"Forged shell problem"}"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+        (
+            r#"{"code":"provider_model_list_too_large","message":"Missing limit"}"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+        (
+            r#"{"code":"future_daemon_failure","message":"Invalid parameters","params":[]}"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+        (
+            r#"["future_daemon_failure","Invalid body"]"#,
+            json!({"kind": "problem", "problem": {"code": "shell_daemon_response_invalid"}}),
+        ),
+    ] {
+        let server = fixture.reply("GET /bots HTTP/1.1", "409 Conflict", body);
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method": "GET", "path": "/bots"}),
+        )
+        .expect("structured HTTP outcome");
+        server.join().expect("daemon served the request");
+        assert_eq!(response["status"], 409);
+        assert_eq!(response["outcome"]["kind"], expected["kind"]);
+        if expected["kind"] == "problem" {
+            assert_eq!(
+                response["outcome"]["problem"]["code"],
+                expected["problem"]["code"]
+            );
+        } else {
+            assert_eq!(response["outcome"], expected);
+        }
+    }
+}
+
+#[test]
 fn json_proxy_rejects_redirects_without_following_them() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();

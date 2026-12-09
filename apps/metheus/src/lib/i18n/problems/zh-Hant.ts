@@ -236,6 +236,7 @@ export const zhHantProblems = problemMessages({
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "請輸入 Agent Daemon 的 HTTPS 位址，請勿包含路徑或憑證。",
   desktop_not_agent_daemon: "此位址並未指向 Agent Daemon。請使用 Agent Daemon 提供的位址。",
+  desktop_unknown_daemon_problem: "Agent Daemon 回報了錯誤。",
   desktop_pairing_protocol_mismatch: "這個 Agent Daemon 使用不同的通訊協定版本。請先更新 Metheus 或 Agent Daemon，再進行配對。",
   desktop_connection_changed: "Agent Daemon 連線已變更。請重新開啟此畫面，再試一次。",
   desktop_attachment_filename_too_long: "檔名「{name}」太長。請縮短檔名後重新選取檔案。",

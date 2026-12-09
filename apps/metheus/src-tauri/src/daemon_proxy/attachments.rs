@@ -41,6 +41,7 @@ pub(crate) struct AttachmentResponse<T> {
 enum AttachmentOutcome<T> {
     Success { value: T },
     Problem { problem: ProblemBody },
+    UnknownDaemonProblem { code: String, message: String },
     ProtocolMismatch { protocol_version: u32 },
 }
 
@@ -233,6 +234,9 @@ async fn attachment_failure<T>(response: Response) -> Result<AttachmentOutcome<T
     };
     match outcome {
         JsonOutcome::Problem { problem } => Ok(AttachmentOutcome::Problem { problem }),
+        JsonOutcome::UnknownDaemonProblem { code, message } => {
+            Ok(AttachmentOutcome::UnknownDaemonProblem { code, message })
+        }
         JsonOutcome::ProtocolMismatch { protocol_version } => {
             Ok(AttachmentOutcome::ProtocolMismatch { protocol_version })
         }

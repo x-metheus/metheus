@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
-import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion } from "../src/lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
@@ -198,6 +198,32 @@ test.each([
   assertNotice();
 });
 
+test("a future Turn error stays readable when live and persisted Work reports it", () => {
+  const feed = createConversationFeed();
+  const problem = { code: "future_turn_failure", message: "English diagnostic from a newer daemon" };
+  const text = "The Agent Daemon reported an error.";
+  const assertNotice = () => {
+    const markup = conversationMarkup(feed);
+    expect(markup.match(/The Agent Daemon reported an error\./g)).toHaveLength(1);
+    expect(markup).not.toContain(problem.message);
+    expect(markup).not.toContain(`>${enProblemControls.retry}</button>`);
+  };
+
+  reconcileConversationSnapshot(feed, messageSnapshot([user]));
+  applyConversationFrame(feed, { id: "22", event: "error", data: { ...problem, turnId: "future", messageId: user.id } });
+  assertNotice();
+  expect(feed.cursor).toBe("22");
+
+  const work: AgentWork = { messageId: user.id, status: "failed", problem: problem as AgentWork["problem"] & object };
+  applyConversationFrame(feed, messageFrame("23", "1", user, work));
+  assertNotice();
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([user], "23"), work: [work] });
+  assertNotice();
+  applyConversationFrame(feed, { event: "error", data: { code: "shell_connection_changed", message: problem.message } });
+  expect(feed.error).toBeUndefined();
+  expect(conversationMarkup(feed)).toContain(text);
+});
+
 test("a live Turn write failure remains visible after reconnecting", async () => {
   const feed = createConversationFeed();
   const snapshot = messageSnapshot([user]);
@@ -332,7 +358,7 @@ test("a rejected Bot Question answer shows the localized problem on that questio
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "question_unknown_fixture", message: "Operator diagnostic only" }, { status: 400 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
-    expect(conversationMarkup(feed)).toContain("The address did not return a valid Agent Daemon response.");
+    expect(conversationMarkup(feed)).toContain("The Agent Daemon reported an error.");
     expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "request_invalid", message: "Operator diagnostic only" }, { status: 422 }));
@@ -620,7 +646,7 @@ type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send
 };
 
 type Session = ReturnType<typeof useConversationSession>;
-type OpenConversation = (snapshot: ConversationSnapshot, options?: SessionOptions) => Promise<{
+type OpenConversation = (snapshot: WireConversationSnapshot, options?: SessionOptions) => Promise<{
   session: () => Session;
   receive: (frame: ConversationFrame) => Promise<void>;
   scrollEarlier: () => Promise<void>;
@@ -922,6 +948,49 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
       expect(visibleMessages(reopened.session())).toEqual(expected(from));
     }
     expect(requested).toEqual(["91", "61"]);
+  });
+});
+
+test("Conversation history skips future item and card kinds while paging through their positions", async () => {
+  const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
+  const future = (position: string) => ({ kind: "future_item", position, settled: true });
+  const futureCard = { kind: "future_card", id: "future" } as unknown as NonNullable<AgentMessage["cards"]>[number];
+  const mixed: AgentMessage = { ...question, cards: [futureCard, card] };
+  const snapshot = {
+    ...messageSnapshot([]), hasEarlier: true,
+    items: [future("9"), { ...timelineMessage(10), message: mixed }],
+    unsettled: [{ ...future("1"), settled: false }],
+  } satisfies WireConversationSnapshot;
+  const requested: string[] = [];
+  const timelinePage: ConversationTransport["timelinePage"] = async (_bot, before) => {
+    requested.push(before);
+    if (before === "9") return { items: [future("6")], hasEarlier: true };
+    expect(before).toBe("6");
+    return { items: [timelineMessage(2)], hasEarlier: false };
+  };
+
+  await withConversationSession(async open => {
+    const active = await open(snapshot, { cache, timelinePage });
+    expect(visibleMessages(active.session())).toEqual([question]);
+    await active.receive({ id: "22", event: "item", data: future("11") });
+    await active.receive({ id: "22", event: "item", data: timelineMessage(11) });
+    await active.receive({ id: "23", event: "item", data: { ...timelineMessage(12), message: { ...mixed, id: 12 } } });
+    expect(visibleMessages(active.session())).toEqual([question, { ...question, id: 12 }]);
+    await active.scrollEarlier();
+    expect(visibleMessages(active.session())).toEqual([question, { ...question, id: 12 }]);
+    await active.scrollEarlier();
+    expect(visibleMessages(active.session()).map(({ id }) => id)).toEqual([2, 10, 12]);
+    expect(active.session().error).toBeUndefined();
+    expect(requested).toEqual(["9", "6"]);
+
+    expect(await cache.readBefore("12", 1)).toEqual({ items: [future("11")], hasEarlier: true });
+    const reopened = await open({
+      ...snapshot, cursor: "23", items: [...snapshot.items, future("11"), { ...timelineMessage(12), message: { ...mixed, id: 12 } }],
+    }, { cache, timelinePage });
+    await reopened.scrollEarlier();
+    expect(visibleMessages(reopened.session()).map(({ id }) => id)).toEqual([2, 10, 12]);
+    expect(reopened.session().error).toBeUndefined();
+    expect(requested).toEqual(["9", "6"]);
   });
 });
 

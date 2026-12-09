@@ -114,7 +114,7 @@ export type AttachmentDownload = {
 	filename: string,
 };
 
-export type AttachmentOutcome<T> = { kind: "success"; value: T } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
+export type AttachmentOutcome<T> = { kind: "success"; value: T } | { kind: "problem"; problem: ProblemBody } | { kind: "unknown_daemon_problem"; code: string; message: string } | { kind: "protocol_mismatch"; protocolVersion: number };
 
 /**  The original attachment MIME type and bounded binary data. */
 export type AttachmentPreview = {
@@ -258,7 +258,7 @@ export type InstallRecoveryAction = "start" | "dismiss";
 
 export type InstallRecoveryNotice = { kind: "update_failed"; version: string } | { kind: "manual_daemon_stopped" } | { kind: "update_failed_and_daemon_stopped"; version: string } | { kind: "daemon_recovery_failed" };
 
-export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
+export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "unknown_daemon_problem"; code: string; message: string } | { kind: "protocol_mismatch"; protocolVersion: number };
 
 export type JsonRequest = {
 	method: string,
