@@ -109,16 +109,27 @@ enum CheckTrigger<'a> {
     Automatic(&'a mut watch::Receiver<bool>),
 }
 
+impl CheckTrigger<'_> {
+    async fn request<T>(
+        &mut self,
+        request: impl Future<Output = Result<T, ShellError>>,
+    ) -> Result<Option<T>, ShellError> {
+        match self {
+            Self::Manual => request.await.map(Some),
+            Self::Automatic(preference) => tokio::select! {
+                biased;
+                // Check before polling each request. Cache operations finish under the lock.
+                _ = preference.changed() => Ok(None),
+                result = request => result.map(Some),
+            },
+        }
+    }
+}
+
 enum CheckOutcome {
     UpToDate,
     Ready(ReadyUpdate),
     Cancelled,
-}
-
-enum FeedRelease {
-    UpToDate,
-    Cached(ReadyUpdate),
-    Downloaded(Box<VerifiedUpdate>),
 }
 
 pub(super) struct AppUpdates {
@@ -212,7 +223,7 @@ impl AppUpdates {
     async fn check_and_cache(
         &self,
         updater: tauri_plugin_updater::Result<Updater>,
-        trigger: CheckTrigger<'_>,
+        mut trigger: CheckTrigger<'_>,
         notify: &mut impl FnMut(UpdateState),
     ) -> Result<CheckOutcome, ShellError> {
         let updater = Arc::new(updater.map_err(check_failed)?);
@@ -226,43 +237,18 @@ impl AppUpdates {
             notify,
         );
 
-        let transfer = self.fetch_release(&updater, cached, notify);
-        let release = match trigger {
-            CheckTrigger::Manual => transfer.await?,
-            CheckTrigger::Automatic(preference) => tokio::select! {
-                biased;
-                // Drop only network work. Cache reads and commits must finish under the lock.
-                _ = preference.changed() => return Ok(CheckOutcome::Cancelled),
-                result = transfer => result?,
-            },
-        };
-        match release {
-            FeedRelease::UpToDate => Ok(CheckOutcome::UpToDate),
-            FeedRelease::Cached(ready) => Ok(CheckOutcome::Ready(ready)),
-            FeedRelease::Downloaded(verified) => {
-                let directory = self.directory.clone()?;
-                let ready = verified.ready();
-                tokio::task::spawn_blocking(move || verified.store(&directory))
-                    .await
-                    .expect("update cache writer panicked")
-                    .map_err(download_failed)?;
-                Ok(CheckOutcome::Ready(ready))
-            }
-        }
-    }
-
-    async fn fetch_release(
-        &self,
-        updater: &Updater,
-        cached: Result<Option<ReadyUpdate>, ShellError>,
-        notify: &mut impl FnMut(UpdateState),
-    ) -> Result<FeedRelease, ShellError> {
-        let Some(mut update) = updater.check().await.map_err(check_failed)? else {
-            return Ok(FeedRelease::UpToDate);
+        let release = trigger
+            .request(async { updater.check().await.map_err(check_failed) })
+            .await?;
+        let mut update = match release {
+            Some(Some(update)) => update,
+            Some(None) => return Ok(CheckOutcome::UpToDate),
+            None => return Ok(CheckOutcome::Cancelled),
         };
         if let Some(ready) = cached?.filter(|ready| ready.version == update.version) {
-            return Ok(FeedRelease::Cached(ready));
+            return Ok(CheckOutcome::Ready(ready));
         }
+        let directory = self.directory.clone()?;
         self.change(
             |state| {
                 state.activity = UpdateActivity::Downloading {
@@ -278,14 +264,24 @@ impl AppUpdates {
             .map_err(download_failed)?;
         let update =
             restored.ok_or_else(|| download_failed("Release no longer qualifies as an update"))?;
-        let bytes = update
-            .download(|_, _| {}, || {})
+        let Some(bytes) = trigger
+            .request(async {
+                update
+                    .download(|_, _| {}, || {})
+                    .await
+                    .map_err(download_failed)
+            })
+            .await?
+        else {
+            return Ok(CheckOutcome::Cancelled);
+        };
+        let verified = VerifiedUpdate { update, bytes };
+        let ready = verified.ready();
+        tokio::task::spawn_blocking(move || verified.store(&directory))
             .await
+            .expect("update cache writer panicked")
             .map_err(download_failed)?;
-        Ok(FeedRelease::Downloaded(Box::new(VerifiedUpdate {
-            update,
-            bytes,
-        })))
+        Ok(CheckOutcome::Ready(ready))
     }
 
     /// Restore and re-verify a cached release without requesting the feed or package.

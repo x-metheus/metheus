@@ -71,7 +71,7 @@ impl Feed {
         context
     }
 
-    fn updater_for(&self, current_version: &str, offline: bool) -> Updater {
+    fn updater_builder(&self, current_version: &str) -> tauri_plugin_updater::UpdaterBuilder {
         let app = mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())
             .build(self.context(current_version))
@@ -80,6 +80,10 @@ impl Feed {
             .target("test-target")
             .executable_path("test-path/metheus")
             .no_proxy()
+    }
+
+    fn updater_for(&self, current_version: &str, offline: bool) -> Updater {
+        self.updater_builder(current_version)
             .configure_client(move |client| {
                 assert!(!offline, "offline restore must not make a network request");
                 client.timeout(Duration::from_secs(3))
@@ -211,6 +215,41 @@ async fn automatic_feed_and_download_failures_keep_the_ready_release_and_emit_no
             assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
         }
     }
+}
+
+#[tokio::test]
+async fn switching_off_before_the_automatic_download_prevents_the_package_request() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = AppUpdates::new(Ok(profile.path().join("updates")));
+    let feed = Feed::bind().await;
+    let (enabled, mut preference) = watch::channel(true);
+    let request_preference = preference.clone();
+    let updater = feed
+        .updater_builder("1.0.0")
+        .configure_client(move |client| {
+            assert!(
+                *request_preference.borrow(),
+                "an automatic request started while disabled"
+            );
+            client.timeout(Duration::from_secs(3))
+        })
+        .build();
+    let manifest = feed.manifest("2.0.0", SIGNATURE_V2);
+
+    let (result, ()) = tokio::join!(
+        cache.run_check(updater, CheckTrigger::Automatic(&mut preference), |state| {
+            if matches!(state.activity, UpdateActivity::Downloading { .. }) {
+                enabled.send(false).unwrap();
+            }
+        }),
+        feed.announce(&manifest),
+    );
+    result.unwrap();
+    assert!(cache.state().ready.is_none());
+    assert!(matches!(
+        cache.state().activity,
+        UpdateActivity::Idle { checked: false }
+    ));
 }
 
 #[tokio::test]
