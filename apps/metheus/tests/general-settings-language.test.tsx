@@ -364,7 +364,7 @@ test("Conversation navigation follows the Display Language", async () => {
   const baseUrl = "https://daemon.example";
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  client.setQueryData(["daemon-protocol", baseUrl], true);
+  client.setQueryData(["daemon-protocol", baseUrl, "0"], true);
   client.setQueryData(["agent-bots", baseUrl], []);
   client.setQueryData(agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }), configuredSettings);
   const restoreNative = installNativeFixture({
