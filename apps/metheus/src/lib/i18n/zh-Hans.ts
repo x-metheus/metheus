@@ -41,6 +41,11 @@ export const zhHans = {
   "diagnostics.openLogFolder": "打开日志文件夹",
   "diagnostics.openDaemonLogFolder": "打开本地 Agent Daemon 日志文件夹",
   "diagnostics.remoteLogs": "远程 Agent Daemon 的日志位于运行它的主机上。",
+  "diagnostics.reportProblem": "报告问题",
+  "diagnostics.publicIssue": "你在 GitHub 上提交的议题将公开。请先检查报告内容，再粘贴到 Diagnostics 字段。",
+  "diagnostics.reportTitle": "诊断报告",
+  "diagnostics.reportLoading": "正在收集诊断报告…",
+  "diagnostics.copyAndOpenGitHub": "复制并打开 GitHub",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "后台操作已有结果，可在对话中查看。",

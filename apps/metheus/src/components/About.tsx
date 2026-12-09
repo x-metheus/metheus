@@ -17,6 +17,7 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { connectionState, isCurrentConnection, subscribeConnection } from "../lib/pairing.ts";
 import { problemFromError, renderProblem } from "../lib/problems.ts";
 import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
+import { ReportProblem } from "./ReportProblem.tsx";
 
 export function AboutLink() {
   const { locale } = useDisplayLanguage();
@@ -45,6 +46,7 @@ function AboutDiagnostics() {
   const { connectionGeneration, paired, localDaemon } = useSyncExternalStore(subscribeConnection, connectionState);
   return <section key={connectionGeneration} className="grid gap-3 border-t pt-3">
     <CopyDiagnostics />
+    <ReportProblem />
     <LogFolders localFolder={localDaemon.paired ? { kind: "local-daemon", connectionGeneration } : undefined}
       remote={paired && !localDaemon.paired} />
   </section>;

@@ -37,8 +37,14 @@ async function exercise(entry: Entry) {
   const copied: string[] = [];
   const opened: unknown[] = [];
   let requestedProviders = false;
+  let finishClipboardWrite: Promise<void> | undefined;
+  async function writeText(text: string) {
+    await finishClipboardWrite;
+    copied.push(text);
+  }
   Object.defineProperty(browser.navigator, "clipboard", { value: {
-    write: async ([item]: ClipboardItem[]) => { copied.push(await (await item!.getType("text/plain")).text()); },
+    writeText,
+    write: async ([item]: ClipboardItem[]) => writeText(await (await item!.getType("text/plain")).text()),
   } });
   let oldRequests = 0;
   const { promise: oldResponse, resolve: finishOldResponse } = Promise.withResolvers<void>();
@@ -165,6 +171,47 @@ async function exercise(entry: Entry) {
     await act(async () => { button.focus(); button.click(); });
   }
 
+  async function reportProblem(container: DomElement, protocolBlocked: boolean) {
+    const copyCount = copied.length;
+    await click("Report a problem", container);
+    const preview = await until(() => [...document.querySelectorAll('[role="dialog"]')]
+      .find(candidate => candidate.querySelector("h2")?.textContent === "Report a problem"), "Report a problem dialog");
+    assert.match(preview.textContent ?? "", /GitHub issue will be public/);
+    assert.deepEqual(browserRequests, []);
+    assert.equal(copied.length, copyCount);
+
+    const checkbox = await until(() => preview.querySelector<DomHTMLElement>('[role="checkbox"]'), "provider type checkbox in the preview");
+    assert.equal(checkbox.getAttribute("aria-label"), "Include provider type");
+    assert.equal(checkbox.getAttribute("aria-checked"), "false");
+    const initial = await until(() => preview.querySelector("pre")?.textContent, "displayed report");
+    assert.match(initial, /^Metheus Diagnostics Report\n/);
+    assert.doesNotMatch(initial, /Provider types:|daemon\.example/);
+    let displayed = initial;
+    if (protocolBlocked) {
+      assert.match(displayed, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 8/);
+    } else {
+      const label = checkbox.closest("label");
+      assert.ok(label instanceof browser.HTMLElement);
+      await act(async () => label.click());
+      displayed = await until(() => {
+        const text = preview.querySelector("pre")?.textContent;
+        return text?.includes("Provider types: openai, openai-compatible") ? text : undefined;
+      }, "displayed report with provider types");
+      assert.match(displayed, /Build version: 3\.4\.5/);
+      assert.doesNotMatch(displayed, /fixture-model|private model|private\.example/);
+    }
+
+    const clipboardWrite = Promise.withResolvers<void>();
+    finishClipboardWrite = clipboardWrite.promise;
+    await click("Copy and open GitHub", preview);
+    assert.deepEqual(browserRequests, [], "the browser waits for the clipboard write");
+    await act(async () => clipboardWrite.resolve());
+    await until(() => browserRequests.length > 0 || undefined, "GitHub issue form opened");
+    assert.equal(copied[copyCount], displayed);
+    // Exact equality rules out report content in any part of the URL or IPC payload.
+    assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/issues/new?template=bug_report.yml" }]);
+  }
+
   const banner = () => [...root.querySelectorAll('[role="status"]')]
     .find(node => node.textContent?.includes("Metheus 2.0.0 is ready"))?.closest('[data-slot="alert"]');
 
@@ -214,6 +261,7 @@ async function exercise(entry: Entry) {
       assert.match(report, /App version: 1\.2\.3/);
       assert.match(report, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 8/);
       assert.doesNotMatch(report, /daemon\.example|Build version:/);
+      await reportProblem(root, true);
     }
     await click("About");
   }
@@ -326,6 +374,9 @@ async function exercise(entry: Entry) {
     await click("Open About");
     const reopened = await until(() => document.querySelector('[role="checkbox"]'), "provider type checkbox after reopening");
     assert.equal(reopened.getAttribute("aria-checked"), "false");
+    const reopenedAbout = reopened.closest('[role="dialog"]');
+    assert.ok(reopenedAbout);
+    await reportProblem(reopenedAbout, false);
   }
 }
 

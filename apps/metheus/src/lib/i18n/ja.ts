@@ -41,6 +41,11 @@ export const ja = {
   "diagnostics.openLogFolder": "ログフォルダーを開く",
   "diagnostics.openDaemonLogFolder": "ローカルの Agent Daemon のログフォルダーを開く",
   "diagnostics.remoteLogs": "リモートの Agent Daemon のログは、Agent Daemon が動作するホストにあります。",
+  "diagnostics.reportProblem": "問題を報告",
+  "diagnostics.publicIssue": "GitHub の Issue は公開されます。レポートの内容を確認してから「Diagnostics」欄に貼り付けてください。",
+  "diagnostics.reportTitle": "診断レポート",
+  "diagnostics.reportLoading": "診断レポートを収集中…",
+  "diagnostics.copyAndOpenGitHub": "コピーして GitHub を開く",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "バックグラウンド作業の結果を会話で確認できます。",
