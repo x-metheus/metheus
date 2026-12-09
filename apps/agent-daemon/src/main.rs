@@ -47,6 +47,11 @@ use tokio::time::timeout_at;
 
 use crate::store::{Store, schema};
 
+/// Build version shared by the daemon's diagnostics and release tooling.
+const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn main() -> AppExit {

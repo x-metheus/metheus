@@ -164,7 +164,7 @@ export type DaemonDiagnostics = {
 	protocolVersion: number,
 	/**  Rust target operating system, such as `macos`, `linux`, or `windows`. */
 	os: string,
-	/**  Platform version when available. */
+	/**  macOS product version, Windows build version, or Linux kernel release number when available. */
 	osVersion: string | null,
 	/**  Rust target architecture, such as `aarch64` or `x86_64`. */
 	arch: string,
@@ -187,7 +187,7 @@ export type DesktopDiagnostics = {
 	protocolVersion: number,
 	/**  Rust target operating system, such as `macos`, `linux`, or `windows`. */
 	os: string,
-	/**  Platform version when available. */
+	/**  macOS product version, Windows build version, or Linux kernel release number when available. */
 	osVersion: string | null,
 	/**  Rust target architecture, such as `aarch64` or `x86_64`. */
 	arch: string,

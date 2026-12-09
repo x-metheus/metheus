@@ -30,7 +30,7 @@ async function exercise(entry: Entry) {
     preferredLanguages: ["en"], macos: entry === "menu" || entry === "local" || entry === "switch",
     protocol: { version: 7 }, problem: null, appVersion: "1.2.3",
   };
-  const oldRequest = Promise.withResolvers<void>();
+  let oldRequestStarted = false;
   const { promise: oldResponse, resolve: finishOldResponse } = Promise.withResolvers<void>();
   const diagnostics = (buildVersion: string, connectionGeneration: string) => ({
     connectionGeneration, status: 200, outcome: { kind: "json", body: {
@@ -59,7 +59,7 @@ async function exercise(entry: Entry) {
           assert.notEqual(entry, "protocol", "the known incompatible Agent Daemon has no diagnostics contract");
           if (entry === "waiting") throw { code: "shell_daemon_unreachable", message: "private transport detail" };
           if (entry === "switch" && scope.connectionGeneration === "0") {
-            oldRequest.resolve();
+            oldRequestStarted = true;
             return oldResponse.then(() => diagnostics("1.0.0", scope.connectionGeneration));
           }
           return diagnostics(entry === "local" ? "2.3.4" : "3.4.5", scope.connectionGeneration);
@@ -107,7 +107,7 @@ async function exercise(entry: Entry) {
     .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
   assert.match(dialog.textContent ?? "", /App version 1\.2\.3/);
   if (entry === "switch") {
-    await oldRequest.promise;
+    await until(() => oldRequestStarted || undefined, "diagnostics request from the previous pairing");
     bootstrap.connectionGeneration = "1";
     await act(async () => emit("connection-changed", { ...bootstrap }));
   }

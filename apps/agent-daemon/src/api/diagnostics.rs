@@ -7,20 +7,14 @@ use metheus_daemon_instance::{PROTOCOL_VERSION, os_version};
 use metheus_protocol::diagnostics::DaemonDiagnostics;
 
 use super::Daemon;
-
-const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+use crate::BUILD_VERSION;
 
 pub(super) fn routes(started_at: Instant) -> Router<Daemon> {
     let os_version = os_version();
-    Router::new().route(
-        "/diagnostics",
-        get(read)
-            .layer(Extension(started_at))
-            .layer(Extension(os_version)),
-    )
+    Router::new()
+        .route("/diagnostics", get(read))
+        .layer(Extension(started_at))
+        .layer(Extension(os_version))
 }
 
 async fn read(

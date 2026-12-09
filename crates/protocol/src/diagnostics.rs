@@ -36,7 +36,7 @@ pub struct DaemonDiagnostics {
     pub protocol_version: u32,
     /// Rust target operating system, such as `macos`, `linux`, or `windows`.
     pub os: String,
-    /// Platform version when available.
+    /// macOS product version, Windows build version, or Linux kernel release number when available.
     pub os_version: Option<String>,
     /// Rust target architecture, such as `aarch64` or `x86_64`.
     pub arch: String,
@@ -56,7 +56,7 @@ pub struct DesktopDiagnostics {
     pub protocol_version: u32,
     /// Rust target operating system, such as `macos`, `linux`, or `windows`.
     pub os: String,
-    /// Platform version when available.
+    /// macOS product version, Windows build version, or Linux kernel release number when available.
     pub os_version: Option<String>,
     /// Rust target architecture, such as `aarch64` or `x86_64`.
     pub arch: String,
