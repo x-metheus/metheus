@@ -500,6 +500,7 @@ pub enum ShellProblem {
     ShellBrowserUrlInvalid,
     ShellBrowserLinkAuthenticated,
     ShellBrowserOpenFailed,
+    ShellLogFolderOpenFailed,
     /// An Agent Daemon attachment exceeded the native transfer limit.
     ShellAttachmentTooLarge {
         max_kib: u32,

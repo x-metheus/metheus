@@ -48,6 +48,7 @@ export const zhHantProblems = problemMessages({
   shell_browser_url_invalid: "請使用不含使用者名稱或密碼的 HTTP 或 HTTPS 連結。",
   shell_browser_link_authenticated: "Metheus 無法在系統瀏覽器中開啟含存取權杖的連結。",
   shell_browser_open_failed: "無法在系統瀏覽器中開啟連結。",
+  shell_log_folder_open_failed: "無法開啟記錄資料夾。",
   shell_attachment_too_large: "此附件超過 {max_kib} KiB 的大小上限。",
   shell_filename_invalid: "檔案名稱無效。請使用不含路徑或控制字元的名稱。",
   shell_download_save_failed: "無法儲存檔案。請確認 Metheus 可以寫入下載資料夾，再試一次。",

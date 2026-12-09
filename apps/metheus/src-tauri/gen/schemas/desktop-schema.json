@@ -381,6 +381,12 @@
           "markdownDescription": "Enables the check_for_app_update command without any pre-configured scope."
         },
         {
+          "description": "Enables the check_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-update",
+          "markdownDescription": "Enables the check_update command without any pre-configured scope."
+        },
+        {
           "description": "Enables the clear_connection command without any pre-configured scope.",
           "type": "string",
           "const": "allow-clear-connection",
@@ -427,6 +433,12 @@
           "type": "string",
           "const": "allow-open-browser",
           "markdownDescription": "Enables the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_log_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-log-folder",
+          "markdownDescription": "Enables the open_log_folder command without any pre-configured scope."
         },
         {
           "description": "Enables the pair_local_connection command without any pre-configured scope.",
@@ -573,6 +585,12 @@
           "markdownDescription": "Denies the check_for_app_update command without any pre-configured scope."
         },
         {
+          "description": "Denies the check_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-update",
+          "markdownDescription": "Denies the check_update command without any pre-configured scope."
+        },
+        {
           "description": "Denies the clear_connection command without any pre-configured scope.",
           "type": "string",
           "const": "deny-clear-connection",
@@ -619,6 +637,12 @@
           "type": "string",
           "const": "deny-open-browser",
           "markdownDescription": "Denies the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_log_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-log-folder",
+          "markdownDescription": "Denies the open_log_folder command without any pre-configured scope."
         },
         {
           "description": "Denies the pair_local_connection command without any pre-configured scope.",

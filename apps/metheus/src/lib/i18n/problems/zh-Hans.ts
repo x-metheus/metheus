@@ -48,6 +48,7 @@ export const zhHansProblems = problemMessages({
   shell_browser_url_invalid: "请使用不含用户名或密码的 HTTP 或 HTTPS 链接。",
   shell_browser_link_authenticated: "Metheus 无法在系统浏览器中打开包含访问令牌的链接。",
   shell_browser_open_failed: "无法在系统浏览器中打开链接。",
+  shell_log_folder_open_failed: "无法打开日志文件夹。",
   shell_attachment_too_large: "此附件超过 {max_kib} KiB 的大小限制。",
   shell_filename_invalid: "文件名无效。请使用不含路径或控制字符的文件名。",
   shell_download_save_failed: "无法保存文件。请确认 Metheus 可以写入下载文件夹，然后重试。",

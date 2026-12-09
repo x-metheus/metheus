@@ -9,6 +9,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError } from "../lib/problems.ts";
 import { AboutLink } from "./About.tsx";
+import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, shellProblems }: {
@@ -87,6 +88,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         </p>}
         {problem && <ProblemDisplay problem={problem} />}
         {shellProblems}
+        <CopyDiagnostics protocolBlock={{ mismatch, local }} />
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
         <Button disabled={busy || checking} onClick={() => void recover()}>

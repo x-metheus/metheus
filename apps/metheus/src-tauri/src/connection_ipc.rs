@@ -170,6 +170,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
         .commands(tauri_specta::collect_commands![
             bootstrap::<tauri::Wry>,
             crate::diagnostics::desktop_diagnostics::<tauri::Wry>,
+            crate::logging::folders::open_log_folder::<tauri::Wry>,
             daemon_proxy::daemon_json_request::<tauri::Wry>,
             daemon_proxy::attachments::preview_daemon_attachment::<tauri::Wry>,
             daemon_proxy::attachments::download_daemon_attachment::<tauri::Wry>,

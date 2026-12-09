@@ -35,6 +35,12 @@ export const ja = {
   "about.daemonVersion": "Agent Daemon のバージョン {version}",
   "about.daemonVersionLoading": "Agent Daemon のバージョンを確認しています…",
   "about.daemonVersionUnavailable": "Agent Daemon のバージョンを取得できません（{code}）",
+  "diagnostics.copy": "診断情報をコピー",
+  "diagnostics.copied": "診断情報をコピーしました。",
+  "diagnostics.includeProviderType": "プロバイダーの種類を含める",
+  "diagnostics.openLogFolder": "ログフォルダーを開く",
+  "diagnostics.openDaemonLogFolder": "ローカルの Agent Daemon のログフォルダーを開く",
+  "diagnostics.remoteLogs": "リモートの Agent Daemon のログは、Agent Daemon が動作するホストにあります。",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "バックグラウンド作業の結果を会話で確認できます。",

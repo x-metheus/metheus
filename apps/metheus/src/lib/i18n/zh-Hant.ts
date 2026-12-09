@@ -35,6 +35,12 @@ export const zhHant = {
   "about.daemonVersion": "Agent Daemon 版本 {version}",
   "about.daemonVersionLoading": "正在檢查 Agent Daemon 版本…",
   "about.daemonVersionUnavailable": "無法取得 Agent Daemon 版本（{code}）",
+  "diagnostics.copy": "複製診斷資訊",
+  "diagnostics.copied": "已複製診斷資訊。",
+  "diagnostics.includeProviderType": "包含供應商類型",
+  "diagnostics.openLogFolder": "開啟記錄資料夾",
+  "diagnostics.openDaemonLogFolder": "開啟本機 Agent Daemon 記錄資料夾",
+  "diagnostics.remoteLogs": "遠端 Agent Daemon 的記錄位於執行它的主機上。",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "背景作業已產生結果，可在對話中查看。",
