@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use super::host_tools::{latest_result, start};
 use super::{
-    Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply,
-    http_client, timeline_items, timeline_position,
+    Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
+    timeline_items, timeline_position,
 };
 
 async fn answer(call: ProviderCall, text: &str) {
@@ -41,9 +41,17 @@ async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited(
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut reply = ReplyStream::new(daemon.send(&client, id, TASK).await);
-    provider.next().await.tools(&[("delegate", "task", json!({
-        "description": "Record the daily tally", "prompt": TASK, "tools": ["write"],
-    }))]).await;
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "delegate",
+            "task",
+            json!({
+                "description": "Record the daily tally", "prompt": TASK, "tools": ["write"],
+            }),
+        )])
+        .await;
     let (root, child) = provider.delegated_calls(TASK).await;
     chat_reply(root, &mut reply, "The tally is underway.").await;
     let snapshot = daemon.snapshot(&client, id).await;
@@ -53,24 +61,45 @@ async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited(
     let mut events = daemon.events(&client, id, reply.cursor.unwrap()).await;
 
     let write = json!({"path": "tally.txt", "content": "14"});
-    child.tools(&[("write-tally", "write", write.clone())]).await;
+    child
+        .tools(&[("write-tally", "write", write.clone())])
+        .await;
     let child = provider.next().await;
-    assert_eq!(fs::read_to_string(workspace.join("tally.txt")).unwrap(), "14");
+    assert_eq!(
+        fs::read_to_string(workspace.join("tally.txt")).unwrap(),
+        "14"
+    );
     answer(child, "Recorded the daily tally.").await;
     let report = provider.next().await;
-    assert!(report.last_message().to_string().contains("Recorded the daily tally."));
+    assert!(
+        report
+            .last_message()
+            .to_string()
+            .contains("Recorded the daily tally.")
+    );
     report.text("The tally was").await;
     events.until("fragment").await;
     drop(report);
     assert_eq!(events.until("error").await["code"], "turn_stream_truncated");
 
-    let retried = client.post(format!("{}/bots/{id}/work/{message}/retry", daemon.url))
-        .bearer_auth(SETTINGS_TOKEN).send().await.unwrap();
+    let retried = client
+        .post(format!("{}/bots/{id}/work/{message}/retry", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(retried.status(), StatusCode::ACCEPTED);
     let continuation = provider.next().await;
-    assert!(continuation.last_message().to_string().contains("Completed external operations: write (Agent Daemon)"));
+    assert!(
+        continuation
+            .last_message()
+            .to_string()
+            .contains("Completed external operations: write (Agent Daemon)")
+    );
     fs::write(workspace.join("tally.txt"), "16").unwrap();
-    continuation.tools(&[("repeat-tally", "write", write)]).await;
+    continuation
+        .tools(&[("repeat-tally", "write", write)])
+        .await;
     let pending = loop {
         let item = events.until("item").await;
         if item["approval"]["status"] == "pending" {
@@ -79,14 +108,25 @@ async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited(
     };
     assert_eq!(pending["outcomeUnknown"], true);
     let approval = pending["id"].as_str().unwrap();
-    let denied = client.post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
-        .bearer_auth(SETTINGS_TOKEN).json(&json!({"decision": "deny"})).send().await.unwrap();
+    let denied = client
+        .post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision": "deny"}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(denied.status(), StatusCode::ACCEPTED);
     let call = provider.next().await;
     assert!(latest_result(&call).contains("denied"));
     answer(call, "The tally has already been recorded.").await;
-    assert_eq!(events.until("committed").await["text"], "The tally has already been recorded.");
-    assert_eq!(fs::read_to_string(workspace.join("tally.txt")).unwrap(), "16");
+    assert_eq!(
+        events.until("committed").await["text"],
+        "The tally has already been recorded."
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("tally.txt")).unwrap(),
+        "16"
+    );
     daemon.stop().await;
 }
 
@@ -201,17 +241,26 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
     );
     answer(report, "The crate count failed.").await;
 
-    assert_eq!(reports.until("committed").await["text"], "The crate count failed.");
+    assert_eq!(
+        reports.until("committed").await["text"],
+        "The crate count failed."
+    );
     let snapshot = daemon.snapshot(&client, id).await;
     let items = timeline_items(&snapshot);
     assert!(items.iter().all(|item| {
-        matches!(item["kind"].as_str(), Some("message" | "approval" | "credential_request"))
+        matches!(
+            item["kind"].as_str(),
+            Some("message" | "approval" | "credential_request")
+        )
     }));
-    let original = items.iter()
+    let original = items
+        .iter()
         .find(|item| item["message"]["text"] == "Delegate both depot checks.")
         .expect("the original delegation request is in the timeline");
     assert_eq!(original["work"]["status"], "completed");
-    let latest = items.last().expect("the Bot's explanation is in the timeline");
+    let latest = items
+        .last()
+        .expect("the Bot's explanation is in the timeline");
     assert_eq!(latest["message"]["text"], "The crate count failed.");
     let page = timeline_page_before(&daemon, &client, id, timeline_position(latest) + 1).await;
     assert_eq!(timeline_items(&page), std::slice::from_ref(latest));
@@ -220,7 +269,10 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
     loop {
         let (event, data) = replay.next().await.expect("Conversation replay");
         if event == "item" {
-            assert!(matches!(data["kind"].as_str(), Some("message" | "approval" | "credential_request")));
+            assert!(matches!(
+                data["kind"].as_str(),
+                Some("message" | "approval" | "credential_request")
+            ));
         }
         if event == "committed" && data["text"] == "The crate count failed." {
             break;

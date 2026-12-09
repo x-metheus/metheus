@@ -68,12 +68,15 @@ fn started(
     } else {
         DestinationKind::Daemon
     };
-    executions.0.entry(effect.id()).or_insert_with(|| Execution {
-        bot,
-        name: name.to_owned(),
-        activity: Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, name, destination),
-        desktop_approval: target.map(|target| target.approval.clone()),
-    });
+    executions
+        .0
+        .entry(effect.id())
+        .or_insert_with(|| Execution {
+            bot,
+            name: name.to_owned(),
+            activity: Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, name, destination),
+            desktop_approval: target.map(|target| target.approval.clone()),
+        });
 }
 
 pub(super) fn discard_bot(world: &mut World, bot: Uuid) {
@@ -109,7 +112,10 @@ pub(super) fn settled(
                     TerminalStatus::Interrupted,
                     Some(Problem::ToolCredentialCaptureInterrupted),
                 )
-            } else if execution.desktop_approval.is_some_and(|approval| approval.cancel()) {
+            } else if execution
+                .desktop_approval
+                .is_some_and(|approval| approval.cancel())
+            {
                 (
                     TerminalStatus::Interrupted,
                     Some(Problem::ToolDesktopOutcomeUnknown),
@@ -166,7 +172,8 @@ fn tool_result(name: &str, result: &ToolResult) -> (TerminalStatus, Option<Probl
         };
     }
     let status = if is_desktop_tool(name)
-        && (result.is_error_kind(ToolErrorKind::Cancelled) || result.is_error_kind(ToolErrorKind::Network))
+        && (result.is_error_kind(ToolErrorKind::Cancelled)
+            || result.is_error_kind(ToolErrorKind::Network))
     {
         TerminalStatus::Interrupted
     } else {

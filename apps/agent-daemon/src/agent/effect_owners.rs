@@ -21,7 +21,9 @@ pub(crate) struct EffectOwners<'w, 's> {
 
 impl EffectOwners<'_, '_> {
     fn interactive_turn(&self, call: Entity, agent: Entity) -> Option<Uuid> {
-        self.calls.get(call).ok()
+        self.calls
+            .get(call)
+            .ok()
             .and_then(|call| self.turns.get(call.0).ok())
             .map(|turn| turn.id)
             .or_else(|| self.inherited.get(agent).ok().map(|owner| owner.0))

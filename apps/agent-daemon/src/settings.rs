@@ -97,7 +97,12 @@ pub(crate) struct SwitchConfirmation {
 }
 
 impl SwitchConfirmation {
-    fn required(self, db: &Connection, configured: bool, active_executions: usize) -> rusqlite::Result<bool> {
+    fn required(
+        self,
+        db: &Connection,
+        configured: bool,
+        active_executions: usize,
+    ) -> rusqlite::Result<bool> {
         if self.confirm_switch {
             return Ok(false);
         }

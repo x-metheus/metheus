@@ -229,7 +229,11 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             assert_eq!(pending["botName"], first["name"]);
             assert_eq!(pending["tool"], "write");
             assert_eq!(pending["target"]["kind"], "daemon_host");
-            pending["target"]["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap();
+            pending["target"]["id"]
+                .as_str()
+                .unwrap()
+                .parse::<uuid::Uuid>()
+                .unwrap();
             assert!(
                 pending["operation"]
                     .as_str()
@@ -652,7 +656,10 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
     let guidance = first.body["messages"][0]["content"][0]["text"]
         .as_str()
         .expect("provider receives Bot guidance");
-    assert!(guidance.contains("verify external state or consult the user in Chat"), "{guidance}");
+    assert!(
+        guidance.contains("verify external state or consult the user in Chat"),
+        "{guidance}"
+    );
     first
         .tools(&[
             (
@@ -688,14 +695,19 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
         "original write"
     );
     let before_restart = daemon.snapshot(&client, id).await;
-    assert!(timeline_items(&before_restart).iter().all(|item| matches!(item["kind"].as_str(), Some("message" | "approval" | "credential_request"))));
+    assert!(timeline_items(&before_restart).iter().all(|item| matches!(
+        item["kind"].as_str(),
+        Some("message" | "approval" | "credential_request")
+    )));
     daemon.stop().await;
 
     for name in ["selected.txt", "other.txt"] {
         fs::write(work.join(name), "old").unwrap();
     }
     fs::write(work.join("sibling.txt"), "keep me").unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let daemon = Daemon::start(&db, &provider).await;
     let restored = daemon.snapshot(&client, id).await;
     assert_eq!(timeline_items(&restored), timeline_items(&before_restart));
@@ -704,11 +716,20 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
     tool(provider.next().await, 4, "edit", edit.clone()).await;
     let refused = provider.next().await;
     assert!(latest_result(&refused).contains("outcome_unknown"));
-    let mut events = daemon.events(&client, id, restored["cursor"].as_str().unwrap().parse().unwrap()).await;
+    let mut events = daemon
+        .events(
+            &client,
+            id,
+            restored["cursor"].as_str().unwrap().parse().unwrap(),
+        )
+        .await;
     tool(refused, 5, "edit", edit).await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["outcomeUnknown"], true);
-    assert_eq!(fs::read_to_string(work.join("selected.txt")).unwrap(), "old");
+    assert_eq!(
+        fs::read_to_string(work.join("selected.txt")).unwrap(),
+        "old"
+    );
     let approval_id = pending["id"].as_str().unwrap();
     let response = client
         .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
@@ -719,10 +740,18 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     let continued = provider.next().await;
-    assert_eq!(fs::read_to_string(work.join("selected.txt")).unwrap(), "new", "{}", latest_result(&continued));
+    assert_eq!(
+        fs::read_to_string(work.join("selected.txt")).unwrap(),
+        "new",
+        "{}",
+        latest_result(&continued)
+    );
     chat_reply(continued, &mut reply, "The selected file is updated.").await;
     assert_eq!(fs::read_to_string(work.join("other.txt")).unwrap(), "old");
-    assert_eq!(fs::read_to_string(work.join("sibling.txt")).unwrap(), "keep me");
+    assert_eq!(
+        fs::read_to_string(work.join("sibling.txt")).unwrap(),
+        "keep me"
+    );
     daemon.stop().await;
 }
 
@@ -870,10 +899,13 @@ const APPEND_FIXTURE: &str = "printf x >> report.txt";
 const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Value x -NoNewline";
 
 #[tokio::test]
-async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write() {
+async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write()
+{
     for restart in [false, true] {
         let directory = tempfile::tempdir().unwrap();
-        let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+        let db = directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3");
         let mut provider = Provider::start().await;
         let (mut daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
         let client = http_client();
@@ -884,32 +916,53 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         let mut stream = send(&daemon, &client, &bot, text).await;
         let first = provider.next().await;
         first.text(interim).await;
-        tool(first, 1, "shell", json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null})).await;
+        tool(
+            first,
+            1,
+            "shell",
+            json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null}),
+        )
+        .await;
         assert_eq!(stream.expect("fragment").await["text"], interim);
         let published = stream.expect("committed").await;
         assert_eq!(published["interim"], true);
         let held = provider.next().await;
         let report = work.join("report.txt");
         assert_eq!(fs::read_to_string(&report).unwrap(), "x");
-        let message_id = daemon.read(&client, id).await["messages"][0]["id"].as_i64().unwrap();
+        let message_id = daemon.read(&client, id).await["messages"][0]["id"]
+            .as_i64()
+            .unwrap();
 
         let expected = if restart {
             daemon.stop().await;
             drop((held, stream));
             let mut command = settings_command(&db, &provider);
-            command.env("METHEUS_AGENT_MODEL", "gpt-4.1-mini").env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+            command
+                .env("METHEUS_AGENT_MODEL", "gpt-4.1-mini")
+                .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
             daemon = Daemon::launch(command).await;
             "turn_daemon_interrupted"
         } else {
             held.text("Finishing the update").await;
             stream.expect("fragment").await;
             drop(held);
-            assert_eq!(stream.expect("error").await["code"], "turn_stream_truncated");
+            assert_eq!(
+                stream.expect("error").await["code"],
+                "turn_stream_truncated"
+            );
             "turn_stream_truncated"
         };
         let snapshot = daemon.snapshot(&client, id).await;
-        assert_eq!(timeline_items(&snapshot)[0]["work"]["problem"]["code"], expected);
-        let retry = || client.post(format!("{}/bots/{id}/work/{message_id}/retry", daemon.url)).bearer_auth(SETTINGS_TOKEN).send();
+        assert_eq!(
+            timeline_items(&snapshot)[0]["work"]["problem"]["code"],
+            expected
+        );
+        let retry = || {
+            client
+                .post(format!("{}/bots/{id}/work/{message_id}/retry", daemon.url))
+                .bearer_auth(SETTINGS_TOKEN)
+                .send()
+        };
         let (one, two) = tokio::join!(retry(), retry());
         let mut statuses = [one.unwrap().status(), two.unwrap().status()];
         statuses.sort_unstable();
@@ -917,8 +970,20 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
 
         let call = provider.next().await;
         let history = call.chat_messages();
-        assert_eq!(history.iter().filter(|item| item["content"] == format!("[Input to resume]\n{text}")).count(), 1);
-        assert_eq!(history.iter().filter(|item| item["content"] == interim).count(), 1);
+        assert_eq!(
+            history
+                .iter()
+                .filter(|item| item["content"] == format!("[Input to resume]\n{text}"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|item| item["content"] == interim)
+                .count(),
+            1
+        );
         let brief = call.last_message()["content"].as_str().unwrap();
         assert!(brief.contains("Continue the interrupted work"));
         assert!(brief.contains("Completed external operations: shell (Agent Daemon)"));
@@ -935,8 +1000,13 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         assert_eq!(pending["outcomeUnknown"], true);
         assert_eq!(fs::read_to_string(&report).unwrap(), "x");
         let approval = pending["id"].as_str().unwrap();
-        let response = client.post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
-            .bearer_auth(SETTINGS_TOKEN).json(&json!({"decision": "deny"})).send().await.unwrap();
+        let response = client
+            .post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(&json!({"decision": "deny"}))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         let call = provider.next().await;
         call.text("The marker was already added.").await;
@@ -947,9 +1017,14 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
             }
         }
         assert_eq!(fs::read_to_string(&report).unwrap(), "x");
-        assert_eq!(super::transcript(&daemon.read(&client, id).await), [
-            ("user", text), ("assistant", interim), ("assistant", "The marker was already added."),
-        ]);
+        assert_eq!(
+            super::transcript(&daemon.read(&client, id).await),
+            [
+                ("user", text),
+                ("assistant", interim),
+                ("assistant", "The marker was already added."),
+            ]
+        );
         daemon.stop().await;
     }
 }

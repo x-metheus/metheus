@@ -74,7 +74,9 @@ impl DispatchError {
         let message = self.to_string();
         ToolExecutionError::refused(message.clone())
             .with_code(code)
-            .with_model_feedback(json!({"status": "refused", "code": code, "message": message}).to_string())
+            .with_model_feedback(
+                json!({"status": "refused", "code": code, "message": message}).to_string(),
+            )
     }
 
     pub(crate) fn reply(self) -> Reply {
@@ -108,7 +110,10 @@ impl EffectRecovery {
             super::mark_guard_unknown(&tx, id)?;
         }
         tx.commit()?;
-        let mut abandoned = self.abandoned.lock().expect("effect recovery lock poisoned");
+        let mut abandoned = self
+            .abandoned
+            .lock()
+            .expect("effect recovery lock poisoned");
         for id in ids {
             abandoned.remove(&id);
         }
@@ -146,12 +151,19 @@ impl Store {
             store.effect_recovery.persist_abandoned(db)?;
             let effect = key(db)?;
             let guards = super::guards_for(db, &effect)?;
-            if guards.iter().any(|guard| guard.state == GuardState::InFlight) {
+            if guards
+                .iter()
+                .any(|guard| guard.state == GuardState::InFlight)
+            {
                 return Ok(Err(DispatchError::AlreadyRunning));
             }
             let unknown: Vec<_> = guards.into_iter().map(|guard| guard.id).collect();
             if !unknown.is_empty() {
-                let mut reported = store.effect_recovery.reported.lock().expect("effect recovery lock poisoned");
+                let mut reported = store
+                    .effect_recovery
+                    .reported
+                    .lock()
+                    .expect("effect recovery lock poisoned");
                 let mut first = false;
                 for &id in &unknown {
                     first |= reported.insert((bot, id));
@@ -172,7 +184,14 @@ impl Store {
                 },
                 _ => None,
             };
-            Ok(Ok(EffectPermit { bot, owner, effect, unknown, completed, tracked_turn }))
+            Ok(Ok(EffectPermit {
+                bot,
+                owner,
+                effect,
+                unknown,
+                completed,
+                tracked_turn,
+            }))
         })
         .await
         .map_err(DispatchError::storage)?
@@ -225,7 +244,10 @@ impl EffectPermit {
         {
             return Ok(Err(DispatchError::OutcomeUnknown));
         }
-        let id = GuardId { bot: self.bot, call };
+        let id = GuardId {
+            bot: self.bot,
+            call,
+        };
         if super::reserve_guard(tx, id, &self.effect, &self.unknown)? {
             if let Some(ReceiptOwner::Turn(turn)) = self.owner {
                 tx.execute(
@@ -236,24 +258,36 @@ impl EffectPermit {
             return Ok(Ok(()));
         }
         let guards = super::guards_for(tx, &self.effect)?;
-        Ok(Err(if guards.iter().any(|guard| guard.state == GuardState::InFlight) {
-            DispatchError::AlreadyRunning
-        } else if guards.is_empty() {
-            DispatchError::Stale
-        } else {
-            DispatchError::OutcomeUnknown
-        }))
+        Ok(Err(
+            if guards
+                .iter()
+                .any(|guard| guard.state == GuardState::InFlight)
+            {
+                DispatchError::AlreadyRunning
+            } else if guards.is_empty() {
+                DispatchError::Stale
+            } else {
+                DispatchError::OutcomeUnknown
+            },
+        ))
     }
 
     /// Arm cancellation recovery immediately after the dispatch transaction commits.
     pub(crate) fn committed(self, store: Store, call: Uuid, runtime: Handle) -> Reservation {
         let replaced_unknown = !self.unknown.is_empty();
         if replaced_unknown {
-            store.effect_recovery.reported.lock().expect("effect recovery lock poisoned")
+            store
+                .effect_recovery
+                .reported
+                .lock()
+                .expect("effect recovery lock poisoned")
                 .retain(|(_, id)| !self.unknown.contains(id));
         }
         Reservation {
-            id: Some(GuardId { bot: self.bot, call }),
+            id: Some(GuardId {
+                bot: self.bot,
+                call,
+            }),
             replaced_unknown,
             owner: self.owner,
             effect: self.effect,
@@ -268,7 +302,11 @@ impl EffectPermit {
         revision: Option<i64>,
         check: Check,
     ) -> Result<Reservation, DispatchError> {
-        if !check.filesystem_is_current().await.map_err(DispatchError::storage)? {
+        if !check
+            .filesystem_is_current()
+            .await
+            .map_err(DispatchError::storage)?
+        {
             return Err(DispatchError::Stale);
         }
         self.reserve(store, move |tx| {
@@ -285,20 +323,21 @@ impl EffectPermit {
         let runtime = Handle::current();
         let recovery = store.clone();
         let call = Uuid::new_v4();
-        store.with_connection(move |db| {
-            let tx = db.transaction()?;
-            if !check(&tx)? {
-                return Ok(Err(DispatchError::Stale));
-            }
-            if let Err(error) = self.reserve_in(&tx, call)? {
-                return Ok(Err(error));
-            }
-            tx.commit()?;
-            // Construct the guard here so cancellation while waiting for SQLite also drops it.
-            Ok(Ok(self.committed(recovery, call, runtime)))
-        })
-        .await
-        .map_err(DispatchError::storage)?
+        store
+            .with_connection(move |db| {
+                let tx = db.transaction()?;
+                if !check(&tx)? {
+                    return Ok(Err(DispatchError::Stale));
+                }
+                if let Err(error) = self.reserve_in(&tx, call)? {
+                    return Ok(Err(error));
+                }
+                tx.commit()?;
+                // Construct the guard here so cancellation while waiting for SQLite also drops it.
+                Ok(Ok(self.committed(recovery, call, runtime)))
+            })
+            .await
+            .map_err(DispatchError::storage)?
     }
 }
 
@@ -367,7 +406,11 @@ impl Reservation {
         })
         .await;
         if let Err(cause) = result {
-            crate::logging::failure("effect_storage_unavailable", "Could not settle an external effect", &cause);
+            crate::logging::failure(
+                "effect_storage_unavailable",
+                "Could not settle an external effect",
+                &cause,
+            );
             // A failed receipt write rolls back guard removal. The next dispatch or restart
             // can persist the unknown outcome if storage remains unavailable during Drop.
             return Err(DispatchError::OutcomeUnknown);
@@ -379,9 +422,15 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        let Some(id) = self.id.take() else { return; };
+        let Some(id) = self.id.take() else {
+            return;
+        };
         let recovery = self.store.effect_recovery.clone();
-        recovery.abandoned.lock().expect("effect recovery lock poisoned").insert(id);
+        recovery
+            .abandoned
+            .lock()
+            .expect("effect recovery lock poisoned")
+            .insert(id);
         let store = self.store.clone();
         self.runtime.spawn(async move {
             if store.with_connection(move |db| recovery.persist_abandoned(db)).await.is_err() {

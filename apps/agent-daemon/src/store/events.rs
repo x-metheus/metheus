@@ -147,7 +147,10 @@ impl BotReplies {
     }
 
     fn close_segment(&mut self, position: ReplySegment) {
-        let closed = self.closed_segments.entry(position.turn_id).or_insert(position.segment);
+        let closed = self
+            .closed_segments
+            .entry(position.turn_id)
+            .or_insert(position.segment);
         *closed = (*closed).max(position.segment);
         let through = *closed;
         self.provisional
@@ -460,9 +463,11 @@ impl Store {
         let Some(replies) = live.get_mut(&bot) else {
             return false;
         };
-        if !replies.provisional.iter().any(|reply| {
-            reply.turn_id == position.turn_id && reply.segment <= position.segment
-        }) {
+        if !replies
+            .provisional
+            .iter()
+            .any(|reply| reply.turn_id == position.turn_id && reply.segment <= position.segment)
+        {
             return false;
         }
         replies.close_segment(position);
@@ -555,7 +560,10 @@ mod tests {
             .await
             .unwrap();
         let first = Uuid::new_v4();
-        store.start_work(bot, first, vec![source], vec![]).await.unwrap();
+        store
+            .start_work(bot, first, vec![source], vec![])
+            .await
+            .unwrap();
         let report = || Report {
             agent: "reviewer-1".into(),
             request: "report-1".into(),
@@ -578,14 +586,24 @@ mod tests {
                 first,
                 "I asked for a second review.".into(),
                 None,
-                Settlement { started: vec![source.message_id], ..Settlement::default() },
+                Settlement {
+                    started: vec![source.message_id],
+                    ..Settlement::default()
+                },
             )
             .await
             .unwrap();
-        let waiting = serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
+        let waiting =
+            serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
         assert_eq!(waiting["work"][0]["status"], "waiting");
-        assert_eq!(waiting["activityStatus"], json!({"turnId": first, "text": phrase}));
-        assert!(matches!(subscription.replies.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+        assert_eq!(
+            waiting["activityStatus"],
+            json!({"turnId": first, "text": phrase})
+        );
+        assert!(matches!(
+            subscription.replies.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
         assert!(!store.publish_activity_status(bot, first, "Turn already waiting".into()));
 
         store.begin_activity(
@@ -598,7 +616,10 @@ mod tests {
         let joined = store.subscribe_replies(bot).unwrap();
         assert_eq!(
             joined.snapshot.activity_status,
-            Some(ActivityStatus { turn_id: report_turn, text: phrase.into() })
+            Some(ActivityStatus {
+                turn_id: report_turn,
+                text: phrase.into()
+            })
         );
         store
             .commit_reply(
@@ -606,18 +627,32 @@ mod tests {
                 report_turn,
                 "Review complete.".into(),
                 None,
-                Settlement { reports: vec![report()], ..Settlement::default() },
+                Settlement {
+                    reports: vec![report()],
+                    ..Settlement::default()
+                },
             )
             .await
             .unwrap();
         expect_status(&mut subscription, report_turn, None);
 
-        store.begin_activity(bot, latest, vec![source.message_id + 1], ActivityStart::Message);
+        store.begin_activity(
+            bot,
+            latest,
+            vec![source.message_id + 1],
+            ActivityStart::Message,
+        );
         assert!(store.publish_activity_status(bot, latest, "Checking references".into()));
         expect_status(&mut subscription, latest, Some("Checking references"));
         store.settle_provisional(bot, first).await.unwrap();
-        assert!(matches!(subscription.replies.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
-        assert_eq!(store.live.snapshot(bot).activity_status.unwrap().turn_id, latest);
+        assert!(matches!(
+            subscription.replies.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            store.live.snapshot(bot).activity_status.unwrap().turn_id,
+            latest
+        );
     }
 
     fn expect_status(subscription: &mut ReplySubscription, turn_id: Uuid, text: Option<&str>) {
@@ -638,15 +673,27 @@ mod tests {
         assert!(store.publish_activity_status(bot, turn, "Reviewing".into()));
         let mut subscription = store.subscribe_replies(bot).unwrap();
         let first = store.begin_desktop_consent(bot).unwrap();
-        assert!(matches!(subscription.replies.try_recv(), Ok(LiveReply::NativeDesktopConsent(true))));
+        assert!(matches!(
+            subscription.replies.try_recv(),
+            Ok(LiveReply::NativeDesktopConsent(true))
+        ));
         let second = store.begin_desktop_consent(bot).unwrap();
         drop(first);
         let snapshot = store.subscribe_replies(bot).unwrap().snapshot;
         assert!(snapshot.native_desktop_consent_pending);
-        assert_eq!(snapshot.activity_status, subscription.snapshot.activity_status);
-        assert!(matches!(subscription.replies.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+        assert_eq!(
+            snapshot.activity_status,
+            subscription.snapshot.activity_status
+        );
+        assert!(matches!(
+            subscription.replies.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
         drop(second);
-        assert!(matches!(subscription.replies.try_recv(), Ok(LiveReply::NativeDesktopConsent(false))));
+        assert!(matches!(
+            subscription.replies.try_recv(),
+            Ok(LiveReply::NativeDesktopConsent(false))
+        ));
     }
 
     #[tokio::test]
@@ -654,7 +701,10 @@ mod tests {
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(database.path()).unwrap();
         let bot = store.create_bot("Streamer".into()).await.unwrap().id;
-        let position = ReplySegment { turn_id: Uuid::new_v4(), segment: 0 };
+        let position = ReplySegment {
+            turn_id: Uuid::new_v4(),
+            segment: 0,
+        };
         let entry = "m4".parse().unwrap();
         store.begin_activity(bot, position.turn_id, vec![1], ActivityStart::Message);
         assert!(store.publish_activity_status(bot, position.turn_id, "Working".into()));
@@ -665,19 +715,34 @@ mod tests {
         };
         store.publish_fragment(bot, fragment(0, "Progress"));
         store.publish_fragment(bot, fragment(1, "Later"));
-        let (event, id) = store.commit_interim_reply(bot, position, entry, "Progress".into()).await.unwrap();
+        let (event, id) = store
+            .commit_interim_reply(bot, position, entry, "Progress".into())
+            .await
+            .unwrap();
         store.publish_fragment(bot, fragment(0, "Late fragment"));
         let live = store.live.snapshot(bot);
         assert_eq!(live.activity_status.unwrap().text, "Working");
         assert_eq!(live.provisional.len(), 1);
         assert_eq!(live.provisional[0].text, "Later");
 
-        store.fail_work(bot, position.turn_id, Settlement::default(), super::super::work::TurnFailure::StreamTruncated).await.unwrap();
+        store
+            .fail_work(
+                bot,
+                position.turn_id,
+                Settlement::default(),
+                super::super::work::TurnFailure::StreamTruncated,
+            )
+            .await
+            .unwrap();
         drop(store);
         let store = Store::open(database.path()).unwrap();
-        let (repeat, repeated_id) = store.commit_interim_reply(bot, position, entry, "Duplicate".into()).await.unwrap();
+        let (repeat, repeated_id) = store
+            .commit_interim_reply(bot, position, entry, "Duplicate".into())
+            .await
+            .unwrap();
         assert_eq!((repeat.id, repeated_id), (event.id, id));
-        let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
+        let snapshot =
+            serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
         let items = snapshot["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["message"]["text"], "Progress");

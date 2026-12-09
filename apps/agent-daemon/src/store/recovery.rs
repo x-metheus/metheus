@@ -69,9 +69,14 @@ pub(crate) fn effect_key(
 }
 
 fn normalize_shell_arguments(arguments: &mut Value) {
-    let Some(arguments) = arguments.as_object_mut() else { return; };
+    let Some(arguments) = arguments.as_object_mut() else {
+        return;
+    };
     for (field, defaults) in shell_defaults() {
-        if arguments.get(field).is_some_and(|value| defaults.contains(value)) {
+        if arguments
+            .get(field)
+            .is_some_and(|value| defaults.contains(value))
+        {
             arguments.remove(field);
         }
     }
@@ -86,7 +91,10 @@ fn shell_defaults() -> [(&'static str, Vec<Value>); 3] {
 }
 
 fn fingerprint_effect(
-    key: &hmac::Key, scope: EffectScope, operation: &str, mut arguments: Value,
+    key: &hmac::Key,
+    scope: EffectScope,
+    operation: &str,
+    mut arguments: Value,
 ) -> Result<EffectKey> {
     arguments.sort_all_objects();
     let label = match scope {
@@ -108,23 +116,39 @@ fn shell_effect_key(db: &Connection, bot: Uuid, mut arguments: Value) -> Result<
     let key = fingerprint_key(db)?;
     normalize_shell_arguments(&mut arguments);
     let canonical = fingerprint_effect(&key, EffectScope::Daemon, "shell", arguments.clone())?;
-    let Value::Object(arguments) = arguments else { return Ok(canonical); };
+    let Value::Object(arguments) = arguments else {
+        return Ok(canonical);
+    };
     let mut variants = vec![arguments];
     for (field, defaults) in shell_defaults() {
         if variants[0].contains_key(field) {
             continue;
         }
-        let explicit = variants.iter().flat_map(|arguments| defaults.iter().map(move |value| {
-            let mut arguments = arguments.clone();
-            arguments.insert(field.to_owned(), value.clone());
-            arguments
-        })).collect::<Vec<_>>();
+        let explicit = variants
+            .iter()
+            .flat_map(|arguments| {
+                defaults.iter().map(move |value| {
+                    let mut arguments = arguments.clone();
+                    arguments.insert(field.to_owned(), value.clone());
+                    arguments
+                })
+            })
+            .collect::<Vec<_>>();
         variants.extend(explicit);
     }
-    let aliases = variants.into_iter().skip(1).map(|arguments| {
-        serde_json::to_string(&fingerprint_effect(&key, EffectScope::Daemon, "shell", Value::Object(arguments))?)
+    let aliases = variants
+        .into_iter()
+        .skip(1)
+        .map(|arguments| {
+            serde_json::to_string(&fingerprint_effect(
+                &key,
+                EffectScope::Daemon,
+                "shell",
+                Value::Object(arguments),
+            )?)
             .map_err(anyhow::Error::from)
-    }).collect::<Result<Vec<_>>>()?;
+        })
+        .collect::<Result<Vec<_>>>()?;
     if aliases.is_empty() {
         return Ok(canonical);
     }
@@ -194,7 +218,11 @@ fn fingerprint(key: &hmac::Key, domain: &[u8], value: &[u8]) -> [u8; 32] {
     let mut context = hmac::Context::with_key(key);
     context.update(domain);
     context.update(value);
-    context.sign().as_ref().try_into().expect("SHA-256 tag length")
+    context
+        .sign()
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 tag length")
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -276,7 +304,13 @@ pub(super) fn insert_guard(
     tx.execute(
         "INSERT INTO external_effect_guards (bot_id, call_id, effect_key, source_message_id, state)
          VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id.bot.as_bytes(), id.call.as_bytes(), serde_json::to_string(effect)?, source_message, state],
+        params![
+            id.bot.as_bytes(),
+            id.call.as_bytes(),
+            serde_json::to_string(effect)?,
+            source_message,
+            state
+        ],
     )?;
     Ok(())
 }
@@ -328,15 +362,21 @@ pub(crate) struct EffectReceipt {
 
 /// Summaries for model prompts. Each label comes from a static allowlist.
 pub(crate) fn completed_effect_labels(receipts: Vec<EffectReceipt>) -> Vec<String> {
-    receipts.into_iter().map(|receipt| {
-        let scope = match receipt.effect.scope {
-            EffectScope::Daemon => "Agent Daemon",
-            EffectScope::Desktop { .. } => "paired desktop",
-            EffectScope::Mcp { .. } => "MCP connection",
-            EffectScope::Http { .. } => "HTTP destination",
-        };
-        format!("{} ({scope})", crate::logging::tool_name(&receipt.effect.operation))
-    }).collect()
+    receipts
+        .into_iter()
+        .map(|receipt| {
+            let scope = match receipt.effect.scope {
+                EffectScope::Daemon => "Agent Daemon",
+                EffectScope::Desktop { .. } => "paired desktop",
+                EffectScope::Mcp { .. } => "MCP connection",
+                EffectScope::Http { .. } => "HTTP destination",
+            };
+            format!(
+                "{} ({scope})",
+                crate::logging::tool_name(&receipt.effect.operation)
+            )
+        })
+        .collect()
 }
 
 pub(crate) const MAX_EFFECT_RECEIPTS: usize = 64;
@@ -421,7 +461,12 @@ fn require_confirmation(
     tx.execute(
         "UPDATE completed_effect_receipts SET requires_confirmation = 1
          WHERE bot_id = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND effect_key = ?4",
-        params![bot.as_bytes(), kind, id.as_bytes(), serde_json::to_string(effect)?],
+        params![
+            bot.as_bytes(),
+            kind,
+            id.as_bytes(),
+            serde_json::to_string(effect)?
+        ],
     )?;
     Ok(())
 }
@@ -464,7 +509,9 @@ pub(crate) fn transfer_effect_receipts(
     if previous != replacement {
         copy_effect_receipts(tx, bot, previous, replacement)?;
         clear_effect_receipts(tx, bot, previous)?;
-        if let (ReceiptOwner::Turn(previous), ReceiptOwner::Turn(replacement)) = (previous, replacement) {
+        if let (ReceiptOwner::Turn(previous), ReceiptOwner::Turn(replacement)) =
+            (previous, replacement)
+        {
             tx.execute(
                 "UPDATE external_effect_guards SET receipt_turn_id = ?3
                  WHERE bot_id = ?1 AND receipt_turn_id = ?2",
@@ -584,7 +631,10 @@ pub(crate) fn clear_scheduled_failures(
 }
 
 /// List a Bot's retained failures, newest first, including failures of removed plans.
-pub(super) fn scheduled_run_failures(db: &Connection, bot: Uuid) -> Result<Vec<ScheduledRunFailure>> {
+pub(super) fn scheduled_run_failures(
+    db: &Connection,
+    bot: Uuid,
+) -> Result<Vec<ScheduledRunFailure>> {
     let mut select = db.prepare_cached(
         "SELECT task_id, run_id, task_name, problem, failed_at, deleted_one_time_plan, settings_shortcut
          FROM scheduled_run_failures WHERE bot_id = ?1 ORDER BY failed_at DESC, rowid DESC",
@@ -618,29 +668,36 @@ pub(super) fn scheduled_run_failures(db: &Connection, bot: Uuid) -> Result<Vec<S
             settings_shortcut,
             problem: serde_json::from_str(&problem).context("read coded Run failure")?,
         })
-    }).collect()
+    })
+    .collect()
 }
 
 impl Store {
     #[cfg(test)]
-    pub(crate) async fn scheduled_run_failures(&self, bot: Uuid) -> Result<Vec<ScheduledRunFailure>> {
-        self.run(move |db| scheduled_run_failures(&db.connection, bot)).await
+    pub(crate) async fn scheduled_run_failures(
+        &self,
+        bot: Uuid,
+    ) -> Result<Vec<ScheduledRunFailure>> {
+        self.run(move |db| scheduled_run_failures(&db.connection, bot))
+            .await
     }
 
     /// Dismiss just this Run's failure and publish the Scheduled Tasks invalidation in the same commit.
     pub(crate) async fn dismiss_scheduled_run_failure(&self, bot: Uuid, run: Uuid) -> Result<bool> {
-        let dismissed = self.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let deleted = tx.execute(
-                "DELETE FROM scheduled_run_failures WHERE bot_id = ?1 AND run_id = ?2",
-                params![bot.as_bytes(), run.as_bytes()],
-            )? != 0;
-            if deleted {
-                super::scheduled_tasks::changed(&tx, bot)?;
-            }
-            tx.commit()?;
-            Ok(deleted)
-        }).await?;
+        let dismissed = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let deleted = tx.execute(
+                    "DELETE FROM scheduled_run_failures WHERE bot_id = ?1 AND run_id = ?2",
+                    params![bot.as_bytes(), run.as_bytes()],
+                )? != 0;
+                if deleted {
+                    super::scheduled_tasks::changed(&tx, bot)?;
+                }
+                tx.commit()?;
+                Ok(deleted)
+            })
+            .await?;
         if dismissed {
             self.events_changed();
         }

@@ -217,7 +217,12 @@ impl ConversationWriter {
         source: Report,
     ) -> Result<Published, WriterError> {
         self.request_blocking("commit_subagent_report", |reply| {
-            ConversationCommand::CommitSubagentReport { bot, answer, source, reply }
+            ConversationCommand::CommitSubagentReport {
+                bot,
+                answer,
+                source,
+                reply,
+            }
         })
     }
 
@@ -313,7 +318,6 @@ impl ConversationWriter {
         .await
     }
 
-
     pub(crate) fn record_event(
         &self,
         bot: Uuid,
@@ -337,7 +341,13 @@ impl ConversationWriter {
         text: String,
     ) -> Result<(ConversationEvent, i64), WriterError> {
         self.request_blocking("commit_interim_reply", |reply| {
-            ConversationCommand::CommitInterimReply { bot, position, entry, text, reply }
+            ConversationCommand::CommitInterimReply {
+                bot,
+                position,
+                entry,
+                text,
+                reply,
+            }
         })
     }
 
@@ -761,7 +771,12 @@ pub(crate) async fn run(
                     });
                 let _ = reply.send(message);
             }
-            ConversationCommand::CommitSubagentReport { bot, answer, source, reply } => {
+            ConversationCommand::CommitSubagentReport {
+                bot,
+                answer,
+                source,
+                reply,
+            } => {
                 let message = store
                     .commit_subagent_report(bot, answer, source)
                     .await
@@ -825,8 +840,17 @@ pub(crate) async fn run(
                 };
                 let _ = reply.send(result);
             }
-            ConversationCommand::Started { bot, turn, sources, reports, reply } => {
-                let result = store.start_work(bot, turn, sources, reports).await.map_err(log_storage_error);
+            ConversationCommand::Started {
+                bot,
+                turn,
+                sources,
+                reports,
+                reply,
+            } => {
+                let result = store
+                    .start_work(bot, turn, sources, reports)
+                    .await
+                    .map_err(log_storage_error);
                 let _ = reply.send(result);
             }
             ConversationCommand::Delegated {
@@ -922,7 +946,13 @@ pub(crate) async fn run(
                     stream.send(event.clone());
                 }
             }
-            ConversationCommand::CommitInterimReply { bot, position, entry, text, reply } => {
+            ConversationCommand::CommitInterimReply {
+                bot,
+                position,
+                entry,
+                text,
+                reply,
+            } => {
                 let result = store
                     .commit_interim_reply(bot, position, entry, text)
                     .await
@@ -968,7 +998,11 @@ pub(crate) async fn run(
                             Ok((record, message_id)) => {
                                 let source = reply.zip(message_id);
                                 if source.is_some() || prompt.is_some() {
-                                    let _ = turns.send(AgentCommand::ReplyCommitted { bot, source, prompt });
+                                    let _ = turns.send(AgentCommand::ReplyCommitted {
+                                        bot,
+                                        source,
+                                        prompt,
+                                    });
                                 }
                                 if message_id.is_some() {
                                     recall.history_changed();

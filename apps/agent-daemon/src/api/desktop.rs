@@ -113,7 +113,11 @@ async fn authorize(
     let confirmation = match (confirmation.next(), confirmation.next()) {
         (None, None) => None,
         (Some(value), None) => {
-            let Some(id) = value.to_str().ok().and_then(|value| Uuid::parse_str(value).ok()) else {
+            let Some(id) = value
+                .to_str()
+                .ok()
+                .and_then(|value| Uuid::parse_str(value).ok())
+            else {
                 return StatusCode::NOT_FOUND.into_response();
             };
             Some(id)

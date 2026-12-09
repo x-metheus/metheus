@@ -9,7 +9,12 @@ pub(super) struct Webhook {
 }
 
 impl Webhook {
-    pub(super) async fn create(daemon: &Daemon, client: &Client, bot: &str, provider: &mut Provider) -> Self {
+    pub(super) async fn create(
+        daemon: &Daemon,
+        client: &Client,
+        bot: &str,
+        provider: &mut Provider,
+    ) -> Self {
         let request = "Report build results when I send a webhook.";
         let (mut stream, call, saved) = chat_tool(
             daemon,
@@ -378,7 +383,10 @@ async fn a_second_webhook_interruption_reports_once_and_runs_pending_payloads() 
     assert!(!run_brief(&pending).contains("rerun after an Agent Daemon restart"));
     let snapshot = daemon.snapshot(&client, id).await;
     assert_eq!(snapshot["items"].as_array().unwrap().len(), 2);
-    let [interruption]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1).await.try_into().unwrap();
+    let [interruption]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1)
+        .await
+        .try_into()
+        .unwrap();
     assert_eq!(interruption["task"], webhook.task);
     assert_eq!(interruption["taskName"], "Build results");
     assert_eq!(interruption["problem"]["code"], "scheduled_run_interrupted");
@@ -388,7 +396,10 @@ async fn a_second_webhook_interruption_reports_once_and_runs_pending_payloads() 
     let report = "Reported build 2 after restart.";
     assert_eq!(scheduled_result(&mut events).await["text"], report);
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
-    assert_eq!(scheduled_tasks_list(&daemon, &client, id).await["failures"], json!([]));
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, id).await["failures"],
+        json!([])
+    );
     assert!(
         provider.calls.try_recv().is_err(),
         "the interrupted rerun started again"

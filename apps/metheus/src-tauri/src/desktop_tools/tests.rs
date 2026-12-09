@@ -49,13 +49,18 @@ fn native_repeat_request_and_display_language_decode_the_unknown_outcome_warning
     let confirmation = Uuid::new_v4();
     let request: Request = serde_json::from_value(serde_json::json!({
         "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
-    })).unwrap();
+    }))
+    .unwrap();
     assert!(matches!(request.approval, ApprovalRequirement::Ordinary));
     let request: Request = serde_json::from_value(serde_json::json!({
         "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
         "outcomeUnknown":true, "confirmation":confirmation,
-    })).unwrap();
-    assert!(matches!(request.approval, ApprovalRequirement::OutcomeUnknown { .. }));
+    }))
+    .unwrap();
+    assert!(matches!(
+        request.approval,
+        ApprovalRequirement::OutcomeUnknown { .. }
+    ));
     assert_eq!(request.approval.confirmation(), Some(confirmation));
     for invalid in [
         serde_json::json!({"outcomeUnknown":true}),
@@ -63,17 +68,26 @@ fn native_repeat_request_and_display_language_decode_the_unknown_outcome_warning
         serde_json::json!({"outcomeUnknown":false, "confirmation":confirmation}),
     ] {
         let mut request = serde_json::json!({"id": id, "name":"write", "arguments":{}});
-        request.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
         assert!(serde_json::from_value::<Request>(request).is_err());
     }
     for (locale, warning) in [
         ("en", "The previous attempt may already have taken effect."),
         ("zh-Hans", "上一次尝试可能已经生效。"),
         ("zh-Hant", "上一次嘗試可能已經生效。"),
-        ("ja", "前回の試行ですでに変更が反映されている可能性があります。"),
+        (
+            "ja",
+            "前回の試行ですでに変更が反映されている可能性があります。",
+        ),
     ] {
         let language: DisplayLanguage = serde_json::from_value(serde_json::json!(locale)).unwrap();
-        assert!(language.outcome_unknown_warning().starts_with(warning), "{locale}");
+        assert!(
+            language.outcome_unknown_warning().starts_with(warning),
+            "{locale}"
+        );
     }
 }
 

@@ -30,9 +30,7 @@ use crate::store::recovery::{EffectScope, ReceiptOwner};
 
 use super::client::Error as HttpError;
 use super::registry::{SelectionError, redact_text};
-use super::{
-    Authentication, Definition, Entry, Permission, Registry, Status, registration,
-};
+use super::{Authentication, Definition, Entry, Permission, Registry, Status, registration};
 
 pub(crate) const CALL: &str = "mcp_call";
 pub(crate) const LIST: &str = "mcp_list";
@@ -112,12 +110,14 @@ impl Registry {
 
     async fn authorize(&self, call: &Call) -> Result<Authorized, Failure> {
         let app = app_id(&call.args.app)?;
-        let entry = self.resolve(
-            app,
-            call.args.account.as_deref(),
-            call.args.connection.as_deref(),
-            call.source,
-        ).await?;
+        let entry = self
+            .resolve(
+                app,
+                call.args.account.as_deref(),
+                call.args.connection.as_deref(),
+                call.source,
+            )
+            .await?;
         let connection = entry.binding.connection;
         if entry.configuration.permission == Permission::Blocked {
             return Err(Failure::new(
@@ -125,11 +125,20 @@ impl Registry {
                 Problem::ToolMcpBlocked,
             ));
         }
-        let effect = self.store().prepare_effect(
-            call.bot, call.owner,
-            EffectScope::Mcp { connection, account_revision: entry.retry_scope_start() },
-            call.args.tool.clone(), Value::Object(call.args.arguments.clone()),
-        ).await.map_err(Failure::effect)?;
+        let effect = self
+            .store()
+            .prepare_effect(
+                call.bot,
+                call.owner,
+                EffectScope::Mcp {
+                    connection,
+                    account_revision: entry.retry_scope_start(),
+                },
+                call.args.tool.clone(),
+                Value::Object(call.args.arguments.clone()),
+            )
+            .await
+            .map_err(Failure::effect)?;
         let (entry, _, credential) = self.discover(&entry).await?.ok_or(CHANGED)?;
         let tool = select_tool(&entry, &call.args.tool)?;
         let is_read = self.check_execution(call.execution, &entry, tool)?;
@@ -252,11 +261,7 @@ impl Registry {
         Ok(is_read)
     }
 
-    async fn dispatch(
-        &self,
-        call: Call,
-        approved: Authorized,
-    ) -> Result<Value, Failure> {
+    async fn dispatch(&self, call: Call, approved: Authorized) -> Result<Value, Failure> {
         let Authorized {
             entry,
             tool,
@@ -280,17 +285,24 @@ impl Registry {
                 return Err(CHANGED);
             }
             let (current, session, credential) = self.discover(&entry).await?.ok_or(CHANGED)?;
-            if current.revision != entry.revision || select_tool(&current, &tool.name)? != &tool
-                || (guarded && approved_credential.as_ref().map(Secret::expose) != credential.as_ref().map(Secret::expose))
+            if current.revision != entry.revision
+                || select_tool(&current, &tool.name)? != &tool
+                || (guarded
+                    && approved_credential.as_ref().map(Secret::expose)
+                        != credential.as_ref().map(Secret::expose))
             {
                 return Err(CHANGED);
             }
             self.check_execution(call.execution, &current, &tool)?;
             let session = session.ok_or(UNAVAILABLE)?;
-            match self.store().start_mcp_call(
-                call.bot, id, effect, revision, check.clone(),
-            ).await? {
-                Dispatch::Started(executing, reservation) => Ok((session, credential, executing, reservation)),
+            match self
+                .store()
+                .start_mcp_call(call.bot, id, effect, revision, check.clone())
+                .await?
+            {
+                Dispatch::Started(executing, reservation) => {
+                    Ok((session, credential, executing, reservation))
+                }
                 Dispatch::Refused(error) => Err(Failure::effect(error)),
             }
         }
@@ -364,7 +376,10 @@ impl Registry {
             };
             if let Err(error) = reservation.settle(settlement).await {
                 let failure = Failure::effect(error);
-                activity.finish(TerminalStatus::Interrupted, Some(&failure.problem().problem));
+                activity.finish(
+                    TerminalStatus::Interrupted,
+                    Some(&failure.problem().problem),
+                );
                 return Err(failure);
             }
         }
@@ -425,8 +440,14 @@ impl Registry {
 }
 
 fn log_refusal(bot: Uuid, failure: &Failure) {
-    Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, CALL, DestinationKind::Mcp)
-        .finish(TerminalStatus::Failed, Some(&failure.problem().problem));
+    Activity::start(
+        bot,
+        Uuid::new_v4(),
+        ActivityKind::Tool,
+        CALL,
+        DestinationKind::Mcp,
+    )
+    .finish(TerminalStatus::Failed, Some(&failure.problem().problem));
 }
 
 fn http_failure(error: HttpError) -> Failure {
@@ -489,8 +510,14 @@ impl Failure {
 
     fn effect(error: DispatchError) -> Self {
         let mut failure = match error {
-            DispatchError::AlreadyRunning => Self::new("An identical MCP operation is already running.", Problem::ToolMcpRetryRequired),
-            DispatchError::OutcomeUnknown => Self::new("The MCP operation may already have taken effect.", Problem::ToolMcpOutcomeUnknown),
+            DispatchError::AlreadyRunning => Self::new(
+                "An identical MCP operation is already running.",
+                Problem::ToolMcpRetryRequired,
+            ),
+            DispatchError::OutcomeUnknown => Self::new(
+                "The MCP operation may already have taken effect.",
+                Problem::ToolMcpOutcomeUnknown,
+            ),
             DispatchError::Stale => CHANGED,
             DispatchError::Storage(_) => INTERNAL,
         };
@@ -725,9 +752,7 @@ fn call_called(
         execution,
     };
     let registry = registry.clone();
-    let work = runtime
-        .0
-        .spawn(async move { registry.execute(call).await });
+    let work = runtime.0.spawn(async move { registry.execute(call).await });
     commands.entity(called.call).insert(Running::answering(
         AsyncComputeTaskPool::get(),
         &wake,

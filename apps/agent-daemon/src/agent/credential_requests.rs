@@ -197,7 +197,8 @@ fn refused(code: &str, message: &str) -> ToolResult {
 }
 
 fn stale() -> ToolResult {
-    let message = "The credential request expired. Make a fresh Credential Request if it is still needed.";
+    let message =
+        "The credential request expired. Make a fresh Credential Request if it is still needed.";
     ToolResult::failed(
         ToolExecutionError::cancelled(message).with_model_feedback(
             json!({"status": "stale", "code": "credential_request_stale", "message": message})

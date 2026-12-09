@@ -52,17 +52,20 @@ pub(super) fn compact(
         };
         // The durable copy is excluded while its live entry is in this request.
         // Keep exactly the text shown to the user when dropping its tool exchange.
-        let interim = group.clone().filter_map(|index| {
-            let mut entry = history.entry(index)?;
-            if !committed(entry.id?) {
-                return None;
-            }
-            let Message::Assistant(reply) = &*entry.message else {
-                return None;
-            };
-            entry.message = Arc::new(Message::assistant(interim_text(reply)?));
-            Some(entry)
-        }).collect::<Vec<_>>();
+        let interim = group
+            .clone()
+            .filter_map(|index| {
+                let mut entry = history.entry(index)?;
+                if !committed(entry.id?) {
+                    return None;
+                }
+                let Message::Assistant(reply) = &*entry.message else {
+                    return None;
+                };
+                entry.message = Arc::new(Message::assistant(interim_text(reply)?));
+                Some(entry)
+            })
+            .collect::<Vec<_>>();
         history.splice(group, interim, Author::plugin("tool-context"));
     }
     true

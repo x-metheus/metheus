@@ -225,15 +225,24 @@ pub(crate) fn ephemeral_handles_current<'a>(
     scope: Option<&CredentialScope>,
     handles: impl IntoIterator<Item = &'a str>,
 ) -> bool {
-    let mut handles = handles.into_iter().filter(|handle| is_ephemeral(handle)).peekable();
+    let mut handles = handles
+        .into_iter()
+        .filter(|handle| is_ephemeral(handle))
+        .peekable();
     if handles.peek().is_none() {
         return true;
     }
-    let Some(scope) = scope else { return false; };
+    let Some(scope) = scope else {
+        return false;
+    };
     let scope = scope.0.lock().expect("credential scope lock poisoned");
     let now = Instant::now();
     scope.as_ref().is_some_and(|entries| {
-        handles.all(|handle| entries.get(handle).is_some_and(|entry| now < entry.deadline))
+        handles.all(|handle| {
+            entries
+                .get(handle)
+                .is_some_and(|entry| now < entry.deadline)
+        })
     })
 }
 

@@ -105,8 +105,10 @@ mod tests {
             "destination": "scheduled_tasks",
         });
         let opened: DeviceNotificationOpened = serde_json::from_value(payload.clone()).unwrap();
-        assert_eq!(opened.target.destination, NotificationDestination::ScheduledTasks);
+        assert_eq!(
+            opened.target.destination,
+            NotificationDestination::ScheduledTasks
+        );
         assert_eq!(serde_json::to_value(opened).unwrap(), payload);
-
     }
 }

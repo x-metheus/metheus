@@ -3,14 +3,17 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::{
-    DEADLINE, Daemon, Provider, ReplyStream, bot_id, chat_reply, http_client, settings_json,
-    host_tools::latest_result, timeline_items, transcript, turn_id,
+    DEADLINE, Daemon, Provider, ReplyStream, bot_id, chat_reply, host_tools::latest_result,
+    http_client, settings_json, timeline_items, transcript, turn_id,
 };
 
 async fn status_frame(stream: &mut ReplyStream) -> Value {
     timeout(DEADLINE, async {
         loop {
-            let (event, data) = stream.next_frame().await.expect("Conversation stream is open");
+            let (event, data) = stream
+                .next_frame()
+                .await
+                .expect("Conversation stream is open");
             if event == "activity_status" {
                 return data;
             }
@@ -62,9 +65,11 @@ async fn set_status_is_scrubbed_and_synced_without_advancing_the_durable_cursor(
     let snapshot = daemon.snapshot(&client, bot).await;
     assert_eq!(snapshot["activityStatus"], status);
     assert_eq!(snapshot["cursor"], before["cursor"]);
-    assert!(timeline_items(&snapshot)
-        .iter()
-        .all(|item| item["kind"] == "message"));
+    assert!(
+        timeline_items(&snapshot)
+            .iter()
+            .all(|item| item["kind"] == "message")
+    );
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut joined = daemon.events(&client, bot, cursor).await;
     assert_eq!(status_frame(&mut joined).await, status);
@@ -108,9 +113,18 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     let progress = "I found two inconsistent totals.";
     call.text(progress).await;
     call.tools(&[
-        ("phase-1", "set_status", json!({"text": "Checking the totals"})),
-        ("phase-2", "set_status", json!({"text": "Checking the footnotes"})),
-    ]).await;
+        (
+            "phase-1",
+            "set_status",
+            json!({"text": "Checking the totals"}),
+        ),
+        (
+            "phase-2",
+            "set_status",
+            json!({"text": "Checking the footnotes"}),
+        ),
+    ])
+    .await;
 
     let status = status_frame(&mut live).await;
     let snapshot = daemon.snapshot(&client, bot).await;
@@ -119,7 +133,9 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     assert_eq!(interim["interim"], true);
     assert_eq!(interim["segment"], fragment["segment"]);
     assert_eq!(turn_id(&interim), turn_id(&status));
-    let [_, message] = timeline_items(&snapshot) else { panic!("expected one Interim Reply") };
+    let [_, message] = timeline_items(&snapshot) else {
+        panic!("expected one Interim Reply")
+    };
     assert_eq!(message["kind"], "message");
     assert_eq!(message["settled"], true);
     assert_eq!(message["message"]["id"], interim["id"]);
@@ -128,27 +144,50 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     assert_eq!(snapshot["work"][0]["status"], "running");
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut joined = daemon.events(&client, bot, cursor).await;
-    assert_eq!(joined.expect("fragment_discarded").await, json!({
-        "turnId": turn_id(&interim), "segment": 0
-    }));
+    assert_eq!(
+        joined.expect("fragment_discarded").await,
+        json!({
+            "turnId": turn_id(&interim), "segment": 0
+        })
+    );
 
     let continuation = provider.next().await;
-    assert_eq!(continuation.body["messages"].to_string().matches(progress).count(), 1);
+    assert_eq!(
+        continuation.body["messages"]
+            .to_string()
+            .matches(progress)
+            .count(),
+        1
+    );
     assert_eq!(latest_result(&continuation), "OK");
     continuation.text("Still working").await;
-    continuation.tools(&[("phase-3", "set_status", json!({"text": "Checking references"}))]).await;
+    continuation
+        .tools(&[(
+            "phase-3",
+            "set_status",
+            json!({"text": "Checking references"}),
+        )])
+        .await;
     let suppressed = reply.expect("fragment").await;
     assert_eq!(suppressed["segment"], 1);
     assert_eq!(turn_id(&suppressed), turn_id(&interim));
     let discarded = reply.expect("fragment_discarded").await;
-    assert_eq!(discarded, json!({"turnId": turn_id(&interim), "segment": 1}));
+    assert_eq!(
+        discarded,
+        json!({"turnId": turn_id(&interim), "segment": 1})
+    );
 
     let call = provider.next().await;
     call.text(" Checking quotations ").await;
     call.tools(&[
-        ("phase-4", "set_status", json!({"text": "  Checking quotations"})),
+        (
+            "phase-4",
+            "set_status",
+            json!({"text": "  Checking quotations"}),
+        ),
         ("phase-5", "set_status", json!({"text": "Finishing"})),
-    ]).await;
+    ])
+    .await;
     assert_eq!(reply.expect("fragment").await["segment"], 2);
     assert_eq!(reply.expect("fragment_discarded").await["segment"], 2);
     provider.next().await.finish().await;
@@ -167,7 +206,10 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     let daemon = Daemon::start(&db, &provider).await;
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "What did you find?").await);
     let call = provider.next().await;
-    assert_eq!(call.body["messages"].to_string().matches(progress).count(), 1);
+    assert_eq!(
+        call.body["messages"].to_string().matches(progress).count(),
+        1
+    );
     chat_reply(call, &mut reply, "Two inconsistent totals.").await;
     daemon.stop().await;
 }
@@ -185,15 +227,27 @@ async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
     assert!(status_frame(&mut live).await.is_null());
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Review the draft.").await);
     let call = provider.next().await;
-    rusqlite::Connection::open(&db).unwrap().execute_batch(
-        "CREATE TRIGGER refuse_assistant_insert BEFORE INSERT ON messages
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_assistant_insert BEFORE INSERT ON messages
          WHEN NEW.role = 1 BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
-    ).unwrap();
+        )
+        .unwrap();
     call.text("I have a finding.").await;
     call.tools(&[
-        ("phase-1", "set_status", json!({"text": "This tool must not start"})),
-        ("phase-2", "set_status", json!({"text": "Nor should its sibling"})),
-    ]).await;
+        (
+            "phase-1",
+            "set_status",
+            json!({"text": "This tool must not start"}),
+        ),
+        (
+            "phase-2",
+            "set_status",
+            json!({"text": "Nor should its sibling"}),
+        ),
+    ])
+    .await;
     let fragment = reply.expect("fragment").await;
     let error = reply.expect("error").await;
     assert_eq!(error["code"], "turn_result_unsaved");
@@ -201,13 +255,19 @@ async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
     assert!(reply.next().await.is_none());
     loop {
         let (event, data) = live.next_frame().await.unwrap();
-        assert_ne!(event, "activity_status", "a sibling ran before the commit: {data}");
+        assert_ne!(
+            event, "activity_status",
+            "a sibling ran before the commit: {data}"
+        );
         if event == "error" {
             assert_eq!(data, error);
             break;
         }
     }
-    assert_eq!(timeline_items(&daemon.snapshot(&client, bot).await).len(), 1);
+    assert_eq!(
+        timeline_items(&daemon.snapshot(&client, bot).await).len(),
+        1
+    );
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
@@ -222,15 +282,33 @@ async fn a_question_stays_staged_through_an_interim_reply_and_commits_without_fi
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Ask me about the draft.").await);
-    provider.next().await.tools(&[("question", "ask_question", json!({"questions": [
-        {"id": "title", "prompt": "What is the title?", "kind": "text"}
-    ]}))]).await;
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "question",
+            "ask_question",
+            json!({"questions": [
+                {"id": "title", "prompt": "What is the title?", "kind": "text"}
+            ]}),
+        )])
+        .await;
     let call = provider.next().await;
-    call.text("I have enough information to draft the summary.").await;
+    call.text("I have enough information to draft the summary.")
+        .await;
     call.tools(&[
-        ("phase-1", "set_status", json!({"text": "Preparing summary"})),
-        ("phase-2", "set_status", json!({"text": "Preparing question"})),
-    ]).await;
+        (
+            "phase-1",
+            "set_status",
+            json!({"text": "Preparing summary"}),
+        ),
+        (
+            "phase-2",
+            "set_status",
+            json!({"text": "Preparing question"}),
+        ),
+    ])
+    .await;
     reply.expect("fragment").await;
     let interim = reply.expect("committed").await;
     assert_eq!(interim["interim"], true);
@@ -238,14 +316,21 @@ async fn a_question_stays_staged_through_an_interim_reply_and_commits_without_fi
     assert!(interim.get("cards").is_none());
     let waiting = daemon.snapshot(&client, bot).await;
     assert_eq!(timeline_items(&waiting).len(), 2);
-    assert!(timeline_items(&waiting)[1]["message"].get("cards").is_none());
+    assert!(
+        timeline_items(&waiting)[1]["message"]
+            .get("cards")
+            .is_none()
+    );
 
     provider.next().await.finish().await;
     let terminal = reply.expect("committed").await;
     assert_eq!(turn_id(&terminal), turn_id(&interim));
     assert!(terminal.get("interim").is_none());
     assert_eq!(terminal["text"], "");
-    assert_eq!(terminal["cards"][0]["questions"][0]["prompt"], "What is the title?");
+    assert_eq!(
+        terminal["cards"][0]["questions"][0]["prompt"],
+        "What is the title?"
+    );
     assert!(reply.next().await.is_none());
     daemon.stop().await;
 }

@@ -583,8 +583,14 @@ impl ReplyStream {
                     .find_map(|line| line.strip_prefix("data: "))
                     .unwrap();
                 let data = serde_json::from_str(data).expect("SSE data is JSON");
-                if matches!(event, "fragment" | "fragment_snapshot" | "fragment_discarded") {
-                    assert_eq!(self.cursor, None, "live fragment frames do not have an SSE ID");
+                if matches!(
+                    event,
+                    "fragment" | "fragment_snapshot" | "fragment_discarded"
+                ) {
+                    assert_eq!(
+                        self.cursor, None,
+                        "live fragment frames do not have an SSE ID"
+                    );
                     turn_id(&data);
                     assert!(data["segment"].is_u64(), "live fragment has a segment");
                 }
@@ -1503,7 +1509,13 @@ async fn an_incomplete_provider_reply_keeps_the_same_reason_live_and_in_history(
 
     let mut problem = stream.expect("error").await;
     problem.as_object_mut().unwrap().remove("turnId");
-    assert!(problem.as_object_mut().unwrap().remove("messageId").is_some());
+    assert!(
+        problem
+            .as_object_mut()
+            .unwrap()
+            .remove("messageId")
+            .is_some()
+    );
     assert_eq!(problem["code"], "turn_stream_truncated");
     assert!(problem.get("field").is_none());
     assert!(problem.get("output").is_none());

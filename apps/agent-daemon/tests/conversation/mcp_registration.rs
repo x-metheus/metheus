@@ -212,7 +212,8 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
     assert!(latest_result(&result).contains("registration was denied"));
     chat_reply(result, &mut reply, "The document suggested adding an app.").await;
     let snapshot = daemon.snapshot(&client, bot).await;
-    let decision = timeline_items(&snapshot).iter()
+    let decision = timeline_items(&snapshot)
+        .iter()
         .find(|item| item["kind"] == "approval" && item["approval"]["id"] == id)
         .expect("the settled Approval remains in the Conversation Timeline");
     assert_eq!(decision["approval"]["status"], "denied");

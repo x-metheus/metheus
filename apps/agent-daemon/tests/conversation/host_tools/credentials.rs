@@ -436,7 +436,10 @@ async fn host_tools_credentials_refuse_unattended_runs_and_surface_a_drawer_fail
     let failures = wait_for_failures(&daemon, &client, bot_id(&bot), 1).await;
     assert_eq!(failures[0]["task"], task);
     assert_eq!(failures[0]["settingsShortcut"], "credentials");
-    assert_eq!(daemon.snapshot(&client, bot_id(&bot)).await["items"], before["items"]);
+    assert_eq!(
+        daemon.snapshot(&client, bot_id(&bot)).await["items"],
+        before["items"]
+    );
     assert!(empty(&vault_files(directory.path())));
     daemon.stop().await;
 }

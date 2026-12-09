@@ -140,7 +140,9 @@ impl TryFrom<bool> for OutcomeUnknown {
     type Error = &'static str;
 
     fn try_from(value: bool) -> Result<Self, Self::Error> {
-        value.then_some(Self).ok_or("an outcome warning must be true")
+        value
+            .then_some(Self)
+            .ok_or("an outcome warning must be true")
     }
 }
 
@@ -285,11 +287,19 @@ pub(crate) struct Check {
 type DatabaseCheck = Arc<dyn Fn(&rusqlite::Connection) -> Result<bool> + Send + Sync>;
 
 impl Check {
-    pub(crate) fn database(check: impl Fn(&rusqlite::Connection) -> Result<bool> + Send + Sync + 'static) -> Self {
-        Self { database: Arc::new(check), filesystem: None }
+    pub(crate) fn database(
+        check: impl Fn(&rusqlite::Connection) -> Result<bool> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            database: Arc::new(check),
+            filesystem: None,
+        }
     }
 
-    pub(crate) fn with_filesystem(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    pub(crate) fn with_filesystem(
+        mut self,
+        check: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.filesystem = Some(Arc::new(check));
         self
     }
@@ -503,12 +513,15 @@ pub(crate) async fn authorize_repeat(
         reason: activity_problems::problem(
             Problem::ApprovalOutcomeUnknown,
             "Fresh approval is required to repeat this operation.",
-        ).into(),
+        )
+        .into(),
         resolution: None,
         credential_detail: None,
         outcome_unknown: Some(OutcomeUnknown),
     };
-    Ok(ask(store, event, Some(revision), check).await?.then_some(Authorization::Once(revision)))
+    Ok(ask(store, event, Some(revision), check)
+        .await?
+        .then_some(Authorization::Once(revision)))
 }
 
 pub(crate) async fn ask(

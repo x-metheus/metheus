@@ -77,7 +77,11 @@ impl Journal {
         if matches!(name, MESSAGE | REDIRECT_WORK) {
             self.messages.insert(request.clone(), (source, turn));
         }
-        Some(Delegation { source, turn, request })
+        Some(Delegation {
+            source,
+            turn,
+            request,
+        })
     }
 }
 
@@ -121,8 +125,17 @@ fn on_message(
     let (Some(request), Ok(agent)) = (&message.author.request, agents.get(target)) else {
         return;
     };
-    let Some((source, turn)) = journal.messages.remove(&request.0) else { return; };
-    if writer.delegated(source, turn, Report { request: request.0.clone(), agent: agent.0.clone() }) {
+    let Some((source, turn)) = journal.messages.remove(&request.0) else {
+        return;
+    };
+    if writer.delegated(
+        source,
+        turn,
+        Report {
+            request: request.0.clone(),
+            agent: agent.0.clone(),
+        },
+    ) {
         commands.entity(target).insert(InheritedTurn(turn));
     } else {
         commands

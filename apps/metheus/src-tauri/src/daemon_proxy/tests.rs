@@ -614,7 +614,8 @@ fn scheduled_run_failure_dismissal_reaches_the_paired_daemon() {
         &window,
         &fixture.origin,
         json!({"method": "DELETE", "path": path}),
-    ).expect("dismiss the exact scheduled Run through IPC");
+    )
+    .expect("dismiss the exact scheduled Run through IPC");
     assert_eq!(response["status"], 204);
     server.join().expect("daemon received dismissal");
 }

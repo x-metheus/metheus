@@ -64,7 +64,9 @@ impl TurnFailure {
             Some(500..=599) => Self::ProviderUnavailable,
             _ if error.refusal => Self::EmptyModelReply,
             Some(_) => Self::BotFailed,
-            _ if provider_unavailable && matches!(progress, StreamProgress::AfterOutput) => Self::StreamTruncated,
+            _ if provider_unavailable && matches!(progress, StreamProgress::AfterOutput) => {
+                Self::StreamTruncated
+            }
             _ if provider_unavailable => Self::ProviderUnavailable,
             _ => Self::BotFailed,
         }
@@ -308,16 +310,25 @@ impl Store {
             },
         )?;
         let continuation = if let (Some(leader), Some(previous)) = (retry_leader, previous) {
-            ensure!(leader == source.message_id, "queued continuation has a different leader");
+            ensure!(
+                leader == source.message_id,
+                "queued continuation has a different leader"
+            );
             let mut query = db.connection.prepare_cached(
                 "SELECT message_id FROM conversation_work WHERE retry_leader = ?1 AND status = 'queued' ORDER BY message_id",
             )?;
-            let messages = query.query_map([leader], |row| row.get(0))?
+            let messages = query
+                .query_map([leader], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let completed_effects = recovery::completed_effect_labels(recovery::effect_receipts(
-                &db.connection, source.bot, ReceiptOwner::Turn(previous),
+                &db.connection,
+                source.bot,
+                ReceiptOwner::Turn(previous),
             )?);
-            Some(Continuation { messages, completed_effects })
+            Some(Continuation {
+                messages,
+                completed_effects,
+            })
         } else {
             None
         };
@@ -525,7 +536,9 @@ impl Store {
                 let event = events::append(&tx, bot, "error", data)?;
                 if failure.is_retryable_infrastructure() {
                     notifications::append_actionable_failure(
-                        &tx, bot, metheus_protocol::NotificationDestination::Conversation,
+                        &tx,
+                        bot,
+                        metheus_protocol::NotificationDestination::Conversation,
                     )?;
                 }
                 tx.commit()?;
@@ -577,8 +590,11 @@ pub(super) fn settle(
         let mut query = db.prepare_cached(
             "SELECT message_id FROM conversation_work WHERE turn_id = ?1 AND status = 'running'",
         )?;
-        work.started.extend(query.query_map([turn.as_bytes()], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<i64>>>()?);
+        work.started.extend(
+            query
+                .query_map([turn.as_bytes()], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?,
+        );
     }
     let (terminal, problem) = match outcome {
         Ok(()) => ("completed", None),
@@ -620,7 +636,10 @@ pub(super) fn settle(
                 |row| row.get(0),
             )
             .optional()?;
-        if matches!(state.as_deref(), Some("completed" | "failed" | "interrupted")) {
+        if matches!(
+            state.as_deref(),
+            Some("completed" | "failed" | "interrupted")
+        ) {
             finished.push(id);
         }
         if let Some(state) = state {
@@ -645,7 +664,8 @@ pub(super) fn settle(
             "UPDATE conversation_work SET status = ?2, problem = ?3
              WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id",
         )?;
-        let ids = update.query_map(params![id, status, problem], |row| row.get(0))?
+        let ids = update
+            .query_map(params![id, status, problem], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
         for message_id in ids {
             status_event(db, UserMessageSource { bot, message_id }, status, true)?;

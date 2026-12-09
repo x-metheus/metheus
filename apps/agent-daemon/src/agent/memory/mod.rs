@@ -443,14 +443,23 @@ impl PrepareMemory<'_, '_> {
             let projected_past = entries.len();
             history.restore(..past, entries, Author::plugin("memory"));
             if !dispatched_tools
-                || fit_tool_context(history, projected_past, prompt, tools.as_deref(), input, |id| {
-                    sources.committed.contains_key(&id)
-                })
+                || fit_tool_context(
+                    history,
+                    projected_past,
+                    prompt,
+                    tools.as_deref(),
+                    input,
+                    |id| sources.committed.contains_key(&id),
+                )
             {
                 return;
             }
         }
-        let refusal = if dispatched_tools { ContextRefusal::AfterTools } else { ContextRefusal::BeforeTools };
+        let refusal = if dispatched_tools {
+            ContextRefusal::AfterTools
+        } else {
+            ContextRefusal::BeforeTools
+        };
         refuse_context(commands, entity, turn_entity, refusal);
     }
 }
@@ -480,10 +489,7 @@ fn fit_tool_context(
 type AdmittedModelCall = (RootCalls, Added<Admitted>);
 
 fn fit_subagent_tool_context(
-    mut calls: Query<
-        (Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest),
-        AdmittedModelCall,
-    >,
+    mut calls: Query<(Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest), AdmittedModelCall>,
     bots: Query<(), With<BotAgent>>,
     turns: Query<&Turn>,
     mut commands: Commands,
@@ -521,7 +527,12 @@ fn fit_subagent_tool_context(
             input_limit(&model.spec, reserve),
             |_| false,
         ) {
-            refuse_context(&mut commands, entity, turn_entity, ContextRefusal::AfterTools);
+            refuse_context(
+                &mut commands,
+                entity,
+                turn_entity,
+                ContextRefusal::AfterTools,
+            );
         }
     }
 }
@@ -553,9 +564,17 @@ fn context_refusal_before_tools_keeps_the_recoverable_diagnostic() {
     let mut world = World::new();
     let call = world.spawn_empty().id();
     let turn = world.spawn_empty().id();
-    refuse_context(&mut world.commands(), call, turn, ContextRefusal::BeforeTools);
+    refuse_context(
+        &mut world.commands(),
+        call,
+        turn,
+        ContextRefusal::BeforeTools,
+    );
     world.flush();
-    assert!(matches!(world.get::<ContextRefusal>(turn), Some(ContextRefusal::BeforeTools)));
+    assert!(matches!(
+        world.get::<ContextRefusal>(turn),
+        Some(ContextRefusal::BeforeTools)
+    ));
     let refusal = world.get::<Outcome>(call).unwrap().0.as_ref().unwrap_err();
     assert_eq!(refusal.message, INCOMPLETE_CONTEXT);
 }

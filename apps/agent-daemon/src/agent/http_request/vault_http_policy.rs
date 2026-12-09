@@ -44,16 +44,27 @@ async fn only_get_and_head_retry_transient_http_statuses() {
             "method":method, "url":format!("{origin}/"), "credentials":[handle],
             "headers":{"X-Private-Token":format!("{{{{secret:{handle}.token}}}}")}
         });
-        let invoke = || execute(
-            &store,
-            RequestContext { bot, unattended: false, card_response: false, scope: None, owner: None },
-            serde_json::from_value::<RequestArgs>(arguments.clone()).unwrap(),
-            arguments.clone(),
-        );
+        let invoke = || {
+            execute(
+                &store,
+                RequestContext {
+                    bot,
+                    unattended: false,
+                    card_response: false,
+                    scope: None,
+                    owner: None,
+                },
+                serde_json::from_value::<RequestArgs>(arguments.clone()).unwrap(),
+                arguments.clone(),
+            )
+        };
         let result = invoke().await.unwrap();
         assert_eq!(result["status"], expected_status, "{method}");
         if method == "POST" {
-            assert!(matches!(invoke().await, Err(Failure::Effect(DispatchError::OutcomeUnknown))));
+            assert!(matches!(
+                invoke().await,
+                Err(Failure::Effect(DispatchError::OutcomeUnknown))
+            ));
         }
         assert_eq!(requests.load(Ordering::Relaxed), expected_calls, "{method}");
         server.abort();

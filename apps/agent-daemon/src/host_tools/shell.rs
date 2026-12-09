@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::Problem;
-use rig_core::tool::{ExitStatus, Tool, ToolContext, ToolErrorKind, ToolExecutionError, args_schema};
+use rig_core::tool::{
+    ExitStatus, Tool, ToolContext, ToolErrorKind, ToolExecutionError, args_schema,
+};
 use rig_harness::prelude::{CallPlace, Processes, ShellOutput, ToolDef, World};
 use rig_harness::rig_tools::{LineFilter, Shell, ShellArgs};
 use schemars::JsonSchema;
@@ -23,7 +25,9 @@ use crate::activity_problems::{self, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL};
 use crate::agent::host_approval::resolve;
 use crate::approvals::{self, CredentialDetail};
 use crate::credential_attachments::{Attachment, references};
-use crate::ephemeral_credentials::{CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials};
+use crate::ephemeral_credentials::{
+    CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
+};
 use crate::store::Store;
 use crate::store::recovery::dispatch::{DispatchError, Settlement};
 use crate::store::recovery::{EffectScope, ReceiptOwner};
@@ -144,9 +148,17 @@ impl Tool for CredentialShell {
         let dispatch_path = path.clone();
         let checked_target = canonical.clone();
         let task = self.runtime.spawn(async move {
-            let effect = approved.store.prepare_effect(
-                approved.bot, approved.owner, EffectScope::Daemon, Shell::NAME.into(), approved.arguments.clone(),
-            ).await.map_err(|error| error.tool_error())?;
+            let effect = approved
+                .store
+                .prepare_effect(
+                    approved.bot,
+                    approved.owner,
+                    EffectScope::Daemon,
+                    Shell::NAME.into(),
+                    approved.arguments.clone(),
+                )
+                .await
+                .map_err(|error| error.tool_error())?;
             approved
                 .authorize(
                     references,
@@ -218,31 +230,58 @@ impl Tool for CredentialShell {
         let dispatch_place = self.place.clone();
         let dispatch_target = canonical.clone();
         let record = self.runtime.spawn(async move {
-            if !resolve(&dispatch_place, &dispatch_path).is_ok_and(|current| current == dispatch_target) {
+            if !resolve(&dispatch_place, &dispatch_path)
+                .is_ok_and(|current| current == dispatch_target)
+            {
                 return Err(DispatchError::Stale);
             }
-            effect.reserve(&store, move |tx| {
-                Ok(ephemeral_handles_current(scope.as_ref(), handles.iter().map(String::as_str))
-                    && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
-            }).await
+            effect
+                .reserve(&store, move |tx| {
+                    Ok(ephemeral_handles_current(
+                        scope.as_ref(),
+                        handles.iter().map(String::as_str),
+                    ) && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
+                })
+                .await
         });
         let _abort = AbortOnDrop(record.abort_handle());
-        let reservation = record.await.map_err(|_| approval_unavailable())?.map_err(|error| error.tool_error())?;
+        let reservation = record
+            .await
+            .map_err(|_| approval_unavailable())?
+            .map_err(|error| error.tool_error())?;
         if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
             let settle = self.runtime.spawn(reservation.settle(Settlement::Rejected));
-            settle.await.map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
+            settle
+                .await
+                .map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
                 .map_err(|error| error.tool_error())?;
             return Err(DispatchError::Stale.tool_error());
         }
         let output = shell.call(context, args).await;
         drop(lease);
         let settlement = match &output {
-            Ok(_) if matches!(context.result::<ExitStatus>(), Ok(Some(ExitStatus::Exited(_)))) => Settlement::Completed,
-            Err(error) if matches!(error.kind(), ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied) => Settlement::Rejected,
+            Ok(_)
+                if matches!(
+                    context.result::<ExitStatus>(),
+                    Ok(Some(ExitStatus::Exited(_)))
+                ) =>
+            {
+                Settlement::Completed
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied
+                ) =>
+            {
+                Settlement::Rejected
+            }
             _ => Settlement::Unknown,
         };
         let settle = self.runtime.spawn(reservation.settle(settlement));
-        settle.await.map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
+        settle
+            .await
+            .map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
             .map_err(|error| error.tool_error())?;
         output.map_err(|_| {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
@@ -310,8 +349,12 @@ impl CredentialShell {
             &self.store,
             event,
             None,
-            approvals::Check::database(move |db| VaultStore::saved_revisions_current(db, &expected))
-                .with_filesystem(move || resolve(&place, &path).is_ok_and(|current| current == canonical)),
+            approvals::Check::database(move |db| {
+                VaultStore::saved_revisions_current(db, &expected)
+            })
+            .with_filesystem(move || {
+                resolve(&place, &path).is_ok_and(|current| current == canonical)
+            }),
         )
         .await
         .map_err(|_| approval_unavailable())?

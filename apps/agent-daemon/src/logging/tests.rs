@@ -18,12 +18,21 @@ fn activity_logs_at_trace_use_fixed_labels_and_coded_errors() {
             (ActivityKind::Subagent, DestinationKind::Model),
             (ActivityKind::Precheck, DestinationKind::Daemon),
             (ActivityKind::ScheduledTask, DestinationKind::Model),
-        ].into_iter().enumerate() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let problem = ProblemKind::Daemon(Problem::ApprovalMcpPermissionRequired {
                 connection: secret.to_owned(),
             });
-            Activity::start(bot, Uuid::from_u128(index as u128 + 2), kind, secret, destination)
-                .finish(TerminalStatus::Failed, Some(&problem));
+            Activity::start(
+                bot,
+                Uuid::from_u128(index as u128 + 2),
+                kind,
+                secret,
+                destination,
+            )
+            .finish(TerminalStatus::Failed, Some(&problem));
         }
     });
     let log = std::fs::read_to_string(output.path()).unwrap();
@@ -33,7 +42,11 @@ fn activity_logs_at_trace_use_fixed_labels_and_coded_errors() {
     for kind in ["tool", "subagent", "precheck", "scheduled_task"] {
         assert_eq!(log.matches(&format!("activity_kind=\"{kind}\"")).count(), 2);
     }
-    assert_eq!(log.matches("error_code=\"approval_mcp_permission_required\"").count(), 4);
+    assert_eq!(
+        log.matches("error_code=\"approval_mcp_permission_required\"")
+            .count(),
+        4
+    );
     assert_eq!(log.matches("terminal_status=\"failed\"").count(), 4);
     assert_eq!(log.matches("duration_ms=").count(), 4);
 }

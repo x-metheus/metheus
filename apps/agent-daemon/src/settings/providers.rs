@@ -783,7 +783,12 @@ mod tests {
         };
         let edit = super::prepare_save(&db, Some(saved_id), saved_edit).unwrap();
         settings
-            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default(), 0)
+            .mutate_provider(
+                &mut db,
+                edit.validate().await.unwrap(),
+                Default::default(),
+                0,
+            )
             .unwrap();
         let saved_limits = ModelTokenLimits {
             context_window: Some(114_688),
@@ -850,7 +855,12 @@ mod tests {
         };
         let edit = super::prepare_save(&db, Some(saved_id), vllm_edit).unwrap();
         restored
-            .mutate_provider(&mut db, edit.validate().await.unwrap(), Default::default(), 0)
+            .mutate_provider(
+                &mut db,
+                edit.validate().await.unwrap(),
+                Default::default(),
+                0,
+            )
             .unwrap();
         assert_limits(
             &restored,

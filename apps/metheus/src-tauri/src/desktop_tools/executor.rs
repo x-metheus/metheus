@@ -455,7 +455,10 @@ mod tests {
             .resolve()
             .await
             .expect("resolve the scope");
-        assert!(write.execute(&seen, &credentials, None, &mut ToolContext::new()).await.is_err());
+        assert!(write
+            .execute(&seen, &credentials, None, &mut ToolContext::new())
+            .await
+            .is_err());
         assert_eq!(
             fs::read_to_string(path).expect("read the preserved sample"),
             "changed after read\n"

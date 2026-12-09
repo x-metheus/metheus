@@ -114,7 +114,10 @@ pub(super) fn set_native_display_language(
     language: DisplayLanguage,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
-    *state.language.lock().expect("desktop language lock poisoned") = language;
+    *state
+        .language
+        .lock()
+        .expect("desktop language lock poisoned") = language;
     Ok(())
 }
 
@@ -292,9 +295,18 @@ impl Peer {
                 return Err(ConnectError::Unavailable);
             }
             let response = send(
-                client, local, connection, Method::GET, &path, None,
-                ApprovalHeaders { native_proof: proof, confirmation: None },
-            ).await?;
+                client,
+                local,
+                connection,
+                Method::GET,
+                &path,
+                None,
+                ApprovalHeaders {
+                    native_proof: proof,
+                    confirmation: None,
+                },
+            )
+            .await?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED {
                 return Err(ConnectError::Unauthorized);
@@ -407,7 +419,9 @@ impl Peer {
 
     async fn authorize(&self, local: &LocalDaemon, id: Uuid, confirmation: Option<Uuid>) -> bool {
         let path = format!("{}/{id}/authorize", self.session_path);
-        self.update(local, Method::POST, &path, None, confirmation).await == Some(StatusCode::NO_CONTENT)
+        self.update(local, Method::POST, &path, None, confirmation)
+            .await
+            == Some(StatusCode::NO_CONTENT)
     }
 
     async fn authorize_credentials(
@@ -427,7 +441,10 @@ impl Peer {
                 Method::POST,
                 &path,
                 None,
-                ApprovalHeaders { native_proof: Some(proof), confirmation },
+                ApprovalHeaders {
+                    native_proof: Some(proof),
+                    confirmation,
+                },
             )
             .await
             .ok()?;
@@ -447,7 +464,8 @@ impl Peer {
     async fn submit(&self, local: &LocalDaemon, id: Uuid, result: &Execution) -> bool {
         let path = format!("{}/{id}", self.session_path);
         matches!(
-            self.update(local, Method::POST, &path, Some(result), None).await,
+            self.update(local, Method::POST, &path, Some(result), None)
+                .await,
             Some(StatusCode::NO_CONTENT | StatusCode::NOT_FOUND)
         )
     }
@@ -475,7 +493,10 @@ impl Peer {
                 method,
                 path,
                 result,
-                ApprovalHeaders { native_proof: None, confirmation },
+                ApprovalHeaders {
+                    native_proof: None,
+                    confirmation,
+                },
             ),
         )
         .await
@@ -514,7 +535,11 @@ impl Peer {
             String::new()
         };
         if confirmation.is_some() {
-            let language = *app.state::<DesktopTools>().language.lock().expect("desktop language lock poisoned");
+            let language = *app
+                .state::<DesktopTools>()
+                .language
+                .lock()
+                .expect("desktop language lock poisoned");
             warning.push_str("\n\n");
             warning.push_str(language.outcome_unknown_warning());
         }
@@ -604,10 +629,20 @@ impl Peer {
             None
         };
         let mut context = ToolContext::new();
-        match operation.execute(&self.seen, &files, payload, &mut context).await {
-            Ok(output) if matches!(request.name, Name::Shell)
-                && !matches!(context.result::<ExitStatus>(), Ok(Some(ExitStatus::Exited(_)))) => {
-                Execution::Failed { message: output.as_text().unwrap_or(UNAVAILABLE).to_owned() }
+        match operation
+            .execute(&self.seen, &files, payload, &mut context)
+            .await
+        {
+            Ok(output)
+                if matches!(request.name, Name::Shell)
+                    && !matches!(
+                        context.result::<ExitStatus>(),
+                        Ok(Some(ExitStatus::Exited(_)))
+                    ) =>
+            {
+                Execution::Failed {
+                    message: output.as_text().unwrap_or(UNAVAILABLE).to_owned(),
+                }
             }
             Ok(output) => Execution::Completed { output },
             Err(error) if error.kind() == ToolErrorKind::PermissionDenied => {
@@ -646,7 +681,8 @@ async fn send(
         request = request.header("x-metheus-native-credential", value);
     }
     if let Some(confirmation) = approval.confirmation {
-        let mut value = HeaderValue::from_str(&confirmation.to_string()).expect("UUID is an ASCII header value");
+        let mut value = HeaderValue::from_str(&confirmation.to_string())
+            .expect("UUID is an ASCII header value");
         value.set_sensitive(true);
         request = request.header("x-metheus-native-confirmation", value);
     }

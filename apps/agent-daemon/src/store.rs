@@ -11,8 +11,8 @@ mod recall_index;
 pub(crate) mod recovery;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod schema;
-mod timeline;
 mod subagents;
+mod timeline;
 pub(crate) mod vault;
 pub(crate) mod web_search;
 pub(crate) mod work;
@@ -23,12 +23,12 @@ mod startup_tests;
 pub(crate) use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub(crate) use devices::Device;
 pub(crate) use events::{
-    ActivityStart, ConversationEvent, LiveReply, PendingDesktopConsent, ReplyFragment, ReplySegment,
-    TurnEvent,
+    ActivityStart, ConversationEvent, LiveReply, PendingDesktopConsent, ReplyFragment,
+    ReplySegment, TurnEvent,
 };
 pub(crate) use notifications::LiveEvent;
-pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 pub(crate) use subagents::SubagentFailure;
+pub(crate) use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -412,7 +412,8 @@ impl Store {
     ) -> Result<Update> {
         self.run(move |db| {
             let active_executions = db.active_executions.load(Ordering::Acquire);
-            db.settings.update(&mut db.connection, update, confirmation, active_executions)
+            db.settings
+                .update(&mut db.connection, update, confirmation, active_executions)
         })
         .await
     }
@@ -722,29 +723,40 @@ impl Store {
         let live = self.live.clone();
         let committed = self
             .run(move |db| {
-                let tx = db.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let receipt = tx.query_row(
-                    "SELECT id, data, json_extract(data, '$.id')
+                let tx = db
+                    .connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let receipt = tx
+                    .query_row(
+                        "SELECT id, data, json_extract(data, '$.id')
                      FROM conversation_events WHERE bot_id = ?1 AND name = 'committed'
                      AND json_extract(data, '$.turnId') = ?2
                      AND json_extract(data, '$.replyEntryId') = ?3",
-                    params![bot.as_bytes(), position.turn_id.to_string(), entry.to_string()],
-                    |row| {
-                        Ok((
-                            ConversationEvent {
-                                id: row.get(0)?,
-                                name: "committed".into(),
-                                data: row.get(1)?,
-                            },
-                            row.get::<_, i64>(2)?,
-                        ))
-                    },
-                ).optional()?;
+                        params![
+                            bot.as_bytes(),
+                            position.turn_id.to_string(),
+                            entry.to_string()
+                        ],
+                        |row| {
+                            Ok((
+                                ConversationEvent {
+                                    id: row.get(0)?,
+                                    name: "committed".into(),
+                                    data: row.get(1)?,
+                                },
+                                row.get::<_, i64>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
                 if let Some(previous) = receipt {
                     return Ok(previous);
                 }
                 let committed = settle_reply(
-                    &tx, bot, &text.into(), ReplyOrigin::Interim(position, entry),
+                    &tx,
+                    bot,
+                    &text.into(),
+                    ReplyOrigin::Interim(position, entry),
                 )?
                 .context("interim reply has no text")?;
                 tx.commit()?;
@@ -851,7 +863,9 @@ impl Store {
         &self,
         bot: Uuid,
         turn_id: Uuid,
-        operation: impl FnOnce(&mut Database) -> Result<(T, events::ActivitySettlement)> + Send + 'static,
+        operation: impl FnOnce(&mut Database) -> Result<(T, events::ActivitySettlement)>
+        + Send
+        + 'static,
     ) -> Result<T> {
         let live = self.live.clone();
         self.run(move |db| {

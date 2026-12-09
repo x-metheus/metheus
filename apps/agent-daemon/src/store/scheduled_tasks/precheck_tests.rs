@@ -83,10 +83,16 @@ impl Fixture {
         let run = self.start(plan).await;
         // A v3 one-time retry could have a Precheck Run with its plan already deleted.
         let task = plan.id;
-        self.store.with_connection(move |db| {
-            db.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [task.as_bytes()])?;
-            Ok(())
-        }).await.unwrap();
+        self.store
+            .with_connection(move |db| {
+                db.execute(
+                    "DELETE FROM scheduled_tasks WHERE id = ?1",
+                    [task.as_bytes()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
         run
     }
 
@@ -114,7 +120,6 @@ impl Fixture {
         self.home.initialize(random_secret::<32>).unwrap();
         self.store = Store::open(&self.home.database()).unwrap();
     }
-
 }
 
 fn once() -> Value {
@@ -485,8 +490,16 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
     }
     assert!(fixture.messages().await.is_empty());
     assert!(fixture.plans().await.iter().all(|plan| !plan.running));
-    let snapshot = fixture.store.conversation_snapshot(fixture.bot).await.unwrap().unwrap();
-    assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], serde_json::json!([]));
+    let snapshot = fixture
+        .store
+        .conversation_snapshot(fixture.bot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(snapshot).unwrap()["items"],
+        serde_json::json!([])
+    );
 }
 
 #[tokio::test]
@@ -529,18 +542,38 @@ async fn a_second_restart_retains_the_interrupted_run_without_timeline_activity(
     let first = fixture.start(&plan).await;
 
     fixture.restart();
-    let [rerun]: [Run; 1] = fixture.store.recover_scheduled().await.unwrap()
-        .try_into().unwrap_or_else(|_| panic!("expected one automatic rerun"));
+    let [rerun]: [Run; 1] = fixture
+        .store
+        .recover_scheduled()
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected one automatic rerun"));
     assert_ne!(rerun.id, first.id);
     assert!(matches!(rerun.stage, Stage::Precheck(_)));
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
-    let failures = fixture.store.scheduled_run_failures(fixture.bot).await.unwrap();
+    let failures = fixture
+        .store
+        .scheduled_run_failures(fixture.bot)
+        .await
+        .unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!((failures[0].task, failures[0].run), (plan.id, rerun.id));
-    assert_eq!(failures[0].problem.problem, metheus_protocol::ProblemKind::Daemon(Problem::ScheduledRunInterrupted));
-    let snapshot = fixture.store.conversation_snapshot(fixture.bot).await.unwrap().unwrap();
-    assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], serde_json::json!([]));
+    assert_eq!(
+        failures[0].problem.problem,
+        metheus_protocol::ProblemKind::Daemon(Problem::ScheduledRunInterrupted)
+    );
+    let snapshot = fixture
+        .store
+        .conversation_snapshot(fixture.bot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(snapshot).unwrap()["items"],
+        serde_json::json!([])
+    );
     assert!(fixture.messages().await.is_empty());
 }
 
@@ -554,7 +587,11 @@ async fn a_legacy_detached_precheck_is_retained_as_interrupted_on_restart() {
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
     assert!(!fixture.store.precheck_is_active(run.id).unwrap());
-    let failures = fixture.store.scheduled_run_failures(fixture.bot).await.unwrap();
+    let failures = fixture
+        .store
+        .scheduled_run_failures(fixture.bot)
+        .await
+        .unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!((failures[0].task, failures[0].run), (plan.id, run.id));
     assert!(failures[0].deleted_one_time_plan);
@@ -571,11 +608,20 @@ async fn a_detached_precheck_failure_recovers_before_action_dispatch() {
         "The Precheck file exceeds the 1 MiB limit.",
     );
     failure.output = Some("Input detail: [REDACTED]".to_owned());
-    fixture.store.complete_precheck(run.id, Err(failure.clone()), History::Live)
-        .await.unwrap().unwrap();
+    fixture
+        .store
+        .complete_precheck(run.id, Err(failure.clone()), History::Live)
+        .await
+        .unwrap()
+        .unwrap();
     fixture.restart();
-    let [rerun]: [Run; 1] = fixture.store.recover_scheduled().await.unwrap()
-        .try_into().unwrap_or_else(|_| panic!("expected one automatic rerun"));
+    let [rerun]: [Run; 1] = fixture
+        .store
+        .recover_scheduled()
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected one automatic rerun"));
     let Stage::Action(action) = rerun.stage else {
         panic!("expected to recover the saved failure without another Precheck");
     };
@@ -584,7 +630,14 @@ async fn a_detached_precheck_failure_recovers_before_action_dispatch() {
     };
     assert_eq!(problem, failure);
     fixture.settle_precheck_report(rerun.id).await;
-    assert!(fixture.store.scheduled_run_failures(fixture.bot).await.unwrap().is_empty());
+    assert!(
+        fixture
+            .store
+            .scheduled_run_failures(fixture.bot)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(fixture.messages().await, ["The release check failed."]);
 }
 

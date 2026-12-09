@@ -196,7 +196,9 @@ fn on_instructions(
         && (incoming.author.request.is_some()
             || ids.get(parent.parent()).is_ok_and(|id| id.0 == from))
     {
-        work.activity = work.bot.map(|bot| start_subagent(&journal, bot, &work.title));
+        work.activity = work
+            .bot
+            .map(|bot| start_subagent(&journal, bot, &work.title));
         work.awaiting_follow_up = false;
     }
 }
@@ -269,24 +271,36 @@ fn on_model_failure(
         return;
     };
     if let (Ok(turn), Ok(mut work)) = (turns.get(turn), work.get_mut(agent)) {
-        work.model_failure = outcome.0.as_ref().err().map(|error| ModelFailure::classify(turn.index, error));
+        work.model_failure = outcome
+            .0
+            .as_ref()
+            .err()
+            .map(|error| ModelFailure::classify(turn.index, error));
     }
 }
 
 impl ModelFailure {
     fn classify(turn_index: u64, error: &ErrorReport) -> Self {
-        let (action_problem, transient) = match TurnFailure::from_model_error(error, StreamProgress::BeforeOutput) {
-            TurnFailure::ProviderAuthentication => (Problem::ScheduledActionProviderSetupRequired, false),
-            TurnFailure::ProviderRateLimit => (Problem::TurnProviderRateLimited, true),
-            TurnFailure::ProviderUnavailable => (Problem::TurnProviderUnavailable, true),
-            TurnFailure::StreamTruncated => (Problem::TurnStreamTruncated, true),
-            _ if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED => {
-                (Problem::ScheduledActionBudgetExceeded, false)
-            }
-            _ => (Problem::ScheduledActionFailed, false),
-        };
+        let (action_problem, transient) =
+            match TurnFailure::from_model_error(error, StreamProgress::BeforeOutput) {
+                TurnFailure::ProviderAuthentication => {
+                    (Problem::ScheduledActionProviderSetupRequired, false)
+                }
+                TurnFailure::ProviderRateLimit => (Problem::TurnProviderRateLimited, true),
+                TurnFailure::ProviderUnavailable => (Problem::TurnProviderUnavailable, true),
+                TurnFailure::StreamTruncated => (Problem::TurnStreamTruncated, true),
+                _ if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED => {
+                    (Problem::ScheduledActionBudgetExceeded, false)
+                }
+                _ => (Problem::ScheduledActionFailed, false),
+            };
         let reason = model_failure_reason(error, &action_problem);
-        Self { turn_index, reason, action_problem, transient }
+        Self {
+            turn_index,
+            reason,
+            action_problem,
+            transient,
+        }
     }
 }
 
@@ -294,7 +308,11 @@ impl ModelFailure {
 fn scheduled_action_model_failure_uses_one_classification_for_retry_and_notice() {
     for (status, problem, transient) in [
         (None, Problem::TurnProviderUnavailable, true),
-        (Some(401), Problem::ScheduledActionProviderSetupRequired, false),
+        (
+            Some(401),
+            Problem::ScheduledActionProviderSetupRequired,
+            false,
+        ),
         (Some(429), Problem::TurnProviderRateLimited, true),
         (Some(503), Problem::TurnProviderUnavailable, true),
         (Some(400), Problem::ScheduledActionFailed, false),
@@ -326,7 +344,8 @@ fn model_failure_reason(error: &ErrorReport, problem: &Problem) -> String {
         }
         ErrorKind::HandlerUnavailable => "The model connection was unavailable.",
         _ => "Rig could not complete the model request.",
-    }.to_owned()
+    }
+    .to_owned()
 }
 
 pub(super) fn action_spawn_failure() -> SubagentFailure {
@@ -343,7 +362,10 @@ fn on_spawn_settled(
         return;
     };
     if spawn.role != Role::Task
-        || spawn.id.as_ref().is_some_and(|id| scheduled_tasks::scheduled_id(&id.0).is_some())
+        || spawn
+            .id
+            .as_ref()
+            .is_some_and(|id| scheduled_tasks::scheduled_id(&id.0).is_some())
     {
         return;
     }

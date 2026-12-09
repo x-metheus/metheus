@@ -29,9 +29,9 @@ pub(crate) use pending::WebhookPendingFull;
 pub(super) use reporting::{FindingScope, findings_reply};
 pub(crate) use reporting::{INVALID_FINDINGS, Published, Report};
 
-use super::recovery::{self, ReceiptOwner, ScheduledRunFailure, SettingsShortcut};
 #[cfg(test)]
 use super::SubagentFailure;
+use super::recovery::{self, ReceiptOwner, ScheduledRunFailure, SettingsShortcut};
 use super::{
     History, ReplyOrigin, RestoredConversation, Store, autonomous_tasks,
     events as conversation_events, notifications, restore_conversation, settle_reply,
@@ -408,7 +408,11 @@ pub(super) fn run_is_active(db: &Connection, bot: Uuid, run: Uuid) -> rusqlite::
 }
 
 fn record_interrupted_run(
-    tx: &Transaction<'_>, bot: Uuid, run: Uuid, task: Task, now: DateTime<Utc>,
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    run: Uuid,
+    task: Task,
+    now: DateTime<Utc>,
 ) -> Result<()> {
     let problem = crate::activity_problems::problem(
         Problem::ScheduledRunInterrupted,
@@ -502,7 +506,11 @@ impl Store {
     }
 
     /// Arm confirmation for the completed effects of an Action before its next attempt.
-    pub(crate) fn prepare_scheduled_action_retry(&self, bot: Uuid, run: Uuid) -> Result<Vec<String>> {
+    pub(crate) fn prepare_scheduled_action_retry(
+        &self,
+        bot: Uuid,
+        run: Uuid,
+    ) -> Result<Vec<String>> {
         let db = self.db.lock().expect("SQLite connection lock poisoned");
         let owner = ReceiptOwner::ScheduledRun(run);
         let receipts = recovery::effect_receipts(&db.connection, bot, owner)?;
@@ -1055,7 +1063,10 @@ impl Store {
                     recovery::clear_effect_receipts(&tx, bot, ReceiptOwner::ScheduledRun(run))?;
                     if task.recurring {
                         recovery::clear_scheduled_failures(
-                            &tx, bot, task.id, now.timestamp_millis(),
+                            &tx,
+                            bot,
+                            task.id,
+                            now.timestamp_millis(),
                         )?;
                     }
                 }
@@ -1070,9 +1081,18 @@ impl Store {
             })
             .await?;
         Ok(committed.map(|(finished, bot, failure)| {
-            let status = if failure.is_some() { TerminalStatus::Failed } else { TerminalStatus::Completed };
-            self.activities.finish(bot, run, ActivityKind::ScheduledTask, status,
-                failure.as_ref().map(|problem| &problem.problem));
+            let status = if failure.is_some() {
+                TerminalStatus::Failed
+            } else {
+                TerminalStatus::Completed
+            };
+            self.activities.finish(
+                bot,
+                run,
+                ActivityKind::ScheduledTask,
+                status,
+                failure.as_ref().map(|problem| &problem.problem),
+            );
             self.events_changed();
             finished
         }))
@@ -1192,7 +1212,9 @@ fn action_stage(
         model,
         finding,
         completed_effects: recovery::completed_effect_labels(recovery::effect_receipts(
-            db, bot, ReceiptOwner::ScheduledRun(run),
+            db,
+            bot,
+            ReceiptOwner::ScheduledRun(run),
         )?),
     })))
 }
@@ -1263,11 +1285,17 @@ fn publish(
             reply
         }
         Report::Failed(failure) => {
-            let problem = ProblemBody::new(failure.problem_code, "The Scheduled Task Action failed.".into());
+            let problem = ProblemBody::new(
+                failure.problem_code,
+                "The Scheduled Task Action failed.".into(),
+            );
             return Ok((None, Some(problem)));
         }
         Report::InvalidFindings => {
-            let problem = crate::activity_problems::problem(Problem::ScheduledActionInvalidFindings, INVALID_FINDINGS);
+            let problem = crate::activity_problems::problem(
+                Problem::ScheduledActionInvalidFindings,
+                INVALID_FINDINGS,
+            );
             return Ok((None, Some(problem)));
         }
     };
@@ -1445,10 +1473,7 @@ fn deadline(local: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        History, PermissionMode, Report, ReportingMode, Store, SubagentFailure,
-        deadline,
-    };
+    use super::{History, PermissionMode, Report, ReportingMode, Store, SubagentFailure, deadline};
     use chrono::{TimeDelta, Utc};
     use chrono_tz::America::New_York;
     use rusqlite::{Connection, params};
@@ -1785,13 +1810,20 @@ mod tests {
             .unwrap();
         assert!(outcome.published.is_none());
         let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
-        assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], serde_json::json!([]));
+        assert_eq!(
+            serde_json::to_value(snapshot).unwrap()["items"],
+            serde_json::json!([])
+        );
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 
         let store = Store::open(file.path()).unwrap();
-        let [failure]: [crate::store::recovery::ScheduledRunFailure; 1] =
-            store.scheduled_run_failures(bot).await.unwrap().try_into().unwrap();
+        let [failure]: [crate::store::recovery::ScheduledRunFailure; 1] = store
+            .scheduled_run_failures(bot)
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap();
         assert_eq!((failure.task, failure.run), (task, run.id));
         assert_eq!(failure.task_name.as_deref(), Some("Releases"));
         assert!(!failure.deleted_one_time_plan);

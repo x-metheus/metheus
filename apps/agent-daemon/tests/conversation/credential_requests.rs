@@ -675,7 +675,11 @@ async fn credential_requests_refuse_invalid_prompts_and_open_a_fresh_request_aft
         StatusCode::CONFLICT
     );
     let mut fresh_reply = chat.send("Request a fresh one-time login.").await;
-    provider.next().await.tools(&[("fresh", TOOL, ephemeral)]).await;
+    provider
+        .next()
+        .await
+        .tools(&[("fresh", TOOL, ephemeral)])
+        .await;
     let fresh = request(&mut events, "pending").await;
     assert_ne!(fresh["id"], original["id"]);
     assert_eq!(fresh["persistence"], "ephemeral");
@@ -719,7 +723,12 @@ async fn credential_requests_refuse_invalid_prompts_and_open_a_fresh_request_aft
         .await;
     let used = provider.next().await;
     assert_eq!(tool_output(&used.body, "use-fresh")["status"], 200);
-    chat_reply(used, &mut fresh_reply, "Reports fetched using the fresh login.").await;
+    chat_reply(
+        used,
+        &mut fresh_reply,
+        "Reports fetched using the fresh login.",
+    )
+    .await;
 
     let mut later = chat
         .send("Check whether the one-time login is still available.")
@@ -887,9 +896,15 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     assert!(notification.get("toolId").is_none());
     let failures = wait_for_failures(&daemon, &client, chat.bot, 1).await;
     assert_eq!(failures[0]["task"], task);
-    assert_eq!(failures[0]["problem"]["code"], "tool_credential_request_needs_conversation");
+    assert_eq!(
+        failures[0]["problem"]["code"],
+        "tool_credential_request_needs_conversation"
+    );
     assert_eq!(failures[0]["settingsShortcut"], "credentials");
-    assert_eq!(daemon.snapshot(&client, chat.bot).await["items"], snapshot["items"]);
+    assert_eq!(
+        daemon.snapshot(&client, chat.bot).await["items"],
+        snapshot["items"]
+    );
     assert_eq!(
         transcript(&daemon.read(&client, chat.bot).await),
         [

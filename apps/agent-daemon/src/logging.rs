@@ -140,7 +140,14 @@ impl Activity {
     ) -> Self {
         let name = activity_name(kind, name);
         log_activity_start(bot, correlation_id, kind, name, destination);
-        Self { bot, correlation_id, kind, name, destination, start: Some(Instant::now()) }
+        Self {
+            bot,
+            correlation_id,
+            kind,
+            name,
+            destination,
+            start: Some(Instant::now()),
+        }
     }
 
     pub(crate) fn finish(mut self, status: TerminalStatus, problem: Option<&ProblemKind>) {
@@ -148,10 +155,14 @@ impl Activity {
     }
 
     fn log_completion(&mut self, status: TerminalStatus, problem: Option<&ProblemKind>) {
-        let Some(start) = self.start.take() else { return };
+        let Some(start) = self.start.take() else {
+            return;
+        };
         // Serialize just the typed code. Problem bodies, parameters, and output are never log fields.
         let problem = problem.and_then(|problem| serde_json::to_value(problem).ok());
-        let error_code = problem.as_ref().and_then(|problem| problem["code"].as_str());
+        let error_code = problem
+            .as_ref()
+            .and_then(|problem| problem["code"].as_str());
         tracing::debug!(
             bot = %self.bot, correlation_id = %self.correlation_id,
             activity_kind = self.kind.label(), activity_name = self.name,
@@ -175,7 +186,11 @@ fn activity_name(kind: ActivityKind, name: &str) -> &'static str {
 }
 
 fn log_activity_start(
-    bot: Uuid, correlation_id: Uuid, kind: ActivityKind, name: &'static str, destination: DestinationKind,
+    bot: Uuid,
+    correlation_id: Uuid,
+    kind: ActivityKind,
+    name: &'static str,
+    destination: DestinationKind,
 ) {
     tracing::debug!(
         %bot, %correlation_id, activity_kind = kind.label(), activity_name = name,
@@ -191,23 +206,46 @@ pub(crate) struct Activities(Arc<Mutex<HashMap<ActivityKey, Activity>>>);
 
 impl Activities {
     pub(crate) fn start(
-        &self, bot: Uuid, id: Uuid, kind: ActivityKind, name: &str, destination: DestinationKind,
+        &self,
+        bot: Uuid,
+        id: Uuid,
+        kind: ActivityKind,
+        name: &str,
+        destination: DestinationKind,
     ) {
         let name = activity_name(kind, name);
         {
             let mut activities = self.0.lock().expect("activity lock poisoned");
-            let std::collections::hash_map::Entry::Vacant(entry) = activities.entry((bot, id, kind)) else {
+            let std::collections::hash_map::Entry::Vacant(entry) =
+                activities.entry((bot, id, kind))
+            else {
                 return;
             };
-            entry.insert(Activity { bot, correlation_id: id, kind, name, destination, start: Some(Instant::now()) });
+            entry.insert(Activity {
+                bot,
+                correlation_id: id,
+                kind,
+                name,
+                destination,
+                start: Some(Instant::now()),
+            });
         }
         log_activity_start(bot, id, kind, name, destination);
     }
 
     pub(crate) fn finish(
-        &self, bot: Uuid, id: Uuid, kind: ActivityKind, status: TerminalStatus, problem: Option<&ProblemKind>,
+        &self,
+        bot: Uuid,
+        id: Uuid,
+        kind: ActivityKind,
+        status: TerminalStatus,
+        problem: Option<&ProblemKind>,
     ) -> bool {
-        let activity = self.0.lock().expect("activity lock poisoned").remove(&(bot, id, kind));
+        let activity = self
+            .0
+            .lock()
+            .expect("activity lock poisoned")
+            .remove(&(bot, id, kind));
         if let Some(activity) = activity {
             activity.finish(status, problem);
             true
@@ -217,14 +255,22 @@ impl Activities {
     }
 
     pub(crate) fn discard_bot(&self, bot: Uuid) {
-        let cancelled: Vec<_> = self.0.lock().expect("activity lock poisoned")
-            .extract_if(|(owner, _, _), _| *owner == bot).collect();
+        let cancelled: Vec<_> = self
+            .0
+            .lock()
+            .expect("activity lock poisoned")
+            .extract_if(|(owner, _, _), _| *owner == bot)
+            .collect();
         drop(cancelled);
     }
 
     pub(crate) fn cancel_run(&self, run: Uuid) {
-        let cancelled: Vec<_> = self.0.lock().expect("activity lock poisoned")
-            .extract_if(|(_, id, kind), _| *kind == ActivityKind::ScheduledTask && *id == run).collect();
+        let cancelled: Vec<_> = self
+            .0
+            .lock()
+            .expect("activity lock poisoned")
+            .extract_if(|(_, id, kind), _| *kind == ActivityKind::ScheduledTask && *id == run)
+            .collect();
         drop(cancelled);
     }
 }

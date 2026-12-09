@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ToolAdapter};
-use rig_core::tool::{ExitStatus, PublishedContext, ToolErrorKind, ToolExecutionError, ToolResult, Touches};
+use rig_core::tool::{
+    ExitStatus, PublishedContext, ToolErrorKind, ToolExecutionError, ToolResult, Touches,
+};
 use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
 use serde_json::Value;
@@ -184,9 +186,12 @@ impl Serve for HostCall {
 
     async fn serve(&self, kind: EffectKind, dispatch: Dispatch) -> Reply {
         let host = self.clone();
-        let task = self.runtime.spawn(async move { host.execute(kind, dispatch).await });
+        let task = self
+            .runtime
+            .spawn(async move { host.execute(kind, dispatch).await });
         let _abort = AbortOnDrop(task.abort_handle());
-        task.await.unwrap_or_else(|cause| DispatchError::storage(cause.into()).reply())
+        task.await
+            .unwrap_or_else(|cause| DispatchError::storage(cause.into()).reply())
     }
 }
 
@@ -198,14 +203,26 @@ impl HostCall {
                 let shell = matches!(&kind, EffectKind::ToolCall { name, .. } if name == "shell");
                 let published = dispatch.scope::<PublishedContext>();
                 let result = self.inner.serve(kind, dispatch).await.into_outcome().await;
-                let exit = published.and_then(|context| context.result_context())
+                let exit = published
+                    .and_then(|context| context.result_context())
                     .and_then(|facts| facts.get::<ExitStatus>().ok().flatten());
                 let settlement = match &result {
-                    Ok(Answered::ToolResult { result }) if result.is_success()
-                        && (!shell || matches!(exit, Some(ExitStatus::Exited(_)))) => Settlement::Completed,
-                    Ok(Answered::ToolResult { result }) if result.error().is_some_and(|error| {
-                        matches!(error.kind(), ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied)
-                    }) => Settlement::Rejected,
+                    Ok(Answered::ToolResult { result })
+                        if result.is_success()
+                            && (!shell || matches!(exit, Some(ExitStatus::Exited(_)))) =>
+                    {
+                        Settlement::Completed
+                    }
+                    Ok(Answered::ToolResult { result })
+                        if result.error().is_some_and(|error| {
+                            matches!(
+                                error.kind(),
+                                ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied
+                            )
+                        }) =>
+                    {
+                        Settlement::Rejected
+                    }
                     _ => Settlement::Unknown,
                 };
                 match reservation.settle(settlement).await {
@@ -213,7 +230,9 @@ impl HostCall {
                     Err(error) => error.reply(),
                 }
             }
-            Err(error) => Reply::Outcome(Ok(Answered::ToolResult { result: ToolResult::failed(error) })),
+            Err(error) => Reply::Outcome(Ok(Answered::ToolResult {
+                result: ToolResult::failed(error),
+            })),
         }
     }
 
@@ -222,13 +241,19 @@ impl HostCall {
         kind: EffectKind,
     ) -> Result<(EffectKind, Option<Reservation>), ToolExecutionError> {
         let EffectKind::ToolCall { name, args } = kind else {
-            return Err(ToolExecutionError::invalid_args("Expected a Daemon-host tool call."));
+            return Err(ToolExecutionError::invalid_args(
+                "Expected a Daemon-host tool call.",
+            ));
         };
         let mut arguments: Value = serde_json::from_str(&args)
             .map_err(|_| ToolExecutionError::invalid_args("Invalid Daemon-host tool arguments."))?;
         let shell = name == "shell";
         let mutating = self.read_grant.is_none();
-        if shell && arguments.get("credentials").and_then(Value::as_array).is_some_and(Vec::is_empty)
+        if shell
+            && arguments
+                .get("credentials")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
             && let Some(arguments) = arguments.as_object_mut()
         {
             arguments.remove("credentials");
@@ -236,10 +261,13 @@ impl HostCall {
         let path = if shell {
             arguments["cwd"].as_str().unwrap_or(".")
         } else {
-            arguments["path"].as_str().ok_or_else(|| ToolExecutionError::invalid_args(
-                "The operation needs a path in the Agent Workspace.",
-            ))?
-        }.to_owned();
+            arguments["path"].as_str().ok_or_else(|| {
+                ToolExecutionError::invalid_args(
+                    "The operation needs a path in the Agent Workspace.",
+                )
+            })?
+        }
+        .to_owned();
         let canonical = resolve(&self.place, &path)?;
         let operation = if shell {
             let command = arguments["command"].as_str().ok_or_else(|| {
@@ -251,9 +279,18 @@ impl HostCall {
         };
         let mut effect = None;
         if mutating {
-            effect = Some(self.store.prepare_effect(
-                self.bot, self.owner, EffectScope::Daemon, name.to_string(), arguments.clone(),
-            ).await.map_err(|error| error.tool_error())?);
+            effect = Some(
+                self.store
+                    .prepare_effect(
+                        self.bot,
+                        self.owner,
+                        EffectScope::Daemon,
+                        name.to_string(),
+                        arguments.clone(),
+                    )
+                    .await
+                    .map_err(|error| error.tool_error())?,
+            );
         }
         let args = if shell { arguments.to_string() } else { args };
         let proposal = Proposal {
@@ -269,29 +306,53 @@ impl HostCall {
         let check = approvals::Check::database(|_| Ok(true)).with_filesystem(move || {
             resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target)
         });
-        let approval = if effect.as_ref().is_some_and(EffectPermit::requires_confirmation) {
+        let approval = if effect
+            .as_ref()
+            .is_some_and(EffectPermit::requires_confirmation)
+        {
             approvals::authorize_repeat(&self.store, proposal, check.clone()).await
         } else {
             approvals::authorize_attempt(&self.store, proposal, check.clone()).await
         };
         let authorization = approval
-            .map_err(|_| ToolExecutionError::other("The Daemon could not authorize this operation."))?
-            .ok_or_else(|| ToolExecutionError::refused("The Daemon-host operation was denied or its approval expired."))?;
+            .map_err(|_| {
+                ToolExecutionError::other("The Daemon could not authorize this operation.")
+            })?
+            .ok_or_else(|| {
+                ToolExecutionError::refused(
+                    "The Daemon-host operation was denied or its approval expired.",
+                )
+            })?;
         let reservation = if let Some(effect) = effect {
-            Some(effect.reserve_approved(&self.store, Some(authorization.revision()), check.clone())
-                .await.map_err(|error| error.tool_error())?)
+            Some(
+                effect
+                    .reserve_approved(&self.store, Some(authorization.revision()), check.clone())
+                    .await
+                    .map_err(|error| error.tool_error())?,
+            )
         } else {
             None
         };
         // The path may have changed while another operation held the SQLite mutex.
         if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
             if let Some(reservation) = reservation {
-                reservation.settle(Settlement::Rejected).await.map_err(|error| error.tool_error())?;
+                reservation
+                    .settle(Settlement::Rejected)
+                    .await
+                    .map_err(|error| error.tool_error())?;
             }
-            return Err(ToolExecutionError::refused("The Workspace path changed while waiting for approval."));
+            return Err(ToolExecutionError::refused(
+                "The Workspace path changed while waiting for approval.",
+            ));
         }
-        if let (Some(grant), approvals::Authorization::Automatic(revision)) = (&self.read_grant, authorization) {
-            let _ = grant.set(Grant { target: canonical, revision, check });
+        if let (Some(grant), approvals::Authorization::Automatic(revision)) =
+            (&self.read_grant, authorization)
+        {
+            let _ = grant.set(Grant {
+                target: canonical,
+                revision,
+                check,
+            });
         }
         Ok((EffectKind::ToolCall { name, args }, reservation))
     }

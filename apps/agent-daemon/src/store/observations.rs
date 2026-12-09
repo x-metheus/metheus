@@ -156,16 +156,17 @@ impl Store {
                  ))
                  ORDER BY m.id",
             )?;
-            let rows = query.query_map(params![key, serde_json::to_string(retry_inputs)?], |row| {
-                Ok(HistoricalMessage {
-                    id: row.get(0)?,
-                    role: row.get(1)?,
-                    text: row.get(2)?,
-                    settled: row.get(3)?,
-                    eligible: row.get(4)?,
-                    previous_id: row.get(5)?,
-                })
-            })?;
+            let rows =
+                query.query_map(params![key, serde_json::to_string(retry_inputs)?], |row| {
+                    Ok(HistoricalMessage {
+                        id: row.get(0)?,
+                        role: row.get(1)?,
+                        text: row.get(2)?,
+                        settled: row.get(3)?,
+                        eligible: row.get(4)?,
+                        previous_id: row.get(5)?,
+                    })
+                })?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut snapshot = MemorySnapshot {

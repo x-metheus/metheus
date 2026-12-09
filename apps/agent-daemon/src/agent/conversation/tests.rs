@@ -17,9 +17,18 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
     let store = Store::open(database.path()).unwrap();
     let bot = store.create_bot("Silent Bot".into()).await.unwrap().id;
     let provider = |model: &str| {
-        serde_json::from_value(json!({"provider":"openai", "model":model, "apiKey":"test-provider-key"})).unwrap()
+        serde_json::from_value(
+            json!({"provider":"openai", "model":model, "apiKey":"test-provider-key"}),
+        )
+        .unwrap()
     };
-    assert!(matches!(store.update_settings(provider("gpt-4o"), Default::default()).await.unwrap(), crate::settings::Update::Saved(_)));
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4o"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::Saved(_)
+    ));
     let (turns, pending) = mpsc::unbounded_channel();
     let (writer, commands) = conversation_writer::channel();
     let mut app = App::new();
@@ -42,7 +51,13 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
         reply.id
     };
     // A detached Turn has no Conversation work rows, even before it streams a fragment.
-    assert!(matches!(store.update_settings(provider("gpt-4.1-mini"), Default::default()).await.unwrap(), crate::settings::Update::ConfirmationRequired));
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4.1-mini"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::ConfirmationRequired
+    ));
     store.publish_fragment(
         bot,
         ReplyFragment {
@@ -53,7 +68,13 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
     );
     world.entity_mut(turn).insert(Settled);
     finish_turns(world);
-    assert!(matches!(store.update_settings(provider("gpt-4.1-mini"), Default::default()).await.unwrap(), crate::settings::Update::Saved(_)));
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4.1-mini"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::Saved(_)
+    ));
     drop(app);
 
     let runtime = Handle::current();
@@ -108,11 +129,17 @@ fn a_steered_post_subscriber_joins_at_the_next_model_step() {
         sink.send(Event::default().event("committed"));
     }
     assert!(first.try_recv().is_ok());
-    assert!(matches!(steered.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    assert!(matches!(
+        steered.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
 
     turn.begin_model_step(EffectId::from_raw(2), delivery.streams.len());
     let next_step = turn.model.unwrap();
-    assert_eq!(next_step.position.segment, original_step.position.segment + 1);
+    assert_eq!(
+        next_step.position.segment,
+        original_step.position.segment + 1
+    );
     let retained_sink = delivery.streams[0].clone();
     for sink in delivery.admitted_streams(next_step) {
         sink.finish(Event::default().event("settled"));
@@ -120,8 +147,14 @@ fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     assert!(first.try_recv().is_ok());
     assert!(steered.try_recv().is_ok());
     retained_sink.send(Event::default().event("fragment"));
-    assert!(matches!(first.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
-    assert!(matches!(steered.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+    assert!(matches!(
+        first.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    assert!(matches!(
+        steered.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
 }
 
 #[tokio::test]

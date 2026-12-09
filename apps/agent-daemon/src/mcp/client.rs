@@ -341,7 +341,9 @@ impl Session {
         );
         // Send one request. MCP follow-up input and task polling need their own product flows.
         let deadline = Instant::now() + self.request_timeout;
-        let result = self.request(ClientRequest::CallToolRequest(request), deadline).await?;
+        let result = self
+            .request(ClientRequest::CallToolRequest(request), deadline)
+            .await?;
         match result {
             ServerResult::CustomResult(result) => Ok(result.0),
             _ => Err(Error::ResponseLost),

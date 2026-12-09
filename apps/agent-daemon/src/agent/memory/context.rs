@@ -144,7 +144,12 @@ impl RequestHistory {
         (!usage.exceeds(self.budget)).then(|| HistoricalContext {
             raw: self
                 .raw(&snapshot)
-                .map(|source| (source.id, raw_entry(source, self.retry_inputs.contains(&source.id))))
+                .map(|source| {
+                    (
+                        source.id,
+                        raw_entry(source, self.retry_inputs.contains(&source.id)),
+                    )
+                })
                 .collect(),
             observations: snapshot
                 .observations
@@ -217,7 +222,9 @@ impl Policy {
                 .partition_point(|message| message.id <= item.through);
             remaining -= snapshot.messages[start..end]
                 .iter()
-                .filter(|message| history.includes(message) && !history.retry_inputs.contains(&message.id))
+                .filter(|message| {
+                    history.includes(message) && !history.retry_inputs.contains(&message.id)
+                })
                 .map(raw_tokens)
                 .sum::<u64>();
             log += observation_tokens(item);
@@ -249,10 +256,12 @@ impl Memory {
         projection: &RequestHistory,
     ) -> anyhow::Result<MemorySnapshot> {
         let policy = self.policy(projection.input_limit);
-        self.store
-            .memory_snapshot(bot, &projection.reports.superseded, &projection.retry_inputs, |snapshot| {
-                policy.activation(projection, snapshot)
-            })
+        self.store.memory_snapshot(
+            bot,
+            &projection.reports.superseded,
+            &projection.retry_inputs,
+            |snapshot| policy.activation(projection, snapshot),
+        )
     }
 
     pub(super) fn for_request(

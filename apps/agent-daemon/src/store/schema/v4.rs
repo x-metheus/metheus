@@ -1,7 +1,10 @@
 use anyhow::Result;
 use metheus_protocol::{Problem, ProblemBody};
-use ring::{digest, rand::{SecureRandom, SystemRandom}};
 use rig_core::message::ToolFunction;
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use serde_json::Value;
@@ -33,9 +36,13 @@ enum LegacyToolDestination {
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(include_str!("v4_recovery.sql"))?;
     let mut key = Zeroizing::new([0_u8; 32]);
-    SystemRandom::new().fill(&mut *key)
+    SystemRandom::new()
+        .fill(&mut *key)
         .map_err(|_| anyhow::anyhow!("generate recovery fingerprint key"))?;
-    tx.execute("INSERT INTO recovery_fingerprint_key VALUES (1, ?1)", [&key[..]])?;
+    tx.execute(
+        "INSERT INTO recovery_fingerprint_key VALUES (1, ?1)",
+        [&key[..]],
+    )?;
     extract_recovery(tx)?;
     tx.execute_batch(include_str!("v4_timeline.sql"))?;
     Ok(())
@@ -54,8 +61,10 @@ fn extract_recovery(tx: &Transaction<'_>) -> Result<()> {
         let bot = Uuid::from_bytes(row.get(1)?);
         let settled = row.get(2)?;
         let event: Value = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
-        let input: Option<Value> = row.get::<_, Option<String>>(4)?
-            .map(|input| serde_json::from_str(&input)).transpose()?;
+        let input: Option<Value> = row
+            .get::<_, Option<String>>(4)?
+            .map(|input| serde_json::from_str(&input))
+            .transpose()?;
         import_guard(tx, bot, settled, &event, input.as_ref())?;
         import_failure(tx, bot, position, &event, input.as_ref())?;
     }
@@ -63,7 +72,11 @@ fn extract_recovery(tx: &Transaction<'_>) -> Result<()> {
 }
 
 fn import_guard(
-    tx: &Transaction<'_>, bot: Uuid, settled: bool, event: &Value, input: Option<&Value>,
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    settled: bool,
+    event: &Value,
+    input: Option<&Value>,
 ) -> Result<()> {
     // Precheck and Subagent snapshots can offer a Retry whose outcome is unknown. Only concrete
     // mutating tool dispatches belong in the external effect guard store.
@@ -73,37 +86,55 @@ fn import_guard(
     } else {
         event["status"].as_str() == Some("running")
     };
-    if !unresolved || !event["kind"].is_null() || event["subagent"].as_bool() == Some(true)
-    {
+    if !unresolved || !event["kind"].is_null() || event["subagent"].as_bool() == Some(true) {
         return Ok(());
     }
-    let Some(input) = input.filter(|input| input["may_change_external_state"].as_bool() == Some(true)) else {
+    let Some(input) =
+        input.filter(|input| input["may_change_external_state"].as_bool() == Some(true))
+    else {
         return Ok(());
     };
     let input: LegacyToolInput = serde_json::from_value(input.clone())?;
     if input.function.invalid_arguments.is_some()
-        || input.execution.is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
+        || input
+            .execution
+            .is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
     {
         return Ok(());
     }
     let name = input.function.name.as_str();
     let arguments = Value::Object(input.function.arguments);
     let (scope, operation, arguments) = match input.destination {
-        LegacyToolDestination::Desktop(device) if matches!(name, "desktop_edit" | "desktop_write" | "desktop_shell") => {
+        LegacyToolDestination::Desktop(device)
+            if matches!(name, "desktop_edit" | "desktop_write" | "desktop_shell") =>
+        {
             (EffectScope::Desktop { device }, name, arguments)
         }
         LegacyToolDestination::Daemon if matches!(name, "shell" | "edit" | "write") => {
             (EffectScope::Daemon, name, arguments)
         }
-        LegacyToolDestination::Daemon if name == "http_request"
-            && matches!(arguments["method"].as_str(), Some("POST" | "PUT" | "PATCH" | "DELETE")) =>
+        LegacyToolDestination::Daemon
+            if name == "http_request"
+                && matches!(
+                    arguments["method"].as_str(),
+                    Some("POST" | "PUT" | "PATCH" | "DELETE")
+                ) =>
         {
-            let Some(url) = arguments["url"].as_str() else { return Ok(()); };
-            if !url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host()) {
+            let Some(url) = arguments["url"].as_str() else {
+                return Ok(());
+            };
+            if !url::Url::parse(url)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+            {
                 return Ok(());
             }
-            let Some(credentials) = arguments["credentials"].as_array() else { return Ok(()); };
-            let handles = credentials.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            let Some(credentials) = arguments["credentials"].as_array() else {
+                return Ok(());
+            };
+            let handles = credentials
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
             if handles.is_empty() || handles.len() != credentials.len() {
                 return Ok(());
             }
@@ -111,7 +142,9 @@ fn import_guard(
             (scope, name, arguments)
         }
         LegacyToolDestination::Mcp(binding) => {
-            let Some(tool) = arguments["tool"].as_str() else { return Ok(()); };
+            let Some(tool) = arguments["tool"].as_str() else {
+                return Ok(());
+            };
             if name != crate::mcp::CALL || !arguments["arguments"].is_object() {
                 return Ok(());
             }
@@ -129,57 +162,100 @@ fn import_guard(
 }
 
 fn save_guard(
-    tx: &Transaction<'_>, bot: Uuid, event: &Value, effect: &recovery::EffectKey, source: Option<i64>,
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    event: &Value,
+    effect: &recovery::EffectKey,
+    source: Option<i64>,
 ) -> Result<()> {
     let call = serde_json::from_value(event["id"].clone())?;
-    recovery::insert_guard(tx, GuardId { bot, call }, effect, source, GuardState::OutcomeUnknown)
+    recovery::insert_guard(
+        tx,
+        GuardId { bot, call },
+        effect,
+        source,
+        GuardState::OutcomeUnknown,
+    )
 }
 
 fn import_failure(
-    tx: &Transaction<'_>, bot: Uuid, position: i64, event: &Value, input: Option<&Value>,
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    position: i64,
+    event: &Value,
+    input: Option<&Value>,
 ) -> Result<()> {
-    let scope = input.filter(|input| input["spawn"].is_object()).map(|input| &input["execution"]);
+    let scope = input
+        .filter(|input| input["spawn"].is_object())
+        .map(|input| &input["execution"]);
     let scheduled = event["kind"].as_str() == Some("scheduled_task")
         || event["kind"].is_null() && legacy_action_offer(tx, bot, position)?;
     if !scheduled {
         return Ok(());
     }
-    let recorded_task = uuid_field(event, "taskId").or_else(|| scope.and_then(|scope| uuid_field(scope, "task")));
-    let recorded_run = uuid_field(event, "runId").or_else(|| scope.and_then(|scope| uuid_field(scope, "run")));
+    let recorded_task =
+        uuid_field(event, "taskId").or_else(|| scope.and_then(|scope| uuid_field(scope, "task")));
+    let recorded_run =
+        uuid_field(event, "runId").or_else(|| scope.and_then(|scope| uuid_field(scope, "run")));
     // An older interrupted Run may have only an activity UUID, assigned independently of the Run.
     let task = recorded_task.unwrap_or_else(|| legacy_id(bot, position, b"task"));
     let run = recorded_run.unwrap_or_else(|| legacy_id(bot, position, b"run"));
     let interrupted = matches!(event["status"].as_str(), Some("running" | "interrupted"));
-    let mut problem = serde_json::from_value::<ProblemBody>(event["problem"].clone()).unwrap_or_else(|_| {
-        if interrupted {
-            ProblemBody::new(Problem::ScheduledRunInterrupted, "The Scheduled Task Run was interrupted.".into())
-        } else {
-            ProblemBody::new(Problem::ScheduledActionFailed, "The Scheduled Task Action failed.".into())
-        }
-    });
+    let mut problem = serde_json::from_value::<ProblemBody>(event["problem"].clone())
+        .unwrap_or_else(|_| {
+            if interrupted {
+                ProblemBody::new(
+                    Problem::ScheduledRunInterrupted,
+                    "The Scheduled Task Run was interrupted.".into(),
+                )
+            } else {
+                ProblemBody::new(
+                    Problem::ScheduledActionFailed,
+                    "The Scheduled Task Action failed.".into(),
+                )
+            }
+        });
     // The drawer uses the typed code. Legacy provider or tool detail can contain arbitrary text.
-    problem.message = if interrupted { "The Scheduled Task Run was interrupted." } else { "The Scheduled Task Action failed." }.into();
+    problem.message = if interrupted {
+        "The Scheduled Task Run was interrupted."
+    } else {
+        "The Scheduled Task Action failed."
+    }
+    .into();
     problem.field = None;
     problem.output = None;
     let settings_shortcut = SettingsShortcut::for_problem(&problem.problem).or_else(|| {
-        (event["credentialRecovery"].as_bool() == Some(true)).then_some(SettingsShortcut::Credentials)
+        (event["credentialRecovery"].as_bool() == Some(true))
+            .then_some(SettingsShortcut::Credentials)
     });
     let deleted_one_time_plan = match (event["deletedOneTimePlan"].as_bool(), recorded_task) {
         (Some(deleted), _) => deleted,
         (None, Some(task)) => {
-            let exists = tx.query_row(
-                "SELECT 1 FROM scheduled_tasks WHERE id = ?1 AND bot_id = ?2",
-                params![task.as_bytes(), bot.as_bytes()], |row| row.get::<_, i64>(0),
-            ).optional()?.is_some();
+            let exists = tx
+                .query_row(
+                    "SELECT 1 FROM scheduled_tasks WHERE id = ?1 AND bot_id = ?2",
+                    params![task.as_bytes(), bot.as_bytes()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some();
             !exists && !scope.is_some_and(|scope| scope["autonomous"].as_bool() == Some(true))
         }
         (None, None) => false,
     };
-    recovery::record_scheduled_failure(tx, bot, &ScheduledRunFailure {
-        task, run, problem, settings_shortcut, deleted_one_time_plan,
-        task_name: event["name"].as_str().map(str::to_owned),
-        failed_at: event["failedAt"].as_i64(),
-    })
+    recovery::record_scheduled_failure(
+        tx,
+        bot,
+        &ScheduledRunFailure {
+            task,
+            run,
+            problem,
+            settings_shortcut,
+            deleted_one_time_plan,
+            task_name: event["name"].as_str().map(str::to_owned),
+            failed_at: event["failedAt"].as_i64(),
+        },
+    )
 }
 
 fn uuid_field(event: &Value, field: &str) -> Option<Uuid> {
@@ -192,7 +268,9 @@ fn legacy_id(bot: Uuid, position: i64, kind: &[u8]) -> Uuid {
     hash.update(kind);
     hash.update(bot.as_bytes());
     hash.update(&position.to_be_bytes());
-    let mut bytes: [u8; 16] = hash.finish().as_ref()[..16].try_into().expect("UUID length");
+    let mut bytes: [u8; 16] = hash.finish().as_ref()[..16]
+        .try_into()
+        .expect("UUID length");
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Uuid::from_bytes(bytes)

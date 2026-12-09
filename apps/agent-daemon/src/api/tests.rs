@@ -178,13 +178,20 @@ async fn protocol_seven_does_not_route_legacy_retry_or_credential_recovery_reque
     let bot = fixture.bot;
     let call = Uuid::nil();
     for (method, path) in [
-        (reqwest::Method::POST, format!("/bots/{bot}/tools/{call}/retry")),
+        (
+            reqwest::Method::POST,
+            format!("/bots/{bot}/tools/{call}/retry"),
+        ),
         (reqwest::Method::GET, "/credential-recoveries".to_owned()),
     ] {
-        let response = fixture.client.request(method, format!("{}{}", fixture.url, path))
+        let response = fixture
+            .client
+            .request(method, format!("{}{}", fixture.url, path))
             .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .send().await.unwrap();
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

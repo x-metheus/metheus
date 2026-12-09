@@ -125,9 +125,13 @@ pub(crate) fn current_scope(
 /// Resolve a v3 binding to its same-account scope while preserving earlier account revisions.
 pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Result<i64> {
     Ok(find(db, binding.connection)?
-        .filter(|entry| (entry.retry_scope_start()..=entry.binding.connection_revision)
-            .contains(&binding.connection_revision))
-        .map_or(binding.connection_revision, |entry| entry.retry_scope_start()))
+        .filter(|entry| {
+            (entry.retry_scope_start()..=entry.binding.connection_revision)
+                .contains(&binding.connection_revision)
+        })
+        .map_or(binding.connection_revision, |entry| {
+            entry.retry_scope_start()
+        }))
 }
 
 pub(crate) enum Dispatch {
@@ -562,7 +566,10 @@ impl Store {
             }
             let executing = ActiveExecution::admit(&db.active_executions);
             tx.commit()?;
-            Ok(Dispatch::Started(executing, effect.map(|effect| Box::new(effect.committed(store, call, runtime)))))
+            Ok(Dispatch::Started(
+                executing,
+                effect.map(|effect| Box::new(effect.committed(store, call, runtime))),
+            ))
         })
         .await
     }

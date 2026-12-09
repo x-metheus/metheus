@@ -216,25 +216,18 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     let mut attempts = 0;
     let reply = tokio::time::timeout(
         Duration::from_secs(5),
-        execute(
-            &store,
-            &client,
-            bot,
-            source,
-            args.clone(),
-            |request| {
-                assert_eq!(
-                    request.headers()[reqwest::header::AUTHORIZATION],
-                    format!("Bearer {TAVILY_KEY}")
-                );
-                attempts += 1;
-                std::future::ready(if attempts < 3 {
-                    Err(transient_fixture())
-                } else {
-                    Ok(TAVILY.to_vec())
-                })
-            },
-        ),
+        execute(&store, &client, bot, source, args.clone(), |request| {
+            assert_eq!(
+                request.headers()[reqwest::header::AUTHORIZATION],
+                format!("Bearer {TAVILY_KEY}")
+            );
+            attempts += 1;
+            std::future::ready(if attempts < 3 {
+                Err(transient_fixture())
+            } else {
+                Ok(TAVILY.to_vec())
+            })
+        }),
     )
     .await
     .expect("a verified read with no matching rule should proceed")
@@ -274,20 +267,13 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     for decision in [approvals::Decision::Deny, approvals::Decision::Approve] {
         let (sent, mut sent_request) = tokio::sync::oneshot::channel();
         let mut sent = Some(sent);
-        let search = execute(
-            &store,
-            &client,
-            bot,
-            source,
-            args.clone(),
-            |request| {
-                sent.take()
-                    .expect("single-use consent permits one attempt")
-                    .send(request)
-                    .expect("record the external search request");
-                std::future::ready(Err(transient_fixture()))
-            },
-        );
+        let search = execute(&store, &client, bot, source, args.clone(), |request| {
+            sent.take()
+                .expect("single-use consent permits one attempt")
+                .send(request)
+                .expect("record the external search request");
+            std::future::ready(Err(transient_fixture()))
+        });
         let decide = async {
             let approval = tokio::time::timeout(Duration::from_secs(5), async {
                 'pending: loop {
@@ -360,17 +346,10 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     // Removing the provider's key while approval is pending refuses dispatch after approval.
     let (sent, mut sent_request) = tokio::sync::oneshot::channel();
     let mut sent = Some(sent);
-    let search = execute(
-        &store,
-        &client,
-        bot,
-        source,
-        args.clone(),
-        move |request| {
-            let _ = sent.take().expect("one request").send(request);
-            std::future::ready(Ok(TAVILY.to_vec()))
-        },
-    );
+    let search = execute(&store, &client, bot, source, args.clone(), move |request| {
+        let _ = sent.take().expect("one request").send(request);
+        std::future::ready(Ok(TAVILY.to_vec()))
+    });
     let remove_then_approve = async {
         let approval = tokio::time::timeout(Duration::from_secs(5), async {
             'pending: loop {

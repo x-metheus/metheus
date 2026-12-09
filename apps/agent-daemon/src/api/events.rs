@@ -64,9 +64,16 @@ pub(super) async fn read(
         },
     );
     let snapshot = subscription.snapshot;
-    let initial = snapshot.closed_segments.into_iter()
+    let initial = snapshot
+        .closed_segments
+        .into_iter()
         .map(|position| event("fragment_discarded", position))
-        .chain(snapshot.provisional.into_iter().map(|fragment| event("fragment_snapshot", fragment)))
+        .chain(
+            snapshot
+                .provisional
+                .into_iter()
+                .map(|fragment| event("fragment_snapshot", fragment)),
+        )
         .chain([
             event("activity_status", snapshot.activity_status),
             event(

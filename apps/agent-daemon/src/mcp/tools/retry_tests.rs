@@ -158,7 +158,10 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
             | Scenario::CredentialChanged => {
                 assert_eq!(result.unwrap_err().to_string(), CHANGED.to_string());
             }
-            Scenario::Mutating => assert!(matches!(result.unwrap_err().guard, Some(DispatchError::OutcomeUnknown))),
+            Scenario::Mutating => assert!(matches!(
+                result.unwrap_err().guard,
+                Some(DispatchError::OutcomeUnknown)
+            )),
             Scenario::TokenRejected => assert_eq!(
                 result.unwrap_err().to_string(),
                 http_failure(HttpError::TokenRejected).to_string()

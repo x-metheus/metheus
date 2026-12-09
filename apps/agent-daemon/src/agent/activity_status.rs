@@ -111,10 +111,10 @@ fn single_line(text: &str) -> String {
     text.split([
         '\r', '\n', '\u{000b}', '\u{000c}', '\u{0085}', '\u{2028}', '\u{2029}',
     ])
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn status_scrubber(mut values: Vec<Zeroizing<String>>) -> Scrubber {
@@ -153,7 +153,11 @@ mod tests {
         let scrubber = Scrubber::default();
         assert_eq!(status_text("\t\r\n\u{2003}", &scrubber), Err(BLANK));
         assert_eq!(
-            status_text("  Checking  totals \r\n\n and sources\u{2028} now  ", &scrubber).unwrap(),
+            status_text(
+                "  Checking  totals \r\n\n and sources\u{2028} now  ",
+                &scrubber
+            )
+            .unwrap(),
             "Checking  totals and sources now"
         );
         assert_eq!(
@@ -161,7 +165,9 @@ mod tests {
             "🧪".repeat(80)
         );
         assert!(serde_json::from_value::<SetStatusArgs>(serde_json::json!({})).is_err());
-        assert!(serde_json::from_value::<SetStatusArgs>(serde_json::json!({ "text": [] })).is_err());
+        assert!(
+            serde_json::from_value::<SetStatusArgs>(serde_json::json!({ "text": [] })).is_err()
+        );
     }
 
     #[test]
@@ -172,7 +178,11 @@ mod tests {
             .collect();
         let scrubber = status_scrubber(values);
         assert_eq!(
-            status_text("Checking test-token-long / two\nwords / secret\nlines", &scrubber).unwrap(),
+            status_text(
+                "Checking test-token-long / two\nwords / secret\nlines",
+                &scrubber
+            )
+            .unwrap(),
             "Checking [redacted] / [redacted] / [redacted]"
         );
         let prefix = "🧪".repeat(69);

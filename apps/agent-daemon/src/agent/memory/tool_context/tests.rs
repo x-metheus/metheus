@@ -1,5 +1,4 @@
 use rig_core::catalog::ModelSpec;
-use rig_core::providers::registry::ProviderId;
 use rig_core::completion::{CompletionRequest, SystemPrompt, ToolDefinition};
 use rig_core::effect::{EffectKind, FamilyDescriptor, HandlerDescriptor, family, model_key};
 use rig_core::message::{
@@ -7,8 +6,9 @@ use rig_core::message::{
     ToolFunction, ToolName,
 };
 use rig_core::operation::Completion;
-use rig_core::providers::{anthropic::wire::AnthropicConfig, openai::OpenAIConfig};
 use rig_core::providers::openai::responses_api::wire::Responses;
+use rig_core::providers::registry::ProviderId;
+use rig_core::providers::{anthropic::wire::AnthropicConfig, openai::OpenAIConfig};
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve};
 use rig_core::wire::{Body, Encoded, Mode, Operation, Wire};
 use rig_ecs::effects::Handler;
@@ -181,16 +181,24 @@ fn dropping_a_tool_exchange_keeps_the_committed_interim_reply_once() {
     let tool = call("call_a", json!({"value": "large input ".repeat(4000)}));
     let original = Conversation::from_messages([
         Message::user("Save the records"),
-        reply(Origin::new("openai.chat", "openai", model), vec![
-            AssistantContent::text(interim),
-            AssistantContent::ToolCall(tool.clone()),
-        ]),
+        reply(
+            Origin::new("openai.chat", "openai", model),
+            vec![
+                AssistantContent::text(interim),
+                AssistantContent::ToolCall(tool.clone()),
+            ],
+        ),
         results(&[tool], "saved"),
     ]);
     let committed = original.id(1).unwrap();
     let mut projection = original.request_view();
     assert!(crate::agent::memory::fit_tool_context(
-        &mut projection, 0, &SystemPrompt::default(), None, 512, |id| id == committed,
+        &mut projection,
+        0,
+        &SystemPrompt::default(),
+        None,
+        512,
+        |id| id == committed,
     ));
     assert_eq!(projection.id(1), Some(committed));
     let body = encoded(&OpenAIConfig::new("fixture-key").chat(model), &projection);

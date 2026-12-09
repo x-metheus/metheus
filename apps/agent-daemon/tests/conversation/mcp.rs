@@ -438,9 +438,11 @@ async fn mcp_failures_reach_the_bot_without_persisting_tool_details() {
     }
     chat_reply(call, &mut reply, "Inventory was unavailable.").await;
     let snapshot = daemon.snapshot(&client, id).await;
-    assert!(timeline_items(&snapshot).iter().all(|item| {
-        matches!(item["kind"].as_str(), Some("message" | "approval"))
-    }));
+    assert!(
+        timeline_items(&snapshot)
+            .iter()
+            .all(|item| { matches!(item["kind"].as_str(), Some("message" | "approval")) })
+    );
     let wire = snapshot.to_string();
     assert!(!wire.contains(CREDENTIAL));
     assert!(!wire.contains(SESSION_PREFIX));
@@ -1116,10 +1118,21 @@ async fn mcp_permissions_approval_binding_and_unknown_outcome() {
     assert_eq!(approval(&mut events).await["status"], "allowed");
     let continued = provider.next().await;
     assert!(latest_result(&continued).contains("outcome_unknown"));
-    tool(continued, 5, "mcp_call", args(&created, "change_item", "nuts")).await;
+    tool(
+        continued,
+        5,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
     let guarded = provider.next().await;
     assert!(latest_result(&guarded).contains("outcome_unknown"));
-    chat_reply(guarded, &mut reply, "The write may already have taken effect.").await;
+    chat_reply(
+        guarded,
+        &mut reply,
+        "The write may already have taken effect.",
+    )
+    .await;
     assert_eq!(replacement.calls(), 1);
 
     let mut rotated = replacement.draft();
@@ -1127,13 +1140,22 @@ async fn mcp_permissions_approval_binding_and_unknown_outcome() {
     rotated["permission"] = json!("always_allow");
     app(&daemon, Method::PUT, &route, Some(rotated)).await;
     let mut reply = send(&daemon, id, &origin).await;
-    tool(provider.next().await, 6, "mcp_call", args(&created, "change_item", "nuts")).await;
+    tool(
+        provider.next().await,
+        6,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
     assert_eq!(pending["outcomeUnknown"], true);
     assert_eq!(pending["reason"]["code"], "approval_outcome_unknown");
     assert_eq!(replacement.calls(), 1);
-    assert_eq!(answer(&daemon, id, &pending, &peer).await, StatusCode::ACCEPTED);
+    assert_eq!(
+        answer(&daemon, id, &pending, &peer).await,
+        StatusCode::ACCEPTED
+    );
     assert_eq!(approval(&mut events).await["status"], "allowed");
     let completed = provider.next().await;
     assert!(latest_result(&completed).contains("fixture"));
@@ -1176,12 +1198,29 @@ async fn mcp_revocation_stales_approval_and_different_destination_has_its_own_gu
 
     let mut replacement_draft = replacement.draft();
     replacement_draft["permission"] = json!("always_allow");
-    app(&daemon, Method::PUT, &route, Some(replacement_draft.clone())).await;
+    app(
+        &daemon,
+        Method::PUT,
+        &route,
+        Some(replacement_draft.clone()),
+    )
+    .await;
     let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
-    tool(provider.next().await, 11, "mcp_call", args(&created, "change_item", "nuts")).await;
+    tool(
+        provider.next().await,
+        11,
+        "mcp_call",
+        args(&created, "change_item", "nuts"),
+    )
+    .await;
     let completed = provider.next().await;
     assert!(!latest_result(&completed).contains("outcome_unknown"));
-    chat_reply(completed, &mut reply, "The change on the new connection completed.").await;
+    chat_reply(
+        completed,
+        &mut reply,
+        "The change on the new connection completed.",
+    )
+    .await;
     assert_eq!(server.calls(), 1);
     assert_eq!(replacement.calls(), 1);
 

@@ -263,7 +263,10 @@ async fn non_empty_malformed_findings_fail_even_with_a_question() {
     for _ in 0..2 {
         reply(task.ask_about_logs().await, "Malformed findings").await;
     }
-    let [failed]: [Value; 1] = wait_for_failures(&task.daemon, &task.client, &task.bot, 1).await.try_into().unwrap();
+    let [failed]: [Value; 1] = wait_for_failures(&task.daemon, &task.client, &task.bot, 1)
+        .await
+        .try_into()
+        .unwrap();
     assert_eq!(
         failed["problem"]["code"],
         "scheduled_action_invalid_findings"
@@ -511,9 +514,16 @@ mod cards {
         task.trigger().await;
         for _ in 0..2 {
             let call = task.provider.next().await;
-            reply(show(&mut task, call, "health", display_card("Build health")).await, "Malformed findings").await;
+            reply(
+                show(&mut task, call, "health", display_card("Build health")).await,
+                "Malformed findings",
+            )
+            .await;
         }
-        let [failed]: [Value; 1] = wait_for_failures(&task.daemon, &task.client, &task.bot, 1).await.try_into().unwrap();
+        let [failed]: [Value; 1] = wait_for_failures(&task.daemon, &task.client, &task.bot, 1)
+            .await
+            .try_into()
+            .unwrap();
         assert_eq!(
             failed["problem"]["code"],
             "scheduled_action_invalid_findings"

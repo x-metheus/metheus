@@ -108,10 +108,7 @@ type OpenTurn = (With<TurnOf>, Without<TurnOutcome>);
 /// Rig needs an assistant entry to settle a clean completion with an empty choice.
 /// Accept it when the Turn has staged parts or previously committed text.
 pub(super) fn accept_empty_completion(
-    mut calls: Query<
-        (&ForAgent, &CallOf, &mut Outcome),
-        SettlingModelCall,
-    >,
+    mut calls: Query<(&ForAgent, &CallOf, &mut Outcome), SettlingModelCall>,
     turns: Query<(&Turn, Option<&ReplyTurn>), OpenTurn>,
     staged: Query<&StagedReply>,
 ) {
@@ -125,9 +122,15 @@ pub(super) fn accept_empty_completion(
         if !matches!(response.stop(), StopReason::Stop) {
             continue;
         }
-        let parts = staged.get(agent).ok().and_then(|staged| staged.for_turn(turn.index));
+        let parts = staged
+            .get(agent)
+            .ok()
+            .and_then(|staged| staged.for_turn(turn.index));
         let image_only = parts.is_some_and(|parts| !parts.attachments.is_empty())
-            && !response.choice.iter().any(|content| content.as_text().is_some());
+            && !response
+                .choice
+                .iter()
+                .any(|content| content.as_text().is_some());
         let accepts_empty_choice = reply.is_some_and(ReplyTurn::has_interim_reply)
             || parts.is_some_and(|parts| {
                 parts.cards.iter().any(|card| {
@@ -136,7 +139,9 @@ pub(super) fn accept_empty_completion(
                 })
             });
         if image_only || (accepts_empty_choice && response.choice.is_empty()) {
-            Arc::make_mut(response).choice.push(AssistantContent::text(""));
+            Arc::make_mut(response)
+                .choice
+                .push(AssistantContent::text(""));
         }
     }
 }
@@ -213,7 +218,8 @@ mod tests {
             ))
             .id();
         app.update();
-        let Ok(Answered::Completion(response)) = &app.world().get::<Outcome>(call).unwrap().0 else {
+        let Ok(Answered::Completion(response)) = &app.world().get::<Outcome>(call).unwrap().0
+        else {
             panic!("expected the completed model response");
         };
         assert_eq!(response.finish_reason(), None);

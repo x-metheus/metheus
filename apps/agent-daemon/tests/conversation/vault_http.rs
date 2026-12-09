@@ -489,17 +489,28 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     let log = std::fs::read(daemon_home(&db).join("logs/agent-daemon.log")).unwrap();
     assert_secret_free(&log);
     let log = String::from_utf8(log).unwrap();
-    let mut http_activity = log.lines().filter(|line| line.contains("activity_name=\"http_request\""));
-    assert!(http_activity.clone().any(|line| line.contains("Activity started")));
+    let mut http_activity = log
+        .lines()
+        .filter(|line| line.contains("activity_name=\"http_request\""));
+    assert!(
+        http_activity
+            .clone()
+            .any(|line| line.contains("Activity started"))
+    );
     assert!(http_activity.any(|line| {
         line.contains("Activity completed") && line.contains("terminal_status=\"completed\"")
     }));
-    assert!(!log.contains("/broken"), "activity logs must omit destination URLs");
-    let tools: i64 = sqlite.query_row(
-        "SELECT count(*) FROM conversation_timeline WHERE kind = 'tool'",
-        [],
-        |row| row.get(0),
-    ).unwrap();
+    assert!(
+        !log.contains("/broken"),
+        "activity logs must omit destination URLs"
+    );
+    let tools: i64 = sqlite
+        .query_row(
+            "SELECT count(*) FROM conversation_timeline WHERE kind = 'tool'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(tools, 0);
     let source: String = sqlite
         .query_row(
@@ -918,7 +929,11 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     assert!(latest_result(&call).contains("vault_approval_denied_or_stale"));
     assert!(server.take().is_empty());
     chat_reply(call, &mut reply, "The request was denied.").await;
-    let mut repeated = ReplyStream::new(daemon.send(&client, bot, "Try the same bound request again.").await);
+    let mut repeated = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Try the same bound request again.")
+            .await,
+    );
     tool(provider.next().await, 1, HTTP, request.clone()).await;
     let retried = approval(&mut events).await;
     assert_eq!(retried["status"], "pending");
@@ -944,7 +959,12 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     );
     let refused = provider.next().await;
     assert!(latest_result(&refused).contains("vault_approval_denied_or_stale"));
-    chat_reply(refused, &mut repeated, "The credential changed before approval.").await;
+    chat_reply(
+        refused,
+        &mut repeated,
+        "The credential changed before approval.",
+    )
+    .await;
     assert!(server.take().is_empty());
 
     let mut reply = ReplyStream::new(
@@ -1198,8 +1218,14 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
     for (index, (handle, code)) in [
         (gated, "tool_vault_approval_required"),
         (missing, "tool_vault_credential_missing"),
-        ("ephemeral:3781395a-231c-4c78-aa81-5dea42f56a2e", "tool_ephemeral_credential_unavailable"),
-    ].into_iter().enumerate() {
+        (
+            "ephemeral:3781395a-231c-4c78-aa81-5dea42f56a2e",
+            "tool_ephemeral_credential_unavailable",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         tool(call, 8, HTTP, auth(url.clone(), "GET", handle)).await;
         let notification = sync_event(&mut global, "device_notification").await;
         assert_eq!(notification["kind"], "actionable_failure");
@@ -1211,15 +1237,28 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
         assert_eq!(failures[0]["problem"]["code"], code);
         assert_eq!(failures[0]["settingsShortcut"], "credentials");
         assert!(server.take().is_empty());
-        assert_eq!(daemon.snapshot(&client, bot).await["items"], before["items"]);
-        assert_eq!(fire(&hooks[1]).await.unwrap().status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            daemon.snapshot(&client, bot).await["items"],
+            before["items"]
+        );
+        assert_eq!(
+            fire(&hooks[1]).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
         call = provider.next().await;
     }
 
     let replacement = save(&client, &daemon, api_token("Replacement", &origin)).await;
     let eligible = replacement["handle"].as_str().unwrap();
     assert_ne!(eligible, missing);
-    let (call, listed) = call_tool(&mut provider, call, 1, LIST, json!({"filter":"Replacement"})).await;
+    let (call, listed) = call_tool(
+        &mut provider,
+        call,
+        1,
+        LIST,
+        json!({"filter":"Replacement"}),
+    )
+    .await;
     assert_eq!(listed["credentials"][0]["handle"], eligible);
     let (call, output) = call_tool(&mut provider, call, 2, HTTP, auth(url, "GET", eligible)).await;
     assert_eq!(output["status"], 200);

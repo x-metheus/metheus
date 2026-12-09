@@ -1,6 +1,5 @@
 //! Register a credential-free Custom MCP draft after explicit confirmation in Chat.
 
-
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_protocol::Problem;
 use rig_harness::prelude::*;

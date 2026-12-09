@@ -246,7 +246,9 @@ impl Definition {
                     "Could not load the Bot's current permissions for the Precheck.",
                 )
             })?;
-        let active = approvals::Check::database(move |db| Ok(prechecks::is_checking(db, scope.run, Some(bot))?));
+        let active = approvals::Check::database(move |db| {
+            Ok(prechecks::is_checking(db, scope.run, Some(bot))?)
+        });
         if !settings.permits_precheck_read() {
             // User-authored rules need judgment. Keep the check model-free using manual approval.
             let event = Event {

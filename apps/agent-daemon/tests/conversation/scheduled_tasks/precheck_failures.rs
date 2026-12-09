@@ -4,10 +4,14 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::{Duration, sleep, timeout};
 
-use super::{assert_rerun_brief, brief_data, chat_tool, plans, reply, run_brief, scheduled_result, scheduled_tasks_list, wait_for_failures};
+use super::{
+    assert_rerun_brief, brief_data, chat_tool, plans, reply, run_brief, scheduled_result,
+    scheduled_tasks_list, wait_for_failures,
+};
 use crate::host_tools;
 use crate::{
-    DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client, transcript,
+    DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client,
+    transcript,
 };
 
 const REQUEST: &str = "Use a webhook to check release.json and report on releases.";
@@ -126,8 +130,17 @@ async fn failed_precheck_reaches_the_model_and_commits_only_its_reply() {
     assert_eq!(scheduled_result(&mut events).await["text"], REPORT);
     let snapshot = daemon.snapshot(&client, &check.bot).await;
     assert_eq!(snapshot["items"].as_array().unwrap().len(), 3);
-    assert!(snapshot["items"].as_array().unwrap().iter().all(|item| item["kind"] == "message"));
-    assert_eq!(scheduled_tasks_list(&daemon, &client, &check.bot).await["failures"], json!([]));
+    assert!(
+        snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["kind"] == "message")
+    );
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, &check.bot).await["failures"],
+        json!([])
+    );
     assert_eq!(
         transcript(&daemon.read(&client, &check.bot).await),
         [
@@ -311,9 +324,18 @@ async fn no_model_settles_the_failed_precheck_report_as_a_failed_action() {
     assert_eq!(notice["destination"], "scheduled_tasks");
     assert_eq!(notice["bot"], check.bot);
     let failures = wait_for_failures(&daemon, &client, &check.bot, 1).await;
-    assert_eq!(failures[0]["problem"]["code"], "scheduled_action_provider_setup_required");
+    assert_eq!(
+        failures[0]["problem"]["code"],
+        "scheduled_action_provider_setup_required"
+    );
     assert_eq!(failures[0]["settingsShortcut"], "providers");
-    assert_eq!(daemon.snapshot(&client, &check.bot).await["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        daemon.snapshot(&client, &check.bot).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(
         plans(&daemon, &client, &check.bot).await[0]["running"],
         false
@@ -329,7 +351,10 @@ async fn no_model_settles_the_failed_precheck_report_as_a_failed_action() {
     let daemon = Daemon::start(&db, &provider).await;
     check.trigger(&daemon, &client).await;
     wait_until_settled(&daemon, &client, &check.bot).await;
-    assert_eq!(scheduled_tasks_list(&daemon, &client, &check.bot).await["failures"], json!([]));
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, &check.bot).await["failures"],
+        json!([])
+    );
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }

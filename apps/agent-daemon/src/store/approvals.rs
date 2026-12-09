@@ -207,8 +207,16 @@ impl Store {
         check: Check,
     ) -> Result<bool> {
         let filesystem_current = check.filesystem_is_current().await?;
-        self.run(move |db| Ok(stale_reason(&db.connection, reviewed_revision, &check, filesystem_current)?.is_none()))
-            .await
+        self.run(move |db| {
+            Ok(stale_reason(
+                &db.connection,
+                reviewed_revision,
+                &check,
+                filesystem_current,
+            )?
+            .is_none())
+        })
+        .await
     }
 
     pub(crate) async fn record_automatic_approval(
@@ -291,13 +299,15 @@ impl Store {
         decision: Decision,
         device: Option<Uuid>,
     ) -> Result<bool> {
-        let check = self.run(move |db| {
-            if pending(&db.connection, id)?.is_some_and(|event| event.bot == bot) {
-                Ok(db.pending_approvals.get(&id).map(|live| live.check.clone()))
-            } else {
-                Ok(None)
-            }
-        }).await?;
+        let check = self
+            .run(move |db| {
+                if pending(&db.connection, id)?.is_some_and(|event| event.bot == bot) {
+                    Ok(db.pending_approvals.get(&id).map(|live| live.check.clone()))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
         let Some(check) = check else {
             return Ok(false);
         };

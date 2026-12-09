@@ -71,7 +71,9 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
 
     let db = Connection::open(file.path()).unwrap();
     let cursor: i64 = db
-        .query_row("SELECT max(id) FROM conversation_events", [], |row| row.get(0))
+        .query_row("SELECT max(id) FROM conversation_events", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     db.execute_batch(
         "CREATE TRIGGER fail_publication BEFORE INSERT ON conversation_events
@@ -106,12 +108,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     let event_names: Vec<_> = events.iter().map(|event| event.name.as_str()).collect();
     assert_eq!(
         event_names,
-        [
-            approvals::EVENT,
-            "item",
-            credential_requests::EVENT,
-            "item"
-        ]
+        [approvals::EVENT, "item", credential_requests::EVENT, "item"]
     );
     let payloads: Vec<Value> = events
         .iter()
@@ -135,5 +132,4 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
         "approval_interrupted_by_restart"
     );
     assert_eq!(payloads[3]["credentialRequest"], payloads[2]);
-
 }

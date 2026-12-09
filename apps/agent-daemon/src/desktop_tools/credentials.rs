@@ -115,10 +115,7 @@ pub(super) struct DispatchCredentials {
 }
 
 impl Proposal {
-    pub(super) async fn deliver(
-        self,
-        vault: &VaultStore,
-    ) -> Result<Delivery, &'static str> {
+    pub(super) async fn deliver(self, vault: &VaultStore) -> Result<Delivery, &'static str> {
         let AttachmentRequest {
             mut references,
             entries,
@@ -155,7 +152,14 @@ impl Proposal {
                 "The credential attachment is too large. Select fewer fields and confirm a fresh operation.",
             );
         }
-        Ok(Delivery { payload: bytes, checks: DispatchCredentials { revisions: self.revisions, handles, scope } })
+        Ok(Delivery {
+            payload: bytes,
+            checks: DispatchCredentials {
+                revisions: self.revisions,
+                handles,
+                scope,
+            },
+        })
     }
 }
 
@@ -222,7 +226,8 @@ mod tests {
                 proposal
                     .deliver(&vault)
                     .await
-                    .err().expect("unavailable one-time credential")
+                    .err()
+                    .expect("unavailable one-time credential")
                     .contains("one-time credential is unavailable")
             );
         }

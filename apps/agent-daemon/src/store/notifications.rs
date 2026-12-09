@@ -24,9 +24,15 @@ pub(crate) enum Kind {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum StoredNotification {
-    ActionableFailure { destination: NotificationDestination },
-    CredentialRequest { request_id: Uuid },
-    BackgroundResult { summary: String },
+    ActionableFailure {
+        destination: NotificationDestination,
+    },
+    CredentialRequest {
+        request_id: Uuid,
+    },
+    BackgroundResult {
+        summary: String,
+    },
     Kind(Kind),
 }
 
@@ -113,21 +119,24 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
         let entry = if name == EVENT {
             let (kind, destination, request_id, summary) =
                 match serde_json::from_str(row.get_ref(3)?.as_str()?)? {
-                    StoredNotification::Kind(kind) => (
-                        kind,
-                        NotificationDestination::Conversation,
-                        None,
-                        None,
-                    ),
+                    StoredNotification::Kind(kind) => {
+                        (kind, NotificationDestination::Conversation, None, None)
+                    }
                     StoredNotification::ActionableFailure { destination } => {
                         (Kind::ActionableFailure, destination, None, None)
                     }
-                    StoredNotification::CredentialRequest { request_id } => {
-                        (Kind::CredentialRequestRequired, NotificationDestination::Conversation, Some(request_id), None)
-                    }
-                    StoredNotification::BackgroundResult { summary } => {
-                        (Kind::BackgroundResult, NotificationDestination::Conversation, None, Some(summary))
-                    }
+                    StoredNotification::CredentialRequest { request_id } => (
+                        Kind::CredentialRequestRequired,
+                        NotificationDestination::Conversation,
+                        Some(request_id),
+                        None,
+                    ),
+                    StoredNotification::BackgroundResult { summary } => (
+                        Kind::BackgroundResult,
+                        NotificationDestination::Conversation,
+                        None,
+                        Some(summary),
+                    ),
                 };
             LiveEvent::Notification(Notification {
                 sequence,
@@ -281,9 +290,18 @@ mod tests {
                 })
                 .collect::<Vec<_>>(),
             [
-                (Kind::BackgroundResult, NotificationDestination::Conversation),
-                (Kind::ActionableFailure, NotificationDestination::Conversation),
-                (Kind::ActionableFailure, NotificationDestination::ScheduledTasks),
+                (
+                    Kind::BackgroundResult,
+                    NotificationDestination::Conversation
+                ),
+                (
+                    Kind::ActionableFailure,
+                    NotificationDestination::Conversation
+                ),
+                (
+                    Kind::ActionableFailure,
+                    NotificationDestination::ScheduledTasks
+                ),
             ],
         );
         assert!(

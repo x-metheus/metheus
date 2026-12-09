@@ -37,7 +37,10 @@ impl Store {
         answer: Reply,
         source: Report,
     ) -> Result<Published> {
-        debug_assert!(answer.parts.is_empty(), "delegated reports cannot store reply parts");
+        debug_assert!(
+            answer.parts.is_empty(),
+            "delegated reports cannot store reply parts"
+        );
         let published = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;

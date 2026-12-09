@@ -38,10 +38,12 @@ use crate::activity_problems::{
     READ_ONLY_CODE,
 };
 use crate::approvals::{self, CredentialDetail};
-use crate::ephemeral_credentials::{CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials};
+use crate::ephemeral_credentials::{
+    CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
+};
 use crate::store::Store;
-use crate::store::recovery::{self, ReceiptOwner};
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
+use crate::store::recovery::{self, ReceiptOwner};
 use crate::store::vault::{ResolvedCredential, SavedRevisions, VaultStore};
 
 pub(super) const LIST: &str = "vault_list";
@@ -50,8 +52,11 @@ const MAX_REDIRECTS: usize = 5;
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) fn scheduled_credential_failure(result: &ToolResult) -> Option<&str> {
     let refusal = result.refusal()?;
-    matches!(refusal.code(), Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED | EPHEMERAL_UNAVAILABLE))
-        .then(|| refusal.message())
+    matches!(
+        refusal.code(),
+        Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED | EPHEMERAL_UNAVAILABLE)
+    )
+    .then(|| refusal.message())
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -276,7 +281,13 @@ async fn execute(
     args: RequestArgs,
     arguments: Value,
 ) -> Result<Value, Failure> {
-    let RequestContext { bot, unattended, card_response, scope, owner } = context;
+    let RequestContext {
+        bot,
+        unattended,
+        card_response,
+        scope,
+        owner,
+    } = context;
     let Template {
         destination,
         references,
@@ -285,15 +296,22 @@ async fn execute(
     let mut effect = if !matches!(method, Method::GET | Method::HEAD) {
         let url = destination.0.to_string();
         let handles = args.credentials.clone();
-        Some(store.prepare_effect_with(bot, owner, move |db| {
-            let handles: Vec<_> = handles.iter().map(String::as_str).collect();
-            let scope = recovery::http_scope(db, &url, &handles)?;
-            recovery::effect_key(db, scope, REQUEST, arguments)
-        }).await.map_err(Failure::Effect)?)
+        Some(
+            store
+                .prepare_effect_with(bot, owner, move |db| {
+                    let handles: Vec<_> = handles.iter().map(String::as_str).collect();
+                    let scope = recovery::http_scope(db, &url, &handles)?;
+                    recovery::effect_key(db, scope, REQUEST, arguments)
+                })
+                .await
+                .map_err(Failure::Effect)?,
+        )
     } else {
         None
     };
-    let outcome_unknown = effect.as_ref().is_some_and(EffectPermit::requires_confirmation);
+    let outcome_unknown = effect
+        .as_ref()
+        .is_some_and(EffectPermit::requires_confirmation);
     let vault = store.vault();
     let mut resolved = resolve_credentials(&vault, scope, references.clone()).await?;
     check_bindings(&destination, &resolved)?;
@@ -307,7 +325,9 @@ async fn execute(
             })
             .collect(),
     );
-    let resolved_requires_approval = resolved.values().any(|credential| credential.require_approval_on_use);
+    let resolved_requires_approval = resolved
+        .values()
+        .any(|credential| credential.require_approval_on_use);
     let single_use = outcome_unknown || card_response || resolved_requires_approval;
     if single_use {
         if unattended && (card_response || resolved_requires_approval) {
@@ -373,7 +393,9 @@ async fn execute(
             store,
             event,
             None,
-            approvals::Check::database(move |db| VaultStore::saved_revisions_current(db, &expected)),
+            approvals::Check::database(move |db| {
+                VaultStore::saved_revisions_current(db, &expected)
+            }),
         )
         .await
         .map_err(|_| Failure::Vault)?
@@ -412,17 +434,34 @@ async fn execute(
                 prepared?,
                 resolved,
                 revisions,
-                EffectDispatch { effect, reservation: &mut reservation, store, scope, handles },
-            )).await;
+                EffectDispatch {
+                    effect,
+                    reservation: &mut reservation,
+                    store,
+                    scope,
+                    handles,
+                },
+            ))
+            .await;
             if let Some(reservation) = reservation {
                 let settlement = match &result {
                     Ok((status, _)) if status.is_success() => Settlement::Completed,
-                    Ok((status, _)) if status.is_client_error() && *status != StatusCode::REQUEST_TIMEOUT => Settlement::Rejected,
+                    Ok((status, _))
+                        if status.is_client_error() && *status != StatusCode::REQUEST_TIMEOUT =>
+                    {
+                        Settlement::Rejected
+                    }
                     _ => Settlement::Unknown,
                 };
-                reservation.settle(settlement).await.map_err(Failure::Effect)?;
+                reservation
+                    .settle(settlement)
+                    .await
+                    .map_err(Failure::Effect)?;
                 if matches!(settlement, Settlement::Unknown)
-                    && matches!(result, Err(Failure::Transport | Failure::TransientTransport))
+                    && matches!(
+                        result,
+                        Err(Failure::Transport | Failure::TransientTransport)
+                    )
                 {
                     return Err(Failure::Effect(DispatchError::OutcomeUnknown));
                 }
@@ -469,10 +508,15 @@ async fn call_deadline_uses_both_retry_slots_only_for_repeatable_reads() {
         let result = retry_reads(repeatable, || {
             attempts += 1;
             dispatch_with_deadline(std::future::pending::<Result<(StatusCode, ()), Failure>>())
-        }).await;
+        })
+        .await;
         assert!(matches!(result, Err(Failure::TransientTransport)));
         assert_eq!(attempts, expected_attempts);
-        let backoff = if repeatable { Duration::from_millis(300) } else { Duration::ZERO };
+        let backoff = if repeatable {
+            Duration::from_millis(300)
+        } else {
+            Duration::ZERO
+        };
         assert_eq!(start.elapsed(), CALL_TIMEOUT * expected_attempts + backoff);
     }
 }
@@ -526,10 +570,17 @@ async fn dispatch(
             let revisions = first_dispatch.take().unwrap_or_default();
             let scope = guard.scope.cloned();
             let handles = guard.handles.to_vec();
-            *guard.reservation = Some(effect.reserve(guard.store, move |tx| {
-                Ok(ephemeral_handles_current(scope.as_ref(), handles.iter().map(String::as_str))
-                    && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
-            }).await.map_err(Failure::Effect)?);
+            *guard.reservation = Some(
+                effect
+                    .reserve(guard.store, move |tx| {
+                        Ok(ephemeral_handles_current(
+                            scope.as_ref(),
+                            handles.iter().map(String::as_str),
+                        ) && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
+                    })
+                    .await
+                    .map_err(Failure::Effect)?,
+            );
         } else if let Some(revisions) = first_dispatch.take()
             && !vault
                 .mark_used(revisions)

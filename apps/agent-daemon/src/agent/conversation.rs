@@ -708,7 +708,11 @@ impl Conversations {
             Stage::Action(_) => DestinationKind::Model,
         };
         world.resource::<Journal>().store.activities.start(
-            bot, id, ActivityKind::ScheduledTask, &task.name, destination,
+            bot,
+            id,
+            ActivityKind::ScheduledTask,
+            &task.name,
+            destination,
         );
         match stage {
             Stage::Precheck(definition) => scheduled_tasks::check(world, id, bot, task, definition),
@@ -716,7 +720,13 @@ impl Conversations {
                 if let Some(model) = action.model {
                     let root = self.root(world, bot, action.history, model.clone(), first);
                     scheduled_tasks::spawn(
-                        world, root, id, task, action.finding, model, &action.completed_effects,
+                        world,
+                        root,
+                        id,
+                        task,
+                        action.finding,
+                        model,
+                        &action.completed_effects,
                     );
                 } else {
                     scheduled_tasks::model_unconfigured(world, id);
@@ -735,13 +745,23 @@ impl Conversations {
                 Ok(Some(run)) => self.start_scheduled(world, run, first),
                 Ok(None) => {
                     world.resource::<Journal>().store.activities.finish(
-                        bot, id, ActivityKind::ScheduledTask, TerminalStatus::Completed, None,
+                        bot,
+                        id,
+                        ActivityKind::ScheduledTask,
+                        TerminalStatus::Completed,
+                        None,
                     );
                 }
                 Err(_) => {
-                    let problem = metheus_protocol::ProblemKind::Daemon(metheus_protocol::Problem::StorageFailed);
+                    let problem = metheus_protocol::ProblemKind::Daemon(
+                        metheus_protocol::Problem::StorageFailed,
+                    );
                     world.resource::<Journal>().store.activities.finish(
-                        bot, id, ActivityKind::ScheduledTask, TerminalStatus::Failed, Some(&problem),
+                        bot,
+                        id,
+                        ActivityKind::ScheduledTask,
+                        TerminalStatus::Failed,
+                        Some(&problem),
                     );
                     world.write_message(rig_harness::AppExit::error());
                     return;
@@ -900,7 +920,11 @@ fn on_turn(
 fn on_model_request(
     built: On<Add<ModelRequest>>,
     calls: Query<(&CallOf, &ForAgent, &Effect, &ModelRequest), With<TurnCall>>,
-    mut turns: Query<(&mut ReplyTurn, Option<&DeliveredReports>, Option<&mut TurnDelivery>)>,
+    mut turns: Query<(
+        &mut ReplyTurn,
+        Option<&DeliveredReports>,
+        Option<&mut TurnDelivery>,
+    )>,
     roots: Query<&BotAgent>,
     writer: Res<ConversationWriter>,
     journal: Res<Journal>,
@@ -909,32 +933,50 @@ fn on_model_request(
     let Ok((&CallOf(turn), &ForAgent(agent), effect, request)) = calls.get(built.entity) else {
         return;
     };
-    let (Ok(&BotAgent(bot)), Ok((mut reply, reports, mut delivery))) = (roots.get(agent), turns.get_mut(turn)) else {
+    let (Ok(&BotAgent(bot)), Ok((mut reply, reports, mut delivery))) =
+        (roots.get(agent), turns.get_mut(turn))
+    else {
         return;
     };
-    let subscribers = delivery.as_ref().map_or(0, |delivery| delivery.streams.len());
+    let subscribers = delivery
+        .as_ref()
+        .map_or(0, |delivery| delivery.streams.len());
     if let Some(previous) = reply.model.filter(|step| step.effect != effect.id()) {
         // Steering can replace a streamed step before it commits an answer or any tools.
-        let streams = delivery.as_ref().map_or(&[][..], |delivery| delivery.admitted_streams(previous));
+        let streams = delivery
+            .as_ref()
+            .map_or(&[][..], |delivery| delivery.admitted_streams(previous));
         discard_segment(&journal, bot, previous.position, streams);
     }
     reply.begin_model_step(effect.id(), subscribers);
     let new_reports = reports.map_or(&[][..], |reports| &reports.0[reply.started_reports..]);
-    let new_sources = delivery.as_ref().map_or(&[][..], |delivery| &delivery.messages[delivery.started..]);
+    let new_sources = delivery
+        .as_ref()
+        .map_or(&[][..], |delivery| &delivery.messages[delivery.started..]);
     if !new_sources.is_empty() || !new_reports.is_empty() {
         let sources = new_sources.iter().map(|user| user.source).collect();
         let Ok(started) = writer.started(bot, reply.id, sources, new_reports.to_vec()) else {
-            commands.entity(built.entity).try_insert_if_new(Outcome::refused("work could not be stored"));
+            commands
+                .entity(built.entity)
+                .try_insert_if_new(Outcome::refused("work could not be stored"));
             return;
         };
-        let activity = if new_sources.is_empty() { ActivityStart::DelegatedReport } else { ActivityStart::Message };
-        journal.store.begin_activity(bot, reply.id, started, activity);
+        let activity = if new_sources.is_empty() {
+            ActivityStart::DelegatedReport
+        } else {
+            ActivityStart::Message
+        };
+        journal
+            .store
+            .begin_activity(bot, reply.id, started, activity);
         reply.started_reports += new_reports.len();
         if let Some(delivery) = &mut delivery {
             delivery.started = delivery.messages.len();
         }
     }
-    let Some(mut delivery) = delivery else { return; };
+    let Some(mut delivery) = delivery else {
+        return;
+    };
     let source = request.history.as_ref().and_then(|history| {
         delivery
             .messages
@@ -970,7 +1012,9 @@ fn on_tool_request(
     let Ok((&CallOf(turn), effect, &ForAgent(agent), tool, place)) = calls.get(added.entity) else {
         return;
     };
-    let Ok((reply, delivery, reports)) = turns.get(turn) else { return; };
+    let Ok((reply, delivery, reports)) = turns.get(turn) else {
+        return;
+    };
     let input = delivery
         .and_then(|delivery| delivery.source)
         .filter(|(id, ..)| effect.parent == Some(*id));
@@ -1138,10 +1182,7 @@ struct InterimReplySaveFailed;
 /// Rig adds InReply to the siblings in Commit, after appending their accepted
 /// assistant entry. BetweenStages runs before Admit builds or gates any of those calls.
 fn commit_interim_replies(
-    calls: Query<
-        (Entity, &CallOf, &ForAgent, &Effect, &InReply),
-        NewReplyCall,
-    >,
+    calls: Query<(Entity, &CallOf, &ForAgent, &Effect, &InReply), NewReplyCall>,
     mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>, Option<&TurnOutcome>)>,
     mut roots: Query<(&BotAgent, &Conversation, &mut LiveSources)>,
     scopes: ExecutionScopes,
@@ -1161,7 +1202,10 @@ fn commit_interim_replies(
             continue;
         };
         if turn.last_interim == Some(at.reply)
-            || matches!(ending, Some(TurnOutcome::Failed(_) | TurnOutcome::Stopped(_)))
+            || matches!(
+                ending,
+                Some(TurnOutcome::Failed(_) | TurnOutcome::Stopped(_))
+            )
         {
             continue;
         }
@@ -1194,13 +1238,14 @@ fn commit_interim_replies(
                 // so they never enter approval or other pre-dispatch processing.
                 for (sibling, &CallOf(owner), _, _, place) in &calls {
                     if owner == turn_entity && place.at().reply == at.reply {
-                        commands.entity(sibling).try_insert_if_new(Outcome::refused(reason));
+                        commands
+                            .entity(sibling)
+                            .try_insert_if_new(Outcome::refused(reason));
                     }
                 }
-                commands.entity(turn_entity).insert((
-                    InterimReplySaveFailed,
-                    TurnOutcome::Failed(reason.into()),
-                ));
+                commands
+                    .entity(turn_entity)
+                    .insert((InterimReplySaveFailed, TurnOutcome::Failed(reason.into())));
             }
         }
     }
@@ -1291,7 +1336,9 @@ fn finish_turns(world: &mut World) {
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => terminal_reply(
                     message,
                     staged,
-                    settled.get::<ReplyTurn>().is_some_and(ReplyTurn::has_interim_reply),
+                    settled
+                        .get::<ReplyTurn>()
+                        .is_some_and(ReplyTurn::has_interim_reply),
                 ),
                 _ => None,
             };
@@ -1318,7 +1365,9 @@ fn finish_turns(world: &mut World) {
             let turn = settled.take::<ReplyTurn>();
             let (mut streams, mut executions) = settled
                 .take::<TurnDelivery>()
-                .map_or_else(Default::default, |delivery| (delivery.streams, delivery.executions));
+                .map_or_else(Default::default, |delivery| {
+                    (delivery.streams, delivery.executions)
+                });
             executions.extend(settled.take::<ActiveExecution>());
             if let Some(stream) = settled.take::<ReplySink>() {
                 streams.push(stream);

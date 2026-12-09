@@ -48,7 +48,10 @@ fn tool_json(call: &ProviderCall) -> Value {
 }
 
 pub(super) async fn plans(daemon: &Daemon, client: &Client, bot: &str) -> Vec<Value> {
-    scheduled_tasks_list(daemon, client, bot).await["plans"].as_array().unwrap().clone()
+    scheduled_tasks_list(daemon, client, bot).await["plans"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 pub(super) async fn scheduled_tasks_list(daemon: &Daemon, client: &Client, bot: &str) -> Value {
@@ -65,7 +68,12 @@ pub(super) async fn scheduled_tasks_list(daemon: &Daemon, client: &Client, bot: 
         .unwrap()
 }
 
-pub(super) async fn wait_for_failures(daemon: &Daemon, client: &Client, bot: &str, count: usize) -> Vec<Value> {
+pub(super) async fn wait_for_failures(
+    daemon: &Daemon,
+    client: &Client,
+    bot: &str,
+    count: usize,
+) -> Vec<Value> {
     timeout(DEADLINE, async {
         loop {
             let list = scheduled_tasks_list(daemon, client, bot).await;
@@ -441,9 +449,15 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
         StatusCode::ACCEPTED
     );
     let failed = provider.next().await;
-    assert_eq!(brief_data(&failed)["problem"]["code"], "precheck_input_unreadable");
+    assert_eq!(
+        brief_data(&failed)["problem"]["code"],
+        "precheck_input_unreadable"
+    );
     reply(failed, "The release file could not be read.").await;
-    assert_eq!(scheduled_result(&mut events).await["text"], "The release file could not be read.");
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "The release file could not be read."
+    );
     assert_eq!(
         transcript(&daemon.read(&client, id).await)
             .iter()
@@ -829,14 +843,33 @@ async fn one_time_failure_notifies_without_timeline_items_and_can_be_dismissed_a
     let request = "Schedule the parcel check in three seconds in Etc/UTC.";
     let token = super::host_tools::pair(&daemon, &client, "Scheduled Action desktop").await;
     let mut alerts = ReplyStream::new(
-        client.get(format!("{}/conversations/events", daemon.url)).bearer_auth(token).send().await.unwrap(),
+        client
+            .get(format!("{}/conversations/events", daemon.url))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap(),
     );
     alerts.expect("caught_up").await;
-    let (mut stream, call, saved) = chat_tool(&daemon, &client, id, &mut provider, request, create(request, 3)).await;
+    let (mut stream, call, saved) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        create(request, 3),
+    )
+    .await;
     chat_reply(call, &mut stream, "Scheduled.").await;
     let action = provider.next().await;
     let before = daemon.snapshot(&client, id).await;
-    let mut events = daemon.events(&client, id, before["cursor"].as_str().unwrap().parse().unwrap()).await;
+    let mut events = daemon
+        .events(
+            &client,
+            id,
+            before["cursor"].as_str().unwrap().parse().unwrap(),
+        )
+        .await;
     action.finish().await;
     assert_eq!(events.until("scheduled_tasks").await, Value::Null);
     let notice = alerts.expect("device_notification").await;
@@ -859,20 +892,37 @@ async fn one_time_failure_notifies_without_timeline_items_and_can_be_dismissed_a
     let daemon = Daemon::start(&db, &provider).await;
     assert_eq!(scheduled_tasks_list(&daemon, &client, id).await, list);
     let run = failure["run"].as_str().unwrap();
-    let cursor = daemon.snapshot(&client, id).await["cursor"].as_str().unwrap().parse().unwrap();
+    let cursor = daemon.snapshot(&client, id).await["cursor"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let mut events = daemon.events(&client, id, cursor).await;
-    let dismiss = || client.delete(format!("{}/bots/{id}/scheduled-tasks/failures/{run}", daemon.url)).bearer_auth(SETTINGS_TOKEN).send();
+    let dismiss = || {
+        client
+            .delete(format!(
+                "{}/bots/{id}/scheduled-tasks/failures/{run}",
+                daemon.url
+            ))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+    };
     assert_eq!(dismiss().await.unwrap().status(), StatusCode::NO_CONTENT);
     assert_eq!(events.until("scheduled_tasks").await, Value::Null);
     assert_eq!(dismiss().await.unwrap().status(), StatusCode::NO_CONTENT);
-    assert_eq!(scheduled_tasks_list(&daemon, &client, id).await, json!({"plans": [], "failures": []}));
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, id).await,
+        json!({"plans": [], "failures": []})
+    );
     daemon.stop().await;
 }
 
 #[tokio::test]
 async fn transient_action_retries_are_bounded_and_authentication_requires_provider_settings() {
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("conversation/.metheus/metheus.sqlite3");
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
@@ -881,17 +931,29 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
     let webhook = webhooks::Webhook::create(&daemon, &client, id, &mut provider).await;
     webhook.accept(&daemon, &client, &json!({"build": 5})).await;
     let active_run_id = || {
-        rusqlite::Connection::open(&db).unwrap().query_row(
-            "SELECT active_run FROM scheduled_tasks", [], |row| row.get::<_, [u8; 16]>(0),
-        ).unwrap()
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT active_run FROM scheduled_tasks", [], |row| {
+                row.get::<_, [u8; 16]>(0)
+            })
+            .unwrap()
     };
     let first = provider.next().await;
     let run = active_run_id();
     assert!(run_brief(&first).contains(r#"{"build":5}"#));
     assert!(!run_brief(&first).contains("Retry this Action"));
-    first.tools(&[("write", "write", json!({"path":"retry-marker.txt", "content":"saved"}))]).await;
+    first
+        .tools(&[(
+            "write",
+            "write",
+            json!({"path":"retry-marker.txt", "content":"saved"}),
+        )])
+        .await;
     let continued = provider.next().await;
-    assert_eq!(std::fs::read_to_string(workspace.join("retry-marker.txt")).unwrap(), "saved");
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("retry-marker.txt")).unwrap(),
+        "saved"
+    );
     let before_failure = daemon.snapshot(&client, id).await;
     continued.text("Partial Action output").await;
     drop(continued);
@@ -907,32 +969,62 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
         retry.text("Partial Action output").await;
         drop(retry);
     }
-    let [failure]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1).await.try_into().unwrap();
+    let [failure]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1)
+        .await
+        .try_into()
+        .unwrap();
     assert_eq!(failure["problem"]["code"], "turn_provider_unavailable");
     assert_eq!(failure["settingsShortcut"], "providers");
-    assert_eq!(daemon.snapshot(&client, id).await["items"], before_failure["items"]);
+    assert_eq!(
+        daemon.snapshot(&client, id).await["items"],
+        before_failure["items"]
+    );
     assert!(provider.calls.try_recv().is_err());
 
-    put_settings(&client, &daemon,
-        json!({"provider": "openai", "model": MODEL, "apiKey": super::REJECTED_API_KEY}), StatusCode::OK,
-    ).await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": MODEL, "apiKey": super::REJECTED_API_KEY}),
+        StatusCode::OK,
+    )
+    .await;
     webhook.accept(&daemon, &client, &json!({"build": 6})).await;
     drop(provider.next().await);
     let failures = wait_for_failures(&daemon, &client, id, 2).await;
-    assert_eq!(failures[0]["problem"]["code"], "scheduled_action_provider_setup_required");
+    assert_eq!(
+        failures[0]["problem"]["code"],
+        "scheduled_action_provider_setup_required"
+    );
     assert_eq!(failures[0]["settingsShortcut"], "providers");
     assert!(!failures[0].to_string().contains(super::REJECTED_API_KEY));
     assert_ne!(failures[0]["run"], failure["run"]);
     assert!(provider.calls.try_recv().is_err());
 
     let stale = failure["run"].as_str().unwrap();
-    let dismiss = || client.delete(format!("{}/bots/{id}/scheduled-tasks/failures/{stale}", daemon.url)).bearer_auth(SETTINGS_TOKEN).send();
+    let dismiss = || {
+        client
+            .delete(format!(
+                "{}/bots/{id}/scheduled-tasks/failures/{stale}",
+                daemon.url
+            ))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+    };
     for _ in 0..2 {
         assert_eq!(dismiss().await.unwrap().status(), StatusCode::NO_CONTENT);
     }
-    assert_eq!(scheduled_tasks_list(&daemon, &client, id).await["failures"], json!([&failures[0]]));
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, id).await["failures"],
+        json!([&failures[0]])
+    );
 
-    put_settings(&client, &daemon, json!({"provider": "openai", "model": MODEL, "apiKey": OPENAI_KEY}), StatusCode::OK).await;
+    put_settings(
+        &client,
+        &daemon,
+        json!({"provider": "openai", "model": MODEL, "apiKey": OPENAI_KEY}),
+        StatusCode::OK,
+    )
+    .await;
     webhook.accept(&daemon, &client, &json!({"build": 7})).await;
     reply(provider.next().await, "Build 7 passed.").await;
     wait_for_failures(&daemon, &client, id, 0).await;
@@ -941,7 +1033,6 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
 
 #[tokio::test]
 async fn an_action_that_cannot_spawn_leaves_a_coded_failure() {
-
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -966,8 +1057,13 @@ async fn an_action_that_cannot_spawn_leaves_a_coded_failure() {
         .execute("UPDATE scheduled_tasks SET name = ''", [])
         .unwrap();
     let daemon = Daemon::start(&db, &provider).await;
-    webhook.accept(&daemon, &client, &json!({"parcel": 1})).await;
-    let [failure]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1).await.try_into().unwrap();
+    webhook
+        .accept(&daemon, &client, &json!({"parcel": 1}))
+        .await;
+    let [failure]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1)
+        .await
+        .try_into()
+        .unwrap();
     assert_eq!(failure["task"], saved["plan"]["id"]);
     assert_eq!(failure["problem"]["code"], "scheduled_action_failed");
     assert!(provider.calls.try_recv().is_err());
@@ -980,7 +1076,6 @@ async fn an_action_that_cannot_spawn_leaves_a_coded_failure() {
 
 #[tokio::test]
 async fn a_replacement_plan_with_the_same_name_keeps_the_original_failure_separate() {
-
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("retry/.metheus/metheus.sqlite3");
     let client = http_client();
@@ -1091,7 +1186,6 @@ async fn an_interrupted_one_time_task_reruns_and_is_removed_after_completion() {
 
 #[tokio::test]
 async fn recurring_action_retry_preserves_the_admitted_brief_when_the_plan_is_edited() {
-
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
@@ -1860,7 +1954,10 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     })
     .await
     .expect("the image-only corrective attempt completes successfully");
-    assert_eq!(scheduled_tasks_list(&daemon, &client, id).await["failures"], json!([]));
+    assert_eq!(
+        scheduled_tasks_list(&daemon, &client, id).await["failures"],
+        json!([])
+    );
     let snapshot = daemon.read(&client, id).await;
     let last = snapshot["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["id"], result["id"]);
@@ -1895,7 +1992,8 @@ async fn stage_chart(provider: &mut Provider) -> ProviderCall {
     let run = provider.next().await;
     assert!(tool_definition(&run, "attach_images").is_some());
     assert!(tool_definition(&run, "write").is_none());
-    run.text("I am collecting the chart for findings validation.").await;
+    run.text("I am collecting the chart for findings validation.")
+        .await;
     run.tools(&[("attach", "attach_images", json!({"paths":["chart.png"]}))])
         .await;
     let run = provider.next().await;

@@ -177,7 +177,12 @@ struct Pending {
 
 impl Pending {
     fn finish(self, execution: Result<Execution, DispatchFailure>) -> bool {
-        self.result.send(DesktopResult { execution, reservation: self.reservation }).is_ok()
+        self.result
+            .send(DesktopResult {
+                execution,
+                reservation: self.reservation,
+            })
+            .is_ok()
     }
 }
 
@@ -298,7 +303,9 @@ impl Desktops {
                 .get_mut(&device)
                 .filter(|peer| peer.id == session && !peer.events.is_closed())
                 .ok_or(AuthorizeError::Unavailable)?;
-            let pending = peer.pending.get_mut(&id)
+            let pending = peer
+                .pending
+                .get_mut(&id)
                 .filter(|pending| !pending.result.is_closed() && pending.approval.is_pending())
                 .ok_or(AuthorizeError::Unavailable)?;
             // The challenge travels only on the native desktop tool channel. Older clients
@@ -317,7 +324,14 @@ impl Desktops {
             Consent::Credentials(proposal) => match proposal.deliver(&self.store.vault()).await {
                 Ok(delivery) => Some(delivery),
                 Err(message) => {
-                    self.result(device, session, id, Execution::Refused { message: message.into() });
+                    self.result(
+                        device,
+                        session,
+                        id,
+                        Execution::Refused {
+                            message: message.into(),
+                        },
+                    );
                     return Err(AuthorizeError::CredentialsChanged);
                 }
             },
@@ -327,60 +341,78 @@ impl Desktops {
         });
         let desktops = self.clone();
         let runtime = tokio::runtime::Handle::current();
-        let release = self.store.with_connection(move |db| {
-            let tx = db.transaction()?;
-            let active: bool = tx.query_row(
+        let release = self
+            .store
+            .with_connection(move |db| {
+                let tx = db.transaction()?;
+                let active: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
                 [device.as_bytes()],
                 |row| row.get(0),
             )?;
-            if !active {
-                return Ok(Err(DispatchFailure::Interrupted));
-            }
-            if let Some(checks) = checks
-                && (!ephemeral_handles_current(checks.scope.as_ref(), checks.handles.iter().map(String::as_str))
-                    || !VaultStore::mark_used_in_dispatch(&tx, &checks.revisions)?)
-            {
-                return Ok(Err(DispatchFailure::Guard(DispatchError::Stale)));
-            }
-            if let Some(effect) = &effect
-                && let Err(error) = effect.reserve_in(&tx, id)?
-            {
-                return Ok(Err(DispatchFailure::Guard(error)));
-            }
-            tx.commit()?;
-            // Arm recovery before checking the native session again. A cancelled repeat
-            // must keep the uncertainty protected by the guard it just replaced.
-            let reservation = effect.map(|effect| effect.committed(desktops.store.clone(), id, runtime));
-            let mut sessions = desktops.sessions.lock().expect("desktop registry poisoned");
-            let Some(pending) = sessions.get_mut(&device)
-                .filter(|peer| peer.id == session && !peer.events.is_closed())
-                .and_then(|peer| peer.pending.get_mut(&id))
-                .filter(|pending| !pending.result.is_closed())
-            else {
-                return Ok(Err(DispatchFailure::Interrupted));
-            };
-            let mut approval = pending.approval.0.lock().expect("desktop approval poisoned");
-            if *approval != ApprovalState::Pending {
-                return Ok(Err(DispatchFailure::Interrupted));
-            }
-            pending.reservation = reservation;
-            *approval = ApprovalState::Approved;
-            drop(approval);
-            drop(pending.pending_consent.take());
-            Ok(Ok(payload))
-        }).await.unwrap_or_else(|cause| Err(DispatchFailure::Guard(DispatchError::storage(cause))));
+                if !active {
+                    return Ok(Err(DispatchFailure::Interrupted));
+                }
+                if let Some(checks) = checks
+                    && (!ephemeral_handles_current(
+                        checks.scope.as_ref(),
+                        checks.handles.iter().map(String::as_str),
+                    ) || !VaultStore::mark_used_in_dispatch(&tx, &checks.revisions)?)
+                {
+                    return Ok(Err(DispatchFailure::Guard(DispatchError::Stale)));
+                }
+                if let Some(effect) = &effect
+                    && let Err(error) = effect.reserve_in(&tx, id)?
+                {
+                    return Ok(Err(DispatchFailure::Guard(error)));
+                }
+                tx.commit()?;
+                // Arm recovery before checking the native session again. A cancelled repeat
+                // must keep the uncertainty protected by the guard it just replaced.
+                let reservation =
+                    effect.map(|effect| effect.committed(desktops.store.clone(), id, runtime));
+                let mut sessions = desktops.sessions.lock().expect("desktop registry poisoned");
+                let Some(pending) = sessions
+                    .get_mut(&device)
+                    .filter(|peer| peer.id == session && !peer.events.is_closed())
+                    .and_then(|peer| peer.pending.get_mut(&id))
+                    .filter(|pending| !pending.result.is_closed())
+                else {
+                    return Ok(Err(DispatchFailure::Interrupted));
+                };
+                let mut approval = pending
+                    .approval
+                    .0
+                    .lock()
+                    .expect("desktop approval poisoned");
+                if *approval != ApprovalState::Pending {
+                    return Ok(Err(DispatchFailure::Interrupted));
+                }
+                pending.reservation = reservation;
+                *approval = ApprovalState::Approved;
+                drop(approval);
+                drop(pending.pending_consent.take());
+                Ok(Ok(payload))
+            })
+            .await
+            .unwrap_or_else(|cause| Err(DispatchFailure::Guard(DispatchError::storage(cause))));
         match release {
             Ok(payload) => Ok(payload),
             Err(failure) => {
                 let credential_error = matches!(failure, DispatchFailure::Guard(_));
                 let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
-                if let Some(pending) = sessions.get_mut(&device).filter(|peer| peer.id == session)
+                if let Some(pending) = sessions
+                    .get_mut(&device)
+                    .filter(|peer| peer.id == session)
                     .and_then(|peer| peer.pending.remove(&id))
                 {
                     pending.finish(Err(failure));
                 }
-                Err(if credential_error { AuthorizeError::CredentialsChanged } else { AuthorizeError::Unavailable })
+                Err(if credential_error {
+                    AuthorizeError::CredentialsChanged
+                } else {
+                    AuthorizeError::Unavailable
+                })
             }
         }
     }
@@ -429,7 +461,10 @@ impl Desktops {
                 return Err(DispatchFailure::NativeConsentRequired);
             }
             let mut request = json!({ "id": id, "name": name, "arguments": arguments });
-            let confirmation = effect.as_ref().filter(|effect| effect.requires_confirmation()).map(|_| Uuid::new_v4());
+            let confirmation = effect
+                .as_ref()
+                .filter(|effect| effect.requires_confirmation())
+                .map(|_| Uuid::new_v4());
             if let Some(confirmation) = confirmation {
                 request["outcomeUnknown"] = json!(true);
                 request["confirmation"] = json!(confirmation);
@@ -482,14 +517,20 @@ impl Desktops {
         if let Err(error) = notification {
             tracing::warn!(%error, "Could not record desktop approval notification");
         }
-        let DesktopResult { execution, reservation } = receive.await.map_err(|_| DispatchFailure::Interrupted)?;
+        let DesktopResult {
+            execution,
+            reservation,
+        } = receive.await.map_err(|_| DispatchFailure::Interrupted)?;
         if let Some(reservation) = reservation {
             let settlement = match execution {
                 Ok(Execution::Completed { .. }) => Settlement::Completed,
                 Ok(Execution::Refused { .. } | Execution::Denied) => Settlement::Rejected,
                 _ => Settlement::Unknown,
             };
-            reservation.settle(settlement).await.map_err(DispatchFailure::Guard)?;
+            reservation
+                .settle(settlement)
+                .await
+                .map_err(DispatchFailure::Guard)?;
         }
         execution
     }
@@ -1350,7 +1391,11 @@ impl Serve for DesktopCall {
     }
 
     async fn serve(&self, kind: EffectKind, _: Dispatch) -> Reply {
-        let EffectKind::ToolCall { name: operation, args } = kind else {
+        let EffectKind::ToolCall {
+            name: operation,
+            args,
+        } = kind
+        else {
             return Reply::Outcome(Err(ErrorReport::new(
                 ErrorKind::Internal,
                 "expected a desktop tool call",
@@ -1380,10 +1425,21 @@ impl Serve for DesktopCall {
             let (bot, device, owner) = (target.bot, target.device, self.owner);
             let fingerprint = serde_json::Value::Object(arguments.clone());
             let task = self.runtime.spawn(async move {
-                store.prepare_effect(bot, owner, EffectScope::Desktop { device }, operation.to_string(), fingerprint).await
+                store
+                    .prepare_effect(
+                        bot,
+                        owner,
+                        EffectScope::Desktop { device },
+                        operation.to_string(),
+                        fingerprint,
+                    )
+                    .await
             });
             let _abort = AbortOnDrop(task.abort_handle());
-            match task.await.unwrap_or_else(|cause| Err(DispatchError::storage(cause.into()))) {
+            match task
+                .await
+                .unwrap_or_else(|cause| Err(DispatchError::storage(cause.into())))
+            {
                 Ok(effect) => Some(effect),
                 Err(error) => return error.reply(),
             }
@@ -1431,7 +1487,9 @@ impl Serve for DesktopCall {
         let destination = target.clone();
         let tool = self.tool;
         let task = self.runtime.spawn(async move {
-            desktops.execute(&destination, tool, arguments.into(), credentials, effect).await
+            desktops
+                .execute(&destination, tool, arguments.into(), credentials, effect)
+                .await
         });
         let _abort = AbortOnDrop(task.abort_handle());
         let execution = task.await.unwrap_or(Err(DispatchFailure::Interrupted));
@@ -1447,14 +1505,34 @@ impl Serve for DesktopCall {
                 };
                 ToolResult::success(output)
             }
-            Ok(Execution::Denied) => ToolResult::failed(ToolExecutionError::refused(format!("The user on {name} denied this operation."))),
-            Ok(Execution::Refused { message }) => ToolResult::failed(ToolExecutionError::refused(format!("{name}: {message}"))),
-            Ok(Execution::Failed { message }) => ToolResult::failed(ToolExecutionError::other(format!("{name}: {message}"))),
-            Err(DispatchFailure::Offline) => ToolResult::failed(ToolExecutionError::refused(format!("{name} is offline or unavailable."))),
-            Err(DispatchFailure::Busy) => ToolResult::failed(ToolExecutionError::refused(format!("{name} cannot receive more tool requests."))),
-            Err(DispatchFailure::NativeConsentRequired) => ToolResult::failed(ToolExecutionError::refused("Credential delivery requires an updated Desktop App paired over trusted HTTPS. For an older pairing, pair the Target Device again over HTTPS and request a new call on the newly paired device.")),
-            Err(DispatchFailure::Interrupted) => ToolResult::failed(ToolExecutionError::cancelled(format!("{name} disconnected before returning a result. Ask the user to reconnect the Target Device before requesting the operation again."))),
-            Err(DispatchFailure::OutcomeUnknown) => ToolResult::failed(DispatchError::OutcomeUnknown.tool_error()),
+            Ok(Execution::Denied) => ToolResult::failed(ToolExecutionError::refused(format!(
+                "The user on {name} denied this operation."
+            ))),
+            Ok(Execution::Refused { message }) => {
+                ToolResult::failed(ToolExecutionError::refused(format!("{name}: {message}")))
+            }
+            Ok(Execution::Failed { message }) => {
+                ToolResult::failed(ToolExecutionError::other(format!("{name}: {message}")))
+            }
+            Err(DispatchFailure::Offline) => ToolResult::failed(ToolExecutionError::refused(
+                format!("{name} is offline or unavailable."),
+            )),
+            Err(DispatchFailure::Busy) => ToolResult::failed(ToolExecutionError::refused(format!(
+                "{name} cannot receive more tool requests."
+            ))),
+            Err(DispatchFailure::NativeConsentRequired) => {
+                ToolResult::failed(ToolExecutionError::refused(
+                    "Credential delivery requires an updated Desktop App paired over trusted HTTPS. For an older pairing, pair the Target Device again over HTTPS and request a new call on the newly paired device.",
+                ))
+            }
+            Err(DispatchFailure::Interrupted) => {
+                ToolResult::failed(ToolExecutionError::cancelled(format!(
+                    "{name} disconnected before returning a result. Ask the user to reconnect the Target Device before requesting the operation again."
+                )))
+            }
+            Err(DispatchFailure::OutcomeUnknown) => {
+                ToolResult::failed(DispatchError::OutcomeUnknown.tool_error())
+            }
             Err(DispatchFailure::Guard(error)) => ToolResult::failed(error.tool_error()),
         };
         Reply::Outcome(Ok(Answered::ToolResult { result }))

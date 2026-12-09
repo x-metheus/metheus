@@ -69,7 +69,10 @@ async fn an_oversized_active_turn_fails_before_dispatch() {
     let conflict: serde_json::Value = retry.json().await.unwrap();
     assert_eq!(conflict["code"], "turn_retry_unavailable");
     let after = daemon.snapshot(&client, bot).await;
-    assert_eq!(after["items"][0]["work"]["problem"]["code"], "turn_context_retryable");
+    assert_eq!(
+        after["items"][0]["work"]["problem"]["code"],
+        "turn_context_retryable"
+    );
     daemon.stop().await;
 }
 

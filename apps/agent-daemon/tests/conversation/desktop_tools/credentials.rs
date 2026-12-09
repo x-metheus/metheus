@@ -1,5 +1,5 @@
-use super::*;
 use super::super::settings_json;
+use super::*;
 
 #[tokio::test]
 async fn desktop_credentials_require_fresh_native_consent_on_the_original_session() {
@@ -183,7 +183,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     tool(provider.next().await, 3, "desktop_shell", args.clone()).await;
     let original = desktop.expect("request").await;
     assert_proposal(&original);
-    let response = approve(&session, &original, owner, Some(NATIVE)).await.unwrap();
+    let response = approve(&session, &original, owner, Some(NATIVE))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.json::<Value>().await.unwrap(), json!([SAMPLE]));
 
@@ -202,7 +204,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     assert_eq!(client.patch(format!("{vault}/{handle}")).bearer_auth(owner)
         .json(&json!({"revision":credential["revision"], "fields":[{"name":"sample", "value":ROTATED}]}))
         .send().await.unwrap().status(), StatusCode::OK);
-    let response = approve(&new_session, &stale, owner, Some(NATIVE)).await.unwrap();
+    let response = approve(&new_session, &stale, owner, Some(NATIVE))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(response.bytes().await.unwrap().is_empty());
     let call = provider.next().await;
@@ -213,7 +217,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     assert_proposal(&fresh);
     assert_eq!(fresh["outcomeUnknown"], true);
     assert_ne!(fresh["id"], stale["id"]);
-    let response = approve(&session, &fresh, owner, Some(NATIVE)).await.unwrap();
+    let response = approve(&session, &fresh, owner, Some(NATIVE))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(response.bytes().await.unwrap().is_empty());
     let insecure = client
@@ -255,7 +261,12 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             .status(),
         StatusCode::NO_CONTENT
     );
-    chat_reply(provider.next().await, &mut reply, "The desktop command completed.").await;
+    chat_reply(
+        provider.next().await,
+        &mut reply,
+        "The desktop command completed.",
+    )
+    .await;
     daemon.stop().await;
 }
 
