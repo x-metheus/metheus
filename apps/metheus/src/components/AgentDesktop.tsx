@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
-import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -226,10 +226,10 @@ function DisconnectService({ scope }: { scope: ConnectionScope }) {
         </AlertDialogHeader>
         {error && <ProblemDisplay problem={error} />}
         <AlertDialogFooter>
-          <Button ref={cancel} variant="outline" disabled={busy} onClick={() => setOpen(false)}>{translate(locale, "conversation.cancel")}</Button>
-          <Button variant="destructive" disabled={busy} onClick={() => void disconnect()}>
+          <AlertDialogCancel ref={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void disconnect()}>
             {busy && <Spinner data-icon="inline-start" />} {translate(locale, "connection.disconnect")}
-          </Button>
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -561,10 +561,10 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
       </AlertDialogHeader>
       {notice}
       <AlertDialogFooter>
-        <Button ref={cancelRef} variant="outline" onClick={close} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
-        <Button variant="destructive" disabled={busy} onClick={() => void save()}>
+        <AlertDialogCancel ref={cancelRef} disabled={busy}>{translate(locale, "conversation.cancel")}</AlertDialogCancel>
+        <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void save()}>
           {busy ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />} {translate(locale, "conversation.nav.deletePermanently")}
-        </Button>
+        </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>;

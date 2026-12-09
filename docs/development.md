@@ -45,7 +45,7 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `mise run test-daemon-unit` | Run Agent Daemon unit tests only |
 | `mise run test-daemon-fast` | Run Agent Daemon tests without compiling the local Recall ML stack |
 | `mise run check-rust` | Check `cargo fmt --all -- --check` and workspace Clippy lints across default, all-feature, and no-default-feature targets |
-| `mise run gen-types` | Regenerate the checked-in Tauri `bindings.ts` snapshot (compiles and runs a Cargo test) |
+| `mise run gen-types` | Regenerate the checked-in `bindings.ts` and `daemonApi.ts` snapshots |
 | `mise run clean-build-cache` | Prune stale per-worktree Cargo `build-dir` caches older than `DAYS=7` (`DAYS=0` removes all) |
 | `bun --cwd=apps/metheus install --frozen-lockfile` | Install the desktop's locked dependencies |
 | `mise run daemon` | Build and start the standalone Agent Daemon |
@@ -54,7 +54,7 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `bun --cwd=apps/metheus run test` | Run the desktop's Bun tests |
 | `bun --cwd=tools/release run typecheck` | Check standalone release-tool TypeScript types |
 
-Note: both `mise run gen-types` and `UPDATE_DAEMON_API=1 cargo test --locked -p metheus-agent-daemon daemon_api` compile and run Cargo tests to regenerate TypeScript bindings, and `apps/metheus/tsconfig.json` includes `tests/`—keep test fixtures aligned when updating wire types, and defer binding regeneration and test execution to the pre-PR verification gate on multi-ticket integration branches.
+The Cargo tests behind `mise run gen-types` also refresh the `conversation-snapshot-wire.ts` fixture. The desktop typecheck includes `tests/`, so keep test fixtures aligned with wire changes.
 
 
 ### Standalone daemon
@@ -78,7 +78,8 @@ When running `/to-tickets` and `/implement-spec` for a multi-ticket specificatio
   - **Tier 1 (Pure frontend / TS, no regenerated bindings needed)**: run focused `bun --cwd=apps/metheus test <file>` and `bun --cwd=apps/metheus run typecheck` inside the ticket.
   - **Tier 2 (Isolated Rust unit logic, no wire or binding changes)**: run `CARGO_INCREMENTAL=0 mise run test-daemon-unit -- <filter>` as needed without compiling integration or Tauri binaries.
   - **Tier 3 (Cross-protocol, schema migration, or binding-dependent changes)**: update code and deterministic test source by inspection only; defer compilation, binding regeneration, and test execution to the pre-PR gate.
-  - **Pre-PR Verification Gate (final ticket)**: regenerate `daemonApi.ts`, `bindings.ts`, and `conversation-snapshot-wire.ts` with zero-drift checks, run `mise run check-rust`, full Rust and desktop Bun suites, and one-time `mise run dev` live verification before PR merge.
+  - **Pre-PR Verification Gate (final ticket)** runs `mise run gen-types`, checks generated files for drift, and runs `mise run check-rust`, the full Rust and desktop Bun suites, and one `mise run dev` live verification before merge.
+- Before `/code-review` or opening the integration PR, run `git fetch origin main` and use `origin/main` for the diff and merge. After the PR merges, archive child workspaces and subagents and remove `ready-for-agent` from closed tickets.
 
 ### Desktop releases
 
