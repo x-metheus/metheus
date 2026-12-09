@@ -435,6 +435,12 @@
           "markdownDescription": "Enables the open_browser command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_log_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-log-folder",
+          "markdownDescription": "Enables the open_log_folder command without any pre-configured scope."
+        },
+        {
           "description": "Enables the pair_local_connection command without any pre-configured scope.",
           "type": "string",
           "const": "allow-pair-local-connection",
@@ -625,6 +631,12 @@
           "type": "string",
           "const": "deny-open-browser",
           "markdownDescription": "Denies the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_log_folder command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-log-folder",
+          "markdownDescription": "Denies the open_log_folder command without any pre-configured scope."
         },
         {
           "description": "Denies the pair_local_connection command without any pre-configured scope.",

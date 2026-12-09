@@ -10,6 +10,7 @@ import { problemFromError } from "../lib/problems.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands } from "../lib/generated/bindings.ts";
 import { AboutLink } from "./About.tsx";
+import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, shellProblems }: {
@@ -78,6 +79,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         </p>}
         {problem && <ProblemDisplay problem={problem} />}
         {shellProblems}
+        <CopyDiagnostics protocolBlock={{ mismatch, local }} />
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
         <Button disabled={busy || checking} onClick={() => void recover()}>

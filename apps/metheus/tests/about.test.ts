@@ -21,15 +21,15 @@ test("the waiting-for-daemon page opens About while the daemon is unavailable", 
   await exerciseAbout("waiting");
 });
 
-test("the protocol block page opens About with the App version", async () => {
+test("the protocol block page copies desktop diagnostics and opens About", async () => {
   await exerciseAbout("protocol");
 });
 
-test("the Desktop Settings About section shows the remote Agent Daemon version", async () => {
+test("remote About copies diagnostics with a temporary provider opt-in and opens only App logs", async () => {
   await exerciseAbout("settings");
 });
 
-test("About shows the local Agent Daemon version", async () => {
+test("local About offers both log folders and shows the Agent Daemon version", async () => {
   await exerciseAbout("local");
 });
 

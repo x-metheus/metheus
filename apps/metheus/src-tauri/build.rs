@@ -3,6 +3,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "bootstrap",
             "desktop_diagnostics",
+            "open_log_folder",
             "daemon_json_request",
             "preview_daemon_attachment",
             "download_daemon_attachment",

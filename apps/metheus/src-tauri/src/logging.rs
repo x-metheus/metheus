@@ -1,5 +1,7 @@
 //! App log directory resolution before creating a native runtime.
 
+pub(super) mod folders;
+
 use std::path::{Path, PathBuf};
 
 pub(super) use metheus_logging::install_panic_hook;
