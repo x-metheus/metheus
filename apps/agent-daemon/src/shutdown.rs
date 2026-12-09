@@ -12,11 +12,16 @@ use axum::{Json, Router};
 use bevy_ecs::resource::Resource;
 use futures::StreamExt;
 use metheus_daemon_instance::{MANAGED_SHUTDOWN_TOKEN_HEADER, ManagedSessionIdentity};
+use rig_harness::prelude::Wake;
 use ring::digest::{self, Digest};
 use serde::Serialize;
 use subtle::ConstantTimeEq;
-use tokio::sync::{Notify, RwLock, watch};
-use tokio::time::Instant;
+use tokio::sync::{Notify, RwLock, oneshot, watch};
+use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::{Instant, timeout_at};
+
+use crate::conversation_writer::ConversationWriter;
+use crate::store::Store;
 
 const BUDGET: Duration = Duration::from_secs(5);
 
@@ -25,6 +30,17 @@ struct ManagedProcess {
     #[serde(flatten)]
     identity: ManagedSessionIdentity,
     pid: u32,
+}
+
+/// Running daemon tasks and storage that must be stopped in shutdown order.
+pub(crate) struct Drain {
+    pub(crate) wake: Wake,
+    pub(crate) subscriptions: AbortHandle,
+    pub(crate) conversations: ConversationWriter,
+    pub(crate) writer: JoinHandle<()>,
+    pub(crate) store: Store,
+    pub(crate) close_http: oneshot::Sender<()>,
+    pub(crate) http: JoinHandle<()>,
 }
 
 #[derive(Clone, Resource)]
@@ -53,9 +69,14 @@ impl Shutdown {
         }))
     }
 
-    pub(crate) fn mount(
+    /// Gates API writes and streams for both managed and standalone launches.
+    pub(crate) fn with_admission(&self, router: Router) -> Router {
+        router.layer(middleware::from_fn_with_state(self.clone(), requests))
+    }
+
+    /// Provides the internal control routes for a launch with a managed token.
+    pub(crate) fn managed_routes(
         &self,
-        router: Router,
         token: Digest,
         session: Option<ManagedSessionIdentity>,
     ) -> Router {
@@ -77,16 +98,65 @@ impl Shutdown {
                 }),
             );
         }
-        router
-            .layer(middleware::from_fn_with_state(self.clone(), requests))
-            .merge(internal.route_layer(middleware::from_fn_with_state(token, authenticate)))
+        internal.route_layer(middleware::from_fn_with_state(token, authenticate))
+    }
+
+    /// Stops admission and starts the shutdown budget on the first request.
+    pub(crate) fn request(&self) {
+        self.0.deadline.send_if_modified(|deadline| {
+            if deadline.is_some() {
+                return false;
+            }
+            *deadline = Some(Instant::now() + BUDGET);
+            true
+        });
     }
 
     pub(crate) fn requested(&self) -> bool {
         self.0.deadline.borrow().is_some()
     }
 
-    pub(crate) async fn deadline(&self) -> Instant {
+    /// Waits for a request and drains the daemon before handing control back to its process owner.
+    pub(crate) async fn drain(
+        self,
+        Drain {
+            wake,
+            subscriptions,
+            conversations,
+            writer,
+            store,
+            close_http,
+            http,
+        }: Drain,
+    ) {
+        let deadline = self.deadline().await;
+        let writer_abort = writer.abort_handle();
+        if timeout_at(deadline, async {
+            self.wait_for_streams().await;
+            self.request_work_cancellation();
+            subscriptions.abort();
+            wake.wake();
+            self.wait_for_work_and_writes().await;
+            conversations.drain();
+            let _ = writer.await;
+            store.drain().await;
+            let _ = close_http.send(());
+            let _ = http.await;
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!("Agent Daemon shutdown deadline reached");
+            self.request_work_cancellation();
+            subscriptions.abort();
+            self.close_storage();
+            writer_abort.abort();
+        }
+        self.0.exit_ready.store(true, Ordering::Release);
+        wake.wake();
+    }
+
+    async fn deadline(&self) -> Instant {
         let mut deadline = self.0.deadline.subscribe();
         deadline
             .wait_for(Option::is_some)
@@ -95,11 +165,11 @@ impl Shutdown {
             .expect("shutdown deadline was set")
     }
 
-    pub(crate) async fn wait_for_streams(&self) {
+    async fn wait_for_streams(&self) {
         let _closed = self.0.streams.write().await;
     }
 
-    pub(crate) fn request_work_cancellation(&self) {
+    fn request_work_cancellation(&self) {
         self.0.cancel_work.send_replace(true);
     }
 
@@ -120,7 +190,7 @@ impl Shutdown {
         self.0.work_cancelled.notify_one();
     }
 
-    pub(crate) async fn wait_for_work_and_writes(&self) {
+    async fn wait_for_work_and_writes(&self) {
         self.0.work_cancelled.notified().await;
         // The deadline gate already rejects new writers. This waits for earlier admissions.
         let _drained = self.0.writes.write().await;
@@ -132,10 +202,6 @@ impl Shutdown {
 
     pub(crate) fn storage_closed(&self) -> bool {
         self.0.storage_closed.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn allow_exit(&self) {
-        self.0.exit_ready.store(true, Ordering::Release);
     }
 
     pub(crate) fn exit_ready(&self) -> bool {
@@ -206,12 +272,6 @@ fn check_token(expected: &Digest, headers: &HeaderMap) -> Result<(), StatusCode>
 }
 
 async fn request_shutdown(State(shutdown): State<Shutdown>) -> StatusCode {
-    shutdown.0.deadline.send_if_modified(|deadline| {
-        if deadline.is_some() {
-            return false;
-        }
-        *deadline = Some(Instant::now() + BUDGET);
-        true
-    });
+    shutdown.request();
     StatusCode::ACCEPTED
 }
