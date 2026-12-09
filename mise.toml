@@ -40,5 +40,8 @@ fi
 """
 
 [tasks.gen-types]
-description = "Regenerate the checked-in Tauri bindings.ts snapshot"
-run = "UPDATE_TAURI_BINDINGS=1 cargo test --locked -p metheus tauri_bindings_match_the_checked_in_typescript"
+description = "Regenerate the checked-in Tauri bindings.ts and daemonApi.ts snapshots"
+run = """
+UPDATE_TAURI_BINDINGS=1 cargo test --locked -p metheus tauri_bindings_match_the_checked_in_typescript &&
+UPDATE_DAEMON_API=1 cargo test --locked -p metheus-agent-daemon daemon_api
+"""

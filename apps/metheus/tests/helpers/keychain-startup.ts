@@ -2,6 +2,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { BootstrapState } from "../../src/lib/generated/bindings.ts";
+import { nativeDefaults } from "./native-defaults.ts";
 
 // A startup needs fresh module state because the app retains its connection for its lifetime.
 self.onmessage = async ({ data: error }) => {
@@ -26,8 +27,7 @@ self.onmessage = async ({ data: error }) => {
       preferredLanguages: ["ja"], macos: false,
       protocol: { version: 7 }, problem: error,
     } satisfies BootstrapState;
-    if (["set_automatic_update_checks", "set_desktop_tools_enabled", "pending_pairing_request", "set_native_display_language"].includes(command)) return null;
-    throw new Error(`Unexpected startup command ${command}`);
+    return nativeDefaults(command);
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());

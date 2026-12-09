@@ -84,6 +84,16 @@ impl InstallLock {
     }
 }
 
+/// Unlock before closing so a concurrent child between `fork()` and `exec()`
+/// cannot cause a transient `WouldBlock` by retaining the file descriptor.
+/// `Installing::restart` keeps the guard alive until process exit.
+#[cfg(unix)]
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 pub(super) fn try_lock(directory: &Path) -> io::Result<Option<InstallLock>> {
     fs::create_dir_all(directory)?;
     // Keep the file in place so every process locks the same file even after a crash.
@@ -118,5 +128,32 @@ pub(super) fn try_lock_at_login(
         Ok(_) => Ok(Some(lock)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(lock)),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_the_lock_releases_it_with_an_inherited_descriptor_open() {
+        let directory = tempfile::tempdir().expect("create install directory");
+        let guard = try_lock(directory.path())
+            .expect("lock install directory")
+            .expect("install lock is available");
+        // A forked child shares the same open file description until exec closes its copy.
+        let inherited = guard
+            .file
+            .try_clone()
+            .expect("duplicate the lock descriptor");
+        assert!(try_lock(directory.path())
+            .expect("check install lock")
+            .is_none());
+
+        drop(guard);
+        assert!(try_lock(directory.path())
+            .expect("reacquire install lock")
+            .is_some());
+        drop(inherited);
     }
 }

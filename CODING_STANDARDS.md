@@ -26,5 +26,7 @@ Judgement-call standards enforced during code review (`.agents/skills/code-revie
 
 ## Desktop Frontend & i18n
 
+- Share one confirmation and warning guard across every UI entry point for the same action, including the update banner, About, and the protocol block page.
+- Fail closed on timeouts or transport errors in destructive or process-stop checks, such as probing a Managed Agent Daemon before an update. Fail open for advisory UI hints, such as a remote protocol `/health` refresh, so verified offline actions stay available.
 - Preserve the last confirmed TanStack Query `data` for safety guards (e.g., `settings.data?.active === null`) so failed background refetches never fail open; invalidate cached settings on `provider_unconfigured` signals.
 - Follow shadcn component composition (`CardTitle`, semantic headings) and [docs/i18n.md](docs/i18n.md): use **Agent Daemon** consistently and keep all 4 Display Languages (`en`, `ja`, `zh-Hans`, `zh-Hant`) complete.

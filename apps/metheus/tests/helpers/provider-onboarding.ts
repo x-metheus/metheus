@@ -6,6 +6,7 @@ import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLTextAre
 import { act } from "react";
 import type { AgentBot, AgentSettings, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
 import type { BootstrapState, CancellationHandle, ConnectionScope, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
+import { nativeDefaults } from "./native-defaults.ts";
 
 const emptySettings: AgentSettings = { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true };
 const savedSettings: AgentSettings = {
@@ -69,13 +70,6 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     const args = payload as Record<string, unknown>;
     switch (command) {
       case "bootstrap": return current;
-      case "pending_pairing_request":
-      case "set_automatic_update_checks":
-      case "set_native_display_language":
-      case "set_desktop_tools_enabled":
-      case "register_daemon_request":
-      case "acknowledge_daemon_stream":
-      case "cancel_daemon_request": return null;
       case "pair_remote_connection":
         current = { ...current, paired: true, baseUrl: String(args.baseUrl), connectionGeneration: "1" };
         return current;
@@ -145,7 +139,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         (args.frames as Channel<StreamFrame>).onmessage({ connectionGeneration, sequence: 0, payload: { kind: "connected" } });
         return new Promise<JsonResponse>(() => {});
       }
-      default: throw new Error(`Unexpected native command ${command}`);
+      default: return nativeDefaults(command);
     }
   }, { shouldMockEvents: true });
 

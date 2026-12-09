@@ -4,6 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window, type Element as DomElement, type HTMLElement as DomHTMLElement } from "happy-dom";
 import { act } from "react";
 import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
+import { nativeDefaults } from "./native-defaults.ts";
 
 type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
   | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error" | "about-remote-mismatch"
@@ -171,11 +172,6 @@ async function exercise(entry: Entry) {
         await publishUpdate({ activity: { kind: "idle" }, ready: { version: "2.0.0", protocolVersion: 7 } });
         return null;
       })();
-      case "set_application_menu_labels":
-      case "pending_pairing_request":
-      case "register_daemon_request":
-      case "cancel_daemon_request":
-      case "set_desktop_tools_enabled": return null;
       case "ensure_local_daemon": {
         checkedAfterStart = daemonStarted;
         return daemonStarted || entry === "banner-local"
@@ -230,9 +226,8 @@ async function exercise(entry: Entry) {
         } : [];
         return { connectionGeneration: scope.connectionGeneration, status: 200, outcome: { kind: "json", body } };
       }
-      case "set_native_display_language": return null;
       case "stream_daemon_events": return new Promise(() => {});
-      default: throw new Error(`Unexpected native command ${command}`);
+      default: return nativeDefaults(command);
     }
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");

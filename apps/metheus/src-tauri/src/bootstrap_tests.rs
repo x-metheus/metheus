@@ -1,4 +1,4 @@
-use std::{env, fs, path::Path};
+use std::{collections::BTreeSet, env, fs, path::Path};
 
 use serde_json::{json, Value};
 use specta_typescript::Typescript;
@@ -764,19 +764,42 @@ fn main_capability_matches_all_tauri_commands() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/generated/bindings.ts"),
     )
     .expect("read bindings.ts");
-    let mut expected: std::collections::BTreeSet<String> = bindings
+    let command_slugs: Vec<_> = bindings
         .split("TAURI_INVOKE(\"")
         .skip(1)
         .map(|tail| {
-            let command = tail
-                .split('"')
-                .next()
+            let (command, _) = tail
+                .split_once('"')
                 .expect("command name inside TAURI_INVOKE");
-            format!("allow-{}", command.replace('_', "-"))
+            command.replace('_', "-")
         })
         .collect();
-    expected.insert("core:event:allow-listen".into());
-    expected.insert("core:event:allow-unlisten".into());
+
+    let manifests: Value = serde_json::from_str(include_str!("../gen/schemas/acl-manifests.json"))
+        .expect("parse generated Tauri ACL manifests");
+    let generated: BTreeSet<_> = manifests["__app-acl__"]["permissions"]
+        .as_object()
+        .expect("generated app permissions")
+        .keys()
+        .cloned()
+        .collect();
+    let expected_generated: BTreeSet<_> = command_slugs
+        .iter()
+        .flat_map(|slug| [format!("allow-{slug}"), format!("deny-{slug}")])
+        .collect();
+    assert_eq!(
+        generated, expected_generated,
+        "generated app ACL must match bindings.ts"
+    );
+
+    let expected: BTreeSet<_> = command_slugs
+        .iter()
+        .map(|slug| format!("allow-{slug}"))
+        .chain([
+            "core:event:allow-listen".into(),
+            "core:event:allow-unlisten".into(),
+        ])
+        .collect();
 
     let config: Value = serde_json::from_str(
         &fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
@@ -788,7 +811,7 @@ fn main_capability_matches_all_tauri_commands() {
         .expect("capabilities array");
     assert_eq!(capabilities.len(), 1);
     assert_eq!(capabilities[0]["windows"], json!(["main"]));
-    let actual: std::collections::BTreeSet<String> = capabilities[0]["permissions"]
+    let actual: BTreeSet<_> = capabilities[0]["permissions"]
         .as_array()
         .expect("main capability permissions")
         .iter()
