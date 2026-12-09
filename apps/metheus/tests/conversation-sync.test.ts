@@ -39,7 +39,7 @@ import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
-const protocol = { version: 7 };
+const protocol = { version: 8, minDaemonVersion: 8 };
 const service = "metheus-agent-daemon";
 const daemonHealth = { service, protocolVersion: protocol.version, instanceId: fixtureDaemonInstanceId };
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
@@ -1580,7 +1580,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 test.each([
   { name: "protocol-6 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
   { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
-  { name: "newer daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 8 }, version: 8, guidance: "Check for updates" },
+  { name: "protocol-7 daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "On the computer running the Agent Daemon" },
 ])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
   const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;

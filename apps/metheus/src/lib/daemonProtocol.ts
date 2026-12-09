@@ -6,9 +6,11 @@ import { commands, type ConnectionGeneration, type ConnectionScope, type DaemonH
 import { problemFromError } from "./problems.ts";
 
 const protocolMismatchCode = "protocol_version_mismatch";
+type ProtocolMismatchReason = "daemon-too-old" | "app-too-old";
 
 export class ProtocolMismatch extends Error {
-  constructor(readonly baseUrl: string, readonly daemonVersion: number, readonly appVersion = desktopProtocolVersion(),
+  constructor(readonly reason: ProtocolMismatchReason, readonly baseUrl: string, readonly daemonVersion: number,
+    readonly appVersion = desktopProtocolVersion(),
     readonly connectionGeneration: ConnectionGeneration = "0") {
     super("Metheus and the Agent Daemon use different protocol versions.");
   }
@@ -35,7 +37,7 @@ export function subscribeDaemonHealthProtocol(listener: () => void): () => void 
   return () => healthListeners.delete(listener);
 }
 
-function recordDaemonHealthProtocol({ expectedOrigin, connectionGeneration }: ConnectionScope, version: number): void {
+export function recordDaemonHealthProtocol({ expectedOrigin, connectionGeneration }: ConnectionScope, version: number): void {
   const protocols = healthProtocols.get(connectionGeneration) ?? new Map<string, number>();
   if (protocols.get(expectedOrigin) === version) return;
   protocols.set(expectedOrigin, version);
@@ -60,19 +62,24 @@ export function subscribeProtocolMismatch(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function reportProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion = desktopProtocolVersion(), generation: ConnectionGeneration = "0"): ProtocolMismatch {
+function reportProtocolMismatch(reason: ProtocolMismatchReason, baseUrl: string, daemonVersion: number,
+  appVersion = desktopProtocolVersion(), generation: ConnectionGeneration = "0"): ProtocolMismatch {
   const key = mismatchKey(baseUrl, generation);
   const previous = mismatches.get(key);
-  if (previous?.daemonVersion === daemonVersion && previous.appVersion === appVersion) return previous;
-  const mismatch = new ProtocolMismatch(baseUrl, daemonVersion, appVersion, generation);
+  if (previous?.reason === reason && previous.daemonVersion === daemonVersion && previous.appVersion === appVersion) return previous;
+  const mismatch = new ProtocolMismatch(reason, baseUrl, daemonVersion, appVersion, generation);
   mismatches.set(key, mismatch);
   for (const listener of listeners) listener();
   return mismatch;
 }
 
+export function reportRequestProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion?: number, generation?: ConnectionGeneration): ProtocolMismatch {
+  return reportProtocolMismatch("app-too-old", baseUrl, daemonVersion, appVersion, generation);
+}
+
 export function reportHealthProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion?: number, generation: ConnectionGeneration = "0"): ProtocolMismatch {
   recordDaemonHealthProtocol({ expectedOrigin: baseUrl, connectionGeneration: generation }, daemonVersion);
-  return reportProtocolMismatch(baseUrl, daemonVersion, appVersion, generation);
+  return reportProtocolMismatch("daemon-too-old", baseUrl, daemonVersion, appVersion, generation);
 }
 
 export function clearProtocolMismatch(checked: ProtocolMismatch): void {
@@ -98,7 +105,7 @@ export function nativeProtocolMismatch(error: unknown, baseUrl?: string, trackMi
     || !("baseUrl" in error) || typeof error.baseUrl !== "string" || (baseUrl !== undefined && error.baseUrl !== baseUrl)
     || !("protocolVersion" in error) || !isProtocolVersion(error.protocolVersion)) return;
   return trackMismatch ? reportHealthProtocolMismatch(error.baseUrl, error.protocolVersion, appVersion, generation)
-    : new ProtocolMismatch(error.baseUrl, error.protocolVersion, appVersion, generation);
+    : new ProtocolMismatch("daemon-too-old", error.baseUrl, error.protocolVersion, appVersion, generation);
 }
 
 function isProtocolVersion(value: unknown): value is number {

@@ -350,7 +350,7 @@ The stream should wait for new events. Send a follow-up that asks for a longer r
 
 A Bot profile has `id`, `name`, `duties`, and `allowAutonomousTaskCreation`. Creating a Bot requires a nonempty name. Rename updates the name on the existing profile. The same ID opens the original Conversation before and after a restart.
 
-`GET /health` advertises `protocolVersion: 7`. Paired clients send `X-Metheus-Protocol-Version: 7` and require an exact match. Upgrade the Desktop App and Agent Daemon together. Startup migrates older databases to remove legacy tool rows and their replay events while preserving Conversation items and unresolved effect guards. The desktop uses a new protocol-versioned history cache namespace.
+`GET /health` advertises `protocolVersion: 8`. Paired clients send their own version in `X-Metheus-Protocol-Version`. This Agent Daemon accepts clients at protocol 8 or newer. The current Desktop App accepts daemons at protocol 8 or newer. Startup migrates older databases to remove legacy tool rows and their replay events while preserving Conversation items and unresolved effect guards. The desktop uses a new protocol-versioned history cache namespace.
 
 Deleting a Bot stops its Rig work and closes its Conversation and reply streams. The daemon removes its Conversation Timeline, Message History, events, work records, Observational Memory, Recall entries, and attachments with no remaining Conversation references. Shared UserMemory values and forgetting state survive. UserMemory inspection returns `source: null` if the original message was deleted.
 

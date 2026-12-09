@@ -21,7 +21,7 @@ self.onmessage = async ({ data: mode }) => {
   });
   const baseUrl = "https://daemon.example";
   const health = (connectionGeneration: string): DaemonHealthObservation => ({
-    connectionGeneration, protocolVersion: 7, instanceId: fixtureDaemonInstanceId,
+    connectionGeneration, protocolVersion: 8, instanceId: fixtureDaemonInstanceId,
   });
   const protocolReady = Promise.withResolvers<DaemonHealthObservation>();
   const notificationBot = { id: "notified", name: "Notification Bot", duties: null, allowAutonomousTaskCreation: false };
@@ -31,7 +31,7 @@ self.onmessage = async ({ data: mode }) => {
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
-    protocol: { version: 7 }, problem: null,
+    protocol: { version: 8, minDaemonVersion: 8 }, problem: null,
   };
   const opened: string[] = [];
   const cancelled: string[] = [];
@@ -76,7 +76,7 @@ self.onmessage = async ({ data: mode }) => {
       }
       case "ensure_local_daemon":
         if (args.connectionGeneration === "0") localCalls.push({ command, args });
-        if (liveLink || liveExchange) return { attached: false, managed: true, protocolVersion: 7 };
+        if (liveLink || liveExchange) return { attached: false, managed: true, protocolVersion: 8 };
         if (mode !== "onboarding-local") throw new Error("Unexpected daemon check");
         return localReady.promise;
       case "local_daemon_pairing_code": {
@@ -180,7 +180,7 @@ self.onmessage = async ({ data: mode }) => {
     const beforeRetry = localCalls.slice();
     await act(async () => start()?.click());
     const progress = root.querySelector('[role="status"]:not([aria-hidden="true"])')?.textContent?.trim();
-    await act(async () => localReady.resolve({ attached: true, managed: true, protocolVersion: 7 }));
+    await act(async () => localReady.resolve({ attached: true, managed: true, protocolVersion: 8 }));
     const workspace = await waitForWorkspace("1");
     postMessage({ warning, beforeSubmit, modeError, selected, beforeRetry, progress, workspace, localCalls,
       sameWindow: browser.document.getElementById("root") === root,

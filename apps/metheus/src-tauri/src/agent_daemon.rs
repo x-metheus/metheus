@@ -15,8 +15,8 @@ use std::os::windows::process::CommandExt;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use metheus_daemon_instance::{
     Config, DaemonHome, DaemonHomeError, Health, ManagedSessionIdentity, MANAGED_SESSION_PATH_ENV,
-    MANAGED_SHUTDOWN_TOKEN_ENV, MANAGED_SHUTDOWN_TOKEN_HEADER, PROTOCOL_VERSION,
-    PROTOCOL_VERSION_HEADER, SERVICE,
+    MANAGED_SHUTDOWN_TOKEN_ENV, MANAGED_SHUTDOWN_TOKEN_HEADER, MIN_DAEMON_PROTOCOL_VERSION,
+    PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
 };
 use metheus_protocol::ShellProblem::*;
 use metheus_protocol::{ProblemBody, ProblemKind};
@@ -1104,9 +1104,10 @@ impl LocalDaemon {
             return Err(unverified());
         }
         let (client, health) = self.verified_instance(address).await?;
-        if health.instance_id != id || health.protocol_version != PROTOCOL_VERSION {
+        if health.instance_id != id {
             return Err(unverified());
         }
+        check_pairing_protocol(health.protocol_version, origin)?;
         Ok(client)
     }
 
@@ -1484,7 +1485,7 @@ fn local_client() -> Result<Client, ShellError> {
 pub(super) async fn supports_protocol(client: &Client, origin: &str) -> bool {
     matches!(
         probe_health(client, origin, REQUEST_TIMEOUT).await,
-        Ok(HealthProbe::Ready(health)) if health.protocol_version == PROTOCOL_VERSION
+        Ok(HealthProbe::Ready(health)) if health.protocol_version >= MIN_DAEMON_PROTOCOL_VERSION
     )
 }
 
@@ -1512,7 +1513,7 @@ async fn probe_health(
 }
 
 fn check_pairing_protocol(version: u32, origin: &str) -> Result<(), ShellError> {
-    if version == PROTOCOL_VERSION {
+    if version >= MIN_DAEMON_PROTOCOL_VERSION {
         return Ok(());
     }
     Err(ShellError::protocol_mismatch(version, origin.into()))
@@ -1675,7 +1676,7 @@ pub(super) async fn ensure_local_daemon(
     let Some(mut readiness) = state.readiness(address, intent).await? else {
         return Ok(None);
     };
-    if readiness.protocol_version < PROTOCOL_VERSION {
+    if readiness.protocol_version < MIN_DAEMON_PROTOCOL_VERSION {
         let replacement = tauri::async_runtime::spawn_blocking(move || {
             app.state::<LocalDaemon>().replace_outdated_child(address)
         })
@@ -1693,7 +1694,7 @@ pub(super) async fn ensure_local_daemon(
             Err(error) => tracing::warn!(%error, "Could not run Agent Daemon recovery"),
         }
     }
-    *recovering = readiness.protocol_version < PROTOCOL_VERSION;
+    *recovering = readiness.protocol_version < MIN_DAEMON_PROTOCOL_VERSION;
     commit.set_local_daemon_managed(readiness.attached && readiness.managed);
     Ok(Some(readiness))
 }

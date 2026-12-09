@@ -1,4 +1,4 @@
-import { commands, type CancellationHandle, type CancellationId, type ConnectionGeneration, type ConnectionScope, type ShellError } from "./generated/bindings.ts";
+import { commands, type CancellationHandle, type CancellationId, type ConnectionGeneration, type ConnectionScope, type DaemonProtocol, type ShellError } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeProblem, decodeShellProblem, ProblemError, shellNotice } from "./problems.ts";
 
@@ -44,25 +44,33 @@ export interface ActiveConnectionSnapshot {
   protocolVersion: number;
 }
 
-let protocolVersion: number | undefined;
+let desktopProtocol: DaemonProtocol | undefined;
 let watchedConnection: ActiveConnectionSnapshot | undefined;
 
-export function setDesktopProtocolVersion(version: number): void {
-  protocolVersion = version;
+export function setDesktopProtocol(protocol: DaemonProtocol): void {
+  desktopProtocol = protocol;
 }
 
 export function setWatchedConnection(snapshot: ActiveConnectionSnapshot | undefined): void {
   watchedConnection = snapshot;
 }
 
+function getDesktopProtocol(): DaemonProtocol {
+  if (!desktopProtocol) throw new Error("Desktop bootstrap has not completed.");
+  return desktopProtocol;
+}
+
 export function desktopProtocolVersion(): number {
-  if (protocolVersion === undefined) throw new Error("Desktop bootstrap has not completed.");
-  return protocolVersion;
+  return getDesktopProtocol().version;
+}
+
+export function minimumDaemonProtocolVersion(): number {
+  return getDesktopProtocol().minDaemonVersion;
 }
 
 export async function daemonBootstrap() {
   const bootstrap = await resultOf(commands.bootstrap());
-  protocolVersion = bootstrap.protocol.version;
+  setDesktopProtocol(bootstrap.protocol);
   return bootstrap;
 }
 

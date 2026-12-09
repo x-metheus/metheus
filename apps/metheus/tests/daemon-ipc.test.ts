@@ -12,7 +12,7 @@ const snapshot: BootstrapState = {
   baseUrl,
   connectionGeneration: "12",
   localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
-  protocol: { version: 7 },
+  protocol: { version: 8, minDaemonVersion: 8 },
   problem: null,
   revokedOrigin: null,
   preferredLanguages: [],
@@ -20,7 +20,7 @@ const snapshot: BootstrapState = {
 };
 
 const scope = { expectedOrigin: baseUrl, connectionGeneration: "12" };
-const daemonHealth = { connectionGeneration: "12", protocolVersion: 7, instanceId: fixtureDaemonInstanceId };
+const daemonHealth = { connectionGeneration: "12", protocolVersion: 8, instanceId: fixtureDaemonInstanceId };
 
 const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
@@ -203,9 +203,28 @@ test("the protocol upgrade requires the native mismatch outcome and HTTP 409", a
     await expect(agentDaemon.bots()).rejects.toMatchObject({ code: "provider_switch_confirmation_required", status: 409 });
     expect(protocolMismatch(baseUrl)).toBeUndefined();
     await expect(agentDaemon.bots()).rejects.toBeInstanceOf(ProtocolMismatch);
-    expect(protocolMismatch(baseUrl)?.daemonVersion).toBe(6);
+    expect(protocolMismatch(baseUrl)).toMatchObject({ daemonVersion: 6, reason: "app-too-old" });
   } finally {
     const mismatch = protocolMismatch(baseUrl);
+    if (mismatch) clearProtocolMismatch(mismatch);
+    bootstrap.mockRestore();
+    request.mockRestore();
+  }
+});
+
+test("an outdated verified loopback daemon blocks a paired request before HTTP dispatch", async () => {
+  const expectedOrigin = "http://127.0.0.1:8765";
+  const localScope = { ...scope, expectedOrigin };
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: { ...snapshot, baseUrl: expectedOrigin } });
+  const request = spyOn(commands, "daemonJsonRequest").mockResolvedValue({ status: "error", error: {
+    code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion: 7,
+  } });
+  try {
+    await expect(agentDaemon.bots(undefined, localScope)).rejects.toBeInstanceOf(ProtocolMismatch);
+    expect(protocolMismatch(expectedOrigin)).toMatchObject({ daemonVersion: 7, reason: "daemon-too-old" });
+    expect(daemonHealthProtocol(localScope)).toBe(7);
+  } finally {
+    const mismatch = protocolMismatch(expectedOrigin);
     if (mismatch) clearProtocolMismatch(mismatch);
     bootstrap.mockRestore();
     request.mockRestore();

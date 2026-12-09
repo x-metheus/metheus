@@ -194,9 +194,10 @@ export type DaemonHealthObservation = {
 	instanceId: string,
 };
 
-/**  The exact protocol version used by this desktop. */
+/**  The desktop protocol version and the oldest Agent Daemon it supports. */
 export type DaemonProtocol = {
 	version: number,
+	minDaemonVersion: number,
 };
 
 /**  Diagnostics for the desktop process, independent of its Agent Daemon connection. */
