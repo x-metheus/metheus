@@ -381,12 +381,6 @@
           "markdownDescription": "Enables the check_for_app_update command without any pre-configured scope."
         },
         {
-          "description": "Enables the check_update command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-check-update",
-          "markdownDescription": "Enables the check_update command without any pre-configured scope."
-        },
-        {
           "description": "Enables the clear_connection command without any pre-configured scope.",
           "type": "string",
           "const": "allow-clear-connection",
@@ -577,12 +571,6 @@
           "type": "string",
           "const": "deny-check-for-app-update",
           "markdownDescription": "Denies the check_for_app_update command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the check_update command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-check-update",
-          "markdownDescription": "Denies the check_update command without any pre-configured scope."
         },
         {
           "description": "Denies the clear_connection command without any pre-configured scope.",

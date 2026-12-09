@@ -6,10 +6,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { AboutDialog } from "./components/About.tsx";
+import { AppUpdateBanner } from "./components/AppUpdateBanner.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
-import { getAutomaticUpdateChecks, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration } from "./lib/appUiStore.ts";
+import {
+  getAutomaticUpdateChecks, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference,
+  setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration,
+} from "./lib/appUiStore.ts";
 import { syncAutomaticUpdateChecks } from "./lib/appUpdates.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
@@ -94,17 +98,21 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const pairingFromLink = openingLink || activeLink !== undefined;
   return (
     <TooltipProvider>
-        {!connection.paired && (checkingLinks || pairingFromLink)
-          ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
-            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner aria-hidden="true" /> {translate(locale, pairingFromLink ? "connection.pairingFromLink" : "connection.checkingLinks")}
-            </p>
-          </OnboardingShell>
-          : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
-            daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
-            connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
-            pairingError={connection.problem ?? pairingRequestProblem}
-            pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
+      <div className="flex h-full flex-col">
+        <AppUpdateBanner />
+        <div className="min-h-0 flex-1 overflow-auto">
+          {!connection.paired && (checkingLinks || pairingFromLink)
+            ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
+              <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Spinner aria-hidden="true" /> {translate(locale, pairingFromLink ? "connection.pairingFromLink" : "connection.checkingLinks")}
+              </p>
+            </OnboardingShell>
+            : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
+              daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
+              connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
+              pairingError={connection.problem ?? pairingRequestProblem}
+              pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
+        </div>
         {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {
           if (!open && !connection.pending) void decide(activeLink, "cancel");
         }}>
@@ -125,12 +133,14 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
           </AlertDialogContent>
         </AlertDialog>}
         <AboutDialog appVersion={bootstrap.appVersion} />
+      </div>
     </TooltipProvider>
   );
 }
 
 export async function startApp(): Promise<void> {
   const root = createRoot(document.getElementById("root")!);
+  restoreDismissedUpdatePreference();
   restoreAutomaticUpdateChecksPreference();
   syncAutomaticUpdateChecks(getAutomaticUpdateChecks());
   let bootstrap: BootstrapState;
@@ -139,6 +149,7 @@ export async function startApp(): Promise<void> {
   } catch (error) {
     root.render(
       <DisplayLanguageProvider preferredLanguages={navigator.languages}>
+        <AppUpdateBanner />
         <ProblemDisplay problem={shellNotice(error)} className="m-4 w-auto" />
       </DisplayLanguageProvider>,
     );

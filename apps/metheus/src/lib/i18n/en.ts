@@ -28,6 +28,9 @@ export const en = {
   "about.daemonVersion": "Agent Daemon version {version}",
   "about.daemonVersionLoading": "Checking the Agent Daemon version…",
   "about.daemonVersionUnavailable": "Agent Daemon version unavailable ({code})",
+  "update.installAndRestart": "Install and restart",
+  "update.releaseNotes": "Release notes",
+  "update.later": "Later",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "A background result is ready in the Conversation.",

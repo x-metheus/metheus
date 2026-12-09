@@ -36,10 +36,10 @@ export const commands = {
 	pendingPairingRequest: (options?: InvokeOptions) => typedError<PendingPairingInfo | null, ShellError>(__TAURI_INVOKE("pending_pairing_request", undefined, options)),
 	resolvePairingRequest: (id: string, decision: PairingDecision, options?: InvokeOptions) => typedError<BootstrapState | null, ShellError>(__TAURI_INVOKE("resolve_pairing_request", { id, decision }, options)),
 	saveRemoteImage: (url: string, name: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("save_remote_image", { url, name }, options)),
-	checkUpdate: (options?: InvokeOptions) => typedError<string | null, ShellError>(__TAURI_INVOKE("check_update", undefined, options)),
-	installUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", undefined, options)),
 	appUpdateState: (options?: InvokeOptions) => typedError<UpdateState, ShellError>(__TAURI_INVOKE("app_update_state", undefined, options)),
 	checkForAppUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("check_for_app_update", undefined, options)),
+	/**  Install the requested release from the verified cache and restart Metheus. */
+	installUpdate: (version: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", { version }, options)),
 	setAutomaticUpdateChecks: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_automatic_update_checks", { enabled }, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),

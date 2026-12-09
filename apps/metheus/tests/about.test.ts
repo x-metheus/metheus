@@ -48,3 +48,19 @@ test("the About switch persists the automatic setting without disabling manual c
 test("desktop startup sends the saved off preference before opening About", async () => {
   await exerciseAbout("updates-off");
 });
+
+test("the update banner opens release notes, installs the ready version, and saves Later", async () => {
+  await exerciseAbout("banner");
+});
+
+test("the saved Later preference hides that version at startup and About still offers install", async () => {
+  await exerciseAbout("banner-restored");
+});
+
+test("an install error remains visible when the invalid cache removes the banner", async () => {
+  await exerciseAbout("banner-invalidated");
+});
+
+test("About keeps an install error visible after a cache state event", async () => {
+  await exerciseAbout("about-install-error");
+});
