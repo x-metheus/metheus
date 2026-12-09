@@ -20,7 +20,7 @@
 ## Tests
 
 - Add a test when a requirement or regression needs coverage. Prefer extending an existing test with one representative input per behavior. Use unit tests for isolated behavior and scripted/mocked integration tests for behavior that spans components.
-- During single-issue implementation, run fast deterministic checks only (unit/mocked integration tests, typechecks, Clippy). On multi-ticket `/implement-spec` integration branches, update test source alongside code and run binding regeneration, static checks, and full automated suites once at the pre-PR verification gate. Run live native-window / real-device verification or live external API tests once on the integrated branch before PR merge.
+- During single-issue implementation, run fast deterministic checks only (unit/mocked integration tests, typechecks, Clippy). On multi-ticket `/implement-spec` integration branches, follow the [multi-ticket spec execution](docs/development.md#multi-ticket-spec-execution) workflow (shared exploration pass for 5+ tickets, tiered per-ticket verification, and one pre-PR verification gate). Run live native-window / real-device verification or live external API tests once on the integrated branch before PR merge.
 
 ## Agent skills
 

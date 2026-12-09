@@ -67,7 +67,18 @@ Run `mise run daemon` from the repository root to start the daemon in the foregr
 
 Install the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Run `mise run dev` from the repository root or `bun run tauri dev` from `apps/metheus`. Tauri builds the Agent Daemon, starts Vite at `http://127.0.0.1:7322`, and compiles the debug App in the Cargo workspace. The App attaches to an already running local Agent Daemon. Restart that daemon after rebuilding it to load the new binary with the same Daemon Home. For native interactions, exercise the behavior in the App window. Set `METHEUS_AGENT_DAEMON_BIN` to use a specific daemon executable. [Standalone daemon setup](../apps/agent-daemon/README.md#headless-startup)
 
-Implement and verify one increment at a time. During issue development, rely on fast deterministic checks (unit tests, scripted/mocked integration tests, typechecks, and Clippy) rather than live native-window or live external API runs. Defer native `mise run dev` window checks and live external API verification to pre-merge PR verification on the integrated branch. For documentation, check links, paths, commands, and the diff. Preserve existing checks and report results and unresolved blockers.
+Implement and verify one increment at a time. During single-issue development, rely on fast deterministic checks (unit tests, scripted/mocked integration tests, typechecks, and Clippy) rather than live native-window or live external API runs. Defer native `mise run dev` window checks and live external API verification to pre-merge PR verification on the integrated branch. For documentation, check links, paths, commands, and the diff. Preserve existing checks and report results and unresolved blockers.
+
+### Multi-ticket spec execution
+
+When running `/to-tickets` and `/implement-spec` for a multi-ticket specification on one integration branch (keeping vendor skill files in `.agents/skills/` unmodified):
+
+- **Shared exploration pass**: For specs with 5+ tickets touching shared core modules, run `/implement-spec` Step 2's read-only exploration subagent first to write shared module signatures, lock boundaries, Rig constraints, and test-fixture notes outside the repo before launching Wave 1 implementers.
+- **Tiered per-ticket verification**: Declare each ticket's verification tier in `/to-tickets` so `/implement-spec` implementers follow it directly without manual reminders:
+  - **Tier 1 (Pure frontend / TS, no regenerated bindings needed)**: run focused `bun --cwd=apps/metheus test <file>` and `bun --cwd=apps/metheus run typecheck` inside the ticket.
+  - **Tier 2 (Isolated Rust unit logic, no wire or binding changes)**: run `CARGO_INCREMENTAL=0 mise run test-daemon-unit -- <filter>` as needed without compiling integration or Tauri binaries.
+  - **Tier 3 (Cross-protocol, schema migration, or binding-dependent changes)**: update code and deterministic test source by inspection only; defer compilation, binding regeneration, and test execution to the pre-PR gate.
+  - **Pre-PR Verification Gate (final ticket)**: regenerate `daemonApi.ts`, `bindings.ts`, and `conversation-snapshot-wire.ts` with zero-drift checks, run `mise run check-rust`, full Rust and desktop Bun suites, and one-time `mise run dev` live verification before PR merge.
 
 ### Desktop releases
 
