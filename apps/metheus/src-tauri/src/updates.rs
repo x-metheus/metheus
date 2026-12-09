@@ -48,6 +48,8 @@ pub(super) struct ReadyUpdate {
     version: String,
     /// Unsigned release metadata for compatibility messages.
     protocol_version: Option<u32>,
+    /// Unsigned minimum Agent Daemon protocol accepted by this release.
+    min_daemon_protocol: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -181,11 +183,15 @@ pub(super) struct VerifiedUpdate {
 
 impl VerifiedUpdate {
     fn ready(&self) -> ReadyUpdate {
+        let read_protocol = |field: &str| {
+            self.update.raw_json[field]
+                .as_u64()
+                .and_then(|version| version.try_into().ok())
+        };
         ReadyUpdate {
             version: self.update.version.clone(),
-            protocol_version: self.update.raw_json["protocolVersion"]
-                .as_u64()
-                .and_then(|version| version.try_into().ok()),
+            protocol_version: read_protocol("protocolVersion"),
+            min_daemon_protocol: read_protocol("minDaemonProtocol"),
         }
     }
 

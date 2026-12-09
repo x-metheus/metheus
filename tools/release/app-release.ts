@@ -73,9 +73,14 @@ for (const name of daemonArchives) {
   assert.ok(trustedComment.endsWith(`\tfile:${name}\tversion:${version}`), `Daemon signature does not bind the archive name and version: ${name}`);
 }
 const daemonSource = await Bun.file(new URL("../../crates/daemon-instance/src/lib.rs", import.meta.url)).text();
-const declaration = /^pub const PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);$/m.exec(daemonSource);
-const protocolVersion = Number(declaration?.[1]);
-assert.ok(Number.isInteger(protocolVersion) && protocolVersion <= 0xffff_ffff, "Could not read the shared PROTOCOL_VERSION");
+function readProtocolConstant(name: string): number {
+  const declaration = new RegExp(`^pub const ${name}:\\s*u32\\s*=\\s*(\\d+);$`, "m").exec(daemonSource);
+  const value = Number(declaration?.[1]);
+  assert.ok(Number.isInteger(value) && value <= 0xffff_ffff, `Could not read the shared ${name}`);
+  return value;
+}
+const protocolVersion = readProtocolConstant("PROTOCOL_VERSION");
+const minDaemonProtocol = readProtocolConstant("MIN_DAEMON_PROTOCOL_VERSION");
 // Only emit the manifest after every installer, payload, checksum and signature passes.
-await Bun.write(path.join(directory, "latest.json"), `${JSON.stringify({ version, protocolVersion, pub_date: new Date().toISOString(), platforms }, null, 2)}\n`);
+await Bun.write(path.join(directory, "latest.json"), `${JSON.stringify({ version, protocolVersion, minDaemonProtocol, pub_date: new Date().toISOString(), platforms }, null, 2)}\n`);
 console.log(`Prepared complete app-v${version} manifest for ${Object.keys(platforms).join(", ")}`);

@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore, type ReactElement } from "react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { appReleasesUrl, isUpdateProtocolMismatch } from "../lib/appUpdates.ts";
+import { appReleasesUrl, isAppUpdateIncompatible } from "../lib/appUpdates.ts";
 import { daemonHealthProtocol, subscribeDaemonHealthProtocol } from "../lib/daemonProtocol.ts";
 import type { ConnectionScope, ReadyUpdate } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -14,10 +14,10 @@ export function useRemoteUpdateWarning(scope: ConnectionScope | undefined, updat
   const { locale } = useDisplayLanguage();
   const getProtocol = () => scope && daemonHealthProtocol(scope);
   const protocol = useSyncExternalStore(subscribeDaemonHealthProtocol, getProtocol, getProtocol);
-  if (!update || !isUpdateProtocolMismatch(update, protocol)) return;
+  if (!update || !isAppUpdateIncompatible(update, protocol)) return;
   return {
     text: translate(locale, "update.remoteProtocolWarning", { version: update.version }),
-    confirmationKey: JSON.stringify([scope, protocol, update.version, update.protocolVersion]),
+    confirmationKey: JSON.stringify([scope, protocol, update.version, update.minDaemonProtocol]),
   };
 }
 
