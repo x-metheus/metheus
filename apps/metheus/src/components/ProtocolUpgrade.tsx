@@ -57,7 +57,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         return;
       }
       setStatus("connection.upgrade.installing");
-      await installAppUpdate(version);
+      await installAppUpdate(version, locale);
+      setStatus(undefined);
     } catch (cause) {
       setStatus(undefined);
       setError(problemFromError(cause));

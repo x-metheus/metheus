@@ -9,6 +9,8 @@ mod daemon_proxy;
 mod desktop_tools;
 mod diagnostics;
 mod http;
+#[cfg(desktop)]
+mod install_record;
 mod logging;
 mod mcp_oauth_callback;
 mod notifications;
@@ -32,7 +34,6 @@ use daemon_proxy::{CurrentProxy, Proxy};
 use metheus_credential_redaction::Scrubber;
 use metheus_protocol::ShellProblem::*;
 use shell_error::ShellError;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "linux")]
 use tauri_plugin_deep_link::DeepLinkExt as _;
@@ -41,15 +42,6 @@ use url::Url;
 use zeroize::Zeroizing;
 
 const RESTART_EXIT_CODE: i32 = 75;
-
-#[derive(Default)]
-struct UpdateExit(AtomicBool);
-
-impl UpdateExit {
-    fn suppresses_shutdown(&self, code: i32) -> bool {
-        code == RESTART_EXIT_CODE || self.0.load(Ordering::Acquire)
-    }
-}
 
 #[tauri::command]
 #[specta::specta]
@@ -164,6 +156,11 @@ fn run_daemon_only(context: &tauri::Context<tauri::Wry>) -> Result<(), ShellErro
     if !agent_daemon::login_mode_enabled(&profile)? {
         return Ok(());
     }
+    let Some(_launch) = install_record::try_lock_at_login(&directory, std::time::SystemTime::now())
+        .map_err(agent_daemon::launch_failed)?
+    else {
+        return Ok(());
+    };
     let Some(saved) = read_connection()?.and_then(|connection| connection.saved_local_instance())
     else {
         return Ok(());
@@ -344,7 +341,6 @@ fn run_desktop(
                 .build(),
         )
         .manage(diagnostics)
-        .manage(UpdateExit::default())
         .manage(desktop_tools::DesktopTools::default())
         .manage(mcp_oauth_callback::McpOauthCallbacks::default())
         .manage(CurrentProxy::new(Proxy::new(
@@ -407,8 +403,17 @@ fn run_desktop(
             }
             Ok(())
         })
-        .on_window_event(|_, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => tracing::info!("window-close-requested"),
+        .on_window_event(|_window, event| match event {
+            tauri::WindowEvent::CloseRequested { api: _api, .. } => {
+                tracing::info!("window-close-requested");
+                #[cfg(desktop)]
+                if _window
+                    .try_state::<updates::AppUpdates>()
+                    .is_some_and(|updates| updates.blocks_close())
+                {
+                    _api.prevent_close();
+                }
+            }
             tauri::WindowEvent::Destroyed => tracing::info!("window-destroyed"),
             _ => {}
         })
@@ -432,7 +437,18 @@ fn run_desktop(
         tauri::RunEvent::Opened { urls } => {
             receive_event_links(_app, urls.into_iter().map(String::from).collect());
         }
-        tauri::RunEvent::ExitRequested { code, .. } => tracing::info!(?code, "exit-requested"),
+        tauri::RunEvent::ExitRequested {
+            code, api: _api, ..
+        } => {
+            tracing::info!(?code, "exit-requested");
+            #[cfg(desktop)]
+            if _app
+                .try_state::<updates::AppUpdates>()
+                .is_some_and(|updates| !updates.request_exit(code))
+            {
+                _api.prevent_exit();
+            }
+        }
         tauri::RunEvent::Exit => tracing::info!("exit"),
         _ => {}
     });
@@ -441,12 +457,7 @@ fn run_desktop(
         let shell = handle.state::<ShellState>();
         let _commit = shell.commit.lock().await;
         handle.state::<desktop_tools::DesktopTools>().stop().await;
-        let update = handle.state::<UpdateExit>();
-        if let Err(error) = handle
-            .state::<LocalDaemon>()
-            .shutdown_on_exit(exit, &update)
-            .await
-        {
+        if let Err(error) = handle.state::<LocalDaemon>().shutdown_on_exit().await {
             tracing::warn!(?error, "Could not shut down the local Agent Daemon");
         }
     });

@@ -423,6 +423,248 @@ async fn installs_the_requested_verified_package_without_contacting_the_feed() {
         .unwrap();
 }
 
+struct MockInstallDaemon<'a> {
+    directory: &'a Path,
+    mode: Option<LocalLifecycleMode>,
+    outcome: Result<ManagedStopOutcome, ShellError>,
+    restarted: std::cell::Cell<bool>,
+}
+
+fn update_record() -> InstallRecord<'static> {
+    InstallRecord {
+        from_version: "1.0.0",
+        target_version: "2.0.0",
+        daemon_stopped: false,
+    }
+}
+
+fn read_install_record(directory: &Path) -> Value {
+    serde_json::from_reader(File::open(directory.join("update-install.json")).unwrap()).unwrap()
+}
+
+impl DaemonForInstall for MockInstallDaemon<'_> {
+    type Target = LocalLifecycleMode;
+
+    async fn prepare(
+        &self,
+    ) -> Result<Option<(EffectiveLifecycleMode, LocalLifecycleMode)>, ShellError> {
+        Ok(self
+            .mode
+            .map(|mode| (EffectiveLifecycleMode::Configured(mode), mode)))
+    }
+
+    async fn stop(&self, target: LocalLifecycleMode) -> Result<ManagedStopOutcome, ShellError> {
+        assert_eq!(self.mode, Some(target));
+        assert_eq!(
+            read_install_record(self.directory),
+            json!({
+                "fromVersion": "1.0.0", "targetVersion": "2.0.0", "daemonStopped": false,
+            })
+        );
+        let desktop = LocalDaemon::for_desktop(
+            self.directory.join(crate::agent_daemon::PROFILE_DIRECTORY),
+            None,
+            None,
+        );
+        assert!(desktop.lock_interactive_launch().unwrap().is_none());
+        assert!(
+            install_record::try_lock_at_login(self.directory, std::time::SystemTime::now())
+                .unwrap()
+                .is_none()
+        );
+        self.outcome.clone()
+    }
+
+    fn restart(&self) -> Result<(), ShellError> {
+        assert_eq!(read_install_record(self.directory)["daemonStopped"], true);
+        assert!(!self.restarted.replace(true));
+        Ok(())
+    }
+}
+
+async fn check_install_lifecycle(mode: LocalLifecycleMode) {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path();
+    let progress = InstallProgress::default();
+    let daemon = MockInstallDaemon {
+        directory,
+        mode: Some(mode),
+        outcome: Ok(ManagedStopOutcome::Stopped),
+        restarted: std::cell::Cell::new(false),
+    };
+    let confirm = async |actual| {
+        assert_eq!(actual, EffectiveLifecycleMode::Configured(mode));
+        assert!(!directory.join("update-install.json").exists());
+        true
+    };
+
+    let action = install_with_daemon(
+        directory,
+        update_record(),
+        &progress,
+        &daemon,
+        async |_| false,
+        async || panic!("dismissed confirmation must not install"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(action, InstallAction::Cancelled);
+    assert!(!directory.join("update-install.json").exists());
+
+    let stop_failure = MockInstallDaemon {
+        outcome: Err(ShellError::new(
+            metheus_protocol::ShellProblem::ShellUpdateDaemonStopFailed,
+            "fixture stop failure",
+        )),
+        ..daemon
+    };
+    let error = install_with_daemon(
+        directory,
+        update_record(),
+        &progress,
+        &stop_failure,
+        confirm,
+        async || panic!("failed daemon stop must not install"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_update_daemon_stop_failed"
+    );
+    assert!(!directory.join("update-install.json").exists());
+    assert!(!stop_failure.restarted.get());
+
+    let daemon = MockInstallDaemon {
+        outcome: Ok(ManagedStopOutcome::Stopped),
+        ..stop_failure
+    };
+    let error = install_with_daemon(
+        directory,
+        update_record(),
+        &progress,
+        &daemon,
+        confirm,
+        async || {
+            assert_eq!(read_install_record(directory)["daemonStopped"], true);
+            assert!(!daemon.restarted.get());
+            Err(install_failed("fixture install failure"))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_update_install_failed"
+    );
+    assert!(daemon.restarted.get());
+    assert!(!directory.join("update-install.json").exists());
+    assert!(
+        install_record::try_lock_at_login(directory, std::time::SystemTime::now())
+            .unwrap()
+            .is_some()
+    );
+
+    let daemon = MockInstallDaemon {
+        directory,
+        mode: None,
+        outcome: Ok(ManagedStopOutcome::NotManaged),
+        restarted: std::cell::Cell::new(false),
+    };
+    let action = install_with_daemon(
+        directory,
+        update_record(),
+        &progress,
+        &daemon,
+        async |_| panic!("no confirmation without a running Managed Agent Daemon"),
+        async || {
+            assert_eq!(read_install_record(directory)["daemonStopped"], false);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(action, InstallAction::Restart);
+    assert!(!daemon.restarted.get());
+    assert!(install_record::try_lock(directory).unwrap().is_none());
+    assert!(progress.request_exit(Some(RESTART_EXIT_CODE)));
+}
+
+#[tokio::test]
+async fn background_install_recovers_the_daemon_if_installation_fails() {
+    check_install_lifecycle(LocalLifecycleMode::Background).await;
+}
+
+#[tokio::test]
+async fn app_bound_install_recovers_the_daemon_if_installation_fails() {
+    check_install_lifecycle(LocalLifecycleMode::AppBound).await;
+}
+
+#[tokio::test]
+async fn manual_install_recovers_the_daemon_if_installation_fails() {
+    check_install_lifecycle(LocalLifecycleMode::Manual).await;
+}
+
+#[tokio::test]
+async fn an_installer_that_never_returns_leaves_the_windows_handoff_record() {
+    use std::time::SystemTime;
+
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path();
+    let daemon = MockInstallDaemon {
+        directory,
+        mode: Some(LocalLifecycleMode::Manual),
+        outcome: Ok(ManagedStopOutcome::Stopped),
+        restarted: std::cell::Cell::new(false),
+    };
+    let installer_entered = std::cell::Cell::new(false);
+    {
+        let progress = InstallProgress::default();
+        let mut handoff = pin!(install_with_daemon(
+            directory,
+            update_record(),
+            &progress,
+            &daemon,
+            async |_| true,
+            async || {
+                installer_entered.set(true);
+                std::future::pending().await
+            }
+        ));
+        poll_fn(|cx| {
+            assert!(handoff.as_mut().poll(cx).is_pending());
+            assert!(installer_entered.get());
+            assert!(progress.blocks_close());
+            assert!(!progress.request_exit(None));
+            Poll::Ready(())
+        })
+        .await;
+    }
+    // Simulate process exit closing the lock but skipping all post-install code.
+    assert_eq!(
+        read_install_record(directory),
+        json!({
+            "fromVersion": "1.0.0", "targetVersion": "2.0.0", "daemonStopped": true,
+        })
+    );
+    assert!(!daemon.restarted.get());
+    let now = SystemTime::now();
+    assert!(install_record::try_lock_at_login(directory, now)
+        .unwrap()
+        .is_none());
+    assert!(
+        install_record::try_lock_at_login(directory, now + Duration::from_secs(15 * 60 + 1))
+            .unwrap()
+            .is_some()
+    );
+    let desktop = LocalDaemon::for_desktop(
+        directory.join(crate::agent_daemon::PROFILE_DIRECTORY),
+        None,
+        None,
+    );
+    assert!(desktop.lock_interactive_launch().unwrap().is_some());
+}
+
 #[tokio::test]
 async fn rejects_a_different_or_corrupted_cached_release_before_install() {
     let profile = tempfile::tempdir().unwrap();

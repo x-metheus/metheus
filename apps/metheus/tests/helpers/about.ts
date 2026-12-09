@@ -51,6 +51,15 @@ async function exercise(entry: Entry) {
     await emit("update-state-changed", updates);
   }
   const installRequests: unknown[] = [];
+  const expectedInstall = {
+    version: "2.0.0",
+    confirmation: {
+      title: "Install and restart",
+      message: "Metheus and the local Agent Daemon will restart. Work in progress will be interrupted.",
+      manualMessage: "In manual mode, you must start the Agent Daemon again after the update.",
+      cancel: "Cancel",
+    },
+  };
   const browserRequests: unknown[] = [];
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
   const readyV3 = { version: "3.0.0", protocolVersion: 8 };
@@ -160,7 +169,7 @@ async function exercise(entry: Entry) {
     await click("Release notes", visible);
     assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
     await click("Install and restart", visible);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstall]);
     await click("Later", visible);
     assert.equal(banner(), undefined);
     assert.equal(browser.localStorage.getItem("metheus.dismissedUpdateVersion"), "2.0.0");
@@ -234,14 +243,14 @@ async function exercise(entry: Entry) {
     assert.match(dialog.textContent ?? "", /Metheus 2\.0\.0 is ready/);
     assert.doesNotMatch(dialog.textContent ?? "", /fixture check error/);
     await click("Install and restart", dialog);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstall]);
   }
 
   if (entry === "banner-restored") {
     assert.match(dialog.textContent ?? "", /Metheus 2\.0\.0 is ready/);
     assert.equal(banner(), undefined);
     await click("Install and restart", dialog);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstall]);
   }
 
   if (entry === "about-install-error") {

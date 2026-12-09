@@ -5,7 +5,7 @@ use std::{
     future::Future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -14,9 +14,10 @@ use metheus_protocol::ShellProblem::{
     ShellUpdateUnavailable,
 };
 use semver::Version;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, EventTarget, Manager, Runtime, State, Webview};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tauri_specta::Event;
 use tokio::{
@@ -24,7 +25,16 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
-use crate::{daemon_proxy::require_main, shell_error::ShellError, UpdateExit, RESTART_EXIT_CODE};
+use crate::{
+    agent_daemon::{
+        EffectiveLifecycleMode, LocalDaemon, LocalLifecycleMode, ManagedStopOutcome,
+        ManagedUpdateStop,
+    },
+    daemon_proxy::require_main,
+    install_record::{self, InstallRecord},
+    shell_error::ShellError,
+    RESTART_EXIT_CODE,
+};
 
 const MANIFEST: &str = "manifest.json";
 const PACKAGE: &str = "package";
@@ -135,10 +145,86 @@ enum CheckOutcome {
     Cancelled,
 }
 
+#[derive(Default)]
+enum InstallPhase {
+    #[default]
+    Idle,
+    Installing,
+    Restarting {
+        _launch_lock: File,
+    },
+    Exiting,
+}
+
+#[derive(Default)]
+struct InstallProgress(Mutex<InstallPhase>);
+
+impl InstallProgress {
+    fn begin(&self) -> Option<Installing<'_>> {
+        let mut phase = self.0.lock().expect("install progress lock poisoned");
+        if !matches!(*phase, InstallPhase::Idle) {
+            return None;
+        }
+        *phase = InstallPhase::Installing;
+        Some(Installing { progress: self })
+    }
+
+    fn blocks_close(&self) -> bool {
+        let phase = self.0.lock().expect("install progress lock poisoned");
+        matches!(
+            *phase,
+            InstallPhase::Installing | InstallPhase::Restarting { .. }
+        )
+    }
+
+    fn request_exit(&self, code: Option<i32>) -> bool {
+        let mut phase = self.0.lock().expect("install progress lock poisoned");
+        match *phase {
+            InstallPhase::Installing => false,
+            // Keep the launch lock through the ordinary shutdown-on-exit handler.
+            InstallPhase::Restarting { .. } => code == Some(RESTART_EXIT_CODE),
+            InstallPhase::Idle | InstallPhase::Exiting => {
+                *phase = InstallPhase::Exiting;
+                true
+            }
+        }
+    }
+}
+
+struct Installing<'a> {
+    progress: &'a InstallProgress,
+}
+
+impl Installing<'_> {
+    fn restart(self, launch_lock: File) {
+        *self
+            .progress
+            .0
+            .lock()
+            .expect("install progress lock poisoned") = InstallPhase::Restarting {
+            _launch_lock: launch_lock,
+        };
+    }
+}
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        let mut phase = self
+            .progress
+            .0
+            .lock()
+            .expect("install progress lock poisoned");
+        if matches!(*phase, InstallPhase::Installing) {
+            *phase = InstallPhase::Idle;
+        }
+    }
+}
+
 pub(super) struct AppUpdates {
     directory: Result<PathBuf, ShellError>,
     automatic_checks: watch::Sender<bool>,
     operation: tokio::sync::Mutex<()>,
+    install: InstallProgress,
     state: Mutex<UpdateState>,
 }
 
@@ -149,11 +235,20 @@ impl AppUpdates {
             // Wait for the main WebView to restore its desktop-local preference.
             automatic_checks: watch::Sender::new(false),
             operation: tokio::sync::Mutex::new(()),
+            install: InstallProgress::default(),
             state: Mutex::new(UpdateState {
                 activity: UpdateActivity::Idle { checked: false },
                 ready: None,
             }),
         }
+    }
+
+    pub(super) fn blocks_close(&self) -> bool {
+        self.install.blocks_close()
+    }
+
+    pub(super) fn request_exit(&self, code: Option<i32>) -> bool {
+        self.install.request_exit(code)
     }
 
     pub(super) fn state(&self) -> UpdateState {
@@ -453,7 +548,7 @@ fn download_failed(error: impl std::fmt::Display) -> ShellError {
     .detail(error)
 }
 
-fn install_failed(error: tauri_plugin_updater::Error) -> ShellError {
+fn install_failed(error: impl std::fmt::Display) -> ShellError {
     ShellError::new(
         ShellUpdateInstallFailed,
         "Could not verify and install the app update",
@@ -583,6 +678,42 @@ pub(super) async fn check_manually<R: Runtime>(app: &AppHandle<R>) -> Result<(),
         .await
 }
 
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InstallConfirmationLabels {
+    title: String,
+    message: String,
+    manual_message: String,
+    cancel: String,
+}
+
+impl InstallConfirmationLabels {
+    async fn confirm<R: Runtime>(self, app: &AppHandle<R>, mode: EffectiveLifecycleMode) -> bool {
+        let message = if mode == EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual) {
+            format!("{}\n\n{}", self.message, self.manual_message)
+        } else {
+            self.message
+        };
+        let mut dialog = app
+            .dialog()
+            .message(message)
+            .title(&self.title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                self.title,
+                self.cancel,
+            ));
+        if let Some(window) = app.get_webview_window("main") {
+            dialog = dialog.parent(&window);
+        }
+        let (send, receive) = tokio::sync::oneshot::channel();
+        dialog.show(move |confirmed| {
+            let _ = send.send(confirmed);
+        });
+        receive.await.unwrap_or(false)
+    }
+}
+
 /// Install the requested release from the verified cache and restart Metheus.
 #[tauri::command]
 #[specta::specta]
@@ -591,6 +722,7 @@ pub(super) async fn install_update<R: Runtime>(
     app: AppHandle<R>,
     updates: State<'_, AppUpdates>,
     version: String,
+    confirmation: InstallConfirmationLabels,
 ) -> Result<(), ShellError> {
     require_main(&webview)?;
     updates
@@ -598,30 +730,126 @@ pub(super) async fn install_update<R: Runtime>(
             updater(&app).map_err(install_failed)?,
             &version,
             |state| publish(&app, state),
-            |verified| install_verified(app.clone(), verified),
+            |verified| async {
+                let directory = app.path().app_local_data_dir().map_err(install_failed)?;
+                let from_version = app.package_info().version.to_string();
+                let target_version = verified.update.version.clone();
+                let record = InstallRecord {
+                    from_version: &from_version,
+                    target_version: &target_version,
+                    daemon_stopped: false,
+                };
+                let daemon = app.state::<LocalDaemon>();
+                let action = install_with_daemon(
+                    &directory,
+                    record,
+                    &updates.install,
+                    &*daemon,
+                    |mode| confirmation.confirm(&app, mode),
+                    || install_verified(verified),
+                )
+                .await?;
+                if action == InstallAction::Restart {
+                    app.exit(RESTART_EXIT_CODE);
+                }
+                Ok(())
+            },
         )
         .await
 }
 
-async fn install_verified<R: Runtime>(
-    app: AppHandle<R>,
+trait DaemonForInstall {
+    type Target;
+
+    async fn prepare(&self) -> Result<Option<(EffectiveLifecycleMode, Self::Target)>, ShellError>;
+    async fn stop(&self, target: Self::Target) -> Result<ManagedStopOutcome, ShellError>;
+    fn restart(&self) -> Result<(), ShellError>;
+}
+
+impl DaemonForInstall for LocalDaemon {
+    type Target = ManagedUpdateStop;
+
+    async fn prepare(&self) -> Result<Option<(EffectiveLifecycleMode, Self::Target)>, ShellError> {
+        Ok(self
+            .prepare_update_stop()
+            .await?
+            .map(|target| (target.mode, target)))
+    }
+
+    async fn stop(&self, target: Self::Target) -> Result<ManagedStopOutcome, ShellError> {
+        self.stop_confirmed_update_daemon(target).await
+    }
+
+    fn restart(&self) -> Result<(), ShellError> {
+        self.restart_after_failed_install()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InstallAction {
+    Cancelled,
+    Restart,
+}
+
+async fn install_with_daemon(
+    directory: &Path,
+    mut record: InstallRecord<'_>,
+    progress: &InstallProgress,
+    daemon: &impl DaemonForInstall,
+    confirm: impl AsyncFnOnce(EffectiveLifecycleMode) -> bool,
+    install: impl AsyncFnOnce() -> Result<(), ShellError>,
+) -> Result<InstallAction, ShellError> {
+    let lock = install_record::try_lock(directory)
+        .map_err(install_failed)?
+        .ok_or_else(|| install_failed("Another daemon launch or update is in progress"))?;
+    let target = if let Some((mode, target)) = daemon.prepare().await? {
+        if !confirm(mode).await {
+            return Ok(InstallAction::Cancelled);
+        }
+        Some(target)
+    } else {
+        None
+    };
+    // Once the desktop starts exiting, its app-bound shutdown owns the daemon.
+    let Some(installing) = progress.begin() else {
+        return Ok(InstallAction::Cancelled);
+    };
+    record.write(directory).map_err(install_failed)?;
+    let result = async {
+        if let Some(target) = target {
+            record.daemon_stopped = daemon.stop(target).await? == ManagedStopOutcome::Stopped;
+            if record.daemon_stopped {
+                record.write(directory).map_err(install_failed)?;
+            }
+        }
+        install().await
+    }
+    .await;
+    if let Err(error) = result {
+        if record.daemon_stopped {
+            if let Err(error) = daemon.restart() {
+                tracing::warn!(
+                    ?error,
+                    "Could not restart the Agent Daemon after the failed update"
+                );
+            }
+        }
+        if let Err(error) = InstallRecord::clear(directory) {
+            tracing::warn!(%error, "Could not clear the failed update install record");
+        }
+        return Err(error);
+    }
+    installing.restart(lock);
+    Ok(InstallAction::Restart)
+}
+
+async fn install_verified(
     VerifiedUpdate { update, bytes }: VerifiedUpdate,
 ) -> Result<(), ShellError> {
-    tokio::task::spawn_blocking(move || {
-        let exit = app.state::<UpdateExit>();
-        if exit.0.swap(true, Ordering::AcqRel) {
-            return Ok(());
-        }
-        // On Windows the updater may exit the process from inside install.
-        if let Err(error) = update.install(bytes) {
-            exit.0.store(false, Ordering::Release);
-            return Err(install_failed(error));
-        }
-        app.exit(RESTART_EXIT_CODE);
-        Ok(())
-    })
-    .await
-    .expect("app installer panicked")
+    // On Windows the updater exits the process after handing off to the installer.
+    tokio::task::spawn_blocking(move || update.install(bytes).map_err(install_failed))
+        .await
+        .map_err(install_failed)?
 }
 
 #[cfg(test)]
