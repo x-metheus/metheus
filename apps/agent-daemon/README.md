@@ -16,7 +16,7 @@ The Daemon Home is under the running account's home directory. On Linux and macO
 | `instance-id` | Stable UUID reported by `GET /health` and used by the desktop to detect a reset. |
 | `daemon.lock` | OS lock held for the lifetime of the process. A second launch using the same home fails with `daemon_already_running`. |
 | `workspace/` | Default Agent Workspace, shared by all Bots on the daemon. |
-| `cache/` and `logs/` | Created on demand for rebuildable Recall downloads and optional file logs. |
+| `cache/` and `logs/` | Created on demand for rebuildable Recall downloads, verified Agent Daemon update archives, and optional file logs. |
 
 Startup creates missing state under the lock and reuses valid existing files. Invalid identity or token files fail startup with `instance_id_invalid` or `settings_token_invalid`. On Unix, the daemon sets `0700` on the Daemon Home and managed subdirectories and `0600` on the database, its SQLite sidecars, the ID, and the token. On Windows it relies on the account's home directory permissions. Treat copies of the database and its sidecars as credentials. The earlier directory layout requires fresh setup, including Settings and device pairing. [Daemon Home specification](../../docs/specs/daemon-directory-layout.md)
 
@@ -26,10 +26,17 @@ Create or edit `config.toml` while the daemon is stopped. Changes apply on resta
 listen_port = 8765
 workspace = "workspace"
 host_tools_enabled = false
+self_update = true
 http_request_enabled = true
 ```
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
+
+### Standalone updates
+
+Use `metheus-agent-daemon --version` to print the executable's build version without opening a Daemon Home. A standalone release build checks the App release feed 15 seconds after startup and every six hours thereafter. It uses the host's proxy settings, verifies the signature of a newer release, and caches the archive and its signature in the Daemon Home. Paired desktops can read the running version and update status through `GET /update`.
+
+Set `self_update = false` in `config.toml` and restart the Agent Daemon to turn these checks off. Self-update is also unavailable on Windows and other platforms without a supported release archive, when the daemon account cannot write to the executable's directory, and in development builds without the release public key. Upgrade standalone installations in these cases from the [release archives](https://github.com/x-metheus/metheus/releases). A Managed Agent Daemon receives its updates with the App on its host.
 
 <a id="replace-a-stopped-instance"></a>
 

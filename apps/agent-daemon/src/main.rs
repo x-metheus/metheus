@@ -22,12 +22,15 @@ mod recall_assets;
 mod settings;
 mod shutdown;
 mod store;
+mod updates;
 mod user_memory;
 mod web_search;
 mod workspace_path;
 
+use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 use std::{env, io};
 
@@ -55,8 +58,20 @@ const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
 const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn main() -> AppExit {
+    let arguments: Vec<_> = env::args_os().collect();
+    if let [_, argument] = arguments.as_slice()
+        && argument == "--version"
+    {
+        println!("{BUILD_VERSION}");
+        return AppExit::Success;
+    }
+
+    let launch = Launch {
+        executable: env::current_exe().ok(),
+        arguments,
+    };
     metheus_logging::install_panic_hook();
-    let command = command();
+    let command = command(&launch.arguments);
     let diagnostics = match &command {
         Ok(Command::Start { home, .. }) => metheus_logging::Diagnostics::new(Some(home.path())),
         _ => metheus_logging::Diagnostics::default(),
@@ -71,13 +86,19 @@ fn main() -> AppExit {
     };
     logging::init(log_directory, &diagnostics);
     tracing::info!(pid = std::process::id(), "Agent Daemon startup");
-    match command.and_then(|command| run(command, diagnostics)) {
+    match command.and_then(|command| run(command, diagnostics, &launch)) {
         Ok(exit) => exit,
         Err(error) => {
             logging::startup_failure(&error);
             AppExit::error()
         }
     }
+}
+
+/// Executable path and arguments captured before opening the Daemon Home.
+struct Launch {
+    executable: Option<PathBuf>,
+    arguments: Vec<OsString>,
 }
 
 enum Command {
@@ -91,17 +112,14 @@ enum Command {
     },
 }
 
-fn command() -> Result<Command> {
-    let mut args = env::args_os().skip(1).peekable();
+fn command(arguments: &[OsString]) -> Result<Command> {
+    let mut args = arguments.iter().skip(1).peekable();
     if let Some(option @ ("--prepare-recall-model" | "--verify-recall-model")) =
         args.peek().and_then(|value| value.to_str())
     {
         let download = option == "--prepare-recall-model";
         args.next();
-        let directory = args
-            .next()
-            .context("missing_recall_model_directory")?
-            .into();
+        let directory = PathBuf::from(args.next().context("missing_recall_model_directory")?);
         anyhow::ensure!(args.next().is_none(), "unexpected_recall_argument");
         return Ok(Command::Recall {
             directory,
@@ -117,7 +135,11 @@ fn command() -> Result<Command> {
     Ok(Command::Start { home, file_logs })
 }
 
-fn run(command: Command, diagnostics: metheus_logging::Diagnostics) -> Result<AppExit> {
+fn run(
+    command: Command,
+    diagnostics: metheus_logging::Diagnostics,
+    launch: &Launch,
+) -> Result<AppExit> {
     match command {
         Command::Recall {
             directory,
@@ -136,14 +158,19 @@ fn run(command: Command, diagnostics: metheus_logging::Diagnostics) -> Result<Ap
                 })?;
             println!("Verified Recall model and CPU inference");
         }
-        Command::Start { home, .. } => return serve(home, diagnostics),
+        Command::Start { home, .. } => return serve(home, diagnostics, launch),
     }
     Ok(AppExit::Success)
 }
 
-fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) -> Result<AppExit> {
+fn serve(
+    mut home: LockedDaemonHome,
+    diagnostics: metheus_logging::Diagnostics,
+    launch: &Launch,
+) -> Result<AppExit> {
     let started_at = Instant::now();
     let instance = home.initialize(random_secret::<32>)?;
+    let home = Arc::new(home);
     let connection = schema::open(&home.database())?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
@@ -204,6 +231,12 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
     host_tools::register(&mut app, workspace);
     agent::host_approval::install(&mut app, instance.id);
     desktop_tools::install(&mut app, desktops.clone());
+    let managed_token = managed_session::shutdown_token()?;
+    let (updates, checker) = updates::Updates::prepare(updates::Startup::release(
+        &instance.config,
+        launch,
+        managed_token.as_ref().map(|token| token.as_str()),
+    ));
     let mut router = api::router(
         store.clone(),
         conversations.clone(),
@@ -211,9 +244,12 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
         instance.id,
         recall.clone(),
         desktops.clone(),
-        api::DiagnosticsSource {
-            started_at,
-            diagnostics,
+        api::StatusSources {
+            diagnostics: api::DiagnosticsSource {
+                started_at,
+                diagnostics,
+            },
+            updates,
         },
     )
     .layer(axum::Extension(mcp.clone()));
@@ -224,7 +260,6 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
         Err(env::VarError::NotPresent) => {}
         _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
     }
-    let managed_token = managed_session::shutdown_token()?;
     let shutdown = store.shutdown().clone();
     let managed_session = if let Some(token) = managed_token {
         let session =
@@ -252,6 +287,8 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
             runs,
         },
     ));
+    let updates =
+        checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));
     tracing::info!(port = address.port(), "Agent Daemon ready");
     let (close_http, http_closed) = oneshot::channel();
     let http = runtime.spawn(async move {
@@ -304,6 +341,9 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
     http_abort.abort();
     subscriptions.abort();
     writer_abort.abort();
+    if let Some(updates) = updates {
+        updates.abort();
+    }
     if let Some(session) = managed_session {
         session.cleanup();
     }

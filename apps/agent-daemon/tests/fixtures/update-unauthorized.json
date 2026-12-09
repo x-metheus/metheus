@@ -1,0 +1,4 @@
+{
+  "code": "device_pairing_required",
+  "message": "a valid paired device bearer token is required"
+}
