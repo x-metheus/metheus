@@ -1,4 +1,4 @@
-import { clearPreviousProtocolMismatches, nativeProtocolMismatch, ProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { clearPreviousProtocolObservations, nativeProtocolMismatch, ProtocolMismatch, reportHealthProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
 import {
   connectionChanged, daemonBootstrap, desktopProtocolVersion, normalizeNotAgentDaemon, resultOf,
   setDesktopProtocolVersion, setWatchedConnection,
@@ -58,7 +58,7 @@ function applyConnectionSnapshot(bootstrap: BootstrapState): void {
       console.warn("Could not remove cached Conversations for the daemon.", error);
     }) : previous.cacheReset;
   publishSnapshot(bootstrap, cacheReset, previous.paired ? previous.serviceUrl : undefined);
-  clearPreviousProtocolMismatches(bootstrap.connectionGeneration);
+  clearPreviousProtocolObservations(bootstrap.connectionGeneration);
 }
 
 function syncWatchedConnection(): void {
@@ -148,9 +148,11 @@ async function pair(
   } catch (error) {
     if (connectionState() !== attempt) return;
     const result = { ...attempt, pending: false };
-    const mismatch = nativeProtocolMismatch(error, undefined, false) ?? (error instanceof ProtocolMismatch ? error : undefined);
+    const healthMismatch = nativeProtocolMismatch(error, undefined, false);
+    const mismatch = healthMismatch ?? (error instanceof ProtocolMismatch ? error : undefined);
     if (mismatch && (!current.paired || mismatch.baseUrl === current.serviceUrl)) {
-      reportProtocolMismatch(mismatch.baseUrl, mismatch.daemonVersion, mismatch.appVersion, current.connectionGeneration);
+      const reportMismatch = healthMismatch ? reportHealthProtocolMismatch : reportProtocolMismatch;
+      reportMismatch(mismatch.baseUrl, mismatch.daemonVersion, mismatch.appVersion, current.connectionGeneration);
       publish({ ...result, serviceUrl: mismatch.baseUrl });
       return;
     }

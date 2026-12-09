@@ -1,6 +1,12 @@
 import { resultOf } from "./daemonIpc.ts";
-import { commands, events, type UpdateState } from "./generated/bindings.ts";
+import { commands, events, type ReadyUpdate, type UpdateState } from "./generated/bindings.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
+
+export const appReleasesUrl = "https://github.com/x-metheus/metheus/releases";
+
+export function isUpdateProtocolMismatch(update: ReadyUpdate | null | undefined, daemonProtocol: number | undefined): boolean {
+  return daemonProtocol !== undefined && update?.protocolVersion != null && update.protocolVersion !== daemonProtocol;
+}
 
 export function readAppUpdateState(): Promise<UpdateState> {
   return resultOf(commands.appUpdateState());

@@ -16,6 +16,25 @@ export class ProtocolMismatch extends Error {
 
 const mismatches = new Map<string, ProtocolMismatch>();
 const listeners = new Set<() => void>();
+const healthProtocols = new Map<ConnectionGeneration, Map<string, number>>();
+const healthListeners = new Set<() => void>();
+
+export function daemonHealthProtocol({ expectedOrigin, connectionGeneration }: ConnectionScope): number | undefined {
+  return healthProtocols.get(connectionGeneration)?.get(expectedOrigin);
+}
+
+export function subscribeDaemonHealthProtocol(listener: () => void): () => void {
+  healthListeners.add(listener);
+  return () => healthListeners.delete(listener);
+}
+
+function recordDaemonHealthProtocol({ expectedOrigin, connectionGeneration }: ConnectionScope, version: number): void {
+  const protocols = healthProtocols.get(connectionGeneration) ?? new Map<string, number>();
+  if (protocols.get(expectedOrigin) === version) return;
+  protocols.set(expectedOrigin, version);
+  healthProtocols.set(connectionGeneration, protocols);
+  for (const listener of healthListeners) listener();
+}
 
 const mismatchKey = (baseUrl: string, generation: ConnectionGeneration) => JSON.stringify([baseUrl, generation]);
 
@@ -39,6 +58,11 @@ export function reportProtocolMismatch(baseUrl: string, daemonVersion: number, a
   return mismatch;
 }
 
+export function reportHealthProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion?: number, generation: ConnectionGeneration = "0"): ProtocolMismatch {
+  recordDaemonHealthProtocol({ expectedOrigin: baseUrl, connectionGeneration: generation }, daemonVersion);
+  return reportProtocolMismatch(baseUrl, daemonVersion, appVersion, generation);
+}
+
 export function clearProtocolMismatch(checked: ProtocolMismatch): void {
   const key = mismatchKey(checked.baseUrl, checked.connectionGeneration);
   if (mismatches.get(key) !== checked) return;
@@ -46,7 +70,12 @@ export function clearProtocolMismatch(checked: ProtocolMismatch): void {
   for (const listener of listeners) listener();
 }
 
-export function clearPreviousProtocolMismatches(generation: ConnectionGeneration): void {
+export function clearPreviousProtocolObservations(generation: ConnectionGeneration): void {
+  let removedHealthProtocol = false;
+  for (const previous of healthProtocols.keys()) {
+    if (previous !== generation) removedHealthProtocol = healthProtocols.delete(previous) || removedHealthProtocol;
+  }
+  if (removedHealthProtocol) for (const listener of healthListeners) listener();
   for (const mismatch of mismatches.values()) {
     if (mismatch.connectionGeneration !== generation) clearProtocolMismatch(mismatch);
   }
@@ -56,7 +85,7 @@ export function nativeProtocolMismatch(error: unknown, baseUrl?: string, trackMi
   if (typeof error !== "object" || !error || !("code" in error) || error.code !== protocolMismatchCode
     || !("baseUrl" in error) || typeof error.baseUrl !== "string" || (baseUrl !== undefined && error.baseUrl !== baseUrl)
     || !("protocolVersion" in error) || !isProtocolVersion(error.protocolVersion)) return;
-  return trackMismatch ? reportProtocolMismatch(error.baseUrl, error.protocolVersion, appVersion, generation)
+  return trackMismatch ? reportHealthProtocolMismatch(error.baseUrl, error.protocolVersion, appVersion, generation)
     : new ProtocolMismatch(error.baseUrl, error.protocolVersion, appVersion, generation);
 }
 
@@ -88,5 +117,9 @@ export async function probeDaemonProtocol(baseUrl: string, {
     throw new DaemonError(undefined, problem, { cause });
   }
   checkGeneration(await currentConnectionSnapshot());
+  // Native /health probing succeeds only when the daemon protocol equals the desktop protocol.
+  if (trackMismatch && (pairedScope || (snapshot.paired && snapshot.baseUrl === baseUrl))) {
+    recordDaemonHealthProtocol(scope, snapshot.protocolVersion);
+  }
   return true;
 }

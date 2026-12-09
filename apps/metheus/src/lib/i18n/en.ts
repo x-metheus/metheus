@@ -30,6 +30,8 @@ export const en = {
   "about.daemonVersionUnavailable": "Agent Daemon version unavailable ({code})",
   "update.installAndRestart": "Install and restart",
   "update.releaseNotes": "Release notes",
+  "update.upgradeInstructions": "Upgrade instructions",
+  "update.remoteProtocolWarning": "Upgrade the remote Agent Daemon to {version} first to stay connected after updating Metheus.",
   "update.later": "Later",
 
   "native.notification.title": "{botName} · Metheus",
@@ -126,6 +128,8 @@ export const en = {
   "connection.upgrade.appTitle": "Update Metheus",
   "connection.upgrade.daemonTitle": "Update the Agent Daemon",
   "connection.upgrade.appHint": "Install the latest Metheus update to connect to this Agent Daemon.",
+  "connection.upgrade.incompatibleUpdate": "The latest Metheus release is incompatible with this Agent Daemon.",
+  "connection.upgrade.viewReleases": "View releases",
   "connection.upgrade.localHint": "Stop the running Agent Daemon so Metheus can start the bundled version.",
   "connection.upgrade.remoteHint": "On the computer running the Agent Daemon, install a compatible version of the Agent Daemon and restart it.",
   "connection.upgrade.protocol": "Protocol {version}",

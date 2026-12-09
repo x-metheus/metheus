@@ -99,7 +99,8 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   return (
     <TooltipProvider>
       <div className="flex h-full flex-col">
-        <AppUpdateBanner />
+        <AppUpdateBanner remoteScope={connection.paired && !connection.localDaemon.paired
+          ? { expectedOrigin: connection.serviceUrl, connectionGeneration: connection.connectionGeneration } : undefined} />
         <div className="min-h-0 flex-1 overflow-auto">
           {!connection.paired && (checkingLinks || pairingFromLink)
             ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>

@@ -53,6 +53,16 @@ test("the update banner opens release notes, installs the ready version, and sav
   await exerciseAbout("banner");
 });
 
+test("a remote protocol change prioritizes upgrade instructions and warns again before installing", async () => {
+  await exerciseAbout("banner-remote-mismatch");
+});
+
+test.each(["banner-remote-matching", "banner-remote-missing", "banner-local"])("the banner keeps its usual actions (%s)", exerciseAbout);
+
+test.each(["protocol-update-mismatch", "protocol-update-matching", "protocol-update-missing", "protocol-update-check"])(
+  "the protocol block compares the cached update against the daemon health protocol (%s)", exerciseAbout,
+);
+
 test("the saved Later preference hides that version at startup and About still offers install", async () => {
   await exerciseAbout("banner-restored");
 });

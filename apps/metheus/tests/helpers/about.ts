@@ -6,7 +6,9 @@ import { act } from "react";
 import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 
 type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
-  | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error";
+  | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error"
+  | "banner-remote-mismatch" | "banner-remote-matching" | "banner-remote-missing" | "banner-local"
+  | "protocol-update-mismatch" | "protocol-update-matching" | "protocol-update-missing" | "protocol-update-check";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -26,11 +28,13 @@ async function exercise(entry: Entry) {
   const savedOff = entry === "updates-off";
   if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
-  const remote = ["waiting", "protocol", "settings", "switch"].includes(entry);
-  const baseUrl = entry === "local" ? localUrl : remote ? "https://daemon.example" : null;
+  const remote = ["waiting", "protocol", "settings", "switch"].includes(entry)
+    || entry.startsWith("banner-remote-") || entry.startsWith("protocol-update-");
+  const local = entry === "local" || entry === "banner-local";
+  const baseUrl = local ? localUrl : remote ? "https://daemon.example" : null;
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
-    localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: entry === "local" },
+    localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: ["en"], macos: entry === "menu" || entry === "local" || entry === "switch",
     protocol: { version: 7 }, problem: null, appVersion: "1.2.3",
   };
@@ -52,6 +56,7 @@ async function exercise(entry: Entry) {
   }
   const installRequests: unknown[] = [];
   const browserRequests: unknown[] = [];
+  let diagnosticsRequests = 0;
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
   const readyV3 = { version: "3.0.0", protocolVersion: 8 };
   if (entry === "banner-restored") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
@@ -77,6 +82,10 @@ async function exercise(entry: Entry) {
         automaticPreferences.push((payload as { enabled: boolean }).enabled);
         return null;
       case "check_for_app_update": return (async () => {
+        if (entry === "protocol-update-check") {
+          await publishUpdate({ activity: { kind: "idle", checked: true }, ready: readyV2 });
+          return null;
+        }
         const { ready } = updates;
         await publishUpdate({ activity: { kind: "checking" }, ready });
         if (ready) {
@@ -95,13 +104,15 @@ async function exercise(entry: Entry) {
       case "register_daemon_request":
       case "cancel_daemon_request":
       case "set_desktop_tools_enabled": return null;
+      case "ensure_local_daemon": return entry === "banner-local" ? { attached: true, managed: false, protocolVersion: null } : null;
       case "probe_daemon_protocol": {
-        if (entry === "protocol") throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 };
+        if (entry === "protocol" || entry.startsWith("protocol-update-")) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 };
         return entry === "waiting" ? new Promise(() => {}) : bootstrap.connectionGeneration;
       }
       case "daemon_json_request": {
         const { request, scope } = payload as { request: JsonRequest; scope: ConnectionScope };
         if (request.path === "/diagnostics") {
+          diagnosticsRequests++;
           assert.equal(request.method, "GET");
           assert.deepEqual(scope, { expectedOrigin: baseUrl, connectionGeneration: bootstrap.connectionGeneration });
           assert.notEqual(entry, "protocol", "the known incompatible Agent Daemon has no diagnostics contract");
@@ -143,6 +154,66 @@ async function exercise(entry: Entry) {
 
   const banner = () => [...root.querySelectorAll('[role="status"]')]
     .find(node => node.textContent?.includes("Metheus 2.0.0 is ready"))?.closest('[data-slot="alert"]');
+
+  if (entry === "banner-remote-mismatch") {
+    await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion: 8 } }));
+    const visible = await until(banner, "ready update banner");
+    const warning = "Upgrade the remote Agent Daemon to 2.0.0 first to stay connected after updating Metheus.";
+    assert.match(visible.textContent ?? "", /Upgrade the remote Agent Daemon to 2\.0\.0 first/);
+    assert.match(visible.querySelectorAll("button")[0]?.textContent ?? "", /Upgrade instructions/);
+    await click("Upgrade instructions", visible);
+    assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
+    await click("Install and restart", visible);
+    const confirmation = await until(() => document.querySelector('[role="alertdialog"]'), "install confirmation");
+    assert.ok(confirmation.textContent?.includes(warning));
+    assert.deepEqual(installRequests, []);
+    await click("Cancel", confirmation);
+    await until(() => !confirmation.isConnected || undefined, "confirmation to close");
+    assert.deepEqual(installRequests, []);
+    await click("Install and restart", visible);
+    await click("Install and restart", await until(() => document.querySelector('[role="alertdialog"]'), "install confirmation"));
+    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.equal(diagnosticsRequests, 0);
+    return;
+  }
+
+  if (entry === "banner-remote-matching" || entry === "banner-remote-missing" || entry === "banner-local") {
+    await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
+    const protocolVersion = entry === "banner-remote-matching" ? 7 : entry === "banner-local" ? 8 : null;
+    await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion } }));
+    const visible = await until(banner, "ready update banner");
+    assert.doesNotMatch(visible.textContent ?? "", /Upgrade the remote Agent Daemon|Upgrade instructions/);
+    await click("Install and restart", visible);
+    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.equal(diagnosticsRequests, 0);
+    return;
+  }
+
+  if (entry === "protocol-update-mismatch" || entry === "protocol-update-matching"
+    || entry === "protocol-update-missing" || entry === "protocol-update-check") {
+    const page = await until(() => root.querySelector("main:has(#upgrade-title)"), "protocol block page");
+    if (entry === "protocol-update-check") {
+      await click("Check for updates", page);
+      assert.deepEqual(installRequests, []);
+    } else {
+      const protocolVersion = entry === "protocol-update-mismatch" ? 7 : entry === "protocol-update-matching" ? 8 : null;
+      await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion } }));
+    }
+    const warning = "The latest Metheus release is incompatible with this Agent Daemon.";
+    if (entry === "protocol-update-mismatch" || entry === "protocol-update-check") {
+      assert.ok(page.textContent?.includes(warning));
+      await click("View releases", page);
+      assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases" }]);
+    } else {
+      assert.ok(!page.textContent?.includes(warning));
+      assert.ok(!page.textContent?.includes("View releases"));
+    }
+    await click("Install and restart", page);
+    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.equal(diagnosticsRequests, 0);
+    return;
+  }
 
   if (entry === "banner-invalidated") {
     await click("Install and restart", await until(banner, "ready update banner"));
