@@ -1,4 +1,4 @@
-import { agentDaemon, DaemonError } from "./agentDaemon.ts";
+import { agentDaemon, DaemonError, type DaemonUpdateStatus } from "./agentDaemon.ts";
 import { assertActiveScope, waitFor } from "./daemonIpc.ts";
 import { clearProtocolMismatch, observePairedDaemonHealth, probeDaemonProtocol, protocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
@@ -23,7 +23,7 @@ function responseLost(cause: unknown): boolean {
 }
 
 /** Install the confirmed target once, then wait for that version on the same Daemon Home. */
-export async function installDaemonUpdate(scope: ConnectionScope, target: string, signal: AbortSignal): Promise<void> {
+export async function installDaemonUpdate(scope: ConnectionScope, target: string, signal: AbortSignal): Promise<DaemonUpdateStatus> {
   const { instanceId } = await observePairedDaemonHealth(scope, signal);
   try {
     await agentDaemon.installUpdate(scope, target, signal);
@@ -41,7 +41,7 @@ export async function installDaemonUpdate(scope: ConnectionScope, target: string
       poll.throwIfAborted();
       try {
         const status = await agentDaemon.updateStatus(scope, poll);
-        if (status.version === target && (await observePairedDaemonHealth(scope, poll)).instanceId === instanceId) return;
+        if (status.version === target && (await observePairedDaemonHealth(scope, poll)).instanceId === instanceId) return status;
       } catch (cause) {
         // A loopback daemon may temporarily fail identity verification while its listener is down.
         if (!responseLost(cause) && !(cause instanceof DaemonError && cause.code === "shell_local_daemon_unverified")) throw cause;

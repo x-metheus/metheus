@@ -3,16 +3,17 @@ import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFoo
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { AboutDialog } from "./components/About.tsx";
 import { AppUpdateBanner } from "./components/AppUpdateBanner.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
-import { AgentDesktop } from "./components/AgentDesktop.tsx";
+import { AgentDesktop, type DaemonReadiness } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
+import { useDaemonUpdate } from "./hooks/use-daemon-update.ts";
 import {
   getAutomaticUpdateChecks, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference,
-  setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration,
+  setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration, useAppUi,
 } from "./lib/appUiStore.ts";
 import { syncAutomaticUpdateChecks } from "./lib/appUpdates.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
@@ -50,6 +51,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const [linksChecked, setLinksChecked] = useState(false);
   const [openingLink, setOpeningLink] = useState(false);
   const [daemonRecoveryStarts, setDaemonRecoveryStarts] = useState(0);
+  const [daemonReadiness, setDaemonReadiness] = useState<DaemonReadiness>();
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
@@ -105,13 +107,20 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const getMismatch = () => activeProtocolMismatch(connection.serviceUrl, connection.connectionGeneration,
     connection.paired ? undefined : connection.localDaemon.baseUrl);
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
+  const scope = useMemo(() => connection.paired
+    ? { expectedOrigin: connection.serviceUrl, connectionGeneration: connection.connectionGeneration } : undefined,
+  [connection.paired, connection.serviceUrl, connection.connectionGeneration]);
+  const readyDaemon = daemonReadiness && isCurrentConnection(daemonReadiness.scope) ? daemonReadiness : undefined;
+  const ownsManagedDaemon = readyDaemon?.managed ?? (connection.localDaemon.paired && connection.localDaemon.managed);
+  const aboutOpen = useAppUi(state => state.aboutOpen);
+  const daemonUpdate = useDaemonUpdate(scope, readyDaemon !== undefined && !mismatch, aboutOpen);
   return (
     <TooltipProvider>
       <div className="flex h-full flex-col">
         <AppUpdateBanner
+          daemonUpdate={daemonUpdate}
           protocolBlocked={!showLinkOnboarding && mismatch !== undefined}
-          remoteScope={connection.paired && !connection.localDaemon.paired
-            ? { expectedOrigin: connection.serviceUrl, connectionGeneration: connection.connectionGeneration } : undefined}
+          remoteScope={connection.localDaemon.paired ? undefined : scope}
           onDaemonStarted={() => setDaemonRecoveryStarts(count => count + 1)} />
         <div className="min-h-0 flex-1 overflow-auto">
           {showLinkOnboarding
@@ -123,7 +132,8 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
               daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
               connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
-              daemonRecoveryStarts={daemonRecoveryStarts} pairingError={connection.problem ?? pairingRequestProblem}
+              daemonRecoveryStarts={daemonRecoveryStarts} onDaemonReadiness={setDaemonReadiness}
+              pairingError={connection.problem ?? pairingRequestProblem}
               pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
         </div>
         {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {
@@ -145,7 +155,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>}
-        <AboutDialog appVersion={bootstrap.appVersion} />
+        <AboutDialog appVersion={bootstrap.appVersion} daemonUpdate={daemonUpdate} ownsManagedDaemon={ownsManagedDaemon} />
       </div>
     </TooltipProvider>
   );

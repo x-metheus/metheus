@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { dismissAppUpdate, useAppUi } from "../lib/appUiStore.ts";
+import type { DaemonUpdate } from "../hooks/use-daemon-update.ts";
+import { dismissAppUpdate, dismissDaemonUpdate, useAppUi, useDismissedDaemonUpdateVersion } from "../lib/appUiStore.ts";
 import { installAppUpdate, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands, type ConnectionScope, type ReadyUpdate, type UpdateState } from "../lib/generated/bindings.ts";
@@ -10,10 +11,12 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError } from "../lib/problems.ts";
+import { DaemonUpdateInstallButton } from "./DaemonUpdateConfirmation.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { UpdateInstallActions, useRemoteUpdateWarning } from "./UpdateInstallActions.tsx";
 
-export function AppUpdateBanner({ remoteScope, protocolBlocked, onDaemonStarted }: {
+export function AppUpdateBanner({ daemonUpdate, remoteScope, protocolBlocked, onDaemonStarted }: {
+  daemonUpdate?: DaemonUpdate | undefined;
   remoteScope?: ConnectionScope | undefined;
   protocolBlocked?: boolean;
   onDaemonStarted?: () => void;
@@ -23,6 +26,7 @@ export function AppUpdateBanner({ remoteScope, protocolBlocked, onDaemonStarted 
   const [pending, setPending] = useState<"install" | "releaseNotes" | "retry" | "start" | "dismiss">();
   const [problem, setProblem] = useState<DisplayProblem>();
   const dismissed = useAppUi(state => state.dismissedUpdateVersion);
+  const dismissedDaemon = useDismissedDaemonUpdateVersion(daemonUpdate?.scope.expectedOrigin);
   useEffect(() => watchAppUpdates(setState, () => {}), []);
 
   async function runAction(action: NonNullable<typeof pending>, request: () => Promise<unknown>) {
@@ -42,6 +46,8 @@ export function AppUpdateBanner({ remoteScope, protocolBlocked, onDaemonStarted 
   const ready = state?.ready;
   const retryUpdate = ready && ready.version === failedVersion ? ready : undefined;
   const showReady = !protocolBlocked && ready && ready.version !== dismissed && !retryUpdate;
+  const daemonState = daemonUpdate?.status?.state;
+  const daemonVersion = daemonState?.kind === "ready" ? daemonState.version : undefined;
   const busy = pending !== undefined;
   const warning = useRemoteUpdateWarning(remoteScope, ready);
 
@@ -98,6 +104,23 @@ export function AppUpdateBanner({ remoteScope, protocolBlocked, onDaemonStarted 
         </div>
       </div>
     </Alert>}
+    {!protocolBlocked && daemonUpdate && daemonVersion && daemonVersion !== dismissedDaemon &&
+      <Alert role="group" className="shrink-0 rounded-none border-x-0 border-t-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div role="status">
+            <AlertTitle>{translate(locale, "daemonUpdate.bannerReady", { version: daemonVersion })}</AlertTitle>
+            {daemonUpdate.installing && <AlertDescription>{translate(locale, "daemonUpdate.installing")}</AlertDescription>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <DaemonUpdateInstallButton update={daemonUpdate} version={daemonVersion} />
+            <Button type="button" size="sm" variant="ghost" disabled={daemonUpdate.installing}
+              onClick={() => dismissDaemonUpdate(daemonUpdate.scope.expectedOrigin, daemonVersion)}>
+              {translate(locale, "update.later")}
+            </Button>
+          </div>
+        </div>
+      </Alert>}
+    {daemonUpdate?.problem && <ProblemDisplay problem={daemonUpdate.problem} className="shrink-0 rounded-none border-x-0 border-t-0" />}
     {problem && <ProblemDisplay problem={problem} className="shrink-0 rounded-none border-x-0 border-t-0" />}
   </>;
 }

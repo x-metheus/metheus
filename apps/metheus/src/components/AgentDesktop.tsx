@@ -53,8 +53,10 @@ function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings
   return settingsFailed ? "settings-error" : "settings-loading";
 }
 
+export type DaemonReadiness = { scope: ConnectionScope; managed: boolean };
+
 export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
-  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0 }: {
+  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0, onDaemonReadiness }: {
   daemon: LocalDaemonInfo;
   paired: boolean;
   baseUrl: string;
@@ -65,6 +67,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   pairingPending?: boolean;
   menuProblem?: ShellNotice | undefined;
   notificationOpenProblem?: ShellNotice | undefined;
+  onDaemonReadiness?: (readiness: DaemonReadiness | undefined) => void;
 }) {
   const { locale } = useDisplayLanguage();
   const local = useLocalDaemon(daemon, paired, connectionGeneration, daemonRecoveryStarts);
@@ -83,6 +86,11 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
     retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
   const connectionReady = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
+  useEffect(() => {
+    if (!connectionReady || !onDaemonReadiness) return;
+    onDaemonReadiness({ scope, managed: daemon.paired && local.managed });
+    return () => onDaemonReadiness(undefined);
+  }, [connectionReady, daemon.paired, local.managed, onDaemonReadiness, scope]);
   const settings = useAgentSettings(scope, connectionReady);
   const queryClient = useQueryClient();
   useEffect(() => subscribeProviderUnconfigured(origin => {

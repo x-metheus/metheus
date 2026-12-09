@@ -43,6 +43,30 @@ test("remote About copies diagnostics, reports problems with a temporary provide
   await exerciseAbout("settings");
 });
 
+test("About installs the ready Agent Daemon update after confirmation", async () => {
+  await exerciseAbout("daemon-update-about");
+});
+
+test("the Agent Daemon banner installs the ready update after confirmation", async () => {
+  await exerciseAbout("daemon-update-banner");
+});
+
+test("Later hides the daemon banner while About still offers the update, and a newer version brings the banner back", async () => {
+  await exerciseAbout("daemon-update-later");
+});
+
+test("the desktop that owns a Managed Agent Daemon shows only its running version", async () => {
+  await exerciseAbout("daemon-update-owner");
+});
+
+test.each([
+  "self_update_disabled", "self_update_unsupported_platform", "self_update_managed", "self_update_not_writable", "self_update_unconfigured",
+])("About shows manual Agent Daemon instructions (%s)", reason => exerciseAbout(`daemon-update-${reason}`));
+
+test("a delayed daemon update response cannot offer an update on a new pairing at the same origin", async () => {
+  await exerciseAbout("daemon-update-switch");
+});
+
 test("local About offers both log folders and shows the Agent Daemon version", async () => {
   await exerciseAbout("local");
 });
