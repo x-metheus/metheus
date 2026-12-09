@@ -1,10 +1,12 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Switch } from "@/components/ui/switch";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { agentDaemon } from "../lib/agentDaemon.ts";
-import { setAboutOpen, useAppUi } from "../lib/appUiStore.ts";
-import { checkForAppUpdate, watchAppUpdates } from "../lib/appUpdates.ts";
+import { setAboutOpen, setAutomaticUpdateChecks, useAppUi } from "../lib/appUiStore.ts";
+import { checkForAppUpdate, syncAutomaticUpdateChecks, watchAppUpdates } from "../lib/appUpdates.ts";
 import { ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch } from "../lib/daemonProtocol.ts";
 import type { UpdateState } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -37,6 +39,7 @@ export function AboutDialog({ appVersion }: { appVersion: string }) {
 
 function AboutUpdateControls() {
   const { locale } = useDisplayLanguage();
+  const automaticUpdateChecks = useAppUi(state => state.automaticUpdateChecks);
   const [state, setState] = useState<UpdateState>();
   const [requestProblem, setRequestProblem] = useState<DisplayProblem>();
   const [requestPending, setRequestPending] = useState(false);
@@ -76,6 +79,13 @@ function AboutUpdateControls() {
     <Button type="button" variant="outline" className="justify-self-start" disabled={busy || (!state && !problem)} onClick={check}>
       {translate(locale, "about.checkForUpdates")}
     </Button>
+    <Field orientation="horizontal" className="mt-2 justify-between">
+      <FieldLabel htmlFor="automatic-update-checks">{translate(locale, "about.automaticUpdateChecks")}</FieldLabel>
+      <Switch id="automatic-update-checks" checked={automaticUpdateChecks} onCheckedChange={enabled => {
+        setAutomaticUpdateChecks(enabled);
+        syncAutomaticUpdateChecks(enabled);
+      }} />
+    </Field>
   </div>;
 }
 

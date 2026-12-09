@@ -43,6 +43,7 @@
           "allow-install-update",
           "allow-app-update-state",
           "allow-check-for-app-update",
+          "allow-set-automatic-update-checks",
           "allow-ensure-local-daemon",
           "allow-set-local-daemon-mode",
           "allow-set-desktop-tools-enabled",

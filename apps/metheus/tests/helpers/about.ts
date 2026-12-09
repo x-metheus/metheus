@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { Window, type Element as DomElement } from "happy-dom";
+import { Window, type Element as DomElement, type HTMLElement as DomHTMLElement } from "happy-dom";
 import { act } from "react";
 import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 
-type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update";
+type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -22,8 +22,10 @@ async function exercise(entry: Entry) {
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+  const savedOff = entry === "updates-off";
+  if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
-  const baseUrl = entry === "onboarding" || entry === "menu" || entry === "update" ? null : entry === "local" ? localUrl : "https://daemon.example";
+  const baseUrl = entry === "onboarding" || entry === "menu" || entry === "update" || savedOff ? null : entry === "local" ? localUrl : "https://daemon.example";
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: entry === "local" },
@@ -40,6 +42,7 @@ async function exercise(entry: Entry) {
   });
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
+  const automaticPreferences: boolean[] = [];
   let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null };
   async function publishUpdate(state: UpdateState) {
     updates = state;
@@ -50,6 +53,9 @@ async function exercise(entry: Entry) {
     switch (command) {
       case "bootstrap": return { ...bootstrap };
       case "app_update_state": return updates;
+      case "set_automatic_update_checks":
+        automaticPreferences.push((payload as { enabled: boolean }).enabled);
+        return null;
       case "check_for_app_update": return (async () => {
         const { ready } = updates;
         await publishUpdate({ activity: { kind: "checking" }, ready });
@@ -98,6 +104,7 @@ async function exercise(entry: Entry) {
   }, { shouldMockEvents: true });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());
+  assert.deepEqual(automaticPreferences, [!savedOff]);
 
   async function until<T>(find: () => T | null | undefined, description: string): Promise<T> {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -136,7 +143,7 @@ async function exercise(entry: Entry) {
   const daemonVersion = {
     onboarding: "device_pairing_required", menu: "device_pairing_required", protocol: "protocol_version_mismatch",
     waiting: "shell_daemon_unreachable", settings: "Agent Daemon version 3.4.5", local: "Agent Daemon version 2.3.4",
-    switch: "Agent Daemon version 3.4.5", update: "device_pairing_required",
+    switch: "Agent Daemon version 3.4.5", update: "device_pairing_required", "updates-off": "device_pairing_required",
   }[entry];
   await until(() => dialog.textContent?.includes(daemonVersion) || undefined, daemonVersion);
   if (entry === "switch") {
@@ -146,7 +153,17 @@ async function exercise(entry: Entry) {
   }
   assert.doesNotMatch(dialog.textContent ?? "", /private transport detail/);
 
-  if (entry === "update") {
+  if (entry === "update" || savedOff) {
+    const toggle = await until(() => dialog.querySelector<DomHTMLElement>('[role="switch"]'), "automatic update checks switch");
+    const label = document.getElementById(toggle.getAttribute("aria-labelledby") ?? "");
+    assert.equal(label?.textContent, "Automatically check for updates");
+    assert.equal(toggle.getAttribute("aria-checked"), String(!savedOff));
+    if (savedOff) return;
+    await act(async () => toggle.click());
+    assert.equal(toggle.getAttribute("aria-checked"), "false");
+    assert.equal(localStorage.getItem("metheus.automaticUpdateChecks"), "false");
+    assert.deepEqual(automaticPreferences, [true, false]);
+
     await click("Check for updates", dialog);
     await until(() => dialog.textContent?.includes("Checking for updates…") || undefined, "checking status");
     assert.ok([...dialog.querySelectorAll("button")].find(button => button.textContent === "Check for updates")?.disabled);

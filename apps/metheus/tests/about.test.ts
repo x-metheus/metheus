@@ -41,6 +41,10 @@ test("the macOS About menu event opens About without a workspace", async () => {
   await exerciseAbout("menu");
 });
 
-test("About shows checking, downloading, and ready while a manual check runs", async () => {
+test("the About switch persists the automatic setting without disabling manual checks", async () => {
   await exerciseAbout("update");
+});
+
+test("desktop startup sends the saved off preference before opening About", async () => {
+  await exerciseAbout("updates-off");
 });
