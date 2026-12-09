@@ -36,7 +36,7 @@ async function exercise(entry: Entry) {
   Object.defineProperty(browser.navigator, "clipboard", { value: {
     write: async ([item]: ClipboardItem[]) => { copied.push(await (await item!.getType("text/plain")).text()); },
   } });
-  let oldRequestStarted = false;
+  let oldRequests = 0;
   const { promise: oldResponse, resolve: finishOldResponse } = Promise.withResolvers<void>();
   const diagnostics = (buildVersion: string, connectionGeneration: string) => ({
     connectionGeneration, status: 200, outcome: { kind: "json", body: {
@@ -92,7 +92,7 @@ async function exercise(entry: Entry) {
           assert.notEqual(entry, "protocol", "the known incompatible Agent Daemon has no diagnostics contract");
           if (entry === "waiting") throw { code: "shell_daemon_unreachable", message: "private transport detail" };
           if (entry === "switch" && scope.connectionGeneration === "0") {
-            oldRequestStarted = true;
+            oldRequests++;
             return oldResponse.then(() => diagnostics("1.0.0", scope.connectionGeneration));
           }
           return diagnostics(entry === "local" ? "2.3.4" : "3.4.5", scope.connectionGeneration);
@@ -151,7 +151,9 @@ async function exercise(entry: Entry) {
     .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
   assert.match(dialog.textContent ?? "", /App version 1\.2\.3/);
   if (entry === "switch") {
-    await until(() => oldRequestStarted || undefined, "diagnostics request from the previous pairing");
+    await until(() => oldRequests === 1 || undefined, "version request from the previous pairing");
+    await click("Copy diagnostics", dialog);
+    await until(() => oldRequests === 2 || undefined, "report request from the previous pairing");
     bootstrap.connectionGeneration = "1";
     await act(async () => emit("connection-changed", { ...bootstrap }));
   }
@@ -165,6 +167,10 @@ async function exercise(entry: Entry) {
     await act(async () => finishOldResponse());
     assert.match(dialog.textContent ?? "", /Agent Daemon version 3\.4\.5/);
     assert.doesNotMatch(dialog.textContent ?? "", /Agent Daemon version 1\.0\.0/);
+    assert.equal(copied.length, 0);
+    await click("Copy diagnostics", dialog);
+    const report = await until(() => copied[0], "diagnostics for the current pairing");
+    assert.match(report, /Build version: 3\.4\.5/);
   }
   assert.doesNotMatch(dialog.textContent ?? "", /private transport detail/);
 
@@ -207,7 +213,7 @@ async function exercise(entry: Entry) {
     assert.equal(checkbox.getAttribute("aria-label"), "Include provider type");
     assert.equal(checkbox.getAttribute("aria-checked"), "false");
     const label = checkbox.closest("label");
-    assert.ok(label);
+    assert.ok(label instanceof browser.HTMLElement);
     await act(async () => { label.click(); });
     assert.equal(checkbox.getAttribute("aria-checked"), "true");
     await click("Copy diagnostics", dialog);

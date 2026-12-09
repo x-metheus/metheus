@@ -6,12 +6,14 @@ import { collectDiagnosticsReport } from "../lib/collectDiagnosticsReport.ts";
 import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { problemFromError, renderProblem } from "../lib/problems.ts";
 
 export function CopyDiagnostics({ protocolBlock }: { protocolBlock?: { mismatch: ProtocolMismatch; local: boolean } }) {
   const { locale } = useDisplayLanguage();
   const providerLabel = translate(locale, "diagnostics.includeProviderType");
   const [includeProviderType, setIncludeProviderType] = useState(false);
-  const [status, setStatus] = useState<"copying" | "copied" | "failed">();
+  const [status, setStatus] = useState<"copying" | "copied" | DisplayProblem>();
   const pending = useRef<AbortController>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -38,8 +40,8 @@ export function CopyDiagnostics({ protocolBlock }: { protocolBlock?: { mismatch:
         await clipboard.writeText(value);
       }
       if (!controller.signal.aborted) setStatus("copied");
-    } catch {
-      if (!controller.signal.aborted) setStatus("failed");
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(problemFromError(error));
     } finally {
       controller.abort();
       pending.current = null;
@@ -58,6 +60,6 @@ export function CopyDiagnostics({ protocolBlock }: { protocolBlock?: { mismatch:
       {translate(locale, "diagnostics.copy")}
     </Button>
     {status === "copied" && <p role="status" className="text-sm text-muted-foreground">{translate(locale, "diagnostics.copied")}</p>}
-    {status === "failed" && <Alert variant="destructive"><AlertDescription>{translate(locale, "diagnostics.copyFailed")}</AlertDescription></Alert>}
+    {typeof status === "object" && <Alert variant="destructive"><AlertDescription>{renderProblem(locale, status).text}</AlertDescription></Alert>}
   </div>;
 }

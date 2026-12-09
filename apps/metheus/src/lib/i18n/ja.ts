@@ -31,7 +31,6 @@ export const ja = {
   "about.daemonVersionUnavailable": "Agent Daemon のバージョンを取得できません（{code}）",
   "diagnostics.copy": "診断情報をコピー",
   "diagnostics.copied": "診断情報をコピーしました。",
-  "diagnostics.copyFailed": "診断情報をコピーできませんでした。",
   "diagnostics.includeProviderType": "プロバイダーの種類を含める",
   "diagnostics.openLogFolder": "ログフォルダーを開く",
   "diagnostics.openDaemonLogFolder": "ローカルの Agent Daemon のログフォルダーを開く",

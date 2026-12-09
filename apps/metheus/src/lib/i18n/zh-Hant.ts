@@ -31,7 +31,6 @@ export const zhHant = {
   "about.daemonVersionUnavailable": "無法取得 Agent Daemon 版本（{code}）",
   "diagnostics.copy": "複製診斷資訊",
   "diagnostics.copied": "已複製診斷資訊。",
-  "diagnostics.copyFailed": "無法複製診斷資訊。",
   "diagnostics.includeProviderType": "包含供應商類型",
   "diagnostics.openLogFolder": "開啟記錄資料夾",
   "diagnostics.openDaemonLogFolder": "開啟本機 Agent Daemon 記錄資料夾",

@@ -29,7 +29,6 @@ export const en = {
   "about.daemonVersionUnavailable": "Agent Daemon version unavailable ({code})",
   "diagnostics.copy": "Copy diagnostics",
   "diagnostics.copied": "Diagnostics copied.",
-  "diagnostics.copyFailed": "Could not copy diagnostics.",
   "diagnostics.includeProviderType": "Include provider type",
   "diagnostics.openLogFolder": "Open log folder",
   "diagnostics.openDaemonLogFolder": "Open local Agent Daemon log folder",

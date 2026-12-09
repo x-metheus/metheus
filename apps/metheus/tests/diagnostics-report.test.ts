@@ -42,4 +42,8 @@ test("the English report includes only allowlisted fields and validates wire val
     "shell_daemon_unreachable metheus::daemon_proxy", "apps/metheus/src-tauri/src/main.rs:42", "Location: redacted",
   ]) expect(report).toContain(expected);
   expect(buildDiagnosticsReport({ ...input, daemon: { kind: "unavailable", code: url } })).toContain("unavailable: invalid");
+  const forgedPath = `crates/${instance}/src/main.rs:7`;
+  const forgedPanic = buildDiagnosticsReport({ ...input, desktop: { ...input.desktop, lastPanic: { ...panic, location: forgedPath } } });
+  expect(forgedPanic).toContain("Location: redacted");
+  expect(forgedPanic).not.toContain(instance);
 });

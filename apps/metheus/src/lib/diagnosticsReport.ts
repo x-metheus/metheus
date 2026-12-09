@@ -17,7 +17,7 @@ export type DiagnosticsReportInput = {
 const errorCode = /^[a-z0-9_]{1,64}$/;
 const target = /^metheus(?:_(?:agent_daemon|credential_files|credential_redaction|daemon_instance|logging|protocol))?(?:::[a-zA-Z_][a-zA-Z0-9_]*)*$/;
 const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|\+00:00)$/;
-const sourceLocation = /^(?:apps\/(?:metheus\/src-tauri|agent-daemon)|crates\/[-a-z0-9]+)\/(?:[-_a-zA-Z0-9]+\/)*[-_a-zA-Z0-9]+\.rs:[1-9]\d{0,9}$/;
+const sourceLocation = /^(?:apps\/(?:metheus\/src-tauri|agent-daemon)|crates\/(?:credential-files|credential-redaction|daemon-instance|logging|protocol))\/(?:[-_a-zA-Z0-9]+\/)*[-_a-zA-Z0-9]+\.rs:[1-9]\d{0,9}$/;
 const osVersion = /^\d{1,6}(?:\.\d{1,6}){0,2}$/;
 // SemVer suffixes permit arbitrary labels. Only the numeric version is shared.
 const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/;

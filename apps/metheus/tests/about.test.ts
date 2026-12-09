@@ -33,7 +33,7 @@ test("local About offers both log folders and shows the Agent Daemon version", a
   await exerciseAbout("local");
 });
 
-test("About ignores a delayed version from a previous pairing at the same origin", async () => {
+test("About ignores a delayed version and copy from a previous pairing at the same origin", async () => {
   await exerciseAbout("switch");
 });
 

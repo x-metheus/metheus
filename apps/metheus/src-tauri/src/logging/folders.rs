@@ -53,9 +53,11 @@ pub(crate) async fn open_log_folder<R: Runtime>(
     daemon_proxy::require_main(&webview)?;
     let open = |path| tauri_plugin_opener::open_path(path, None::<&str>).map_err(|_| open_failed());
     match folder {
-        LogFolder::App => {
-            open(super::directory(&webview.config().identifier).ok_or_else(open_failed)?)
-        }
+        LogFolder::App => open(
+            super::directory(&webview.config().identifier)
+                .filter(|path| path.is_dir())
+                .ok_or_else(open_failed)?,
+        ),
         LogFolder::LocalDaemon {
             connection_generation,
         } => {
@@ -73,28 +75,46 @@ pub(crate) async fn open_log_folder<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection_ipc::LocalDaemonInfo;
+    use crate::{connection::Connection, connection_ipc::LocalDaemonInfo};
 
     #[test]
     fn only_the_current_local_pairing_can_resolve_the_daemon_log_directory() {
+        let remote = Connection {
+            base_url: "https://daemon.example".into(),
+            token: "fixture-token".into(),
+            local_instance_id: None,
+            native_credential: None,
+        };
+        let local_info = LocalDaemonInfo {
+            base_url: "http://127.0.0.1:8765".into(),
+            mode: None,
+            problem: None,
+            paired: false,
+            managed: false,
+        };
         let mut bootstrap = BootstrapState::initial(
             "1.2.3".into(),
-            None,
-            LocalDaemonInfo {
-                base_url: "http://127.0.0.1:8765".into(),
-                mode: None,
-                problem: None,
-                paired: false,
-                managed: false,
-            },
+            Some(&remote),
+            local_info.clone(),
             None,
             None,
         );
         let generation = ConnectionGeneration::INITIAL;
         let must_not_resolve = || panic!("Daemon Home must stay untouched");
         assert!(local_log_directory(&bootstrap, generation, must_not_resolve).is_err());
-        bootstrap.local_daemon.paired = true;
-        bootstrap.connection_generation = generation.next();
+        let local = Connection {
+            base_url: local_info.base_url.clone(),
+            local_instance_id: Some(uuid::Uuid::nil()),
+            ..remote
+        };
+        bootstrap.replace_connection(
+            Some(&local),
+            LocalDaemonInfo {
+                paired: true,
+                ..local_info
+            },
+            None,
+        );
         assert!(local_log_directory(&bootstrap, generation, must_not_resolve).is_err());
         assert_eq!(
             local_log_directory(&bootstrap, generation.next(), || Ok(PathBuf::from("logs")))

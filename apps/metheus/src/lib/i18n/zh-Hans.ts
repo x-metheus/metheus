@@ -31,7 +31,6 @@ export const zhHans = {
   "about.daemonVersionUnavailable": "无法获取 Agent Daemon 版本（{code}）",
   "diagnostics.copy": "复制诊断信息",
   "diagnostics.copied": "已复制诊断信息。",
-  "diagnostics.copyFailed": "无法复制诊断信息。",
   "diagnostics.includeProviderType": "包含服务商类型",
   "diagnostics.openLogFolder": "打开日志文件夹",
   "diagnostics.openDaemonLogFolder": "打开本地 Agent Daemon 日志文件夹",
