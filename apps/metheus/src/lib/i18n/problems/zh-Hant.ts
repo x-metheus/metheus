@@ -57,6 +57,7 @@ export const zhHantProblems = problemMessages({
   shell_image_too_large: "圖片超過 {max_mib} MiB。請選擇較小的圖片。",
   shell_update_check_failed: "無法檢查 Metheus 更新。請檢查網路連線後再試一次。",
   shell_update_unavailable: "目前沒有可用的 Metheus 新版本。",
+  shell_update_daemon_stop_failed: "無法停止更新所需的受管理 Agent Daemon。請停止 Agent Daemon 後再試一次。",
   shell_update_install_failed: "無法安裝 Metheus 更新。請重試，或手動安裝最新版本。",
   shell_mcp_callback_failed: "Metheus 無法接收 MCP 授權結果。請重新開始授權。",
   shell_mcp_callback_limit: "有太多 MCP 授權正在進行。請取消一項後再試一次。",

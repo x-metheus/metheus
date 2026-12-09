@@ -691,7 +691,7 @@ export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_key
 	max_kib: number,
 } } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
 	max_mib: number,
-} } | { code: "shell_update_check_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
+} } | { code: "shell_update_check_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_daemon_stop_failed" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 
 /**  One delivery on a Conversation or Conversation Sync stream. */
 export type StreamFrame = {

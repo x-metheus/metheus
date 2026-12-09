@@ -206,7 +206,8 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
     let managed_token = managed_session::shutdown_token()?;
     let shutdown = store.shutdown().clone();
     let managed_session = if let Some(token) = managed_token {
-        let session = managed_session::ManagedSession::publish(&home, instance.id, &token)?;
+        let session =
+            managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
         router = shutdown.mount(
             router,
             token_digest(&token),
