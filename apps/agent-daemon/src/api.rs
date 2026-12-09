@@ -74,6 +74,7 @@ pub(crate) fn router(
     desktops: Desktops,
     diagnostics: DiagnosticsSource,
 ) -> Router {
+    let shutdown = store.shutdown().clone();
     let pairing = Pairing::new(store.clone(), settings_token, instance_id);
     let conversations_router = Router::new()
         .route("/bots", get(list_bots).post(create_bot))
@@ -101,7 +102,7 @@ pub(crate) fn router(
             "/settings/bot-permissions",
             get(approvals::read).put(approvals::write),
         );
-    pairing
+    let router = pairing
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(credential_requests::routes(), Access::Device))
@@ -117,7 +118,8 @@ pub(crate) fn router(
             desktops,
             pairing,
             webhook_signer: webhooks::Signer::new(settings_token),
-        })
+        });
+    shutdown.with_admission(router)
 }
 
 async fn recall_status(State(daemon): State<Daemon>) -> Json<Availability> {

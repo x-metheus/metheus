@@ -127,6 +127,44 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn standalone_shutdown_rejects_writes_and_closes_an_open_stream() {
+    let fixture = Fixture::start().await;
+    let internal = fixture
+        .client
+        .post(format!("{}/internal/shutdown", fixture.url))
+        .send()
+        .await
+        .expect("standalone internal route response");
+    assert_eq!(internal.status(), StatusCode::NOT_FOUND);
+
+    let device = fixture.pair("Shutdown desktop").await;
+    let stream = fixture
+        .client
+        .get(format!("{}/bots/{}/events", fixture.url, fixture.bot))
+        .bearer_auth(device["token"].as_str().unwrap())
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .expect("open a paired event stream")
+        .error_for_status()
+        .expect("event stream accepted before shutdown");
+    assert_eq!(stream.headers()[header::CONTENT_TYPE], "text/event-stream");
+
+    fixture.store.shutdown().request();
+
+    let write = fixture
+        .client
+        .post(format!("{}/bots", fixture.url))
+        .bearer_auth(&fixture.operator)
+        .json(&json!({"name":"During shutdown"}))
+        .send()
+        .await
+        .expect("write response during shutdown");
+    assert_eq!(write.status(), StatusCode::SERVICE_UNAVAILABLE);
+    stream.bytes().await.expect("event stream closed cleanly");
+}
+
+#[tokio::test]
 async fn diagnostics_requires_a_paired_device_and_protocol_header() {
     let fixture = Fixture::start().await;
     let url = format!("{}/diagnostics", fixture.url);

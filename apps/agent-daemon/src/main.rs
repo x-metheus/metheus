@@ -43,8 +43,8 @@ use ring::{
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout_at;
 
+use crate::shutdown::Drain;
 use crate::store::{Store, schema};
 
 /// Build version shared by the daemon's diagnostics and release tooling.
@@ -226,15 +226,14 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
     }
     let managed_token = managed_session::shutdown_token()?;
     let shutdown = store.shutdown().clone();
+    app.insert_resource(shutdown.clone());
     let managed_session = if let Some(token) = managed_token {
         let session =
             managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
-        router = shutdown.mount(
-            router,
+        router = router.merge(shutdown.managed_routes(
             token_digest(&token),
             session.as_ref().map(|session| session.identity),
-        );
-        app.insert_resource(shutdown.clone());
+        ));
         session
     } else {
         None
@@ -267,37 +266,15 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
     });
     let http_abort = http.abort_handle();
     let writer_abort = conversation_loop.abort_handle();
-    let drain = runtime.spawn({
-        let shutdown = shutdown.clone();
-        let writer_abort = writer_abort.clone();
-        let subscriptions_abort = subscriptions.abort_handle();
-        async move {
-            let deadline = shutdown.deadline().await;
-            if timeout_at(deadline, async {
-                shutdown.wait_for_streams().await;
-                shutdown.request_work_cancellation();
-                subscriptions_abort.abort();
-                wake.wake();
-                shutdown.wait_for_work_and_writes().await;
-                conversations.drain();
-                let _ = conversation_loop.await;
-                store.drain().await;
-                let _ = close_http.send(());
-                let _ = http.await;
-            })
-            .await
-            .is_err()
-            {
-                tracing::warn!("Agent Daemon shutdown deadline reached");
-                shutdown.request_work_cancellation();
-                subscriptions_abort.abort();
-                shutdown.close_storage();
-                writer_abort.abort();
-            }
-            shutdown.allow_exit();
-            wake.wake();
-        }
-    });
+    let drain = runtime.spawn(shutdown.clone().drain(Drain {
+        wake,
+        subscriptions: subscriptions.abort_handle(),
+        conversations,
+        writer: conversation_loop,
+        store,
+        close_http,
+        http,
+    }));
     println!("LISTENING http://{address}");
     let exit = app.run();
     drain.abort();
@@ -312,6 +289,7 @@ fn serve(mut home: LockedDaemonHome, diagnostics: metheus_logging::Diagnostics) 
         // Tokio otherwise waits indefinitely for a blocking task after the drain deadline.
         runtime.shutdown_background();
     }
+    // Choose the process action after the shared drain and runtime teardown. Managed shutdown exits.
     Ok(exit)
 }
 
