@@ -109,25 +109,28 @@ pub(crate) fn router(
             "/settings/bot-permissions",
             get(approvals::read).put(approvals::write),
         );
+    let update_routes = pairing.protect(update::routes(status.updates), Access::Update);
     let router = pairing
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))
         .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
         .merge(pairing.protect(diagnostics::routes(status.diagnostics), Access::Device))
-        .merge(pairing.protect(update::routes(status.updates), Access::Update))
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())
-        .merge(pairing.routes())
-        .with_state(Daemon {
-            store,
-            conversations,
-            recall,
-            desktops,
-            pairing,
-            webhook_signer: webhooks::Signer::new(settings_token),
-        });
-    shutdown.with_admission(router)
+        .merge(pairing.routes());
+    let daemon = Daemon {
+        store,
+        conversations,
+        recall,
+        desktops,
+        pairing,
+        webhook_signer: webhooks::Signer::new(settings_token),
+    };
+    // The install claim gates update writes, including while ordinary writes drain.
+    shutdown
+        .with_admission(router.with_state(daemon.clone()))
+        .merge(update_routes.with_state(daemon))
 }
 
 async fn recall_status(State(daemon): State<Daemon>) -> Json<Availability> {

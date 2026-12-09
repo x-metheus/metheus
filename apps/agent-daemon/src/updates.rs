@@ -1,8 +1,10 @@
 //! Standalone Agent Daemon update checks and verified archive cache.
 
+mod install;
+
 use std::cmp::Ordering;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,9 +18,12 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::oneshot;
 use tokio::time::{Instant, MissedTickBehavior};
 use url::Url;
 
+use self::install::Installer;
+use crate::shutdown::Shutdown;
 use crate::{logging, network};
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
@@ -39,7 +44,8 @@ pub(crate) struct Startup<'a> {
     pub(crate) version: &'static str,
     pub(crate) enabled: bool,
     pub(crate) managed: bool,
-    pub(crate) install_dir: Option<&'a Path>,
+    pub(crate) executable: Option<&'a Path>,
+    pub(crate) update_bundled_model: bool,
     pub(crate) target: Option<&'static str>,
     pub(crate) feed: &'a str,
     pub(crate) public_key: &'a str,
@@ -62,7 +68,8 @@ impl<'a> Startup<'a> {
             version: crate::BUILD_VERSION,
             enabled: config.self_update,
             managed: managed.is_some(),
-            install_dir: launch.executable.as_deref().and_then(Path::parent),
+            executable: launch.executable.as_deref(),
+            update_bundled_model: !crate::recall_assets::has_directory_override(),
             target,
             feed: option_env!("TAURI_UPDATER_ENDPOINT")
                 .filter(|endpoint| !endpoint.is_empty())
@@ -76,7 +83,40 @@ impl<'a> Startup<'a> {
 #[derive(Clone)]
 pub(crate) struct Updates {
     version: &'static str,
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<UpdateState>>,
+    installer: Option<Arc<Installer>>,
+}
+
+struct UpdateState {
+    status: State,
+    install_claimed: bool,
+}
+
+/// Why an install request could not be accepted.
+#[derive(Debug)]
+pub(crate) enum InstallError {
+    NotReady,
+    InProgress,
+    Preflight(anyhow::Error),
+    Failed(anyhow::Error),
+}
+
+impl InstallError {
+    fn log(&self) {
+        match self {
+            Self::Preflight(error) => logging::failure(
+                "update_preflight_failed",
+                "Agent Daemon update preflight failed",
+                error,
+            ),
+            Self::Failed(error) => logging::failure(
+                "update_install_failed",
+                "Agent Daemon update install failed",
+                error,
+            ),
+            Self::NotReady | Self::InProgress => {}
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -89,9 +129,17 @@ pub(crate) struct Status {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum State {
     Idle,
-    Downloading { version: Version },
-    Ready { version: Version },
-    Unavailable { reason: Unavailable },
+    Downloading {
+        version: Version,
+    },
+    Ready {
+        version: Version,
+        #[serde(skip)]
+        cache: PathBuf,
+    },
+    Unavailable {
+        reason: Unavailable,
+    },
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -111,20 +159,22 @@ enum Unavailable {
 impl Updates {
     /// Evaluates availability once. Only an available daemon gets a checker.
     pub(crate) fn prepare(startup: Startup<'_>) -> (Self, Option<Checker>) {
-        let initial = Checker::available(&startup);
-        let state = match &initial {
-            Ok(_) => State::Idle,
-            Err(reason) => State::Unavailable { reason: *reason },
+        let (status, installer) = match startup.installer() {
+            Ok(installer) => (State::Idle, Some(Arc::new(installer))),
+            Err(reason) => (State::Unavailable { reason }, None),
         };
         let updates = Self {
             version: startup.version,
-            state: Arc::new(Mutex::new(state)),
+            state: Arc::new(Mutex::new(UpdateState {
+                status,
+                install_claimed: false,
+            })),
+            installer: installer.clone(),
         };
-        let checker = initial.ok().map(|(target, public_key)| Checker {
+        let checker = installer.map(|installer| Checker {
             updates: updates.clone(),
             feed: startup.feed.to_owned(),
-            public_key,
-            target,
+            installer,
         });
         (updates, checker)
     }
@@ -136,12 +186,144 @@ impl Updates {
                 .state
                 .lock()
                 .expect("update state lock poisoned")
+                .status
                 .clone(),
         }
     }
 
-    fn set(&self, state: State) {
-        *self.state.lock().expect("update state lock poisoned") = state;
+    /// Starts a daemon-owned install and waits for its result. The requester can stop waiting at any time.
+    pub(crate) async fn install(
+        &self,
+        requested: &str,
+        shutdown: Shutdown,
+        response_finished: oneshot::Receiver<()>,
+    ) -> Result<(), InstallError> {
+        let (mut claim, cache, version) = self.claim(requested)?;
+        let installer = self
+            .installer
+            .clone()
+            .expect("ready updates have an installer");
+        let (complete, completion) = oneshot::channel();
+        tokio::spawn(async move {
+            let result = installer.install(cache, version).await;
+            let installed = result.is_ok();
+            if installed {
+                claim.keep_through_restart();
+            }
+            drop(claim);
+            if let Err(error) = &result {
+                error.log();
+            }
+            let _ = complete.send(result);
+            if installed {
+                // The handler drops its sender when it returns 202 or the requester goes away.
+                let _ = response_finished.await;
+                shutdown.request_restart();
+            }
+        });
+        completion
+            .await
+            .context("install task stopped before reporting its result")
+            .map_err(|error| {
+                let failure = InstallError::Failed(error);
+                failure.log();
+                failure
+            })?
+    }
+
+    fn claim(&self, requested: &str) -> Result<(InstallClaim, PathBuf, Version), InstallError> {
+        let mut state = self.state.lock().expect("update state lock poisoned");
+        if state.install_claimed {
+            return Err(InstallError::InProgress);
+        }
+        let (version, cache) = match &state.status {
+            State::Ready { version, cache } if requested == version.to_string() => {
+                (version.clone(), cache.clone())
+            }
+            _ => return Err(InstallError::NotReady),
+        };
+        state.install_claimed = true;
+        Ok((InstallClaim(Some(self.state.clone())), cache, version))
+    }
+
+    fn begin_download(&self, version: Version, restore: State) -> Option<PendingDownload> {
+        let mut state = self.state.lock().expect("update state lock poisoned");
+        if state.install_claimed {
+            return None;
+        }
+        state.status = State::Downloading { version };
+        Some(PendingDownload {
+            state: self.state.clone(),
+            restore,
+        })
+    }
+}
+
+struct InstallClaim(Option<Arc<Mutex<UpdateState>>>);
+
+impl InstallClaim {
+    fn keep_through_restart(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for InstallClaim {
+    fn drop(&mut self) {
+        if let Some(state) = &self.0 {
+            state
+                .lock()
+                .expect("update state lock poisoned")
+                .install_claimed = false;
+        }
+    }
+}
+
+/// Holds the downloading state until publication (including cleanup) has finished.
+struct PendingDownload {
+    state: Arc<Mutex<UpdateState>>,
+    restore: State,
+}
+
+impl PendingDownload {
+    fn finish(mut self, status: State) {
+        self.restore = status;
+    }
+}
+
+impl Drop for PendingDownload {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .expect("update state lock poisoned")
+            .status = std::mem::replace(&mut self.restore, State::Idle);
+    }
+}
+
+impl Startup<'_> {
+    fn installer(&self) -> Result<Installer, Unavailable> {
+        if !self.enabled {
+            return Err(Unavailable::Disabled);
+        }
+        let target = self.target.ok_or(Unavailable::UnsupportedPlatform)?;
+        if self.managed {
+            return Err(Unavailable::Managed);
+        }
+        let executable = self.executable.ok_or(Unavailable::NotWritable)?;
+        let directory = executable.parent().ok_or(Unavailable::NotWritable)?;
+        // Try a real creation with the daemon's effective permissions and filesystem mount.
+        tempfile::Builder::new()
+            .prefix(".metheus-update-")
+            .tempfile_in(directory)
+            .and_then(tempfile::NamedTempFile::close)
+            .map_err(|_| Unavailable::NotWritable)?;
+        let public_key = decode_envelope(self.public_key, PublicKey::decode)
+            .map_err(|_| Unavailable::Unconfigured)?;
+        Ok(Installer {
+            executable: executable.to_owned(),
+            update_bundled_model: self.update_bundled_model,
+            public_key,
+            target,
+        })
     }
 }
 
@@ -149,31 +331,10 @@ impl Updates {
 pub(crate) struct Checker {
     updates: Updates,
     feed: String,
-    public_key: PublicKey,
-    target: &'static str,
+    installer: Arc<Installer>,
 }
 
 impl Checker {
-    fn available(startup: &Startup<'_>) -> Result<(&'static str, PublicKey), Unavailable> {
-        if !startup.enabled {
-            return Err(Unavailable::Disabled);
-        }
-        let target = startup.target.ok_or(Unavailable::UnsupportedPlatform)?;
-        if startup.managed {
-            return Err(Unavailable::Managed);
-        }
-        let directory = startup.install_dir.ok_or(Unavailable::NotWritable)?;
-        // Try a real creation with the daemon's effective permissions and filesystem mount.
-        tempfile::Builder::new()
-            .prefix(".metheus-update-")
-            .tempfile_in(directory)
-            .and_then(tempfile::NamedTempFile::close)
-            .map_err(|_| Unavailable::NotWritable)?;
-        let public_key = decode_envelope(startup.public_key, PublicKey::decode)
-            .map_err(|_| Unavailable::Unconfigured)?;
-        Ok((target, public_key))
-    }
-
     pub(crate) async fn run(mut self, home: Arc<LockedDaemonHome>, started_at: Instant) {
         let mut ticks = tokio::time::interval_at(started_at + FIRST_CHECK_DELAY, CHECK_INTERVAL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -206,6 +367,15 @@ impl Checker {
     }
 
     async fn check(&self, home: Arc<LockedDaemonHome>, client: &Client) -> Result<()> {
+        if self
+            .updates
+            .state
+            .lock()
+            .expect("update state lock poisoned")
+            .install_claimed
+        {
+            return Ok(());
+        }
         let feed = Url::parse(&self.feed).context("parse release feed URL")?;
         let mut response = get(client, feed.clone())
             .await
@@ -220,95 +390,107 @@ impl Checker {
         let running =
             Version::parse(self.updates.version).context("parse running build version")?;
         if version.cmp_precedence(&running) != Ordering::Greater {
-            self.updates.set(State::Idle);
+            let mut state = self
+                .updates
+                .state
+                .lock()
+                .expect("update state lock poisoned");
+            if !state.install_claimed {
+                state.status = State::Idle;
+            }
             return Ok(());
         }
 
         let known_ready = match self.updates.status().state {
-            State::Ready { version } => Some(version),
+            State::Ready { version, .. } => Some(version),
             _ => None,
         };
-        let target = self.target;
-        let key = self.public_key.clone();
-        let candidate = version.clone();
+        if known_ready
+            .as_ref()
+            .is_some_and(|ready| ready.cmp_precedence(&version) != Ordering::Less)
+        {
+            return Ok(());
+        }
+        let installer = self.installer.clone();
         let (cache, previous) = tokio::task::spawn_blocking(move || {
             let cache = home.cache_dir()?.join("daemon-update");
             fs::create_dir_all(&cache)?;
             let previous = match known_ready {
                 Some(version) => Some(version),
-                None => find_cached(&cache, &key, target, &running)?,
+                None => find_cached(&cache, &installer.public_key, installer.target, &running)?,
             };
-            if let Some(version) = &previous
-                && version.cmp_precedence(&candidate) != Ordering::Less
-            {
-                prune(&cache, version);
-            }
             Ok::<_, anyhow::Error>((cache, previous))
         })
         .await
         .context("read update cache task")?
         .context("open verified update cache")?;
-        if let Some(previous) = previous.as_ref()
+        let restore = previous
+            .as_ref()
+            .map_or(State::Idle, |version| State::Ready {
+                version: version.clone(),
+                cache: cache.join(version.to_string()),
+            });
+        // Once Downloading is visible, no install can claim the cache until this guard drops.
+        let Some(pending) = self.updates.begin_download(version.clone(), restore) else {
+            return Ok(());
+        };
+        if let Some(previous) = previous
             && previous.cmp_precedence(&version) != Ordering::Less
         {
-            self.updates.set(State::Ready {
-                version: previous.clone(),
-            });
-            return Ok(());
+            return tokio::task::spawn_blocking(move || {
+                prune(&cache, &previous);
+                drop(pending);
+            })
+            .await
+            .context("prune verified update cache");
         }
 
-        self.updates.set(State::Downloading {
-            version: version.clone(),
-        });
-        let result = self.download(client, &feed, cache, &version).await;
-        match result {
-            Ok(()) => self.updates.set(State::Ready { version }),
-            Err(_) => self
-                .updates
-                .set(previous.map_or(State::Idle, |version| State::Ready { version })),
-        }
-        result
-    }
-
-    async fn download(
-        &self,
-        client: &Client,
-        feed: &Url,
-        cache: PathBuf,
-        version: &Version,
-    ) -> Result<()> {
-        let filename = archive_name(version, self.target);
-        let url = feed.join(&format!("../app-v{version}/{filename}"))?;
-        let signature_url = url.join(&format!("{filename}.sig"))?;
-        let (cache, staging) = tokio::task::spawn_blocking(move || {
-            let staging = tempfile::Builder::new()
-                .prefix(STAGING_PREFIX)
-                .tempdir_in(&cache)?;
-            Ok::<_, io::Error>((cache, staging))
-        })
-        .await??;
-        download_archive(client, url, &staging.path().join(ARCHIVE))
-            .await
-            .context("download daemon archive")?;
-        let mut response = get(client, signature_url)
-            .await
-            .context("fetch daemon archive signature")?;
-        let signature = network::read_bounded(&mut response, SIGNATURE_LIMIT)
-            .await
-            .context("read daemon archive signature")?;
-        let key = self.public_key.clone();
-        let version = version.clone();
+        let filename = archive_name(&version, self.installer.target);
+        let staging = download(client, &feed, &cache, &version, &filename).await?;
+        let installer = self.installer.clone();
         tokio::task::spawn_blocking(move || {
-            let mut file = File::create(staging.path().join(SIGNATURE))?;
-            file.write_all(&signature)?;
-            file.sync_all()?;
-            drop(file);
-            verify_archive(&key, staging.path(), &version, &filename)
+            verify_archive(&installer.public_key, staging.path(), &version, &filename)
                 .context("verify daemon archive")?;
-            publish(staging, &cache, &version).context("publish verified daemon archive")
+            publish(staging, &cache, &version).context("publish verified daemon archive")?;
+            pending.finish(State::Ready {
+                cache: cache.join(version.to_string()),
+                version,
+            });
+            Ok(())
         })
         .await?
     }
+}
+
+async fn download(
+    client: &Client,
+    feed: &Url,
+    cache: &Path,
+    version: &Version,
+    filename: &str,
+) -> Result<TempDir> {
+    let url = feed.join(&format!("../app-v{version}/{filename}"))?;
+    let signature_url = url.join(&format!("{filename}.sig"))?;
+    let cache = cache.to_owned();
+    let staging = tokio::task::spawn_blocking(move || {
+        tempfile::Builder::new()
+            .prefix(STAGING_PREFIX)
+            .tempdir_in(cache)
+    })
+    .await??;
+    download_archive(client, url, &staging.path().join(ARCHIVE))
+        .await
+        .context("download daemon archive")?;
+    let mut response = get(client, signature_url)
+        .await
+        .context("fetch daemon archive signature")?;
+    let signature = network::read_bounded(&mut response, SIGNATURE_LIMIT)
+        .await
+        .context("read daemon archive signature")?;
+    let mut file = tokio::fs::File::create(staging.path().join(SIGNATURE)).await?;
+    file.write_all(&signature).await?;
+    file.sync_all().await?;
+    Ok(staging)
 }
 
 #[derive(Deserialize)]
@@ -357,7 +539,7 @@ fn verify_archive(
     directory: &Path,
     version: &Version,
     filename: &str,
-) -> Result<()> {
+) -> Result<File> {
     let mut envelope = String::new();
     File::open(directory.join(SIGNATURE))?
         .take(SIGNATURE_LIMIT as u64 + 1)
@@ -399,7 +581,9 @@ fn verify_archive(
             && signed_version == Some(version.to_string().as_str()),
         "signature is for a different release archive"
     );
-    Ok(())
+    let mut file = archive.into_inner();
+    file.rewind()?;
+    Ok(file)
 }
 
 fn cached_versions(cache: &Path) -> io::Result<Vec<Version>> {
@@ -428,7 +612,7 @@ fn find_cached(
         }
         let directory = cache.join(version.to_string());
         match verify_archive(key, &directory, &version, &archive_name(&version, target)) {
-            Ok(()) => return Ok(Some(version)),
+            Ok(_) => return Ok(Some(version)),
             Err(error) => logging::failure(
                 "self_update_cache_invalid",
                 "Cached Agent Daemon archive failed verification",

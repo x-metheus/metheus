@@ -36,7 +36,17 @@ The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_po
 
 Use `metheus-agent-daemon --version` to print the executable's build version without opening a Daemon Home. A standalone release build checks the App release feed 15 seconds after startup and every six hours thereafter. It uses the host's proxy settings, verifies the signature of a newer release, and caches the archive and its signature in the Daemon Home. Paired desktops can read the running version and update status through `GET /update`.
 
+A paired desktop can install a ready release by confirming its version. The Agent Daemon verifies the cached archive again, runs the candidate's `--version`, and keeps the previous executable and its bundled `recall-model` directory, when used, with `.old` suffixes. It then drains work for up to five seconds and restarts in place with the same process ID. A model stored in the Daemon Home cache or at an override path stays in place.
+
 Set `self_update = false` in `config.toml` and restart the Agent Daemon to turn these checks off. Self-update is also unavailable on Windows and other platforms without a supported release archive, when the daemon account cannot write to the executable's directory, and in development builds without the release public key. Upgrade standalone installations in these cases from the [release archives](https://github.com/x-metheus/metheus/releases). A Managed Agent Daemon receives its updates with the App on its host.
+
+#### Roll back a standalone update
+
+1. Stop the Agent Daemon and disable automatic restarts. Confirm that the process has exited and its listener is down. Move the current executable to a spare path and rename the executable ending in `.old` back to its original name. If `recall-model.old` exists, move any current `recall-model` directory aside and rename `recall-model.old` to `recall-model`.
+2. If the new build migrated the database, restore the pre-migration `metheus.sqlite3.v<schema>-*.bak` snapshot from `backups/` in the Daemon Home. Choose the snapshot for the previous build's schema from immediately before that migration. Keep the stopped instance's existing `metheus.sqlite3` and any `-wal`, `-shm`, and `-journal` files together at a protected recovery path. Restore the snapshot as `metheus.sqlite3` with access limited to the daemon account, following [Offline backup and restore](#offline-backup-and-restore). This discards writes made after the migration. Keep the other Daemon Home files in place to preserve the instance identity and configuration.
+3. Check the restored executable with `--version`, start the Agent Daemon, and check that `/health` reports the previous instance ID. Re-enable your launcher after confirming the restored instance works.
+
+If the process stopped during the file swap, keep automatic restarts disabled while inspecting the install directory. The executable or model may be missing at its original path. Restore each `.old` file or directory that exists, moving any newly installed copy aside first. If you cannot identify a complete set of files from the previous release, reinstall that release's verified archive before restarting. Check whether the database was migrated and restore the snapshot if needed.
 
 <a id="replace-a-stopped-instance"></a>
 

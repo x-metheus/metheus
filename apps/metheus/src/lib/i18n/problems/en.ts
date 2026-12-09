@@ -232,6 +232,11 @@ export const enProblems = problemMessages({
   storage_failed: "The Agent Daemon could not read or save data.",
   storage_writer_unavailable: "The Agent Daemon could not confirm the change. Reload to check whether it was saved.",
 
+  update_not_ready: "The confirmed Agent Daemon update is no longer ready. Refresh the update status and try again.",
+  update_in_progress: "An Agent Daemon update is already in progress. Wait for the Agent Daemon to restart.",
+  update_preflight_failed: "The new Agent Daemon could not report the expected version. Check the Agent Daemon logs on the host.",
+  update_install_failed: "The Agent Daemon could not install its update. Check the Agent Daemon logs on the host.",
+
   // desktop-local (#182)
   desktop_remote_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address. Leave out paths and credentials.",
   desktop_not_agent_daemon: "This address does not point to an Agent Daemon. Use the address provided by your Agent Daemon.",

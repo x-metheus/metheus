@@ -727,6 +727,14 @@ export type Problem =
 { code: "storage_failed" } |
 /**  The writer could not accept or acknowledge an operation. */
 { code: "storage_writer_unavailable" } |
+/**  The confirmed version does not match a ready update. */
+{ code: "update_not_ready" } |
+/**  An install has claimed the ready update. */
+{ code: "update_in_progress" } |
+/**  The staged executable could not report the target build version. */
+{ code: "update_preflight_failed" } |
+/**  The verified release could not be installed. */
+{ code: "update_install_failed" } |
 /**  The Action returned a report that did not follow the task's findings format. */
 { code: "scheduled_action_invalid_findings" } |
 /**  The Action reached its autonomous model budget. */

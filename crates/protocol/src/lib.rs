@@ -430,6 +430,16 @@ pub enum Problem {
     /// The writer could not accept or acknowledge an operation.
     StorageWriterUnavailable,
 
+    // Standalone Agent Daemon updates (#289)
+    /// The confirmed version does not match a ready update.
+    UpdateNotReady,
+    /// An install has claimed the ready update.
+    UpdateInProgress,
+    /// The staged executable could not report the target build version.
+    UpdatePreflightFailed,
+    /// The verified release could not be installed.
+    UpdateInstallFailed,
+
     // Scheduled Tasks (#179)
     /// The Action returned a report that did not follow the task's findings format.
     ScheduledActionInvalidFindings,

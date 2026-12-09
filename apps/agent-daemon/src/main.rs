@@ -101,6 +101,32 @@ struct Launch {
     arguments: Vec<OsString>,
 }
 
+impl Launch {
+    #[cfg(unix)]
+    fn exec(&self) -> Result<AppExit> {
+        use std::os::unix::process::CommandExt;
+
+        let executable = self
+            .executable
+            .as_deref()
+            .context("missing captured executable path")?;
+        let (arg0, args) = self
+            .arguments
+            .split_first()
+            .context("missing captured argv[0]")?;
+        let error = std::process::Command::new(executable)
+            .arg0(arg0)
+            .args(args)
+            .exec();
+        Err(error).with_context(|| format!("exec {}", executable.display()))
+    }
+
+    #[cfg(not(unix))]
+    fn exec(&self) -> Result<AppExit> {
+        anyhow::bail!("exec is unavailable on this platform")
+    }
+}
+
 enum Command {
     Start {
         home: LockedDaemonHome,
@@ -329,7 +355,17 @@ fn serve(
         // Tokio otherwise waits indefinitely for a blocking task after the drain deadline.
         runtime.shutdown_background();
     }
-    // Choose the process action after the shared drain and runtime teardown. Managed shutdown exits.
+    if shutdown.exit_ready() && shutdown.restart_requested() {
+        drop(scratch);
+        return launch.exec().or_else(|error| {
+            logging::failure(
+                "update_exec_failed",
+                "Could not restart the Agent Daemon after installing an update",
+                &error,
+            );
+            Ok(AppExit::error())
+        });
+    }
     Ok(exit)
 }
 
