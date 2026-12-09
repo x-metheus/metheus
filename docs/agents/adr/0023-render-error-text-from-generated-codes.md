@@ -30,6 +30,6 @@ The server cannot choose the language: one **Agent Daemon** serves several deskt
 ## Consequences
 
 - specta is a release candidate. Pin every specta crate to an exact version, upgrade them together, and do not enable its `collect` feature, which runs code before `main`.
-- The desktop has no fallback for unknown codes. This relies on [ADR 0025](0025-exact-protocol-version-before-1-0.md).
+- The desktop renders unknown codes with generic text, because [ADR 0029](0029-minimum-protocol-version.md) lets an older desktop connect to a newer **Agent Daemon**.
 - Adding, splitting, or removing a code changes the protocol.
 - Superseded codegen detail: [ADR 0027](0027-proxy-daemon-traffic-through-tauri-ipc.md) subsequently adopted `tauri-specta` as the single cross-language contract (`apps/metheus/src/lib/generated/bindings.ts`), superseding the interim standalone `problems.ts` snapshot.
