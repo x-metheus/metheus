@@ -21,11 +21,15 @@ test("the waiting-for-daemon page opens About while the daemon is unavailable", 
   await exerciseAbout("waiting");
 });
 
-test("the protocol block page copies desktop diagnostics and opens About", async () => {
+test("the protocol block page copies diagnostics, previews a problem report, and opens About", async () => {
   await exerciseAbout("protocol");
 });
 
-test("remote About copies diagnostics with a temporary provider opt-in and opens only App logs", async () => {
+test("the protocol block report stays usable when a recheck changes the daemon protocol during a copy", async () => {
+  await exerciseAbout("report-protocol-refresh");
+});
+
+test("remote About copies diagnostics, reports problems with a temporary provider opt-in, and opens only App logs", async () => {
   await exerciseAbout("settings");
 });
 

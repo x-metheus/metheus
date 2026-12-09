@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a problem with Metheus.
+labels: [needs-triage, bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste the Diagnostics Report copied from Metheus after reviewing it.
+      render: text

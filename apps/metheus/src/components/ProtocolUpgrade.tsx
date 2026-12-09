@@ -13,6 +13,7 @@ import { problemFromError } from "../lib/problems.ts";
 import { AboutLink } from "./About.tsx";
 import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { ReportProblem } from "./ReportProblem.tsx";
 
 export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, actions, shellProblems }: {
   mismatch: ProtocolMismatch;
@@ -111,6 +112,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         {problem && <ProblemDisplay problem={problem} />}
         {shellProblems}
         <CopyDiagnostics protocolBlock={{ mismatch, local }} />
+        <ReportProblem key={mismatch.connectionGeneration} protocolBlock={{ mismatch, local }} />
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
         <Button disabled={busy || checking} onClick={() => void recover()}>

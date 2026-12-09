@@ -43,6 +43,11 @@ export const zhHant = {
   "diagnostics.openLogFolder": "開啟記錄資料夾",
   "diagnostics.openDaemonLogFolder": "開啟本機 Agent Daemon 記錄資料夾",
   "diagnostics.remoteLogs": "遠端 Agent Daemon 的記錄位於執行它的主機上。",
+  "diagnostics.reportProblem": "回報問題",
+  "diagnostics.publicIssue": "你在 GitHub 上提交的議題將公開。請先檢查報告內容，再貼到「Diagnostics」欄位。",
+  "diagnostics.reportTitle": "診斷報告",
+  "diagnostics.reportLoading": "正在收集診斷報告…",
+  "diagnostics.copyAndOpenGitHub": "複製並開啟 GitHub",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "背景作業已產生結果，可在對話中查看。",
