@@ -74,6 +74,9 @@ impl Diagnostics {
     /// Read the latest validated panic, if a usable record exists.
     pub fn last_panic(&self) -> Option<DiagnosticPanic> {
         let path = self.panic_file.as_deref()?;
+        if !fs::symlink_metadata(path.parent()?).ok()?.is_dir() {
+            return None;
+        }
         let metadata = fs::symlink_metadata(path).ok()?;
         if !metadata.is_file() || metadata.len() > MAX_PANIC_BYTES {
             return None;
@@ -103,6 +106,9 @@ fn write_panic(path: &Path, version: &str, panic: &PanicHookInfo<'_>) -> io::Res
     };
     let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     crate::create_private_directory(directory)?;
+    if !fs::symlink_metadata(directory)?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut staged, &record)?;
     staged.persist(path)?;

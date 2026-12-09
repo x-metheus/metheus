@@ -642,10 +642,35 @@ fn diagnostics_sanitizes_the_remote_response_before_it_reaches_ipc() {
 }
 
 #[test]
+fn diagnostics_rejects_an_oversized_remote_body() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.serve("GET /diagnostics HTTP/1.1", |wire| {
+        wire.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 131072\r\n\r\n")
+            .expect("announce an oversized diagnostics response");
+    });
+    let error = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/diagnostics"}),
+    )
+    .expect_err("oversized diagnostics must not reach the WebView");
+    server.join().expect("daemon served diagnostics");
+    assert_eq!(error["code"], "shell_daemon_response_invalid");
+}
+
+#[test]
 fn desktop_diagnostics_works_without_pairing_and_requires_the_main_webview() {
     use tracing_subscriber::layer::SubscriberExt;
 
-    let (app, window) = mock_window(
+    let profile = tempfile::tempdir().expect("create a desktop profile");
+    std::fs::write(
+        profile.path().join("last-panic.json"),
+        r#"{"timestamp":"2026-01-01T00:00:00Z","version":"1.2.3","location":"apps/metheus/src-tauri/src/main.rs:42","message":"private panic"}"#,
+    )
+    .expect("seed the desktop panic file");
+    let (app, window) = mock_window_with(
+        mock_builder().manage(metheus_logging::Diagnostics::new(Some(profile.path()))),
         "main",
         Proxy::new(None, ConnectionGeneration::INITIAL),
         None,
@@ -685,7 +710,7 @@ fn desktop_diagnostics_works_without_pairing_and_requires_the_main_webview() {
             "protocolVersion": 7,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "lastPanic": null,
+            "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "apps/metheus/src-tauri/src/main.rs:42"},
         })
     );
     let error = invoke(

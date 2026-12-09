@@ -27,6 +27,7 @@ pub(super) mod attachments;
 pub(super) mod sse;
 
 const MAX_PROBLEM_BYTES: usize = 64 * 1024;
+const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
 
 /// In-flight commands keep the exact proxy they started with, even after publication.
 pub(super) struct CurrentProxy(RwLock<Arc<Proxy>>);
@@ -449,8 +450,14 @@ async fn json_outcome(
     if let Some(outcome) = immediate_outcome(status, message_submission)? {
         return Ok(outcome);
     }
-    let bytes = response.bytes().await.map_err(daemon_request_error)?;
     if status.is_success() && path == "/diagnostics" {
+        let bytes = read_body(response, MAX_DIAGNOSTICS_BYTES, || {
+            ShellError::new(
+                ShellProblem::ShellDaemonResponseInvalid,
+                "The Agent Daemon diagnostics response is too large",
+            )
+        })
+        .await?;
         let body = serde_json::from_slice::<DaemonDiagnostics>(&bytes)
             .ok()
             .and_then(|mut diagnostics| {
@@ -462,6 +469,7 @@ async fn json_outcome(
             None => invalid_json_outcome(),
         });
     }
+    let bytes = response.bytes().await.map_err(daemon_request_error)?;
     Ok(decode_json_outcome(status, &bytes))
 }
 

@@ -104,3 +104,27 @@ fn panic_file_accepts_only_workspace_source_locations() {
         assert_eq!(panic.timestamp, "2026-01-02T00:00:00Z");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn panic_reader_ignores_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let profile = tempfile::tempdir().expect("create a temporary profile");
+    let actual = profile.path().join("actual");
+    fs::create_dir(&actual).unwrap();
+    let record = actual.join("last-panic.json");
+    fs::write(
+        &record,
+        r#"{"timestamp":"2026-01-01T00:00:00Z","version":"1.2.3","location":"redacted"}"#,
+    )
+    .unwrap();
+    let directory_link = profile.path().join("linked");
+    symlink(&actual, &directory_link).unwrap();
+    symlink(&record, profile.path().join("last-panic.json")).unwrap();
+
+    assert!(Diagnostics::new(Some(&actual)).last_panic().is_some());
+    for directory in [profile.path(), &directory_link] {
+        assert!(Diagnostics::new(Some(directory)).last_panic().is_none());
+    }
+}
