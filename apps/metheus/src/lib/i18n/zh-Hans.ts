@@ -29,7 +29,7 @@ export const zhHans = {
   "update.installAndRestart": "安装并重启",
   "update.releaseNotes": "发行说明",
   "update.upgradeInstructions": "升级说明",
-  "update.remoteProtocolWarning": "请先将远程 Agent Daemon 升级到 {version}，以便更新 Metheus 后仍能连接。",
+  "update.remoteProtocolWarning": "请先将远程 Agent Daemon 升级到 {version}，以便更新后的 Metheus 能够连接。",
   "update.later": "稍后",
   "about.updateUpToDate": "Metheus 已是最新版本。",
   "about.daemonVersion": "Agent Daemon 版本 {version}",

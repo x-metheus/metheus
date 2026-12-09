@@ -31,7 +31,7 @@ export const en = {
   "update.installAndRestart": "Install and restart",
   "update.releaseNotes": "Release notes",
   "update.upgradeInstructions": "Upgrade instructions",
-  "update.remoteProtocolWarning": "Upgrade the remote Agent Daemon to {version} first to stay connected after updating Metheus.",
+  "update.remoteProtocolWarning": "Upgrade the remote Agent Daemon to {version} first so the updated Metheus can connect.",
   "update.later": "Later",
 
   "native.notification.title": "{botName} · Metheus",

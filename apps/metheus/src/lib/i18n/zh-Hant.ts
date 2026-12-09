@@ -29,7 +29,7 @@ export const zhHant = {
   "update.installAndRestart": "安裝並重新啟動",
   "update.releaseNotes": "版本資訊",
   "update.upgradeInstructions": "升級說明",
-  "update.remoteProtocolWarning": "請先將遠端 Agent Daemon 升級至 {version}，以便在更新 Metheus 後繼續連線。",
+  "update.remoteProtocolWarning": "請先將遠端 Agent Daemon 升級至 {version}，讓更新後的 Metheus 能夠連線。",
   "update.later": "稍後",
   "about.updateUpToDate": "Metheus 已是最新版本。",
   "about.daemonVersion": "Agent Daemon 版本 {version}",

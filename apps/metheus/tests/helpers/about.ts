@@ -48,6 +48,8 @@ async function exercise(entry: Entry) {
   });
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
+  const newHealth = Promise.withResolvers<string>();
+  let newHealthStarted = false;
   const automaticPreferences: boolean[] = [];
   let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null };
   async function publishUpdate(state: UpdateState) {
@@ -107,6 +109,10 @@ async function exercise(entry: Entry) {
       case "ensure_local_daemon": return entry === "banner-local" ? { attached: true, managed: false, protocolVersion: null } : null;
       case "probe_daemon_protocol": {
         if (entry === "protocol" || entry.startsWith("protocol-update-")) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 };
+        if (entry === "banner-remote-mismatch" && bootstrap.connectionGeneration === "1") {
+          newHealthStarted = true;
+          return newHealth.promise;
+        }
         return entry === "waiting" ? new Promise(() => {}) : bootstrap.connectionGeneration;
       }
       case "daemon_json_request": {
@@ -159,20 +165,33 @@ async function exercise(entry: Entry) {
     await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
     await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion: 8 } }));
     const visible = await until(banner, "ready update banner");
-    const warning = "Upgrade the remote Agent Daemon to 2.0.0 first to stay connected after updating Metheus.";
+    const warning = "Upgrade the remote Agent Daemon to 2.0.0 first so the updated Metheus can connect.";
     assert.match(visible.textContent ?? "", /Upgrade the remote Agent Daemon to 2\.0\.0 first/);
     assert.match(visible.querySelectorAll("button")[0]?.textContent ?? "", /Upgrade instructions/);
     await click("Upgrade instructions", visible);
     assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
     await click("Install and restart", visible);
-    const confirmation = await until(() => document.querySelector('[role="alertdialog"]'), "install confirmation");
+    const findConfirmation = () => document.querySelector('[role="alertdialog"]');
+    const confirmation = await until(findConfirmation, "install confirmation");
     assert.ok(confirmation.textContent?.includes(warning));
+    const focusedButton = await until(() => confirmation.contains(document.activeElement) ? document.activeElement : null, "focus in confirmation");
+    assert.equal(focusedButton.textContent?.trim(), "Cancel");
     assert.deepEqual(installRequests, []);
     await click("Cancel", confirmation);
     await until(() => !confirmation.isConnected || undefined, "confirmation to close");
     assert.deepEqual(installRequests, []);
     await click("Install and restart", visible);
-    await click("Install and restart", await until(() => document.querySelector('[role="alertdialog"]'), "install confirmation"));
+    await until(findConfirmation, "install confirmation");
+    bootstrap.connectionGeneration = "1";
+    await act(async () => emit("connection-changed", { ...bootstrap }));
+    await until(() => newHealthStarted || undefined, "new pairing health probe");
+    assert.equal(findConfirmation(), null);
+    assert.doesNotMatch(banner()?.textContent ?? "", /Upgrade instructions/);
+    assert.deepEqual(installRequests, []);
+
+    await act(async () => newHealth.resolve("1"));
+    await click("Install and restart", await until(banner, "ready update banner"));
+    await click("Install and restart", await until(findConfirmation, "install confirmation"));
     assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
     assert.equal(diagnosticsRequests, 0);
     return;

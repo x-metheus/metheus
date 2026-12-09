@@ -98,7 +98,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           <dt>Metheus</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.appVersion) })}</dd>
           <dt>Agent Daemon</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.daemonVersion) })}</dd>
         </dl>
-        {incompatibleUpdate && <Button type="button" variant="link" className="w-fit px-0" onClick={() => void openReleases()}>
+        {incompatibleUpdate && <Button type="button" variant="link" className="w-fit px-0" disabled={busy} onClick={() => void openReleases()}>
           {translate(locale, "connection.upgrade.viewReleases")}
         </Button>}
         {status !== undefined && <p role="status" className="text-muted-foreground">

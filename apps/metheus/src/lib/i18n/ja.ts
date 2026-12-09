@@ -29,7 +29,7 @@ export const ja = {
   "update.installAndRestart": "インストールして再起動",
   "update.releaseNotes": "リリースノート",
   "update.upgradeInstructions": "更新手順",
-  "update.remoteProtocolWarning": "Metheus の更新後も接続できるよう、先にリモートの Agent Daemon を {version} に更新してください。",
+  "update.remoteProtocolWarning": "更新後の Metheus が接続できるよう、先にリモートの Agent Daemon を {version} に更新してください。",
   "update.later": "後で",
   "about.updateUpToDate": "Metheus は最新です。",
   "about.daemonVersion": "Agent Daemon のバージョン {version}",
