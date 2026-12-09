@@ -1,7 +1,7 @@
-import { clearPreviousProtocolObservations, nativeProtocolMismatch, ProtocolMismatch, reportHealthProtocolMismatch, reportProtocolMismatch } from "./daemonProtocol.ts";
+import { clearPreviousProtocolObservations, nativeProtocolMismatch, ProtocolMismatch, reportHealthProtocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import {
   connectionChanged, daemonBootstrap, desktopProtocolVersion, normalizeNotAgentDaemon, resultOf,
-  setDesktopProtocolVersion, setWatchedConnection,
+  setDesktopProtocol, setWatchedConnection,
 } from "./daemonIpc.ts";
 import { commands, events, type BootstrapState, type ConnectionScope, type PairingDecision, type PairingRequest, type PendingPairingInfo } from "./generated/bindings.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
@@ -26,7 +26,7 @@ const listeners = new Set<() => void>();
 
 function publishSnapshot(bootstrap: BootstrapState, cacheReset?: Promise<void>, previousAddress?: string): void {
   const { paired, baseUrl, revokedOrigin, localDaemon, problem, connectionGeneration, protocol } = bootstrap;
-  setDesktopProtocolVersion(protocol.version);
+  setDesktopProtocol(protocol);
   startupProblem = connectionGeneration === "0" ? problem : null;
   publish({
     paired, pending: false, connectionGeneration, localDaemon,
@@ -151,7 +151,7 @@ async function pair(
     const healthMismatch = nativeProtocolMismatch(error, undefined, false);
     const mismatch = healthMismatch ?? (error instanceof ProtocolMismatch ? error : undefined);
     if (mismatch && (!current.paired || mismatch.baseUrl === current.serviceUrl)) {
-      const reportMismatch = healthMismatch ? reportHealthProtocolMismatch : reportProtocolMismatch;
+      const reportMismatch = mismatch.reason === "daemon-too-old" ? reportHealthProtocolMismatch : reportRequestProtocolMismatch;
       reportMismatch(mismatch.baseUrl, mismatch.daemonVersion, mismatch.appVersion, current.connectionGeneration);
       publish({ ...result, serviceUrl: mismatch.baseUrl });
       return;

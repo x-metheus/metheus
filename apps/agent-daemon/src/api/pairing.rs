@@ -12,7 +12,9 @@ use axum::{
     routing::{get, post},
 };
 use futures::{StreamExt, stream};
-use metheus_daemon_instance::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
+use metheus_daemon_instance::{
+    Health, MIN_CLIENT_PROTOCOL_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
+};
 use ring::digest::Digest;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -102,7 +104,8 @@ async fn authorize(
                         .and_then(|value| value.to_str().ok())
                         .and_then(|value| value.parse::<u32>().ok());
                     if !matches!(access, Access::Update)
-                        && (version != Some(PROTOCOL_VERSION) || versions.next().is_some())
+                        && (!version.is_some_and(|version| version >= MIN_CLIENT_PROTOCOL_VERSION)
+                            || versions.next().is_some())
                     {
                         return uncached(
                             (

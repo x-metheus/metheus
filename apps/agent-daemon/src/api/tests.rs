@@ -194,14 +194,32 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
     }
 
     let device = fixture.pair("Diagnostics desktop").await;
-    let response = request()
-        .bearer_auth(device["token"].as_str().unwrap())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["code"], "protocol_version_mismatch");
+    let paired = || request().bearer_auth(device["token"].as_str().unwrap());
+    for rejected in [
+        paired(),
+        paired().header(PROTOCOL_VERSION_HEADER, "invalid"),
+        paired().header(PROTOCOL_VERSION_HEADER, 7),
+        paired()
+            .header(PROTOCOL_VERSION_HEADER, 8)
+            .header(PROTOCOL_VERSION_HEADER, 8),
+    ] {
+        let response = rejected.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "protocol_version_mismatch");
+    }
+    for version in [8, PROTOCOL_VERSION, 9] {
+        let response = paired()
+            .header(PROTOCOL_VERSION_HEADER, version)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "client protocol {version}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -267,7 +285,7 @@ async fn diagnostics_returns_only_the_documented_fields() {
         body,
         json!({
             "buildVersion": expected_build_version,
-            "protocolVersion": 7,
+            "protocolVersion": 8,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "redacted"},

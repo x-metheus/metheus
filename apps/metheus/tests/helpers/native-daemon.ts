@@ -19,7 +19,7 @@ interface NativeFixture {
 }
 
 let fixture: NativeFixture = {};
-const defaultProtocol = { version: 7 };
+const defaultProtocol = { version: 8, minDaemonVersion: 8 };
 const protocolHeader = "x-metheus-protocol-version";
 const defaultLocalDaemon = { baseUrl: "http://127.0.0.1:8765", mode: "manual" as const, managed: false, paired: false };
 
@@ -155,7 +155,7 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
       if (record.service !== "metheus-agent-daemon") throw { ...invalidResponse, field: "baseUrl" };
       const { instanceId, protocolVersion = 0 } = record;
       if (typeof instanceId !== "string" || typeof protocolVersion !== "number") throw invalidResponse;
-      if (protocolVersion !== protocol.version) {
+      if (protocolVersion < protocol.minDaemonVersion) {
         throw { code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion };
       }
       return { connectionGeneration, protocolVersion, instanceId } satisfies DaemonHealthObservation;
