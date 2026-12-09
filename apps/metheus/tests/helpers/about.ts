@@ -79,9 +79,18 @@ async function exercise(entry: string) {
     await until(() => root.textContent?.includes(pageText) || undefined, pageText);
     await click("About");
   }
-  const dialog = await until(() => document.querySelector('[role="dialog"]'), "About dialog");
-  assert.equal(dialog.querySelector("h2")?.textContent, "About Metheus");
+  const dialog = await until(() => [...document.querySelectorAll('[role="dialog"]')]
+    .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
   assert.match(dialog.textContent ?? "", /App version 1\.2\.3/);
+
+  if (entry === "settings") {
+    const focused = await until(() => dialog.contains(document.activeElement) ? document.activeElement : null, "focus in About");
+    await act(async () => {
+      focused.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await until(() => !dialog.isConnected || undefined, "About dialog to close");
+    assert.ok(document.querySelector('[role="dialog"] [role="region"][aria-label="About"]'), "About section is still open");
+  }
 }
 
 self.onmessage = async ({ data: entry }) => {

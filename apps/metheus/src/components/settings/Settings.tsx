@@ -25,7 +25,7 @@ type SettingsSection = {
   id: SettingsSectionId;
   titleKey: PlainMessageKey;
   Icon: ComponentType;
-  View: ComponentType<SettingsProps & { close: () => void }>;
+  View: ComponentType<SettingsProps>;
   items: readonly SettingsItem[];
 };
 type SettingsMatch = { section: SettingsSection; item: SettingsItem; sectionTitle: string; itemTitle: string };
@@ -67,12 +67,11 @@ const sections: readonly SettingsSection[] = [
   },
 ];
 
-function AboutSettings({ close }: { close: () => void }) {
+function AboutSettings() {
   const { locale } = useDisplayLanguage();
-  return <Button id="settings-about" type="button" variant="outline" aria-haspopup="dialog" onClick={() => {
-    close();
-    setAboutOpen(true);
-  }}>{translate(locale, "about.open")}</Button>;
+  return <Button id="settings-about" type="button" variant="outline" aria-haspopup="dialog" onClick={() => setAboutOpen(true)}>
+    {translate(locale, "about.open")}
+  </Button>;
 }
 
 const settingsHash = "#/settings";
@@ -287,7 +286,7 @@ export function SettingsDialog({ scope, local, settings, returnFocus }: Settings
         <div ref={content} key={section.id} role="region" aria-label={translate(locale, section.titleKey)} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
-            <View scope={scope} local={local} close={close} />
+            <View scope={scope} local={local} />
           </div>
         </div>
       </div>

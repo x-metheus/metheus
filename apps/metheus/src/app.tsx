@@ -46,7 +46,6 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
-  useLayoutEffect(restoreAutomaticUpdateChecksPreference, []);
   useLayoutEffect(() => setUiConnectionGeneration(connection.connectionGeneration), [connection.connectionGeneration]);
   useEffect(() => watchConnection(error => setPairingRequestProblem(shellNotice(error))), []);
   useEffect(() => subscribeNativeEvent(events.deviceNotificationOpened, target => {
@@ -146,6 +145,7 @@ export async function startApp(): Promise<void> {
     console.warn("Could not remove cached Conversations for unpaired daemons.", error);
   });
   initializeConnection(bootstrap, cacheReady);
+  restoreAutomaticUpdateChecksPreference();
   root.render(
     <StrictMode>
       <DisplayLanguageProvider preferredLanguages={bootstrap.preferredLanguages}>
