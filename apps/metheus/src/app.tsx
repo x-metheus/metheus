@@ -17,6 +17,7 @@ import {
 import { syncAutomaticUpdateChecks } from "./lib/appUpdates.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
+import { activeProtocolMismatch, subscribeProtocolMismatch } from "./lib/daemonProtocol.ts";
 import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
 import { desktopTimelineCache } from "./lib/indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./lib/nativeEvents.ts";
@@ -97,15 +98,20 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   }, [bootstrap.macos, locale]);
   const checkingLinks = !linksChecked;
   const pairingFromLink = openingLink || activeLink !== undefined;
+  const showLinkOnboarding = !connection.paired && (checkingLinks || pairingFromLink);
+  const getMismatch = () => activeProtocolMismatch(connection.serviceUrl, connection.connectionGeneration,
+    connection.paired ? undefined : connection.localDaemon.baseUrl);
+  const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
   return (
     <TooltipProvider>
       <div className="flex h-full flex-col">
         <AppUpdateBanner
+          protocolBlocked={!showLinkOnboarding && mismatch !== undefined}
           remoteScope={connection.paired && !connection.localDaemon.paired
             ? { expectedOrigin: connection.serviceUrl, connectionGeneration: connection.connectionGeneration } : undefined}
           onDaemonStarted={() => setDaemonRecoveryStarts(count => count + 1)} />
         <div className="min-h-0 flex-1 overflow-auto">
-          {!connection.paired && (checkingLinks || pairingFromLink)
+          {showLinkOnboarding
             ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
               <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Spinner aria-hidden="true" /> {translate(locale, pairingFromLink ? "connection.pairingFromLink" : "connection.checkingLinks")}

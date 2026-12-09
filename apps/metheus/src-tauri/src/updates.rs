@@ -53,7 +53,8 @@ pub(super) struct ReadyUpdate {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum UpdateActivity {
-    Idle { checked: bool },
+    Idle,
+    UpToDate,
     Checking,
     Downloading { version: String },
     Error { error: ShellError },
@@ -68,14 +69,24 @@ pub(super) struct UpdateState {
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
 struct InstallRecovery {
-    failed_version: Option<String>,
-    manual_daemon_stopped: bool,
+    notice: InstallRecoveryNotice,
     #[serde(skip)]
     record: InstallRecord,
     #[serde(skip)]
     revision: Option<uuid::Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum InstallRecoveryNotice {
+    UpdateFailed { version: String },
+    ManualDaemonStopped,
+    UpdateFailedAndDaemonStopped { version: String },
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -110,13 +121,17 @@ fn scan_install_recovery(
     } else {
         false
     };
-    if failed_version.is_none() && !manual_daemon_stopped {
-        lock.clear().map_err(install_failed)?;
-        return Ok(None);
-    }
+    let notice = match (failed_version, manual_daemon_stopped) {
+        (Some(version), false) => InstallRecoveryNotice::UpdateFailed { version },
+        (None, true) => InstallRecoveryNotice::ManualDaemonStopped,
+        (Some(version), true) => InstallRecoveryNotice::UpdateFailedAndDaemonStopped { version },
+        (None, false) => {
+            lock.clear().map_err(install_failed)?;
+            return Ok(None);
+        }
+    };
     Ok(Some(InstallRecovery {
-        failed_version,
-        manual_daemon_stopped,
+        notice,
         record,
         revision: lock.revision().map_err(install_failed)?,
     }))
@@ -136,7 +151,7 @@ impl InstallRecovery {
             return Ok(());
         }
         if matches!(action, InstallRecoveryAction::Start) {
-            if !self.manual_daemon_stopped {
+            if matches!(self.notice, InstallRecoveryNotice::UpdateFailed { .. }) {
                 return Err(install_failed("No stopped Agent Daemon to start"));
             }
             spawn()?;
@@ -316,7 +331,7 @@ impl AppUpdates {
             operation: tokio::sync::Mutex::new(()),
             install: InstallProgress::default(),
             state: Mutex::new(UpdateState {
-                activity: UpdateActivity::Idle { checked: false },
+                activity: UpdateActivity::Idle,
                 ready: None,
                 recovery: None,
             }),
@@ -381,10 +396,10 @@ impl AppUpdates {
         self.change(
             |state| {
                 state.activity = match &result {
-                    Ok(CheckOutcome::UpToDate) => UpdateActivity::Idle { checked: true },
+                    Ok(CheckOutcome::UpToDate) => UpdateActivity::UpToDate,
                     Ok(CheckOutcome::Ready(ready)) => {
                         state.ready = Some(ready.clone());
-                        UpdateActivity::Idle { checked: false }
+                        UpdateActivity::Idle
                     }
                     Ok(CheckOutcome::Cancelled) => previous_activity,
                     Err(_) if automatic => previous_activity,

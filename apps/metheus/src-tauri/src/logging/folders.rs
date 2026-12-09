@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use metheus_daemon_instance::DaemonHome;
 use metheus_protocol::ShellProblem::ShellLogFolderOpenFailed;
 use serde::Deserialize;
@@ -31,15 +29,14 @@ fn open_failed() -> ShellError {
     ShellError::new(ShellLogFolderOpenFailed, "Could not open the log folder")
 }
 
-fn local_log_directory(
+fn require_local_pairing(
     bootstrap: &BootstrapState,
     generation: ConnectionGeneration,
-    resolve: impl FnOnce() -> Result<PathBuf, ShellError>,
-) -> Result<PathBuf, ShellError> {
+) -> Result<(), ShellError> {
     if bootstrap.connection_generation != generation || !bootstrap.local_daemon.paired {
         return Err(daemon_proxy::connection_changed());
     }
-    resolve()
+    Ok(())
 }
 
 /// Open a log directory using the OS file manager. Paths stay in the native shell.
@@ -61,13 +58,12 @@ pub(crate) async fn open_log_folder<R: Runtime>(
         LogFolder::LocalDaemon {
             connection_generation,
         } => {
-            // Serialize against a switch to remote before resolving Daemon Home.
-            let commit = shell.commit.lock().await;
-            let path = local_log_directory(&commit.bootstrap, connection_generation, || {
-                let home = DaemonHome::default_home().map_err(|_| open_failed())?;
-                home.log_dir().map_err(|_| open_failed())
-            })?;
-            open(path)
+            {
+                let commit = shell.commit.lock().await;
+                require_local_pairing(&commit.bootstrap, connection_generation)?;
+            }
+            let home = DaemonHome::default_home().map_err(|_| open_failed())?;
+            open(home.log_dir().map_err(|_| open_failed())?)
         }
     }
 }
@@ -100,8 +96,7 @@ mod tests {
             None,
         );
         let generation = ConnectionGeneration::INITIAL;
-        let must_not_resolve = || panic!("Daemon Home must stay untouched");
-        assert!(local_log_directory(&bootstrap, generation, must_not_resolve).is_err());
+        assert!(require_local_pairing(&bootstrap, generation).is_err());
         let local = Connection {
             base_url: local_info.base_url.clone(),
             local_instance_id: Some(uuid::Uuid::nil()),
@@ -115,11 +110,7 @@ mod tests {
             },
             None,
         );
-        assert!(local_log_directory(&bootstrap, generation, must_not_resolve).is_err());
-        assert_eq!(
-            local_log_directory(&bootstrap, generation.next(), || Ok(PathBuf::from("logs")))
-                .expect("current local pairing can resolve the log folder"),
-            PathBuf::from("logs"),
-        );
+        assert!(require_local_pairing(&bootstrap, generation).is_err());
+        assert!(require_local_pairing(&bootstrap, generation.next()).is_ok());
     }
 }

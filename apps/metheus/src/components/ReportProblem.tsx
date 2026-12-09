@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { collectDiagnosticsReport } from "../lib/collectDiagnosticsReport.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
@@ -12,6 +11,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError, renderProblem } from "../lib/problems.ts";
+import { IncludeProviderTypeField } from "./IncludeProviderTypeField.tsx";
 
 const bugReportUrl = "https://github.com/x-metheus/metheus/issues/new?template=bug_report.yml";
 
@@ -80,17 +80,12 @@ function ReportPreview({ locale, protocolBlock, onOpened }: {
     }
   }
 
-  const providerLabel = translate(locale, "diagnostics.includeProviderType");
   return <>
-    <label className="flex items-center gap-2 text-sm">
-      <Checkbox aria-label={providerLabel} checked={includeProviderType} disabled={opening || !!mismatch}
-        onCheckedChange={checked => {
-          setReport(undefined);
-          setProblem(undefined);
-          setIncludeProviderType(checked);
-        }} />
-      {providerLabel}
-    </label>
+    <IncludeProviderTypeField checked={includeProviderType} disabled={opening || !!mismatch} onCheckedChange={checked => {
+      setReport(undefined);
+      setProblem(undefined);
+      setIncludeProviderType(checked);
+    }} />
     {report ? <pre role="region" aria-label={translate(locale, "diagnostics.reportTitle")} tabIndex={0}
       className="max-h-[48dvh] min-h-16 overflow-auto rounded-md border bg-muted p-3 text-xs"><code lang="en">{report}</code></pre>
       : !problem && <p role="status" className="text-sm text-muted-foreground">{translate(locale, "diagnostics.reportLoading")}</p>}

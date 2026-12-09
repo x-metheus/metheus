@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { collectDiagnosticsReport } from "../lib/collectDiagnosticsReport.ts";
 import type { ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemFromError, renderProblem } from "../lib/problems.ts";
+import { IncludeProviderTypeField } from "./IncludeProviderTypeField.tsx";
 
 export function CopyDiagnostics({ protocolBlock }: { protocolBlock?: { mismatch: ProtocolMismatch; local: boolean } }) {
   const { locale } = useDisplayLanguage();
-  const providerLabel = translate(locale, "diagnostics.includeProviderType");
   const [includeProviderType, setIncludeProviderType] = useState(false);
   const [status, setStatus] = useState<"copying" | "copied" | DisplayProblem>();
   const pending = useRef<AbortController>(null);
@@ -49,13 +48,10 @@ export function CopyDiagnostics({ protocolBlock }: { protocolBlock?: { mismatch:
   }
 
   return <div className="grid gap-2">
-    {!protocolBlock && <label className="flex items-center gap-2 text-sm">
-      <Checkbox aria-label={providerLabel} checked={includeProviderType} disabled={status === "copying"} onCheckedChange={checked => {
-        setIncludeProviderType(checked);
-        setStatus(undefined);
-      }} />
-      {providerLabel}
-    </label>}
+    {!protocolBlock && <IncludeProviderTypeField checked={includeProviderType} disabled={status === "copying"} onCheckedChange={checked => {
+      setIncludeProviderType(checked);
+      setStatus(undefined);
+    }} />}
     <Button type="button" variant="outline" className="justify-self-start" disabled={status === "copying"} onClick={() => void copy()}>
       {translate(locale, "diagnostics.copy")}
     </Button>

@@ -21,7 +21,7 @@ import { conversationFeed, receiveCredentialRequest, type ConversationFeed } fro
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
-  clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch,
+  activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
@@ -71,7 +71,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const scope = useMemo(() => ({ expectedOrigin: baseUrl, connectionGeneration }), [baseUrl, connectionGeneration]);
   // Keep Conversation drafts across a blocked reconnect to the same daemon.
   const feeds = useMemo(() => new Map<string, ConversationFeed>(), [scope, paired]);
-  const getMismatch = () => protocolMismatch(baseUrl, connectionGeneration) ?? (paired ? undefined : protocolMismatch(daemon.baseUrl, connectionGeneration));
+  const getMismatch = () => activeProtocolMismatch(baseUrl, connectionGeneration, paired ? undefined : daemon.baseUrl);
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
   const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
   const { check, checking } = local;

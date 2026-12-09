@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { appReleasesUrl, checkForAppUpdate, installAppUpdate, isUpdateProtocolMismatch, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
-import { daemonHealthProtocol, subscribeDaemonHealthProtocol, type ProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { refreshDaemonHealthProtocol, type ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { commands, type ReadyUpdate } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -37,10 +37,21 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
     if (!olderApp) return;
     return watchAppUpdates(state => setReady(state.ready), () => {});
   }, [olderApp]);
-  const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
-  const getDaemonProtocol = () => daemonHealthProtocol(scope);
-  const daemonProtocol = useSyncExternalStore(subscribeDaemonHealthProtocol, getDaemonProtocol, getDaemonProtocol);
-  const warning = olderApp && isUpdateProtocolMismatch(ready, daemonProtocol)
+  const healthProbe = useRef<AbortController>(null);
+  const [health, setHealth] = useState<{ mismatch: ProtocolMismatch; protocol: number | undefined }>();
+  useEffect(() => {
+    if (!olderApp) return;
+    const controller = new AbortController();
+    healthProbe.current = controller;
+    const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
+    const receive = (protocol: number | undefined) => {
+      if (!controller.signal.aborted) setHealth({ mismatch, protocol });
+    };
+    void refreshDaemonHealthProtocol(scope, controller.signal).then(receive, () => receive(undefined));
+    return () => controller.abort();
+  }, [olderApp, mismatch]);
+  const checkingHealth = olderApp && health?.mismatch !== mismatch;
+  const warning = olderApp && health?.mismatch === mismatch && isUpdateProtocolMismatch(ready, health.protocol)
     ? translate(locale, "connection.upgrade.incompatibleUpdate") : undefined;
   const versions = new Intl.NumberFormat(locale, { useGrouping: false });
 
@@ -51,6 +62,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
   }
 
   async function recover() {
+    const signal = healthProbe.current?.signal;
     setBusy(true);
     setError(undefined);
     setStatus(undefined);
@@ -60,19 +72,26 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         if (version !== undefined) setStatus(version);
         return;
       }
+      if (!signal || signal.aborted) return;
       let update = ready ?? (await readAppUpdateState()).ready;
+      signal.throwIfAborted();
       if (!update) {
         setStatus("connection.upgrade.checking");
         await checkForAppUpdate();
         update = (await readAppUpdateState()).ready;
+        signal.throwIfAborted();
       }
       if (!update) {
         setStatus(undefined);
         setError({ code: "shell_update_unavailable" });
         return;
       }
-      const incompatibleUpdate = isUpdateProtocolMismatch(update, daemonHealthProtocol(scope));
-      if (incompatibleUpdate && (!warning || ready?.version !== update.version)) {
+      const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
+      const protocol = await refreshDaemonHealthProtocol(scope, signal);
+      signal.throwIfAborted();
+      setHealth({ mismatch, protocol });
+      const incompatibleUpdate = isUpdateProtocolMismatch(update, protocol);
+      if (incompatibleUpdate && (!warning || ready?.version !== update.version || ready.protocolVersion !== update.protocolVersion)) {
         setReady(update);
         setStatus(undefined);
         return;
@@ -81,8 +100,10 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
       await installAppUpdate(update.version, locale, incompatibleUpdate ? warning : undefined);
       setStatus(undefined);
     } catch (cause) {
-      setStatus(undefined);
-      setError(problemFromError(cause));
+      if (!olderApp || !signal?.aborted) {
+        setStatus(undefined);
+        setError(problemFromError(cause));
+      }
     } finally {
       setBusy(false);
     }
@@ -111,12 +132,12 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         </p>}
         {problem && <ProblemDisplay problem={problem} />}
         {shellProblems}
-        <CopyDiagnostics protocolBlock={{ mismatch, local }} />
-        <ReportProblem key={mismatch.connectionGeneration} protocolBlock={{ mismatch, local }} />
+        <CopyDiagnostics key={mismatch.connectionGeneration} protocolBlock={{ mismatch, local }} />
+        <ReportProblem key={`report-${mismatch.connectionGeneration}`} protocolBlock={{ mismatch, local }} />
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
-        <Button disabled={busy || checking} onClick={() => void recover()}>
-          {(busy || checking) && <Spinner data-icon="inline-start" />}
+        <Button disabled={busy || checking || checkingHealth} onClick={() => void recover()}>
+          {(busy || checking || checkingHealth) && <Spinner data-icon="inline-start" />}
           {translate(locale, !olderApp ? "connection.upgrade.checkAgain" : ready ? "update.installAndRestart" : "connection.upgrade.checkUpdates")}
         </Button>
         {actions}

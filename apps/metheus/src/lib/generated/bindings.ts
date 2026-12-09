@@ -238,11 +238,12 @@ export type InstallConfirmationLabels = {
 };
 
 export type InstallRecovery = {
-	failedVersion: string | null,
-	manualDaemonStopped: boolean,
+	notice: InstallRecoveryNotice,
 };
 
 export type InstallRecoveryAction = "start" | "dismiss";
+
+export type InstallRecoveryNotice = { kind: "update_failed"; version: string } | { kind: "manual_daemon_stopped" } | { kind: "update_failed_and_daemon_stopped"; version: string };
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };
 
@@ -800,7 +801,7 @@ export type StreamRequest = {
 	lastEventId: string | null,
 };
 
-export type UpdateActivity = { kind: "idle"; checked: boolean } | { kind: "checking" } | { kind: "downloading"; version: string } | { kind: "error"; error: ShellError };
+export type UpdateActivity = { kind: "idle" } | { kind: "up_to_date" } | { kind: "checking" } | { kind: "downloading"; version: string } | { kind: "error"; error: ShellError };
 
 export type UpdateState = {
 	activity: UpdateActivity,

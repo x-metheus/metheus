@@ -2,14 +2,14 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Spinner } from "@/components/ui/spinner";
+import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { agentDaemon } from "../lib/agentDaemon.ts";
 import { setAboutOpen, setAutomaticUpdateChecks, useAppUi } from "../lib/appUiStore.ts";
 import { checkForAppUpdate, installAppUpdate, syncAutomaticUpdateChecks, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
-import { ProtocolMismatch, protocolMismatch, subscribeProtocolMismatch } from "../lib/daemonProtocol.ts";
+import { activeProtocolMismatch, ProtocolMismatch, subscribeProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { commands, type LogFolder, type UpdateState } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -18,6 +18,7 @@ import { connectionState, isCurrentConnection, subscribeConnection } from "../li
 import { problemFromError, renderProblem } from "../lib/problems.ts";
 import { CopyDiagnostics } from "./CopyDiagnostics.tsx";
 import { ReportProblem } from "./ReportProblem.tsx";
+import { UpdateInstallActions, useRemoteUpdateWarning } from "./UpdateInstallActions.tsx";
 
 export function AboutLink() {
   const { locale } = useDisplayLanguage();
@@ -44,7 +45,8 @@ export function AboutDialog({ appVersion }: { appVersion: string }) {
 
 function AboutDiagnostics() {
   const { connectionGeneration, paired, localDaemon } = useSyncExternalStore(subscribeConnection, connectionState);
-  return <section key={connectionGeneration} className="grid gap-3 border-t pt-3">
+  return <section key={connectionGeneration} className="grid gap-3">
+    <Separator />
     <CopyDiagnostics />
     <ReportProblem />
     <LogFolders localFolder={localDaemon.paired ? { kind: "local-daemon", connectionGeneration } : undefined}
@@ -83,10 +85,12 @@ function LogFolders({ localFolder, remote }: { localFolder: LogFolder | undefine
   </div>;
 }
 
-type UpdateAction = "check" | "install";
+type UpdateAction = "check" | "install" | "upgradeInstructions";
 
 function AboutUpdateControls() {
   const { locale } = useDisplayLanguage();
+  const { paired, localDaemon, serviceUrl, connectionGeneration } = useSyncExternalStore(subscribeConnection, connectionState);
+  const remoteScope = paired && !localDaemon.paired ? { expectedOrigin: serviceUrl, connectionGeneration } : undefined;
   const automaticUpdateChecks = useAppUi(state => state.automaticUpdateChecks);
   const [state, setState] = useState<UpdateState>();
   const [requestProblem, setRequestProblem] = useState<{ action: UpdateAction | "subscribe"; problem: DisplayProblem }>();
@@ -94,10 +98,10 @@ function AboutUpdateControls() {
 
   useEffect(() => watchAppUpdates(snapshot => {
     setState(snapshot);
-    setRequestProblem(current => current?.action === "install" ? current : undefined);
+    setRequestProblem(current => current?.action === "install" || current?.action === "upgradeInstructions" ? current : undefined);
   }, error => setRequestProblem({ action: "subscribe", problem: problemFromError(error) })), []);
 
-  async function runUpdate(action: UpdateAction, request: () => Promise<void>) {
+  async function runUpdate(action: UpdateAction, request: () => Promise<unknown>) {
     setRequestProblem(undefined);
     setRequestPending(action);
     try {
@@ -111,23 +115,26 @@ function AboutUpdateControls() {
 
   const activity = state?.activity;
   const ready = state?.ready;
+  const warning = useRemoteUpdateWarning(remoteScope, ready);
   const problem = requestProblem?.problem ?? (activity?.kind === "error" ? problemFromError(activity.error) : undefined);
   let status: string | undefined;
   if (activity?.kind === "checking") status = translate(locale, "about.updateChecking");
   if (activity?.kind === "downloading") status = translate(locale, "about.updateDownloading", { version: activity.version });
-  if (activity?.kind === "idle" && activity.checked && !ready) status = translate(locale, "about.updateUpToDate");
+  if (activity?.kind === "up_to_date" && !ready) status = translate(locale, "about.updateUpToDate");
   const busy = requestPending !== undefined || activity?.kind === "checking" || activity?.kind === "downloading";
 
   return <div className="grid gap-2">
     <div role="status" className="grid gap-1 text-sm text-muted-foreground empty:hidden">
       {status && <p>{status}</p>}
       {ready && <p>{translate(locale, "about.updateReady", { version: ready.version })}</p>}
+      {warning && <p>{warning.text}</p>}
     </div>
     {problem && <Alert variant="destructive"><AlertDescription>{renderProblem(locale, problem).text}</AlertDescription></Alert>}
     <div className="flex flex-wrap gap-2">
-      {ready && <Button type="button" disabled={requestPending !== undefined} onClick={() => void runUpdate("install", () => installAppUpdate(ready.version, locale))}>
-        {requestPending === "install" && <Spinner data-icon="inline-start" />} {translate(locale, "update.installAndRestart")}
-      </Button>}
+      {ready && <UpdateInstallActions version={ready.version} warning={warning} label={translate(locale, "update.installAndRestart")}
+        disabled={requestPending !== undefined} installing={requestPending === "install"}
+        onInstall={confirmedWarning => void runUpdate("install", () => installAppUpdate(ready.version, locale, confirmedWarning))}
+        onOpenRelease={url => void runUpdate("upgradeInstructions", () => resultOf(commands.openBrowser(url)))} />}
       <Button type="button" variant="outline" disabled={busy || (!state && !problem)} onClick={() => void runUpdate("check", checkForAppUpdate)}>
         {translate(locale, "about.checkForUpdates")}
       </Button>
@@ -146,8 +153,7 @@ function DaemonVersion() {
   const connection = useSyncExternalStore(subscribeConnection, connectionState);
   const { serviceUrl, connectionGeneration, localDaemon, paired, problem } = connection;
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, () =>
-    protocolMismatch(serviceUrl, connectionGeneration) ??
-    (paired ? undefined : protocolMismatch(localDaemon.baseUrl, connectionGeneration)));
+    activeProtocolMismatch(serviceUrl, connectionGeneration, paired ? undefined : localDaemon.baseUrl));
   const unavailable = mismatch ? "protocol_version_mismatch" : !paired ? problem?.code ?? "device_pairing_required" : undefined;
   return <DaemonVersionStatus key={JSON.stringify([serviceUrl, connectionGeneration, unavailable])}
     baseUrl={serviceUrl} generation={connectionGeneration} unavailable={unavailable} />;

@@ -591,10 +591,11 @@ test.each([
 ])("the protocol upgrade screen uses the shared installer ($action)", async ({ alreadyReady, action, expected }) => {
   const baseUrl = "https://newer-daemon.example";
   const updateCalls: unknown[] = [];
-  const release = { version: "0.2.0", protocolVersion: 7 };
+  const release = { version: "0.2.0", protocolVersion: 8 };
   let ready = alreadyReady ? release : null;
   recordNative({ handlers: {
-    app_update_state: () => ({ activity: { kind: "idle", checked: false }, ready }),
+    app_update_state: () => ({ activity: { kind: "idle" }, ready, recovery: null }),
+    probe_daemon_protocol: () => { throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 }; },
     check_for_app_update: () => { updateCalls.push("check"); ready = release; return null; },
     install_update: args => { updateCalls.push((args as { version: string }).version); return null; },
   } });

@@ -1,7 +1,7 @@
 import { agentDaemon } from "./agentDaemon.ts";
 import { getAutomaticUpdateChecks } from "./appUiStore.ts";
 import { connectionChanged, daemonBootstrap, resultOf } from "./daemonIpc.ts";
-import { ProtocolMismatch, protocolMismatch } from "./daemonProtocol.ts";
+import { activeProtocolMismatch, ProtocolMismatch } from "./daemonProtocol.ts";
 import { buildDiagnosticsReport, type DiagnosticProviderKind, type DiagnosticsReportInput } from "./diagnosticsReport.ts";
 import { commands, type ConnectionScope } from "./generated/bindings.ts";
 import type { Locale } from "./i18n/locale.ts";
@@ -35,8 +35,8 @@ export async function collectDiagnosticsReport({ locale, includeProviderType, pr
   signal.throwIfAborted();
 
   const { baseUrl, localDaemon } = bootstrap;
-  const mismatch = protocolBlock?.mismatch ?? protocolMismatch(serviceUrl, connectionGeneration) ??
-    (!bootstrap.paired ? protocolMismatch(localDaemon.baseUrl, connectionGeneration) : undefined);
+  const mismatch = protocolBlock?.mismatch ?? activeProtocolMismatch(serviceUrl, connectionGeneration,
+    bootstrap.paired ? undefined : localDaemon.baseUrl);
   const scope = baseUrl === null ? undefined : { expectedOrigin: baseUrl, connectionGeneration };
   const isLocal = bootstrap.paired ? localDaemon.paired
     : protocolBlock?.local ?? (mismatch !== undefined && mismatch.baseUrl === localDaemon.baseUrl);

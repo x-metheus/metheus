@@ -246,10 +246,7 @@ async fn switching_off_before_the_automatic_download_prevents_the_package_reques
     );
     result.unwrap();
     assert!(cache.state().ready.is_none());
-    assert!(matches!(
-        cache.state().activity,
-        UpdateActivity::Idle { checked: false }
-    ));
+    assert!(matches!(cache.state().activity, UpdateActivity::Idle));
 }
 
 #[tokio::test]
@@ -284,10 +281,7 @@ async fn switching_off_during_an_automatic_download_cancels_it_and_keeps_the_rea
         }
     );
     assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
-    assert!(matches!(
-        cache.state().activity,
-        UpdateActivity::Idle { .. }
-    ));
+    assert!(matches!(cache.state().activity, UpdateActivity::Idle));
     assert_eq!(
         std::fs::read(directory.join("2.0.0/package")).unwrap(),
         PACKAGE_V2
@@ -458,8 +452,10 @@ fn a_failed_handoff_reports_the_version_to_retry_and_retains_the_record() {
     .unwrap()
     .unwrap();
 
-    assert_eq!(recovery.failed_version.as_deref(), Some("2.0.0"));
-    assert!(!recovery.manual_daemon_stopped);
+    assert!(matches!(
+        recovery.notice,
+        InstallRecoveryNotice::UpdateFailed { ref version } if version == "2.0.0"
+    ));
     assert_eq!(read_install_record(directory)["targetVersion"], "2.0.0");
 }
 
@@ -479,8 +475,10 @@ fn an_unreadable_mode_does_not_hide_the_failed_update_retry() {
     .unwrap()
     .unwrap();
 
-    assert_eq!(recovery.failed_version.as_deref(), Some("2.0.0"));
-    assert!(!recovery.manual_daemon_stopped);
+    assert!(matches!(
+        recovery.notice,
+        InstallRecoveryNotice::UpdateFailed { ref version } if version == "2.0.0"
+    ));
     assert!(lock.read().unwrap().is_some());
 }
 
@@ -521,8 +519,10 @@ fn a_manual_daemon_stays_stopped_until_start_and_a_failed_spawn_keeps_the_notice
     let directory = profile.path();
     let mut lock = install_record::try_lock(directory).unwrap().unwrap();
     let recovery = scan_stopped_manual_record(&mut lock, "2.0.0");
-    assert!(recovery.manual_daemon_stopped);
-    assert!(recovery.failed_version.is_none());
+    assert!(matches!(
+        recovery.notice,
+        InstallRecoveryNotice::ManualDaemonStopped
+    ));
     assert!(directory.join("update-install.json").exists());
 
     assert!(recovery
@@ -549,8 +549,10 @@ fn dismissing_the_manual_notice_clears_both_notices_without_starting_the_daemon(
     let directory = profile.path();
     let mut lock = install_record::try_lock(directory).unwrap().unwrap();
     let recovery = scan_stopped_manual_record(&mut lock, "1.0.0");
-    assert!(recovery.manual_daemon_stopped);
-    assert_eq!(recovery.failed_version.as_deref(), Some("2.0.0"));
+    assert!(matches!(
+        recovery.notice,
+        InstallRecoveryNotice::UpdateFailedAndDaemonStopped { ref version } if version == "2.0.0"
+    ));
 
     recovery
         .resolve(&mut lock, InstallRecoveryAction::Dismiss, || {
@@ -883,8 +885,10 @@ async fn an_installer_that_never_returns_leaves_the_windows_handoff_record() {
     })
     .unwrap()
     .unwrap();
-    assert_eq!(recovery.failed_version.as_deref(), Some("2.0.0"));
-    assert!(recovery.manual_daemon_stopped);
+    assert!(matches!(
+        recovery.notice,
+        InstallRecoveryNotice::UpdateFailedAndDaemonStopped { ref version } if version == "2.0.0"
+    ));
 }
 
 #[tokio::test]
@@ -1022,10 +1026,7 @@ async fn offline_restore_removes_a_corrupted_package() {
         .unwrap()
         .is_none());
     assert!(cache.state().ready.is_none());
-    assert!(matches!(
-        cache.state().activity,
-        UpdateActivity::Idle { checked: false }
-    ));
+    assert!(matches!(cache.state().activity, UpdateActivity::Idle));
     assert!(!directory.join("2.0.0").exists());
 }
 

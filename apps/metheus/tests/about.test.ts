@@ -21,7 +21,7 @@ test("the waiting-for-daemon page opens About while the daemon is unavailable", 
   await exerciseAbout("waiting");
 });
 
-test("the protocol block page copies diagnostics, previews a problem report, and opens About", async () => {
+test("the protocol block hides the ready banner, keeps recovery notices, and offers diagnostics and About", async () => {
   await exerciseAbout("protocol");
 });
 
@@ -61,10 +61,18 @@ test("a remote protocol change prioritizes upgrade instructions and warns again 
   await exerciseAbout("banner-remote-mismatch");
 });
 
+test("About shows remote upgrade instructions and requires confirmation before installing", async () => {
+  await exerciseAbout("about-remote-mismatch");
+});
+
 test.each(["banner-remote-matching", "banner-remote-missing", "banner-local"])("the banner keeps its usual actions (%s)", exerciseAbout);
 
 test.each(["protocol-update-mismatch", "protocol-update-matching", "protocol-update-missing", "protocol-update-check"])(
   "the protocol block compares the cached update against the daemon health protocol (%s)", exerciseAbout,
+);
+
+test.each(["mid-session-update-matching", "mid-session-update-mismatch", "mid-session-health-unreachable"])(
+  "the protocol block checks fresh daemon health after a mid-session upgrade (%s)", exerciseAbout,
 );
 
 test("the saved Later preference hides that version at startup and About still offers install", async () => {
