@@ -49,6 +49,7 @@ zeroize.workspace = true
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
 tauri = { version = "=2.12.5", features = ["test"] }
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

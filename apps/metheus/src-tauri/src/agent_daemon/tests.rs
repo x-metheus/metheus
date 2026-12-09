@@ -407,17 +407,8 @@ async fn app_bound_exit_waits_for_the_adopted_daemon_to_finish_shutdown() {
         .set_lifecycle_mode(LocalLifecycleMode::AppBound, &registrar)
         .unwrap();
 
-    // Both the desktop's restart code and a Windows updater exit skip the daemon entirely.
-    daemon
-        .shutdown_on_exit(crate::RESTART_EXIT_CODE, &crate::UpdateExit::default())
-        .await
-        .unwrap();
-    let updater_exit = crate::UpdateExit(std::sync::atomic::AtomicBool::new(true));
-    daemon.shutdown_on_exit(0, &updater_exit).await.unwrap();
-
     // A standalone restart of the same Daemon Home may leave a stale session file.
-    let normal_exit = crate::UpdateExit::default();
-    let (standalone_exit, ()) = tokio::join!(daemon.shutdown_on_exit(0, &normal_exit), async {
+    let (standalone_exit, ()) = tokio::join!(daemon.shutdown_on_exit(), async {
         report_health(&listener, SERVICE, id).await;
         report_managed_session(&listener, &token, None).await;
     });
@@ -472,10 +463,7 @@ async fn app_bound_exit_stops_the_managed_daemon_before_pairing_is_saved() {
         step_one().await;
         daemon.set_saved_instance(Some(&local)).await;
         daemon.set_saved_instance(replacement.as_ref()).await;
-        daemon
-            .shutdown_on_exit(0, &crate::UpdateExit::default())
-            .await
-            .unwrap();
+        daemon.shutdown_on_exit().await.unwrap();
         assert!(session.exists());
         assert!(
             tokio::time::timeout(Duration::from_millis(20), listener.accept())
@@ -542,36 +530,50 @@ impl ManagedStopFixture {
     }
 }
 
+#[cfg(desktop)]
 #[tokio::test]
-async fn stopping_a_managed_daemon_waits_for_process_exit_after_session_cleanup() {
+async fn stopping_the_confirmed_daemon_waits_for_process_exit_after_session_cleanup() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
     let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
     let fixture = ManagedStopFixture::new(Some(listener.local_addr().unwrap()));
     let daemon = LocalDaemon::for_desktop(fixture.profile.path().into(), None, None);
-    let exited = std::cell::Cell::new(false);
-    let process_polled = tokio::sync::Notify::new();
-    let stop = daemon.stop_managed_daemon_with(ManagedStopScope::Update, |pid| {
+    let exited = Arc::new(AtomicBool::new(false));
+    let process_polled = Arc::new(tokio::sync::Notify::new());
+    let prepare = daemon.prepare_update_stop_with(|pid| {
         assert_eq!(pid.get(), MANAGED_PID);
-        Ok(|| {
-            process_polled.notify_one();
-            Ok(exited.get())
+        let exited = Arc::clone(&exited);
+        let process_polled = Arc::clone(&process_polled);
+        let mut checked_before_shutdown = false;
+        Ok(move || {
+            if std::mem::replace(&mut checked_before_shutdown, true) {
+                process_polled.notify_one();
+            }
+            Ok(exited.load(Ordering::Acquire))
         })
     });
     let result = tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
+        let (target, ()) = tokio::join!(prepare, fixture.report_process(&listener));
+        let target = target
+            .unwrap()
+            .expect("authenticate the running daemon before confirmation");
+        // The requested stop must use the confirmed boot even if its session file disappears.
+        fs::remove_file(fixture.session()).unwrap();
         let (result, ()) = tokio::join!(
             async {
-                let result = stop.await;
+                let result = daemon.stop_confirmed_update_daemon(target).await;
                 assert!(
-                    exited.get(),
+                    exited.load(Ordering::Acquire),
                     "shutdown returned before the daemon process exited"
                 );
                 result
             },
             async {
-                fixture.report_process(&listener).await;
                 let mut stream = fixture.accept_shutdown(&listener).await;
-                fs::remove_file(fixture.session()).unwrap();
                 drop(listener);
                 stream
                     .write_all(
@@ -580,7 +582,7 @@ async fn stopping_a_managed_daemon_waits_for_process_exit_after_session_cleanup(
                     .await
                     .unwrap();
                 process_polled.notified().await;
-                exited.set(true);
+                exited.store(true, Ordering::Release);
             },
         );
         result
@@ -608,10 +610,7 @@ async fn app_bound_exit_after_a_remote_switch_ignores_the_old_daemon_config() {
             .unwrap();
     daemon.set_saved_instance(Some(&remote)).await;
 
-    daemon
-        .shutdown_on_exit(0, &crate::UpdateExit::default())
-        .await
-        .unwrap();
+    daemon.shutdown_on_exit().await.unwrap();
     assert!(fixture.session().exists());
 }
 
@@ -624,6 +623,8 @@ async fn a_managed_session_with_no_listener_is_stale() {
     let daemon = LocalDaemon::for_desktop(fixture.profile.path().into(), None, None);
     drop(listener);
 
+    #[cfg(desktop)]
+    assert!(daemon.prepare_update_stop().await.unwrap().is_none());
     assert_eq!(
         daemon
             .stop_managed_daemon(ManagedStopScope::Update)
@@ -641,6 +642,14 @@ async fn a_standalone_daemon_with_the_same_home_is_never_stopped() {
         .unwrap();
     let fixture = ManagedStopFixture::new(Some(listener.local_addr().unwrap()));
     let daemon = LocalDaemon::for_desktop(fixture.profile.path().into(), None, None);
+    #[cfg(desktop)]
+    {
+        let (target, ()) = tokio::join!(daemon.prepare_update_stop(), async {
+            report_health(&listener, SERVICE, fixture.instance).await;
+            report_managed_session(&listener, &fixture.token, None).await;
+        });
+        assert!(target.unwrap().is_none());
+    }
     let (result, ()) = tokio::join!(
         daemon.stop_managed_daemon(ManagedStopScope::Update),
         async {
@@ -745,9 +754,7 @@ async fn assert_managed_shutdown(
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
         let (result, ()) = tokio::join!(
             async {
-                daemon
-                    .shutdown_on_exit(0, &crate::UpdateExit::default())
-                    .await?;
+                daemon.shutdown_on_exit().await?;
                 assert!(
                     !session.exists(),
                     "the desktop exited before the daemon finished draining"

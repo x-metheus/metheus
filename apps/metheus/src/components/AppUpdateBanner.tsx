@@ -39,7 +39,7 @@ export function AppUpdateBanner({ remoteScope }: { remoteScope?: ConnectionScope
   const warning = isUpdateProtocolMismatch(ready, daemonProtocol)
     ? translate(locale, "update.remoteProtocolWarning", { version }) : undefined;
   const busy = pending !== undefined;
-  const install = () => void runAction("install", () => installAppUpdate(version));
+  const install = () => void runAction("install", () => installAppUpdate(version, locale, warning));
   const installLabel = translate(locale, "update.installAndRestart");
   const installButton = <Button type="button" size="sm" variant={warning ? "outline" : "default"} disabled={busy}
     onClick={warning ? undefined : install}>

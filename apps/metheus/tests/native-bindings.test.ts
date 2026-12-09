@@ -586,8 +586,8 @@ test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch
 });
 
 test.each([
-  { alreadyReady: true, action: "Install and restart", expected: [{ version: "0.2.0" }] },
-  { alreadyReady: false, action: "Check for updates", expected: ["check", { version: "0.2.0" }] },
+  { alreadyReady: true, action: "Install and restart", expected: ["0.2.0"] },
+  { alreadyReady: false, action: "Check for updates", expected: ["check", "0.2.0"] },
 ])("the protocol upgrade screen uses the shared installer ($action)", async ({ alreadyReady, action, expected }) => {
   const baseUrl = "https://newer-daemon.example";
   const updateCalls: unknown[] = [];
@@ -596,7 +596,7 @@ test.each([
   recordNative({ handlers: {
     app_update_state: () => ({ activity: { kind: "idle", checked: false }, ready }),
     check_for_app_update: () => { updateCalls.push("check"); ready = release; return null; },
-    install_update: args => { updateCalls.push(args); return null; },
+    install_update: args => { updateCalls.push((args as { version: string }).version); return null; },
   } });
   const bootstrap = await bootstrapConnection();
   const mismatch = reportProtocolMismatch(baseUrl, 8, bootstrap.protocol.version);

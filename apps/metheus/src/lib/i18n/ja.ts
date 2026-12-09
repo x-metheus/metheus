@@ -27,6 +27,8 @@ export const ja = {
   "about.updateDownloading": "Metheus {version} をダウンロードしています…",
   "about.updateReady": "Metheus {version} をインストールできます",
   "update.installAndRestart": "インストールして再起動",
+  "update.confirmRestart": "Metheus とローカルの Agent Daemon が再起動します。進行中の作業は中断されます。",
+  "update.confirmRestartManual": "手動モードでは、更新後に Agent Daemon を起動し直す必要があります。",
   "update.releaseNotes": "リリースノート",
   "update.upgradeInstructions": "更新手順",
   "update.remoteProtocolWarning": "更新後の Metheus が接続できるよう、先にリモートの Agent Daemon を {version} に更新してください。",

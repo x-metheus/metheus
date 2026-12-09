@@ -8,7 +8,7 @@ config=$(bun tools/release/linux-app/build-config.ts)
 version=$(bun -e 'console.log(JSON.parse(process.argv[1]).version)' "$config")
 cd apps/metheus
 product_name=$(bun -e 'console.log((await Bun.file("src-tauri/tauri.conf.json").json()).productName)')
-bun run tauri build --config "$config" --bundles appimage -- --locked
+bun ../../tools/release/release-rustflags.ts bun run tauri build --config "$config" --bundles appimage -- --locked
 name=metheus_${version}_amd64.AppImage
 artifact="$CARGO_TARGET_DIR/release/bundle/appimage/${product_name}_${version}_amd64.AppImage"
 [[ -f $artifact ]] || { echo "Missing expected AppImage: $artifact" >&2; exit 1; }

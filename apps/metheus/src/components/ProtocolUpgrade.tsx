@@ -38,7 +38,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
   const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
   const getDaemonProtocol = () => daemonHealthProtocol(scope);
   const daemonProtocol = useSyncExternalStore(subscribeDaemonHealthProtocol, getDaemonProtocol, getDaemonProtocol);
-  const incompatibleUpdate = olderApp && isUpdateProtocolMismatch(ready, daemonProtocol);
+  const warning = olderApp && isUpdateProtocolMismatch(ready, daemonProtocol)
+    ? translate(locale, "connection.upgrade.incompatibleUpdate") : undefined;
   const versions = new Intl.NumberFormat(locale, { useGrouping: false });
 
   async function openReleases() {
@@ -68,13 +69,15 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         setError({ code: "shell_update_unavailable" });
         return;
       }
-      if (isUpdateProtocolMismatch(update, daemonHealthProtocol(scope)) && (!incompatibleUpdate || ready?.version !== update.version)) {
+      const incompatibleUpdate = isUpdateProtocolMismatch(update, daemonHealthProtocol(scope));
+      if (incompatibleUpdate && (!warning || ready?.version !== update.version)) {
         setReady(update);
         setStatus(undefined);
         return;
       }
       setStatus("connection.upgrade.installing");
-      await installAppUpdate(update.version);
+      await installAppUpdate(update.version, locale, incompatibleUpdate ? warning : undefined);
+      setStatus(undefined);
     } catch (cause) {
       setStatus(undefined);
       setError(problemFromError(cause));
@@ -89,9 +92,8 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
         <CardTitle><h1 ref={heading} id="upgrade-title" tabIndex={-1}>
           {translate(locale, olderApp ? "connection.upgrade.appTitle" : "connection.upgrade.daemonTitle")}
         </h1></CardTitle>
-        <CardDescription role={incompatibleUpdate ? "status" : undefined}>{translate(locale, olderApp
-          ? incompatibleUpdate ? "connection.upgrade.incompatibleUpdate" : "connection.upgrade.appHint"
-          : local ? "connection.upgrade.localHint" : "connection.upgrade.remoteHint")}</CardDescription>
+        <CardDescription role={warning ? "status" : undefined}>{warning ?? translate(locale, olderApp
+          ? "connection.upgrade.appHint" : local ? "connection.upgrade.localHint" : "connection.upgrade.remoteHint")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <p className="break-all text-muted-foreground">{new URL(mismatch.baseUrl).host}</p>
@@ -99,7 +101,7 @@ export function ProtocolUpgrade({ mismatch, local, checking, localError, retry, 
           <dt>Metheus</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.appVersion) })}</dd>
           <dt>Agent Daemon</dt><dd>{translate(locale, "connection.upgrade.protocol", { version: versions.format(mismatch.daemonVersion) })}</dd>
         </dl>
-        {incompatibleUpdate && <Button type="button" variant="link" className="w-fit px-0" disabled={busy} onClick={() => void openReleases()}>
+        {warning && <Button type="button" variant="link" className="w-fit px-0" disabled={busy} onClick={() => void openReleases()}>
           {translate(locale, "connection.upgrade.viewReleases")}
         </Button>}
         {status !== undefined && <p role="status" className="text-muted-foreground">

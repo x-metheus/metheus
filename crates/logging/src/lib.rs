@@ -10,6 +10,12 @@ use tracing_subscriber::filter::{self, EnvFilter, FilterExt};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Layer, SubscriberExt};
 
+mod diagnostics;
+mod validation;
+
+pub use diagnostics::Diagnostics;
+pub use validation::{diagnostic_version, sanitize_daemon_diagnostics};
+
 const ROTATION_BYTES: u64 = 5 * 1024 * 1024;
 const ARCHIVES: usize = 3;
 
@@ -23,14 +29,28 @@ pub struct Destination<'a> {
 }
 
 /// Install the process hook before startup can panic with an unsanitized payload.
+///
+/// # Panics
+///
+/// Panics if the calling thread is already panicking.
 pub fn install_panic_hook() {
-    std::panic::set_hook(Box::new(|panic| {
+    set_panic_hook(|_| {});
+}
+
+fn set_panic_hook(persist: impl Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static) {
+    std::panic::set_hook(Box::new(move |panic| {
+        persist(panic);
         if !tracing::dispatcher::has_been_set() {
             let _ = writeln!(io::stderr(), "panic during log initialization");
         } else if let Some(location) = panic.location() {
-            tracing::error!(file = location.file(), line = location.line(), "panic");
+            tracing::error!(
+                error_code = "panic",
+                file = location.file(),
+                line = location.line(),
+                "panic"
+            );
         } else {
-            tracing::error!("panic");
+            tracing::error!(error_code = "panic", "panic");
         }
     }));
 }
@@ -43,7 +63,7 @@ pub fn install_panic_hook() {
 /// # Panics
 ///
 /// Panics if the process already has a global tracing subscriber.
-pub fn init(target: &'static str, destination: Destination<'_>) -> fn() {
+pub fn init(target: &'static str, destination: Destination<'_>, diagnostics: &Diagnostics) -> fn() {
     static FILE: Mutex<Option<RollingLog>> = Mutex::new(None);
 
     let file = destination
@@ -71,12 +91,14 @@ pub fn init(target: &'static str, destination: Destination<'_>) -> fn() {
                 .strip_prefix(target)
                 .is_some_and(|suffix| suffix.starts_with("::"))
     });
-    let subscriber = tracing_subscriber::registry().with(
-        tracing_subscriber::fmt::layer()
-            .with_ansi(false)
-            .with_writer(output)
-            .with_filter(first_party.and(filter)),
-    );
+    let subscriber = tracing_subscriber::registry()
+        .with(diagnostics.error_layer())
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(output)
+                .with_filter(first_party.and(filter)),
+        );
     tracing::subscriber::set_global_default(subscriber)
         .expect("install process log subscriber once");
     if let Some(kind) = file_error {
@@ -191,7 +213,7 @@ fn existing_file_size(path: &Path) -> io::Result<u64> {
     }
 }
 
-fn private_directory(path: &Path) -> io::Result<()> {
+fn create_private_directory(path: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -199,7 +221,11 @@ fn private_directory(path: &Path) -> io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path)?;
+    builder.create(path)
+}
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    create_private_directory(path)?;
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -284,6 +310,7 @@ mod tests {
                     file: Some(Path::new(&file)),
                     always_stderr: true,
                 },
+                &Diagnostics::default(),
             );
             tracing::trace!("first-party trace");
             tracing::error!(target: "rig::provider", "fixture-upstream-body");

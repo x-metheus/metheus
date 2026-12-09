@@ -27,6 +27,8 @@ export const zhHans = {
   "about.updateDownloading": "正在下载 Metheus {version}…",
   "about.updateReady": "Metheus {version} 已准备就绪",
   "update.installAndRestart": "安装并重启",
+  "update.confirmRestart": "Metheus 和本地 Agent Daemon 将重启，正在进行的工作会中断。",
+  "update.confirmRestartManual": "在手动模式下，更新后你需要重新启动 Agent Daemon。",
   "update.releaseNotes": "发行说明",
   "update.upgradeInstructions": "升级说明",
   "update.remoteProtocolWarning": "请先将远程 Agent Daemon 升级到 {version}，以便更新后的 Metheus 能够连接。",

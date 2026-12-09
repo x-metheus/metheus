@@ -57,6 +57,21 @@ async function exercise(entry: Entry) {
     await emit("update-state-changed", updates);
   }
   const installRequests: unknown[] = [];
+  const expectedInstall = {
+    version: "2.0.0",
+    confirmation: {
+      title: "Install and restart",
+      message: "Metheus and the local Agent Daemon will restart. Work in progress will be interrupted.",
+      manualMessage: "In manual mode, you must start the Agent Daemon again after the update.",
+      cancel: "Cancel",
+    },
+  };
+  function expectedInstallWithWarning(warning: string) {
+    return {
+      ...expectedInstall,
+      confirmation: { ...expectedInstall.confirmation, message: `${warning}\n\n${expectedInstall.confirmation.message}` },
+    };
+  }
   const browserRequests: unknown[] = [];
   let diagnosticsRequests = 0;
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
@@ -192,7 +207,7 @@ async function exercise(entry: Entry) {
     await act(async () => newHealth.resolve("1"));
     await click("Install and restart", await until(banner, "ready update banner"));
     await click("Install and restart", await until(findConfirmation, "install confirmation"));
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstallWithWarning(warning)]);
     assert.equal(diagnosticsRequests, 0);
     return;
   }
@@ -204,7 +219,7 @@ async function exercise(entry: Entry) {
     const visible = await until(banner, "ready update banner");
     assert.doesNotMatch(visible.textContent ?? "", /Upgrade the remote Agent Daemon|Upgrade instructions/);
     await click("Install and restart", visible);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstall]);
     assert.equal(diagnosticsRequests, 0);
     return;
   }
@@ -220,7 +235,8 @@ async function exercise(entry: Entry) {
       await act(async () => publishUpdate({ activity: { kind: "idle", checked: true }, ready: { ...readyV2, protocolVersion } }));
     }
     const warning = "The latest Metheus release is incompatible with this Agent Daemon.";
-    if (entry === "protocol-update-mismatch" || entry === "protocol-update-check") {
+    const warns = entry === "protocol-update-mismatch" || entry === "protocol-update-check";
+    if (warns) {
       assert.ok(page.textContent?.includes(warning));
       await click("View releases", page);
       assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases" }]);
@@ -229,7 +245,8 @@ async function exercise(entry: Entry) {
       assert.ok(!page.textContent?.includes("View releases"));
     }
     await click("Install and restart", page);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [warns ? expectedInstallWithWarning(warning) : expectedInstall]);
+    assert.doesNotMatch(page.textContent ?? "", /Installing the Metheus update/);
     assert.equal(diagnosticsRequests, 0);
     return;
   }
@@ -250,7 +267,7 @@ async function exercise(entry: Entry) {
     await click("Release notes", visible);
     assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/releases/tag/app-v2.0.0" }]);
     await click("Install and restart", visible);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstall]);
     await click("Later", visible);
     assert.equal(banner(), undefined);
     assert.equal(browser.localStorage.getItem("metheus.dismissedUpdateVersion"), "2.0.0");
@@ -324,14 +341,14 @@ async function exercise(entry: Entry) {
     assert.match(dialog.textContent ?? "", /Metheus 2\.0\.0 is ready/);
     assert.doesNotMatch(dialog.textContent ?? "", /fixture check error/);
     await click("Install and restart", dialog);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstall]);
   }
 
   if (entry === "banner-restored") {
     assert.match(dialog.textContent ?? "", /Metheus 2\.0\.0 is ready/);
     assert.equal(banner(), undefined);
     await click("Install and restart", dialog);
-    assert.deepEqual(installRequests, [{ version: "2.0.0" }]);
+    assert.deepEqual(installRequests, [expectedInstall]);
   }
 
   if (entry === "about-install-error") {

@@ -44,7 +44,7 @@ bun install --cwd tools/release --frozen-lockfile
 bun install --cwd apps/metheus --frozen-lockfile
 bun tools/release/build-agent-daemon.ts
 arguments=(--bundles app,dmg --target "$triple" --config "$build_config")
-(cd apps/metheus && bun run tauri build "${arguments[@]}" -- --locked)
+(cd apps/metheus && bun ../../tools/release/release-rustflags.ts bun run tauri build "${arguments[@]}" -- --locked)
 bundle="$CARGO_TARGET_DIR/$triple/release/bundle"
 product_name=$(bun -e 'console.log((await Bun.file("apps/metheus/src-tauri/tauri.conf.json").json()).productName)')
 app="$bundle/macos/$product_name.app"

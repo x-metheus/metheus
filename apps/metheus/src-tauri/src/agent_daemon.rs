@@ -140,7 +140,7 @@ fn unverified() -> ShellError {
     )
 }
 
-fn launch_failed(detail: impl std::fmt::Display) -> ShellError {
+pub(super) fn launch_failed(detail: impl std::fmt::Display) -> ShellError {
     ShellError::new(
         ShellLocalDaemonStartFailed,
         "Could not start the local Agent Daemon",
@@ -149,29 +149,15 @@ fn launch_failed(detail: impl std::fmt::Display) -> ShellError {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ManagedStopScope<'a> {
-    AppExit {
-        code: i32,
-        update: &'a super::UpdateExit,
-    },
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the update install sequence is added by #268")
-    )]
+pub(super) enum ManagedStopScope {
+    AppExit,
     Update,
 }
 
-impl ManagedStopScope<'_> {
-    fn suppresses_shutdown(self) -> bool {
-        match self {
-            Self::AppExit { code, update } => update.suppresses_shutdown(code),
-            Self::Update => false,
-        }
-    }
-
+impl ManagedStopScope {
     fn failed(self, detail: impl std::fmt::Display) -> ShellError {
         let (code, message) = match self {
-            Self::AppExit { .. } => (
+            Self::AppExit => (
                 ShellLocalDaemonShutdownFailed,
                 "Could not shut down the local Agent Daemon",
             ),
@@ -240,6 +226,30 @@ struct ManagedProcess {
     #[serde(flatten)]
     identity: ManagedSessionIdentity,
     pid: Option<NonZeroU32>,
+}
+
+struct ActiveManagedDaemon {
+    session: ManagedSession,
+    client: Client,
+    origin: String,
+    process: ManagedProcess,
+}
+
+#[cfg(desktop)]
+type ProcessExitCheck = Box<dyn FnMut() -> std::io::Result<bool> + Send>;
+
+/// The authenticated daemon and its process watcher, pinned before update confirmation.
+#[cfg(desktop)]
+pub(super) struct ManagedUpdateStop {
+    pub(super) mode: EffectiveLifecycleMode,
+    active: ActiveManagedDaemon,
+    watch: std::io::Result<Option<ProcessExitCheck>>,
+}
+
+enum ManagedDaemonProbe {
+    Active(ActiveManagedDaemon),
+    Stale,
+    NotManaged,
 }
 
 impl ManagedSession {
@@ -719,20 +729,82 @@ impl LocalDaemon {
         }))
     }
 
-    pub(super) async fn shutdown_on_exit(
-        &self,
-        code: i32,
-        update: &super::UpdateExit,
-    ) -> Result<(), ShellError> {
-        if update.suppresses_shutdown(code)
-            || self.effective_lifecycle_mode()?
-                != EffectiveLifecycleMode::Configured(LocalLifecycleMode::AppBound)
+    pub(super) async fn shutdown_on_exit(&self) -> Result<(), ShellError> {
+        if self.effective_lifecycle_mode()?
+            != EffectiveLifecycleMode::Configured(LocalLifecycleMode::AppBound)
         {
             return Ok(());
         }
-        self.stop_managed_daemon(ManagedStopScope::AppExit { code, update })
+        self.stop_managed_daemon(ManagedStopScope::AppExit)
             .await
             .map(|_| ())
+    }
+
+    #[cfg(desktop)]
+    pub(super) async fn prepare_update_stop(
+        &self,
+    ) -> Result<Option<ManagedUpdateStop>, ShellError> {
+        self.prepare_update_stop_with(process_exit::watch).await
+    }
+
+    #[cfg(desktop)]
+    async fn prepare_update_stop_with<F>(
+        &self,
+        watch: impl FnOnce(NonZeroU32) -> std::io::Result<F>,
+    ) -> Result<Option<ManagedUpdateStop>, ShellError>
+    where
+        F: FnMut() -> std::io::Result<bool> + Send + 'static,
+    {
+        let ManagedDaemonProbe::Active(active) =
+            self.probe_managed_daemon(ManagedStopScope::Update).await?
+        else {
+            return Ok(None);
+        };
+        let mode = self.effective_lifecycle_mode()?;
+        let watch = active
+            .process
+            .pid
+            .map(|pid| watch(pid).map(|check| Box::new(check) as ProcessExitCheck))
+            .transpose();
+        Ok(Some(ManagedUpdateStop {
+            mode,
+            active,
+            watch,
+        }))
+    }
+
+    #[cfg(desktop)]
+    pub(super) async fn stop_confirmed_update_daemon(
+        &self,
+        target: ManagedUpdateStop,
+    ) -> Result<ManagedStopOutcome, ShellError> {
+        let scope = ManagedStopScope::Update;
+        let mut exited = target.watch.map_err(|error| scope.failed(error))?;
+        if let Some(check) = &mut exited {
+            if check().map_err(|error| scope.failed(error))? {
+                return Ok(ManagedStopOutcome::Stale);
+            }
+        }
+        self.stop_active_managed_daemon(scope, target.active, exited)
+            .await
+    }
+
+    /// Restore a daemon stopped by the update, including in manual or remote-paired mode.
+    #[cfg(desktop)]
+    pub(super) fn restart_after_failed_install(&self) -> Result<(), ShellError> {
+        let process = self.spawn_child(daemon_binary(LaunchMode::Recover)?, false)?;
+        *self.child.lock().expect("local daemon child lock poisoned") = Some(process);
+        Ok(())
+    }
+
+    /// Interactive startup may proceed with a record left by a previous desktop process.
+    #[cfg(desktop)]
+    pub(super) fn lock_interactive_launch(&self) -> Result<Option<File>, ShellError> {
+        let directory = self
+            .profile_directory
+            .parent()
+            .expect("daemon profile is inside app local data");
+        crate::install_record::try_lock(directory).map_err(launch_failed)
     }
 
     /// Stops the authenticated local boot and waits for its OS process to exit.
@@ -743,7 +815,7 @@ impl LocalDaemon {
     /// Returns a coded error if shutdown is refused or the required confirmation fails.
     pub(super) async fn stop_managed_daemon(
         &self,
-        scope: ManagedStopScope<'_>,
+        scope: ManagedStopScope,
     ) -> Result<ManagedStopOutcome, ShellError> {
         self.stop_managed_daemon_with(scope, process_exit::watch)
             .await
@@ -751,19 +823,68 @@ impl LocalDaemon {
 
     async fn stop_managed_daemon_with<F>(
         &self,
-        scope: ManagedStopScope<'_>,
+        scope: ManagedStopScope,
         watch: impl FnOnce(NonZeroU32) -> std::io::Result<F>,
     ) -> Result<ManagedStopOutcome, ShellError>
     where
         F: FnMut() -> std::io::Result<bool>,
     {
-        use ManagedStopOutcome::{LegacyShutdownAccepted, NotManaged, Stale, Stopped};
+        let active = match self.probe_managed_daemon(scope).await? {
+            ManagedDaemonProbe::Active(active) => active,
+            ManagedDaemonProbe::Stale => return Ok(ManagedStopOutcome::Stale),
+            ManagedDaemonProbe::NotManaged => return Ok(ManagedStopOutcome::NotManaged),
+        };
+        // Attach before sending shutdown, while the PID still belongs to this boot.
+        let exited = active
+            .process
+            .pid
+            .map(watch)
+            .transpose()
+            .map_err(|error| scope.failed(error))?;
+        self.stop_active_managed_daemon(scope, active, exited).await
+    }
+
+    async fn stop_active_managed_daemon(
+        &self,
+        scope: ManagedStopScope,
+        active: ActiveManagedDaemon,
+        exited: Option<impl FnMut() -> std::io::Result<bool>>,
+    ) -> Result<ManagedStopOutcome, ShellError> {
+        let ActiveManagedDaemon {
+            session,
+            client,
+            origin,
+            ..
+        } = active;
+        if exited.is_none() && matches!(scope, ManagedStopScope::Update) {
+            return Err(scope.failed("The Agent Daemon did not report a process ID"));
+        }
+        Self::request_managed_shutdown(scope, &session, &client, &origin).await?;
+        if let Some(exited) = exited {
+            Self::wait_for_managed_exit(scope, exited).await?;
+            return Ok(ManagedStopOutcome::Stopped);
+        }
+        // Older daemons only report session cleanup. Preserve ordinary app exit for them.
+        Self::wait_for_managed_exit(scope, || {
+            Ok(!self
+                .read_managed_session()
+                .is_some_and(|active| active.boot_id == session.boot_id))
+        })
+        .await?;
+        Ok(ManagedStopOutcome::LegacyShutdownAccepted)
+    }
+
+    async fn probe_managed_daemon(
+        &self,
+        scope: ManagedStopScope,
+    ) -> Result<ManagedDaemonProbe, ShellError> {
+        use ManagedDaemonProbe::{Active, NotManaged, Stale};
 
         let Some(session) = self.read_managed_session() else {
             return Ok(NotManaged);
         };
         let address = match scope {
-            ManagedStopScope::AppExit { .. } => self.app_bound_shutdown_address(&session)?,
+            ManagedStopScope::AppExit => self.app_bound_shutdown_address(&session)?,
             ManagedStopScope::Update => session
                 .address
                 .or_else(|| self.legacy_shutdown_address(&session)),
@@ -774,12 +895,12 @@ impl LocalDaemon {
             return Ok(NotManaged);
         };
         let client = local_client().map_err(|error| match scope {
-            ManagedStopScope::AppExit { .. } => error,
+            ManagedStopScope::AppExit => error,
             ManagedStopScope::Update => scope.failed(error),
         })?;
         let origin = local_origin(address);
         let probe = match scope {
-            ManagedStopScope::AppExit { .. } => {
+            ManagedStopScope::AppExit => {
                 self.live_instance(address, &client, REQUEST_TIMEOUT)
                     .await?
             }
@@ -794,36 +915,15 @@ impl LocalDaemon {
             HealthProbe::NotListening => return Ok(Stale),
             HealthProbe::TimedOut => return Ok(NotManaged),
         };
-        let Some(active) = session.active_process(&client, &origin, &health).await else {
+        let Some(process) = session.active_process(&client, &origin, &health).await else {
             return Ok(NotManaged);
         };
-        if scope.suppresses_shutdown() {
-            return Ok(NotManaged);
-        }
-
-        // Attach to the process before sending shutdown. A PID looked up after
-        // shutdown could already belong to a replacement process.
-        let exited = active
-            .pid
-            .map(watch)
-            .transpose()
-            .map_err(|error| scope.failed(error))?;
-        if exited.is_none() && matches!(scope, ManagedStopScope::Update) {
-            return Err(scope.failed("The Agent Daemon did not report a process ID"));
-        }
-        Self::request_managed_shutdown(scope, &session, &client, &origin).await?;
-        if let Some(exited) = exited {
-            Self::wait_for_managed_exit(scope, exited).await?;
-            return Ok(Stopped);
-        }
-        // Older daemons only report session cleanup. Preserve ordinary app exit for them.
-        Self::wait_for_managed_exit(scope, || {
-            Ok(!self
-                .read_managed_session()
-                .is_some_and(|active| active.boot_id == session.boot_id))
-        })
-        .await?;
-        Ok(LegacyShutdownAccepted)
+        Ok(Active(ActiveManagedDaemon {
+            session,
+            client,
+            origin,
+            process,
+        }))
     }
 
     fn app_bound_shutdown_address(
@@ -880,7 +980,7 @@ impl LocalDaemon {
     }
 
     async fn request_managed_shutdown(
-        scope: ManagedStopScope<'_>,
+        scope: ManagedStopScope,
         session: &ManagedSession,
         client: &Client,
         origin: &str,
@@ -900,7 +1000,7 @@ impl LocalDaemon {
     }
 
     async fn wait_for_managed_exit(
-        scope: ManagedStopScope<'_>,
+        scope: ManagedStopScope,
         mut exited: impl FnMut() -> std::io::Result<bool>,
     ) -> Result<(), ShellError> {
         tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, async {
@@ -1503,6 +1603,11 @@ pub(super) async fn ensure_local_daemon(
     let (mut commit, _proxy) = shell
         .lock_generation(&app.state::<super::CurrentProxy>(), connection_generation)
         .await?;
+    #[cfg(desktop)]
+    let Some(_launch) = state.lock_interactive_launch()?
+    else {
+        return Ok(None);
+    };
     commit.set_local_daemon_managed(false);
     let intent = if initialize {
         LaunchIntent::Pair

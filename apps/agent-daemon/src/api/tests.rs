@@ -27,6 +27,7 @@ struct Fixture {
     store: Store,
     desktops: Desktops,
     recall: Recall,
+    diagnostics: metheus_logging::Diagnostics,
     outgoing: ConversationWriter,
     commands: Option<mpsc::UnboundedReceiver<ConversationCommand>>,
     bot: Uuid,
@@ -45,6 +46,7 @@ impl Fixture {
         let recall = Recall::start(&tokio::runtime::Handle::current(), None, store.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let diagnostics = metheus_logging::Diagnostics::new(Some(directory.path()));
         let app = router(
             store.clone(),
             outgoing.clone(),
@@ -52,7 +54,10 @@ impl Fixture {
             instance.id,
             recall.clone(),
             desktops.clone(),
-            Instant::now() - Duration::from_secs(90),
+            DiagnosticsSource {
+                started_at: Instant::now() - Duration::from_secs(90),
+                diagnostics: diagnostics.clone(),
+            },
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let url = format!("http://{address}");
@@ -80,6 +85,7 @@ impl Fixture {
             store,
             desktops,
             recall,
+            diagnostics,
             outgoing,
             commands: Some(commands),
             bot: bot["id"].as_str().unwrap().parse().unwrap(),
@@ -204,7 +210,27 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
 
 #[tokio::test]
 async fn diagnostics_returns_only_the_documented_fields() {
+    use tracing_subscriber::layer::SubscriberExt;
+
     let fixture = Fixture::start().await;
+    fs::write(
+        fixture.directory.path().join("last-panic.json"),
+        r#"{"timestamp":"2026-01-01T00:00:00Z","version":"1.2.3","location":"/home/private/main.rs:42","message":"private panic"}"#,
+    )
+    .unwrap();
+    let subscriber = tracing_subscriber::registry().with(fixture.diagnostics.error_layer());
+    tracing::subscriber::with_default(subscriber, || {
+        for index in 0..52 {
+            let error_code = format!("fixture_{index}");
+            tracing::error!(
+                error_code = error_code.as_str(),
+                file = "/private/path",
+                "private message"
+            );
+        }
+        tracing::warn!(error_code = "excluded_warning", "private warning");
+        tracing::error!(target: "dependency::api", error_code = "private code", "private dependency message");
+    });
     let device = fixture.pair("Diagnostics desktop").await;
     let response = fixture
         .client
@@ -226,6 +252,19 @@ async fn diagnostics_returns_only_the_documented_fields() {
             .as_str()
             .is_some_and(|version| !version.is_empty())
     );
+    let errors = fields.remove("recentErrors").unwrap();
+    let errors = errors.as_array().unwrap();
+    assert_eq!(errors.len(), 50);
+    for (index, mut error) in errors.iter().cloned().enumerate() {
+        let timestamp = error.as_object_mut().unwrap().remove("timestamp").unwrap();
+        assert!(timestamp.as_str().is_some_and(|value| value.ends_with('Z')));
+        let expected = if index == 49 {
+            json!({"errorCode": "invalid", "target": "invalid"})
+        } else {
+            json!({"errorCode": format!("fixture_{}", index + 3), "target": module_path!()})
+        };
+        assert_eq!(error, expected);
+    }
     let expected_build_version =
         option_env!("METHEUS_DAEMON_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     assert_eq!(
@@ -235,8 +274,7 @@ async fn diagnostics_returns_only_the_documented_fields() {
             "protocolVersion": 7,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "recentErrors": [],
-            "lastPanic": null,
+            "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "redacted"},
         })
     );
 }

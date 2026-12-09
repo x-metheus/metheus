@@ -347,7 +347,7 @@ fn now() -> u64 {
 
 fn secret<const BYTES: usize>() -> Result<String, ApiError> {
     random_secret::<BYTES>().map_err(|error| {
-        tracing::error!(code = "request_pairing_secret_failed", %error, "Could not generate a pairing secret");
+        tracing::error!(error_code = "request_pairing_secret_failed", %error, "Could not generate a pairing secret");
         ApiError::coded(
             StatusCode::INTERNAL_SERVER_ERROR,
             DaemonProblem::RequestPairingSecretFailed,
