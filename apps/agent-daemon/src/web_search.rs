@@ -4,7 +4,6 @@
 mod tests;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -164,12 +163,12 @@ async fn execute<F: Future<Output = Result<Vec<u8>, AttemptFailure>>>(
     let proposal = Proposal {
         bot,
         source,
-        target: format!("Public Web · {}", kind.id()),
+        target: format!("Public Web · {}", kind.id()).into(),
         tool: NAME.into(),
         operation: query.into(),
         arguments: ReviewArguments::PublicWeb(json!({"query":query, "provider":kind})),
     };
-    let check: Check = Arc::new(move |db| {
+    let check = Check::database(move |db| {
         Ok(db.query_row(
             "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
             [bot.as_bytes()],

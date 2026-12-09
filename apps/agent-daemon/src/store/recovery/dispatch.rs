@@ -126,7 +126,11 @@ impl Store {
         arguments: Value,
     ) -> Result<EffectPermit, DispatchError> {
         self.prepare_effect_with(bot, owner, move |db| {
-            super::effect_key(db, scope, &operation, arguments)
+            if scope == EffectScope::Daemon && operation == "shell" {
+                super::shell_effect_key(db, bot, arguments)
+            } else {
+                super::effect_key(db, scope, &operation, arguments)
+            }
         })
         .await
     }
@@ -210,6 +214,11 @@ impl EffectPermit {
         {
             return Ok(Err(DispatchError::Stale));
         }
+        if let Some(ReceiptOwner::ScheduledRun(run)) = self.owner
+            && !super::super::scheduled_tasks::run_is_active(tx, self.bot, run)?
+        {
+            return Ok(Err(DispatchError::Stale));
+        }
         if let Some(owner) = self.owner
             && !self.completed
             && super::completed_effect_needs_confirmation(tx, self.bot, owner, &self.effect)?
@@ -238,12 +247,14 @@ impl EffectPermit {
 
     /// Arm cancellation recovery immediately after the dispatch transaction commits.
     pub(crate) fn committed(self, store: Store, call: Uuid, runtime: Handle) -> Reservation {
-        if !self.unknown.is_empty() {
+        let replaced_unknown = !self.unknown.is_empty();
+        if replaced_unknown {
             store.effect_recovery.reported.lock().expect("effect recovery lock poisoned")
                 .retain(|(_, id)| !self.unknown.contains(id));
         }
         Reservation {
             id: Some(GuardId { bot: self.bot, call }),
+            replaced_unknown,
             owner: self.owner,
             effect: self.effect,
             store,
@@ -257,8 +268,11 @@ impl EffectPermit {
         revision: Option<i64>,
         check: Check,
     ) -> Result<Reservation, DispatchError> {
+        if !check.filesystem_is_current().await.map_err(DispatchError::storage)? {
+            return Err(DispatchError::Stale);
+        }
         self.reserve(store, move |tx| {
-            Ok(super::super::approvals::stale_reason(tx, revision, &check)?.is_none())
+            Ok(super::super::approvals::stale_reason(tx, revision, &check, true)?.is_none())
         })
         .await
     }
@@ -298,6 +312,7 @@ pub(crate) enum Settlement {
 /// Owns a committed reservation until a trusted execution result settles it.
 pub(crate) struct Reservation {
     id: Option<GuardId>,
+    replaced_unknown: bool,
     owner: Option<ReceiptOwner>,
     effect: EffectKey,
     store: Store,
@@ -309,6 +324,11 @@ impl Reservation {
         let id = self.id.expect("reservation is live until settled");
         let owner = self.owner;
         let effect = self.effect.clone();
+        // A rejected repeat cannot establish what happened during the original attempt.
+        let settlement = match settlement {
+            Settlement::Rejected if self.replaced_unknown => Settlement::Unknown,
+            settlement => settlement,
+        };
         let result = self.store.with_connection(move |db| {
             let tx = db.transaction()?;
             match settlement {
@@ -322,16 +342,21 @@ impl Reservation {
                                 "SELECT receipt_turn_id FROM external_effect_guards WHERE bot_id = ?1 AND call_id = ?2",
                                 params![id.bot.as_bytes(), id.call.as_bytes()],
                                 |row| row.get::<_, Option<[u8; 16]>>(0),
-                            )?.map_or(owner, |turn| ReceiptOwner::Turn(Uuid::from_bytes(turn))),
-                            ReceiptOwner::ScheduledRun(_) => owner,
+                            )?.map_or(Some(owner), |turn| Some(ReceiptOwner::Turn(Uuid::from_bytes(turn)))),
+                            // An Action can settle late after its Run has already ended.
+                            ReceiptOwner::ScheduledRun(run) => {
+                                super::super::scheduled_tasks::run_is_active(&tx, id.bot, run)?.then_some(owner)
+                            }
                         };
-                        let receipt = EffectReceipt {
-                            effect,
-                            completed_at: Utc::now().timestamp_millis(),
-                        };
-                        super::record_effect_receipt(&tx, id.bot, current, &receipt)?;
-                        if current != owner {
-                            super::require_confirmation(&tx, id.bot, current, &receipt.effect)?;
+                        if let Some(current) = current {
+                            let receipt = EffectReceipt {
+                                effect,
+                                completed_at: Utc::now().timestamp_millis(),
+                            };
+                            super::record_effect_receipt(&tx, id.bot, current, &receipt)?;
+                            if current != owner {
+                                super::require_confirmation(&tx, id.bot, current, &receipt.effect)?;
+                            }
                         }
                     }
                     super::clear_guard(&tx, id)?;

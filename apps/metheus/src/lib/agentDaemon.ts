@@ -11,7 +11,7 @@ import type {
   ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind,
   Item as ConversationItem, Message as AgentMessage, ReplyFragment,
-  SingleSelection, Work as AgentWork,
+  ScheduledRunFailure, SingleSelection, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
@@ -19,7 +19,7 @@ import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 export type {
   ActivityStatus, Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
   ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
-  Question as BotQuestionPrompt, Work as AgentWork,
+  Question as BotQuestionPrompt, ScheduledRunFailure, ScheduledTaskSettingsShortcut, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
@@ -53,16 +53,6 @@ export interface ScheduledTask {
     | { kind: "mcp_resource"; connection: string; uri: string };
   enabled?: boolean;
   running: boolean;
-}
-export type ScheduledTaskSettingsShortcut = "providers" | "credentials" | "mcp";
-export interface ScheduledRunFailure {
-  task: string;
-  run: string;
-  taskName: string | null;
-  problem: ProblemBody;
-  failedAt: number;
-  deletedOneTimePlan: boolean;
-  settingsShortcut: ScheduledTaskSettingsShortcut | null;
 }
 export interface ScheduledTasksList {
   plans: ScheduledTask[];

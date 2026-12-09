@@ -50,7 +50,7 @@ const MAX_REDIRECTS: usize = 5;
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) fn scheduled_credential_failure(result: &ToolResult) -> Option<&str> {
     let refusal = result.refusal()?;
-    matches!(refusal.code(), Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED))
+    matches!(refusal.code(), Some(MISSING_CREDENTIAL | APPROVAL_REQUIRED | EPHEMERAL_UNAVAILABLE))
         .then(|| refusal.message())
 }
 
@@ -335,7 +335,7 @@ async fn execute(
             id: Uuid::new_v4(),
             bot,
             bot_name,
-            target: destination.0.origin().ascii_serialization(),
+            target: destination.0.origin().ascii_serialization().into(),
             tool: REQUEST.into(),
             operation: method.to_string(),
             status: approvals::Status::Pending,
@@ -373,7 +373,7 @@ async fn execute(
             store,
             event,
             None,
-            Arc::new(move |db| VaultStore::saved_revisions_current(db, &expected)),
+            approvals::Check::database(move |db| VaultStore::saved_revisions_current(db, &expected)),
         )
         .await
         .map_err(|_| Failure::Vault)?

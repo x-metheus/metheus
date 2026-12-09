@@ -18,7 +18,7 @@ use rig_harness::prelude::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::agent::memory::{IncompleteContext, fit_subagent_tool_context};
+use crate::agent::memory::{ContextRefusal, fit_subagent_tool_context};
 
 struct MustNotDispatch;
 
@@ -80,9 +80,9 @@ fn unfit_continuation_is_refused_before_start_as_non_retryable_context() {
         .id();
     world.run_system_cached(fit_subagent_tool_context).unwrap();
     let context = world
-        .get::<IncompleteContext>(turn)
+        .get::<ContextRefusal>(turn)
         .expect("coded context failure");
-    assert!(!context.retryable);
+    assert!(matches!(context, ContextRefusal::AfterTools));
     let error = world.get::<Outcome>(call).unwrap().0.as_ref().unwrap_err();
     assert_eq!(error.code.as_deref(), Some("turn_context_after_tools"));
     assert!(!error.retryable);

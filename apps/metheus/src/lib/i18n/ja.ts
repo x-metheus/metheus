@@ -181,6 +181,7 @@ export const ja = {
   "conversation.approval.details": "承認の詳細",
   "conversation.approval.outcomeUnknown": outcomeUnknown["ja"],
   "conversation.approval.target": "対象：{target}",
+  "conversation.approval.daemonHost": "Agent Daemon ホスト（{id}）",
   "conversation.activityStatus.working": "処理中…",
   "conversation.activity.approvalRequestedFor": "{tool} の承認リクエスト",
   "conversation.activity.botRequestsTool": "{bot} が {tool} の使用をリクエストしています",

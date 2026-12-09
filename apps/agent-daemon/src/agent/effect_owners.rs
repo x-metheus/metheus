@@ -3,13 +3,14 @@
 use bevy_ecs::system::SystemParam;
 use rig_basics::subagents::SpawnedAgent;
 use rig_harness::prelude::*;
+use uuid::Uuid;
 
 use super::conversation::ReplyTurn;
 use super::execution_permissions::ExecutionScope;
 use crate::store::recovery::ReceiptOwner;
 
 #[derive(Clone, Copy, Component)]
-struct InheritedTurn(Entity);
+pub(super) struct InheritedTurn(pub(super) Uuid);
 
 #[derive(SystemParam)]
 pub(crate) struct EffectOwners<'w, 's> {
@@ -19,9 +20,10 @@ pub(crate) struct EffectOwners<'w, 's> {
 }
 
 impl EffectOwners<'_, '_> {
-    fn interactive_turn(&self, call: Entity, agent: Entity) -> Option<Entity> {
-        self.calls.get(call).ok().map(|call| call.0)
-            .filter(|&turn| self.turns.contains(turn))
+    fn interactive_turn(&self, call: Entity, agent: Entity) -> Option<Uuid> {
+        self.calls.get(call).ok()
+            .and_then(|call| self.turns.get(call.0).ok())
+            .map(|turn| turn.id)
             .or_else(|| self.inherited.get(agent).ok().map(|owner| owner.0))
     }
 
@@ -34,8 +36,7 @@ impl EffectOwners<'_, '_> {
         if let Some(scope) = execution {
             return Some(ReceiptOwner::ScheduledRun(scope.run));
         }
-        let turn = self.interactive_turn(call, agent)?;
-        Some(ReceiptOwner::Turn(self.turns.get(turn).ok()?.id))
+        self.interactive_turn(call, agent).map(ReceiptOwner::Turn)
     }
 }
 
@@ -52,7 +53,7 @@ fn on_spawned(
     if let Ok((&SpawnedAgent(child), parent, &ForAgent(agent))) = spawns.get(added.entity)
         && let Some(turn) = owners.interactive_turn(parent.parent(), agent)
     {
-        // A detached Subagent must not attach its effects to the next unrelated Turn.
+        // Keep the durable Turn ID while its user work waits for the Subagent's report.
         commands.entity(child).insert(InheritedTurn(turn));
     }
 }

@@ -92,6 +92,31 @@ test("credential approval renders metadata as text and retains it when the decis
   expect([...feed.approvals.values()]).toEqual([stale]);
 });
 
+test.each([
+  ["en", "Agent Daemon host (", ")"],
+  ["zh-Hans", "Agent Daemon 主机（", "）"],
+  ["zh-Hant", "Agent Daemon 主機（", "）"],
+  ["ja", "Agent Daemon ホスト（", "）"],
+])("localizes pending and settled host targets in %s", (locale, prefix, suffix) => {
+  const id = "680d0198-678d-40c2-8bca-3d327fd4b25e";
+  const legacy = `Agent Daemon host (${id})`;
+  const label = `${prefix}${id}${suffix}`;
+  const structured = { kind: "daemon_host", id } as const;
+  for (const [target, status] of [[structured, "pending"], [structured, "allowed"], [legacy, "allowed"]] as const) {
+    const approval: BotApproval = {
+      id: "host-edit", bot: "bot-fixture", botName: "Proofreader", tool: "edit",
+      operation: "/workspace/draft.txt", target, status, reason: "Check the draft.",
+    };
+    const markup = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+      preferredLanguages: [locale], children: createElement(ConversationApproval, {
+        approval, disabled: false, respond: async () => true,
+      }),
+    }));
+    expect(markup).toContain(label);
+    if (locale !== "en") expect(markup).not.toContain(legacy);
+  }
+});
+
 test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("warns before approving an unknown outcome in %s", locale => {
   const approval = {
     id: "repeat-write", bot: "bot-fixture", botName: "Proofreader", target: "Agent Daemon host",

@@ -228,12 +228,8 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             assert_eq!(pending["status"], "pending");
             assert_eq!(pending["botName"], first["name"]);
             assert_eq!(pending["tool"], "write");
-            assert!(
-                pending["target"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Agent Daemon host")
-            );
+            assert_eq!(pending["target"]["kind"], "daemon_host");
+            pending["target"]["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap();
             assert!(
                 pending["operation"]
                     .as_str()
@@ -885,11 +881,10 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         let id = bot_id(&bot);
         let text = "Add the marker to the report.";
         let interim = "I’m adding the marker.";
-        let arguments = json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": []});
         let mut stream = send(&daemon, &client, &bot, text).await;
         let first = provider.next().await;
         first.text(interim).await;
-        tool(first, 1, "shell", arguments.clone()).await;
+        tool(first, 1, "shell", json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null})).await;
         assert_eq!(stream.expect("fragment").await["text"], interim);
         let published = stream.expect("committed").await;
         assert_eq!(published["interim"], true);
@@ -929,7 +924,7 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         assert!(brief.contains("Completed external operations: shell (Agent Daemon)"));
         assert!(!brief.contains(APPEND_FIXTURE));
         let mut events = daemon.events(&client, id, 0).await;
-        tool(call, 2, "shell", arguments).await;
+        tool(call, 2, "shell", json!({"command": APPEND_FIXTURE})).await;
         let pending = loop {
             let item = events.until("item").await;
             let approval = &item["approval"];

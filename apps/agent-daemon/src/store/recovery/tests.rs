@@ -125,11 +125,12 @@ async fn failed_one_time_runs_survive_plan_deletion_and_dismissal_is_bot_and_run
     store.with_connection(move |db| {
         let tx = db.transaction()?;
         let mut failure = failure;
-        failure.failed_at += 1;
+        let failed_at = failure.failed_at.expect("new failures have a timestamp");
+        failure.failed_at = Some(failed_at + 1);
         record_scheduled_failure(&tx, other, &failure)?;
-        for id in 1..=11 {
-            failure.run = Uuid::from_u128(id);
-            failure.failed_at += 1;
+        for id in 1..=11_u64 {
+            failure.run = Uuid::from_u128(u128::from(id));
+            failure.failed_at = Some(failed_at + i64::try_from(id)? + 1);
             record_scheduled_failure(&tx, bot, &failure)?;
         }
         tx.commit()?;
@@ -206,7 +207,7 @@ async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_comp
 }
 
 #[tokio::test]
-async fn scheduled_receipts_clear_on_success_and_survive_failure() {
+async fn scheduled_receipts_clear_on_both_terminal_outcomes() {
     use super::dispatch::Settlement;
 
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -223,12 +224,24 @@ async fn scheduled_receipts_clear_on_success_and_survive_failure() {
         let run = store.start_scheduled(bot, plan.id, plan.next_occurrence.unwrap(), History::Live)
             .await.unwrap().run.unwrap();
         let owner = ReceiptOwner::ScheduledRun(run.id);
-        store.prepare_effect(bot, Some(owner), EffectScope::Daemon, "write".into(), json!({"path":"report"}))
-            .await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap().settle(Settlement::Completed).await.unwrap();
+        let prepare = |path| store.prepare_effect(bot, Some(owner), EffectScope::Daemon, "write".into(), json!({"path": path}));
+        let completed = prepare("report").await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap();
+        completed.settle(Settlement::Completed).await.unwrap();
+        let late = prepare("second-report").await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap();
+        store.with_connection(move |db| {
+            assert_eq!(effect_receipts(db, bot, owner)?.len(), 1);
+            Ok(())
+        }).await.unwrap();
+
         let report = if success { Report::Completed("Updated.".into()) } else { Report::InvalidFindings };
         store.finish_scheduled(run.id, report).await.unwrap();
         store.with_connection(move |db| {
-            assert_eq!(effect_receipts(db, bot, owner)?.len(), usize::from(!success));
+            assert!(effect_receipts(db, bot, owner)?.is_empty());
+            Ok(())
+        }).await.unwrap();
+        late.settle(Settlement::Completed).await.unwrap();
+        store.with_connection(move |db| {
+            assert!(effect_receipts(db, bot, owner)?.is_empty());
             Ok(())
         }).await.unwrap();
     }
@@ -279,9 +292,93 @@ async fn dispatch_distinguishes_running_and_unknown_and_records_only_clean_effec
 }
 
 #[tokio::test]
-async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision_at_dispatch() {
-    use std::sync::Arc;
+async fn filesystem_approval_check_runs_before_locking_the_store_for_dispatch() {
+    use super::dispatch::{DispatchError, Settlement};
+    use crate::approvals::{Check, Mode, Settings};
 
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let prepare = || store.prepare_effect(bot, None, EffectScope::Daemon, "write".into(), json!({}));
+    let check = |current| {
+        let store = store.clone();
+        Check::database(|_| Ok(true)).with_filesystem(move || {
+            assert!(store.db.try_lock().is_ok(), "filesystem work holds the store mutex");
+            current
+        })
+    };
+
+    assert!(matches!(prepare().await.unwrap().reserve_approved(&store, Some(0), check(false)).await,
+        Err(DispatchError::Stale)));
+    store.save_bot_permissions(Settings::new(Mode::RunAll, vec![], vec![])).await.unwrap();
+    assert!(matches!(prepare().await.unwrap().reserve_approved(&store, Some(0), check(true)).await,
+        Err(DispatchError::Stale)));
+    prepare().await.unwrap().reserve_approved(&store, Some(1), check(true)).await.unwrap()
+        .settle(Settlement::Rejected).await.unwrap();
+}
+
+#[tokio::test]
+async fn equivalent_shell_arguments_share_in_flight_and_unknown_guards() {
+    use super::dispatch::{DispatchError, Settlement};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let prepare = |arguments| store.prepare_effect(bot, None, EffectScope::Daemon, "shell".into(), arguments);
+    let omitted = json!({"command": "update-report"});
+    let explicit = json!({"command": "update-report", "credentials": [], "cwd": ".", "timeout_secs": null});
+    let original = prepare(explicit.clone()).await.unwrap().reserve(&store, |_| Ok(true)).await.unwrap();
+    assert!(matches!(prepare(omitted.clone()).await, Err(DispatchError::AlreadyRunning)));
+    original.settle(Settlement::Unknown).await.unwrap();
+    assert!(matches!(prepare(omitted).await, Err(DispatchError::OutcomeUnknown)));
+    let repeat = prepare(explicit).await.unwrap();
+    assert!(repeat.requires_confirmation());
+    repeat.reserve(&store, |_| Ok(true)).await.unwrap().settle(Settlement::Rejected).await.unwrap();
+    assert!(matches!(prepare(json!({"command": "update-report"})).await, Err(DispatchError::OutcomeUnknown)));
+    assert!(!prepare(json!({"command": "update-report", "cwd": "elsewhere"})).await.unwrap().requires_confirmation());
+}
+
+#[tokio::test]
+async fn shell_dispatch_preserves_guards_and_receipts_already_keyed_with_explicit_defaults() {
+    use super::dispatch::DispatchError;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let owner = ReceiptOwner::Turn(Uuid::new_v4());
+    let arguments = json!({"command": "update-report"});
+    let guard = GuardId { bot, call: Uuid::new_v4() };
+    store.with_connection(move |db| {
+        let tx = db.transaction()?;
+        let key = fingerprint_key(&tx)?;
+        let legacy = fingerprint_effect(&key, EffectScope::Daemon, "shell", json!({
+            "command": "update-report", "credentials": [], "cwd": null, "timeout_secs": null,
+        }))?;
+        insert_guard(&tx, guard, &legacy, None, GuardState::OutcomeUnknown)?;
+        record_effect_receipt(&tx, bot, owner, &EffectReceipt { effect: legacy.clone(), completed_at: 10 })?;
+        require_confirmation(&tx, bot, owner, &legacy)?;
+        let canonical = effect_key(&tx, EffectScope::Daemon, "shell", json!({"command": "update-report"}))?;
+        record_effect_receipt(&tx, bot, owner, &EffectReceipt { effect: canonical, completed_at: 20 })?;
+        tx.commit()?;
+        Ok(())
+    }).await.unwrap();
+
+    let prepare = || store.prepare_effect(bot, Some(owner), EffectScope::Daemon, "shell".into(), arguments.clone());
+    assert!(matches!(prepare().await, Err(DispatchError::OutcomeUnknown)));
+    store.with_connection(move |db| {
+        let tx = db.transaction()?;
+        assert!(clear_guard(&tx, guard)?);
+        let receipts = effect_receipts(&tx, bot, owner)?;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].completed_at, 10);
+        tx.commit()?;
+        Ok(())
+    }).await.unwrap();
+    assert!(prepare().await.unwrap().requires_confirmation());
+}
+
+#[tokio::test]
+async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision_at_dispatch() {
     use super::dispatch::{DispatchError, Settlement};
     use crate::approvals::{self, Decision, Event, Mode, Proposal, ReviewArguments, Settings};
     use crate::store::vault::{SavedRevisions, VaultStore};
@@ -307,7 +404,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
         let mut events = store.watch_events();
         let check: approvals::Check = {
             let revisions = SavedRevisions::from([(handle.to_owned(), revision)]);
-            Arc::new(move |db| VaultStore::saved_revisions_current(db, &revisions))
+            approvals::Check::database(move |db| VaultStore::saved_revisions_current(db, &revisions))
         };
         let pending = {
             let store = store.clone();

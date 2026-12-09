@@ -3,7 +3,6 @@
 mod read_workspace;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ToolAdapter};
@@ -229,8 +228,6 @@ impl HostCall {
             .map_err(|_| ToolExecutionError::invalid_args("Invalid Daemon-host tool arguments."))?;
         let shell = name == "shell";
         let mutating = self.read_grant.is_none();
-        // Use the model's arguments as recorded by the v3-to-v4 recovery migration.
-        let fingerprint = mutating.then(|| arguments.clone());
         if shell && arguments.get("credentials").and_then(Value::as_array).is_some_and(Vec::is_empty)
             && let Some(arguments) = arguments.as_object_mut()
         {
@@ -253,24 +250,24 @@ impl HostCall {
             format!("{canonical:?}")
         };
         let mut effect = None;
-        if let Some(fingerprint) = fingerprint {
+        if mutating {
             effect = Some(self.store.prepare_effect(
-                self.bot, self.owner, EffectScope::Daemon, name.to_string(), fingerprint,
+                self.bot, self.owner, EffectScope::Daemon, name.to_string(), arguments.clone(),
             ).await.map_err(|error| error.tool_error())?);
         }
         let args = if shell { arguments.to_string() } else { args };
         let proposal = Proposal {
             bot: self.bot,
             source: self.source,
-            target: format!("Agent Daemon host ({})", self.host),
+            target: approvals::Target::daemon_host(self.host),
             tool: name.to_string(),
             operation,
             arguments: ReviewArguments::DaemonHost(arguments),
         };
         let (checked_place, checked_path, checked_target) =
             (self.place.clone(), path.clone(), canonical.clone());
-        let check: approvals::Check = Arc::new(move |_| {
-            Ok(resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target))
+        let check = approvals::Check::database(|_| Ok(true)).with_filesystem(move || {
+            resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target)
         });
         let approval = if effect.as_ref().is_some_and(EffectPermit::requires_confirmation) {
             approvals::authorize_repeat(&self.store, proposal, check.clone()).await
@@ -280,18 +277,22 @@ impl HostCall {
         let authorization = approval
             .map_err(|_| ToolExecutionError::other("The Daemon could not authorize this operation."))?
             .ok_or_else(|| ToolExecutionError::refused("The Daemon-host operation was denied or its approval expired."))?;
-        if resolve(&self.place, &path)? != canonical {
-            return Err(ToolExecutionError::refused("The Workspace path changed while waiting for approval."));
-        }
         let reservation = if let Some(effect) = effect {
-            Some(effect.reserve_approved(&self.store, Some(authorization.revision()), check)
+            Some(effect.reserve_approved(&self.store, Some(authorization.revision()), check.clone())
                 .await.map_err(|error| error.tool_error())?)
         } else {
-            if let (Some(grant), approvals::Authorization::Automatic(revision)) = (&self.read_grant, authorization) {
-                let _ = grant.set(Grant { target: canonical, revision, check });
-            }
             None
         };
+        // The path may have changed while another operation held the SQLite mutex.
+        if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
+            if let Some(reservation) = reservation {
+                reservation.settle(Settlement::Rejected).await.map_err(|error| error.tool_error())?;
+            }
+            return Err(ToolExecutionError::refused("The Workspace path changed while waiting for approval."));
+        }
+        if let (Some(grant), approvals::Authorization::Automatic(revision)) = (&self.read_grant, authorization) {
+            let _ = grant.set(Grant { target: canonical, revision, check });
+        }
         Ok((EffectKind::ToolCall { name, args }, reservation))
     }
 }

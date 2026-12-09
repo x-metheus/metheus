@@ -1,6 +1,5 @@
 //! Register a credential-free Custom MCP draft after explicit confirmation in Chat.
 
-use std::sync::Arc;
 
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_protocol::Problem;
@@ -106,7 +105,7 @@ async fn confirm(
         id: Uuid::new_v4(),
         bot: source.bot,
         bot_name,
-        target: format!("Custom MCP {:?}", configuration.name),
+        target: format!("Custom MCP {:?}", configuration.name).into(),
         tool: "adding a Custom MCP".into(),
         operation: configuration.endpoint.clone(),
         status: Status::Pending,
@@ -126,7 +125,7 @@ async fn confirm(
         store,
         event,
         None,
-        Arc::new(move |db| {
+        approvals::Check::database(move |db| {
             Ok(db.query_row(
             "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND bot_id = ?2 AND role = ?3)",
             params![source.message_id, source.bot.as_bytes(), Role::User as i64],

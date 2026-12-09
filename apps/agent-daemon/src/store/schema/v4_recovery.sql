@@ -30,7 +30,7 @@ CREATE TABLE scheduled_run_failures (
     run_id BLOB NOT NULL,
     task_name TEXT,
     problem TEXT NOT NULL,
-    failed_at INTEGER NOT NULL,
+    failed_at INTEGER,
     deleted_one_time_plan INTEGER NOT NULL CHECK (deleted_one_time_plan IN (0, 1)),
     settings_shortcut TEXT CHECK (settings_shortcut IN ('providers', 'credentials', 'mcp')),
     PRIMARY KEY (bot_id, task_id, run_id),

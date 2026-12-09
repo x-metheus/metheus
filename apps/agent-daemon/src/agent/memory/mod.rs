@@ -31,8 +31,9 @@ use job::{Job, JobState};
 pub(crate) const INCOMPLETE_CONTEXT: &str = "The Conversation and current Turn do not fit the model context. Choose a model with a larger context window, shorten the input, or retry after observation finishes.";
 
 #[derive(Component, Clone, Copy)]
-pub(crate) struct IncompleteContext {
-    pub(crate) retryable: bool,
+pub(crate) enum ContextRefusal {
+    BeforeTools,
+    AfterTools,
 }
 
 #[derive(Component, Default)]
@@ -449,7 +450,8 @@ impl PrepareMemory<'_, '_> {
                 return;
             }
         }
-        refuse_context(commands, entity, turn_entity, !dispatched_tools);
+        let refusal = if dispatched_tools { ContextRefusal::AfterTools } else { ContextRefusal::BeforeTools };
+        refuse_context(commands, entity, turn_entity, refusal);
     }
 }
 
@@ -519,21 +521,20 @@ fn fit_subagent_tool_context(
             input_limit(&model.spec, reserve),
             |_| false,
         ) {
-            refuse_context(&mut commands, entity, turn_entity, false);
+            refuse_context(&mut commands, entity, turn_entity, ContextRefusal::AfterTools);
         }
     }
 }
 
-fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, retryable: bool) {
+fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, refusal: ContextRefusal) {
+    let before_tools = matches!(refusal, ContextRefusal::BeforeTools);
     tracing::warn!(
         code = "incomplete_context",
-        retryable,
+        retryable = before_tools,
         "Model request refused before dispatch"
     );
-    commands
-        .entity(turn)
-        .insert(IncompleteContext { retryable });
-    let outcome = if retryable {
+    commands.entity(turn).insert(refusal);
+    let outcome = if before_tools {
         Outcome::refused(INCOMPLETE_CONTEXT)
     } else {
         use rig_core::error::{ErrorKind, ErrorReport};
@@ -545,6 +546,18 @@ fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, retryable
         .with_code("turn_context_after_tools")))
     };
     commands.entity(call).try_insert_if_new(outcome);
+}
+
+#[test]
+fn context_refusal_before_tools_keeps_the_recoverable_diagnostic() {
+    let mut world = World::new();
+    let call = world.spawn_empty().id();
+    let turn = world.spawn_empty().id();
+    refuse_context(&mut world.commands(), call, turn, ContextRefusal::BeforeTools);
+    world.flush();
+    assert!(matches!(world.get::<ContextRefusal>(turn), Some(ContextRefusal::BeforeTools)));
+    let refusal = world.get::<Outcome>(call).unwrap().0.as_ref().unwrap_err();
+    assert_eq!(refusal.message, INCOMPLETE_CONTEXT);
 }
 
 fn read_snapshot(

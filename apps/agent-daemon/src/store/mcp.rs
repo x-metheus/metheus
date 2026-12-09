@@ -550,7 +550,7 @@ impl Store {
         let runtime = tokio::runtime::Handle::current();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
-            if approvals::stale_reason(&tx, revision, &check)?.is_some()
+            if approvals::stale_reason(&tx, revision, &check, true)?.is_some()
                 || !super::events::bot_exists(&tx, bot)?
             {
                 return Ok(Dispatch::Refused(DispatchError::Stale));

@@ -269,44 +269,55 @@ fn on_model_failure(
         return;
     };
     if let (Ok(turn), Ok(mut work)) = (turns.get(turn), work.get_mut(agent)) {
-        work.model_failure = outcome.0.as_ref().err().map(|error| {
-            let classification = TurnFailure::from_model_error(error, StreamProgress::BeforeOutput);
-            let transient = match error.http_status {
-                Some(status) => matches!(status, 429 | 500..=599),
-                None => matches!(
-                    classification,
-                    TurnFailure::ProviderUnavailable | TurnFailure::StreamTruncated
-                ),
-            };
-            let (reason, action_problem) = model_failure(error, classification);
-            ModelFailure {
-                turn_index: turn.index,
-                reason,
-                action_problem,
-                transient,
-            }
-        });
+        work.model_failure = outcome.0.as_ref().err().map(|error| ModelFailure::classify(turn.index, error));
     }
 }
 
-fn model_failure(error: &ErrorReport, classification: TurnFailure) -> (String, Problem) {
-    if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED {
-        return (
-            BUDGET_EXHAUSTED.to_owned(),
-            Problem::ScheduledActionBudgetExceeded,
-        );
+impl ModelFailure {
+    fn classify(turn_index: u64, error: &ErrorReport) -> Self {
+        let (action_problem, transient) = match TurnFailure::from_model_error(error, StreamProgress::BeforeOutput) {
+            TurnFailure::ProviderAuthentication => (Problem::ScheduledActionProviderSetupRequired, false),
+            TurnFailure::ProviderRateLimit => (Problem::TurnProviderRateLimited, true),
+            TurnFailure::ProviderUnavailable => (Problem::TurnProviderUnavailable, true),
+            TurnFailure::StreamTruncated => (Problem::TurnStreamTruncated, true),
+            _ if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED => {
+                (Problem::ScheduledActionBudgetExceeded, false)
+            }
+            _ => (Problem::ScheduledActionFailed, false),
+        };
+        let reason = model_failure_reason(error, &action_problem);
+        Self { turn_index, reason, action_problem, transient }
+    }
+}
+
+#[test]
+fn scheduled_action_model_failure_uses_one_classification_for_retry_and_notice() {
+    for (status, problem, transient) in [
+        (None, Problem::TurnProviderUnavailable, true),
+        (Some(401), Problem::ScheduledActionProviderSetupRequired, false),
+        (Some(429), Problem::TurnProviderRateLimited, true),
+        (Some(503), Problem::TurnProviderUnavailable, true),
+        (Some(400), Problem::ScheduledActionFailed, false),
+    ] {
+        let mut error = ErrorReport::new(ErrorKind::Http, "private provider diagnostic");
+        error.http_status = status;
+        let failure = ModelFailure::classify(3, &error);
+        assert_eq!(failure.turn_index, 3);
+        assert_eq!(failure.action_problem, problem);
+        assert_eq!(failure.transient, transient);
+        assert!(!failure.reason.contains("private provider diagnostic"));
+    }
+}
+
+fn model_failure_reason(error: &ErrorReport, problem: &Problem) -> String {
+    if matches!(problem, Problem::ScheduledActionBudgetExceeded) {
+        return BUDGET_EXHAUSTED.to_owned();
     }
     if let Some(status) = error.http_status {
-        let problem = match status {
-            401 | 403 => Problem::ScheduledActionProviderSetupRequired,
-            429 => Problem::TurnProviderRateLimited,
-            500..=599 => Problem::TurnProviderUnavailable,
-            _ => Problem::ScheduledActionFailed,
-        };
-        return (format!("The model provider returned HTTP {status}."), problem);
+        return format!("The model provider returned HTTP {status}.");
     }
     // Provider diagnostics may contain raw response bodies or credentials.
-    let reason = match error.kind {
+    match error.kind {
         ErrorKind::Http => "The model provider could not be reached.",
         ErrorKind::Timeout => "The model request timed out.",
         ErrorKind::Response | ErrorKind::Json => "The model provider returned an invalid response.",
@@ -315,13 +326,7 @@ fn model_failure(error: &ErrorReport, classification: TurnFailure) -> (String, P
         }
         ErrorKind::HandlerUnavailable => "The model connection was unavailable.",
         _ => "Rig could not complete the model request.",
-    };
-    let problem = match classification {
-        TurnFailure::ProviderUnavailable => Problem::TurnProviderUnavailable,
-        TurnFailure::StreamTruncated => Problem::TurnStreamTruncated,
-        _ => Problem::ScheduledActionFailed,
-    };
-    (reason.to_owned(), problem)
+    }.to_owned()
 }
 
 pub(super) fn action_spawn_failure() -> SubagentFailure {

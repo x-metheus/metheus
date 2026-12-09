@@ -19,7 +19,11 @@ export type ActivityStatus = {
 	text: string,
 };
 
+export type ApprovalHostTarget = { kind: "daemon_host"; id: string };
+
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
+
+export type ApprovalTarget = ApprovalHostTarget | string;
 
 export type Bot = {
 	id: string,
@@ -32,7 +36,7 @@ export type BotApproval = {
 	id: string,
 	bot: string,
 	botName: string,
-	target: string,
+	target: ApprovalTarget,
 	tool: string,
 	operation: string,
 	status: ApprovalStatus,
@@ -671,6 +675,19 @@ export type Request = {
 };
 
 export type Role = "user" | "assistant";
+
+/**  A retained failure. Older history can lack a recorded timestamp. */
+export type ScheduledRunFailure = {
+	task: string,
+	run: string,
+	taskName: string | null,
+	problem: ProblemBody,
+	failedAt: number | null,
+	deletedOneTimePlan: boolean,
+	settingsShortcut: ScheduledTaskSettingsShortcut | null,
+};
+
+export type ScheduledTaskSettingsShortcut = "providers" | "credentials" | "mcp";
 
 export type Selection = SingleSelection | QuestionSelection[] | ActionSelection;
 
