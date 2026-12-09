@@ -188,6 +188,8 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             remote_images::save_remote_image,
             crate::check_update,
             crate::install_update,
+            crate::updates::app_update_state::<tauri::Wry>,
+            crate::updates::check_for_app_update::<tauri::Wry>,
             agent_daemon::ensure_local_daemon,
             agent_daemon::set_local_daemon_mode,
             desktop_tools::set_desktop_tools_enabled,
@@ -203,6 +205,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             connection::PairingRequestAvailable,
             notifications::DeviceNotificationOpened,
             application_menu::AboutRequested,
+            crate::updates::UpdateStateChanged,
         ])
         .typ::<CancellationHandle>()
         .error_handling(tauri_specta::ErrorHandlingMode::Result)

@@ -36,6 +36,8 @@ export const commands = {
 	saveRemoteImage: (url: string, name: string, options?: InvokeOptions) => typedError<string, ShellError>(__TAURI_INVOKE("save_remote_image", { url, name }, options)),
 	checkUpdate: (options?: InvokeOptions) => typedError<string | null, ShellError>(__TAURI_INVOKE("check_update", undefined, options)),
 	installUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", undefined, options)),
+	appUpdateState: (options?: InvokeOptions) => typedError<UpdateState, ShellError>(__TAURI_INVOKE("app_update_state", undefined, options)),
+	checkForAppUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("check_for_app_update", undefined, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
 	setDesktopToolsEnabled: (enabled: boolean, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_desktop_tools_enabled", { enabled, connectionGeneration }, options)),
@@ -67,6 +69,7 @@ export const events = {
 	connectionChanged: makeEvent<ConnectionChanged, ConnectionChanged>("connection-changed"),
 	deviceNotificationOpened: makeEvent<DeviceNotificationOpened, DeviceNotificationOpened>("device-notification-opened"),
 	pairingRequestAvailable: makeEvent<PairingRequestAvailable, PairingRequestAvailable>("pairing-request-available"),
+	updateStateChanged: makeEvent<UpdateStateChanged, UpdateStateChanged>("update-state-changed"),
 };
 
 /* Types */
@@ -686,6 +689,12 @@ export type ProblemKind = Problem | ShellProblem;
 /**  The stable code for the frozen protocol-mismatch response. */
 export type ProtocolMismatchCode = "protocol_version_mismatch";
 
+export type ReadyUpdate = {
+	version: string,
+	/**  Unsigned release metadata for compatibility messages. */
+	protocolVersion: number | null,
+};
+
 /**  A command failure or the frozen protocol-mismatch response. */
 export type ShellError = ProblemBody | { code: ProtocolMismatchCode; protocolVersion: number; baseUrl: string };
 
@@ -696,7 +705,7 @@ export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_key
 	max_kib: number,
 } } | { code: "shell_filename_invalid" } | { code: "shell_download_save_failed" } | { code: "shell_image_source_invalid" } | { code: "shell_image_download_failed" } | { code: "shell_image_format_unsupported" } | { code: "shell_image_too_large"; params: {
 	max_mib: number,
-} } | { code: "shell_update_check_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
+} } | { code: "shell_update_check_failed" } | { code: "shell_update_download_failed" } | { code: "shell_update_unavailable" } | { code: "shell_update_install_failed" } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 
 /**  One delivery on a Conversation or Conversation Sync stream. */
 export type StreamFrame = {
@@ -711,6 +720,16 @@ export type StreamRequest = {
 	path: string,
 	lastEventId: string | null,
 };
+
+export type UpdateActivity = { kind: "idle"; checked: boolean } | { kind: "checking" } | { kind: "downloading"; version: string } | { kind: "error"; error: ShellError };
+
+export type UpdateState = {
+	activity: UpdateActivity,
+	/**  A check or a failed replacement can coexist with a previously verified release. */
+	ready: ReadyUpdate | null,
+};
+
+export type UpdateStateChanged = UpdateState;
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

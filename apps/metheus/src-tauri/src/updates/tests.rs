@@ -1,0 +1,259 @@
+use std::{net::Ipv4Addr, time::Duration};
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use tauri::test::{mock_builder, mock_context, noop_assets};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+};
+
+use super::*;
+
+// Throwaway Ed25519 key and Minisign signature for the literal package below.
+const PUBLIC_KEY: &str =
+    "untrusted comment: test public key\nRWQyNjkwMDAwMBRBwOa0IHcvi+D96wfJLSEDg5iI4EEcagFzU7FWgvLB";
+const PACKAGE_V2: &[u8] = b"Metheus 2.0.0 fixture";
+const SIGNATURE_V2: &str = concat!(
+    "untrusted comment: test signature\n",
+    "RWQyNjkwMDAwMAmBHQYPtOmzvuOXaWHtTYJvl4WEX40+e42Z9Jf2JrDdrBGGCNZ4jStjCgW2dIEWJrj6/enrnyNx1N2OHNqF/gA=\n",
+    "trusted comment: version:2.0.0\n",
+    "9Hm1Hiw4YU1zAhk2SP/WTsz3iBRDbyoJZnbRnL+cDAsDy1en5Ftdoavyr6WEzD76JWD8ly6gRyMm0QBs4hjbBg=="
+);
+
+const PACKAGE_V3: &[u8] = b"Metheus 3.0.0 fixture";
+const SIGNATURE_V3: &str = concat!(
+    "untrusted comment: test signature\n",
+    "RWQyNjkwMDAwMFQAgTE9F9gCyEZV0YEqCbhl8FYk9NP5fu3XgfLfNhHSfq48r7O4oKv7x1CoMSQ7mtpgYWZgUXoB0R3Bwg8TxAE=\n",
+    "trusted comment: version:3.0.0\n",
+    "ScypEkCXmHk8sQLvbwyrhGWWVO44lxzyZ1Px/xR3IaFE/PoncqeyMt7JEpY1C5Ob3iiCQ6MnTWEs+C09sZ+2BA=="
+);
+
+struct Feed(TcpListener);
+
+impl Feed {
+    async fn bind() -> Self {
+        Self(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap())
+    }
+
+    fn url(&self, path: &str) -> url::Url {
+        format!("http://{}{path}", self.0.local_addr().unwrap())
+            .parse()
+            .unwrap()
+    }
+
+    fn updater(&self, offline: bool) -> Updater {
+        self.updater_for("1.0.0", offline)
+    }
+
+    fn updater_for(&self, current_version: &str, offline: bool) -> Updater {
+        let mut context = mock_context(noop_assets());
+        context.package_info_mut().version = current_version.parse().unwrap();
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            json!({
+                "pubkey": STANDARD.encode(PUBLIC_KEY),
+                "dangerousInsecureTransportProtocol": true,
+                "endpoints": [self.url("/latest.json")],
+            }),
+        );
+        let app = mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        app.updater_builder()
+            .target("test-target")
+            .executable_path("test-path/metheus")
+            .no_proxy()
+            .configure_client(move |client| {
+                assert!(!offline, "offline restore must not make a network request");
+                client.timeout(Duration::from_secs(3))
+            })
+            .build()
+            .unwrap()
+    }
+
+    fn manifest(&self, version: &str, signature: &str) -> Value {
+        json!({
+            "version": version,
+            "url": self.url("/package").as_str(),
+            "signature": STANDARD.encode(signature),
+            "protocolVersion": 7,
+        })
+    }
+
+    async fn announce(&self, manifest: &Value) {
+        self.reply("/latest.json", "200 OK", manifest.to_string().as_bytes())
+            .await;
+    }
+
+    async fn cache_v2(&self, cache: &AppUpdates) {
+        let (result, ()) = tokio::join!(cache.check(Ok(self.updater(false)), |_| {}), async {
+            self.announce(&self.manifest("2.0.0", SIGNATURE_V2)).await;
+            self.reply("/package", "200 OK", PACKAGE_V2).await;
+        });
+        result.unwrap();
+    }
+
+    async fn reply(&self, path: &str, status: &str, body: &[u8]) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (mut socket, _) = self.0.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let headers = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        })
+        .await
+        .expect("fake feed request");
+    }
+}
+
+#[tokio::test]
+async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let cache = AppUpdates::new(Ok(directory.clone()));
+    let feed = Feed::bind().await;
+    let manifest = feed.manifest("2.0.0", SIGNATURE_V2);
+    let mut states = Vec::new();
+    let (result, ()) = tokio::join!(
+        cache.check(Ok(feed.updater(false)), |state| states.push(state)),
+        async {
+            feed.reply("/latest.json", "200 OK", manifest.to_string().as_bytes())
+                .await;
+            feed.reply("/package", "200 OK", PACKAGE_V2).await;
+        }
+    );
+    result.unwrap();
+    assert!(matches!(states[0].activity, UpdateActivity::Checking));
+    assert!(
+        matches!(&states[1].activity, UpdateActivity::Downloading { version } if version == "2.0.0")
+    );
+    assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
+    let persisted: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("2.0.0/manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted, manifest);
+
+    let restarted = AppUpdates::new(Ok(directory));
+    let verified = restarted
+        .restore(feed.updater(true), |_| {})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(verified.update.version, "2.0.0");
+    assert_eq!(verified.bytes, PACKAGE_V2);
+    assert_eq!(restarted.state().ready.unwrap().protocol_version, Some(7));
+}
+
+#[tokio::test]
+async fn a_replacement_keeps_the_old_package_until_the_new_package_verifies() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let cache = AppUpdates::new(Ok(directory.clone()));
+    let feed = Feed::bind().await;
+    feed.cache_v2(&cache).await;
+    let manifest = feed.manifest("3.0.0", SIGNATURE_V3);
+    let old = directory.join("2.0.0");
+    let new = directory.join("3.0.0");
+
+    for package in [b"corrupt".as_slice(), PACKAGE_V3] {
+        let (result, ()) = tokio::join!(cache.check(Ok(feed.updater(false)), |_| {}), async {
+            feed.announce(&manifest).await;
+            assert_eq!(std::fs::read(old.join("package")).unwrap(), PACKAGE_V2);
+            assert!(!new.exists());
+            feed.reply("/package", "200 OK", package).await;
+        });
+        if package == PACKAGE_V3 {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                serde_json::to_value(result.unwrap_err()).unwrap()["code"],
+                "shell_update_download_failed"
+            );
+            assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
+            assert_eq!(std::fs::read(old.join("package")).unwrap(), PACKAGE_V2);
+            assert!(!new.exists());
+        }
+    }
+    assert_eq!(std::fs::read(new.join("package")).unwrap(), PACKAGE_V3);
+    assert_eq!(cache.state().ready.unwrap().version, "3.0.0");
+    assert!(!old.exists());
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn offline_restore_removes_a_corrupted_package() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let cache = AppUpdates::new(Ok(directory.clone()));
+    let feed = Feed::bind().await;
+    feed.cache_v2(&cache).await;
+    std::fs::write(directory.join("2.0.0/package"), b"corrupt").unwrap();
+
+    assert!(cache
+        .restore(feed.updater(true), |_| {})
+        .await
+        .unwrap()
+        .is_none());
+    assert!(cache.state().ready.is_none());
+    assert!(!directory.join("2.0.0").exists());
+}
+
+#[tokio::test]
+async fn offline_restore_removes_the_current_version_after_an_upgrade() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let cache = AppUpdates::new(Ok(directory.clone()));
+    let feed = Feed::bind().await;
+    feed.cache_v2(&cache).await;
+
+    let upgraded = AppUpdates::new(Ok(directory.clone()));
+    let result = upgraded
+        .restore(feed.updater_for("2.0.0", true), |_| {})
+        .await;
+    assert!(result.unwrap().is_none());
+    assert!(!directory.join("2.0.0").exists());
+}
+
+#[tokio::test]
+async fn feed_and_download_http_failures_have_distinct_codes() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = AppUpdates::new(Ok(profile.path().join("updates")));
+    let feed = Feed::bind().await;
+    let (check, ()) = tokio::join!(
+        cache.check(Ok(feed.updater(false)), |_| {}),
+        feed.reply("/latest.json", "404 Not Found", b"")
+    );
+    assert_eq!(
+        serde_json::to_value(check.unwrap_err()).unwrap()["code"],
+        "shell_update_check_failed"
+    );
+
+    let (download, ()) = tokio::join!(cache.check(Ok(feed.updater(false)), |_| {}), async {
+        feed.announce(&feed.manifest("2.0.0", SIGNATURE_V2)).await;
+        feed.reply("/package", "500 Internal Server Error", b"")
+            .await;
+    });
+    let error = serde_json::to_value(download.unwrap_err()).unwrap();
+    assert_eq!(error["code"], "shell_update_download_failed");
+    let state = serde_json::to_value(cache.state()).unwrap();
+    assert_eq!(
+        state["activity"],
+        json!({ "kind": "error", "error": error })
+    );
+    assert!(state["ready"].is_null());
+}

@@ -1,0 +1,402 @@
+//! Verified desktop update cache and its main WebView state.
+
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use metheus_protocol::ShellProblem::{ShellUpdateCheckFailed, ShellUpdateDownloadFailed};
+use semver::Version;
+use serde::Serialize;
+use specta::Type;
+use tauri::{AppHandle, EventTarget, Manager, Runtime, State, Webview};
+use tauri_plugin_updater::{Update, Updater, UpdaterExt};
+use tauri_specta::Event;
+
+use crate::{daemon_proxy::require_main, shell_error::ShellError};
+
+const MANIFEST: &str = "manifest.json";
+const PACKAGE: &str = "package";
+const STAGING_PREFIX: &str = ".download-";
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReadyUpdate {
+    version: String,
+    /// Unsigned release metadata for compatibility messages.
+    protocol_version: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum UpdateActivity {
+    Idle { checked: bool },
+    Checking,
+    Downloading { version: String },
+    Error { error: ShellError },
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub(super) struct UpdateState {
+    activity: UpdateActivity,
+    /// A check or a failed replacement can coexist with a previously verified release.
+    ready: Option<ReadyUpdate>,
+}
+
+#[derive(Clone, Serialize, Type, Event)]
+#[serde(transparent)]
+pub(super) struct UpdateStateChanged(UpdateState);
+
+/// Pins the exact manifest and verified bytes for an offline install.
+#[must_use]
+pub(super) struct VerifiedUpdate {
+    pub(super) update: Update,
+    pub(super) bytes: Vec<u8>,
+}
+
+impl VerifiedUpdate {
+    fn ready(&self) -> ReadyUpdate {
+        ReadyUpdate {
+            version: self.update.version.clone(),
+            protocol_version: self.update.raw_json["protocolVersion"]
+                .as_u64()
+                .and_then(|version| version.try_into().ok()),
+        }
+    }
+
+    fn store(&self, directory: &Path) -> io::Result<()> {
+        fs::create_dir_all(directory)?;
+        let staging = tempfile::Builder::new()
+            .prefix(STAGING_PREFIX)
+            .tempdir_in(directory)?;
+        let mut package = File::create(staging.path().join(PACKAGE))?;
+        package.write_all(&self.bytes)?;
+        package.sync_all()?;
+        drop(package);
+        let manifest = File::create(staging.path().join(MANIFEST))?;
+        serde_json::to_writer(&manifest, &self.update.raw_json)?;
+        manifest.sync_all()?;
+        drop(manifest);
+        let destination = directory.join(&self.update.version);
+        // Both files become visible together. Keep the previous version until this rename succeeds.
+        fs::rename(staging.path(), &destination)?;
+        match cached_versions(directory) {
+            Ok(versions) => {
+                for (_, path) in versions {
+                    if path != destination {
+                        discard(&path);
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "Could not remove older cached updates"),
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct AppUpdates {
+    directory: Result<PathBuf, ShellError>,
+    operation: tokio::sync::Mutex<()>,
+    state: Mutex<UpdateState>,
+}
+
+impl AppUpdates {
+    fn new(directory: Result<PathBuf, ShellError>) -> Self {
+        Self {
+            directory,
+            operation: tokio::sync::Mutex::new(()),
+            state: Mutex::new(UpdateState {
+                activity: UpdateActivity::Idle { checked: false },
+                ready: None,
+            }),
+        }
+    }
+
+    pub(super) fn state(&self) -> UpdateState {
+        self.state
+            .lock()
+            .expect("update state lock poisoned")
+            .clone()
+    }
+
+    fn change(&self, change: impl FnOnce(&mut UpdateState), notify: &mut impl FnMut(UpdateState)) {
+        let snapshot = {
+            let mut state = self.state.lock().expect("update state lock poisoned");
+            change(&mut state);
+            state.clone()
+        };
+        notify(snapshot);
+    }
+
+    /// Run a manual feed check and prepare its release in the cache.
+    ///
+    /// Errors are returned to the caller and published with the latest ready release, if any.
+    pub(super) async fn check(
+        &self,
+        updater: tauri_plugin_updater::Result<Updater>,
+        mut notify: impl FnMut(UpdateState),
+    ) -> Result<(), ShellError> {
+        let _operation = self.operation.lock().await;
+        self.change(
+            |state| state.activity = UpdateActivity::Checking,
+            &mut notify,
+        );
+        let result = self.check_and_cache(updater, &mut notify).await;
+        self.change(
+            |state| {
+                state.activity = match &result {
+                    Ok(()) => UpdateActivity::Idle { checked: true },
+                    Err(error) => UpdateActivity::Error {
+                        error: error.clone(),
+                    },
+                };
+            },
+            &mut notify,
+        );
+        result
+    }
+
+    async fn check_and_cache(
+        &self,
+        updater: tauri_plugin_updater::Result<Updater>,
+        notify: &mut impl FnMut(UpdateState),
+    ) -> Result<(), ShellError> {
+        let updater = Arc::new(updater.map_err(check_failed)?);
+        let Some(mut update) = updater.check().await.map_err(check_failed)? else {
+            return Ok(());
+        };
+        let directory = self.directory.clone()?;
+        let cached = read_cache(directory.clone(), Arc::clone(&updater)).await?;
+        let ready = cached.map(|cached| cached.ready());
+        if ready
+            .as_ref()
+            .is_some_and(|ready| ready.version == update.version)
+        {
+            self.change(|state| state.ready = ready, notify);
+            return Ok(());
+        }
+        self.change(
+            |state| {
+                state.ready = ready;
+                state.activity = UpdateActivity::Downloading {
+                    version: update.version.clone(),
+                };
+            },
+            notify,
+        );
+
+        // Use the same version-bound verification for the download and subsequent offline restore.
+        let restored = updater
+            .restore_update(update.raw_json.take())
+            .map_err(download_failed)?;
+        let update =
+            restored.ok_or_else(|| download_failed("Release no longer qualifies as an update"))?;
+        let bytes = update
+            .download(|_, _| {}, || {})
+            .await
+            .map_err(download_failed)?;
+        let verified = VerifiedUpdate { update, bytes };
+        let ready = verified.ready();
+        tokio::task::spawn_blocking(move || verified.store(&directory))
+            .await
+            .expect("update cache writer panicked")
+            .map_err(download_failed)?;
+        self.change(|state| state.ready = Some(ready), notify);
+        Ok(())
+    }
+
+    /// Restore and re-verify a cached release without requesting the feed or package.
+    ///
+    /// Returns `None` for missing, outdated or invalid updates and removes invalid entries.
+    pub(super) async fn restore(
+        &self,
+        updater: Updater,
+        mut notify: impl FnMut(UpdateState),
+    ) -> Result<Option<VerifiedUpdate>, ShellError> {
+        let _operation = self.operation.lock().await;
+        let result = read_cache(self.directory.clone()?, Arc::new(updater)).await;
+        let ready = result
+            .as_ref()
+            .ok()
+            .and_then(|cached| cached.as_ref().map(VerifiedUpdate::ready));
+        self.change(|state| state.ready = ready, &mut notify);
+        result
+    }
+}
+
+async fn read_cache(
+    directory: PathBuf,
+    updater: Arc<Updater>,
+) -> Result<Option<VerifiedUpdate>, ShellError> {
+    tokio::task::spawn_blocking(move || restore_cache(&directory, &updater))
+        .await
+        .expect("update cache reader panicked")
+        .map_err(download_failed)
+}
+
+fn restore_cache(directory: &Path, updater: &Updater) -> io::Result<Option<VerifiedUpdate>> {
+    let mut versions = cached_versions(directory)?;
+    // A process exit between renaming and pruning may leave more than one complete version.
+    // Prefer the newest one that still verifies.
+    while let Some((version, path)) = versions.pop() {
+        match restore_version(updater, &version, &path) {
+            Ok(Some(verified)) => {
+                for (_, older) in versions {
+                    discard(&older);
+                }
+                return Ok(Some(verified));
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, %version, "Discarding an invalid cached update"),
+        }
+        discard(&path);
+    }
+    Ok(None)
+}
+
+fn restore_version(
+    updater: &Updater,
+    version: &Version,
+    directory: &Path,
+) -> io::Result<Option<VerifiedUpdate>> {
+    let manifest = serde_json::from_reader(open_cache_file(&directory.join(MANIFEST))?)?;
+    let Some(update) = updater.restore_update(manifest).map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    if update.version != version.to_string() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Manifest does not match its cache directory",
+        ));
+    }
+    let mut bytes = Vec::new();
+    open_cache_file(&directory.join(PACKAGE))?.read_to_end(&mut bytes)?;
+    update.verify(&bytes).map_err(io::Error::other)?;
+    Ok(Some(VerifiedUpdate { update, bytes }))
+}
+
+fn open_cache_file(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Cached update entry is not a regular file",
+        ));
+    }
+    File::open(path)
+}
+
+fn cached_versions(directory: &Path) -> io::Result<Vec<(Version, PathBuf)>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut versions = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with(STAGING_PREFIX) {
+            discard(&entry.path());
+        } else if let Ok(version) = Version::parse(name) {
+            if entry.file_type()?.is_dir() {
+                versions.push((version, entry.path()));
+            } else {
+                discard(&entry.path());
+            }
+        }
+    }
+    versions.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    Ok(versions)
+}
+
+fn discard(path: &Path) {
+    let result = fs::symlink_metadata(path).and_then(|metadata| {
+        if metadata.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+    });
+    if let Err(error) = result {
+        if error.kind() != io::ErrorKind::NotFound {
+            tracing::warn!(%error, "Could not remove a cached update entry");
+        }
+    }
+}
+
+fn check_failed(error: tauri_plugin_updater::Error) -> ShellError {
+    ShellError::new(ShellUpdateCheckFailed, "Could not check for app updates").detail(error)
+}
+
+fn download_failed(error: impl std::fmt::Display) -> ShellError {
+    ShellError::new(
+        ShellUpdateDownloadFailed,
+        "Could not download or cache the app update",
+    )
+    .detail(error)
+}
+
+fn updater<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<Updater> {
+    let timeout = Duration::from_secs(30);
+    app.updater_builder()
+        .configure_client(move |client| client.connect_timeout(timeout).read_timeout(timeout))
+        .build()
+}
+
+fn publish<R: Runtime>(app: &AppHandle<R>, state: UpdateState) {
+    let _ = UpdateStateChanged(state).emit_to(app, EventTarget::webview("main"));
+}
+
+pub(super) fn initialize<R: Runtime>(app: &AppHandle<R>) {
+    let directory = app
+        .path()
+        .app_cache_dir()
+        .map(|directory| directory.join("updates"))
+        .map_err(download_failed);
+    app.manage(AppUpdates::new(directory));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = async {
+            app.state::<AppUpdates>()
+                .restore(updater(&app).map_err(check_failed)?, |state| {
+                    publish(&app, state)
+                })
+                .await
+                .map(drop)
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "Could not restore the cached app update");
+        }
+    });
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) fn app_update_state<R: Runtime>(
+    webview: Webview<R>,
+    updates: State<'_, AppUpdates>,
+) -> Result<UpdateState, ShellError> {
+    require_main(&webview)?;
+    Ok(updates.state())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn check_for_app_update<R: Runtime>(
+    webview: Webview<R>,
+    app: AppHandle<R>,
+    updates: State<'_, AppUpdates>,
+) -> Result<(), ShellError> {
+    require_main(&webview)?;
+    updates
+        .check(updater(&app), |state| publish(&app, state))
+        .await
+}
+
+#[cfg(test)]
+mod tests;

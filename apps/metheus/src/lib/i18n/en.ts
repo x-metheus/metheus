@@ -19,6 +19,11 @@ export const en = {
   "about.title": "About",
   "about.open": "Open About",
   "about.appVersion": "App version {version}",
+  "about.checkForUpdates": "Check for updates",
+  "about.updateChecking": "Checking for updates…",
+  "about.updateDownloading": "Downloading Metheus {version}…",
+  "about.updateReady": "Metheus {version} is ready",
+  "about.updateUpToDate": "Metheus is up to date.",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "A background result is ready in the Conversation.",

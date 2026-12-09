@@ -56,6 +56,7 @@ export const zhHantProblems = problemMessages({
   shell_image_format_unsupported: "請使用以支援的編碼提供 PNG、JPEG、GIF 或 WebP 圖片的連結。",
   shell_image_too_large: "圖片超過 {max_mib} MiB。請選擇較小的圖片。",
   shell_update_check_failed: "無法檢查 Metheus 更新。請檢查網路連線後再試一次。",
+  shell_update_download_failed: "無法下載或準備 Metheus 更新。請再試一次。",
   shell_update_unavailable: "目前沒有可用的 Metheus 新版本。",
   shell_update_install_failed: "無法安裝 Metheus 更新。請重試，或手動安裝最新版本。",
   shell_mcp_callback_failed: "Metheus 無法接收 MCP 授權結果。請重新開始授權。",

@@ -4007,6 +4007,7 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-native-certs",
+ "semver",
  "serde",
  "serde_json",
  "specta",

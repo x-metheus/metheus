@@ -21,6 +21,11 @@ export const zhHant = {
   "about.title": "關於",
   "about.open": "開啟關於頁面",
   "about.appVersion": "應用程式版本 {version}",
+  "about.checkForUpdates": "檢查更新",
+  "about.updateChecking": "正在檢查更新…",
+  "about.updateDownloading": "正在下載 Metheus {version}…",
+  "about.updateReady": "Metheus {version} 已準備就緒",
+  "about.updateUpToDate": "Metheus 已是最新版本。",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "背景作業已產生結果，可在對話中查看。",

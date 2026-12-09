@@ -40,6 +40,8 @@
           "allow-save-remote-image",
           "allow-check-update",
           "allow-install-update",
+          "allow-app-update-state",
+          "allow-check-for-app-update",
           "allow-ensure-local-daemon",
           "allow-set-local-daemon-mode",
           "allow-set-desktop-tools-enabled",

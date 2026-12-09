@@ -13,6 +13,8 @@ mod mcp_oauth_callback;
 mod notifications;
 mod remote_images;
 mod shell_error;
+#[cfg(desktop)]
+mod updates;
 
 use agent_daemon::LocalDaemon;
 #[cfg(test)]
@@ -362,6 +364,8 @@ fn main() {
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             bindings.mount_events(app);
+            #[cfg(desktop)]
+            updates::initialize(app.handle());
             notifications::install(app.handle())?;
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path()
