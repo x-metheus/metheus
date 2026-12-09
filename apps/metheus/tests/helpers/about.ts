@@ -6,7 +6,7 @@ import { act } from "react";
 import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 
 type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
-  | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error";
+  | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error" | "report-protocol-refresh";
 
 async function exercise(entry: Entry) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -26,7 +26,7 @@ async function exercise(entry: Entry) {
   const savedOff = entry === "updates-off";
   if (savedOff) localStorage.setItem("metheus.automaticUpdateChecks", "false");
   const localUrl = "http://127.0.0.1:8765";
-  const remote = ["waiting", "protocol", "settings", "switch"].includes(entry);
+  const remote = ["waiting", "protocol", "settings", "switch", "report-protocol-refresh"].includes(entry);
   const baseUrl = entry === "local" ? localUrl : remote ? "https://daemon.example" : null;
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
@@ -73,6 +73,8 @@ async function exercise(entry: Entry) {
     },
   };
   const browserRequests: unknown[] = [];
+  const protocolRefresh = Promise.withResolvers<void>();
+  let protocolProbes = 0;
   const readyV2 = { version: "2.0.0", protocolVersion: 7 };
   const readyV3 = { version: "3.0.0", protocolVersion: 8 };
   if (entry === "banner-restored") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
@@ -123,6 +125,10 @@ async function exercise(entry: Entry) {
       case "set_desktop_tools_enabled": return null;
       case "probe_daemon_protocol": {
         if (entry === "protocol") throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 };
+        if (entry === "report-protocol-refresh") {
+          if (++protocolProbes === 1) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 6 };
+          return protocolRefresh.promise.then(() => { throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 }; });
+        }
         return entry === "waiting" ? new Promise(() => {}) : bootstrap.connectionGeneration;
       }
       case "daemon_json_request": {
@@ -130,7 +136,8 @@ async function exercise(entry: Entry) {
         if (request.path === "/diagnostics") {
           assert.equal(request.method, "GET");
           assert.deepEqual(scope, { expectedOrigin: baseUrl, connectionGeneration: bootstrap.connectionGeneration });
-          assert.notEqual(entry, "protocol", "the known incompatible Agent Daemon has no diagnostics contract");
+          assert.ok(entry !== "protocol" && entry !== "report-protocol-refresh",
+            "the known incompatible Agent Daemon has no diagnostics contract");
           if (entry === "waiting") throw { code: "shell_daemon_unreachable", message: "private transport detail" };
           if (entry === "switch" && scope.connectionGeneration === "0") {
             oldRequests++;
@@ -171,11 +178,15 @@ async function exercise(entry: Entry) {
     await act(async () => { button.focus(); button.click(); });
   }
 
+  async function openReportPreview(container: DomElement) {
+    await click("Report a problem", container);
+    return until(() => [...document.querySelectorAll('[role="dialog"]')]
+      .find(candidate => candidate.querySelector("h2")?.textContent === "Report a problem"), "Report a problem dialog");
+  }
+
   async function reportProblem(container: DomElement, protocolBlocked: boolean) {
     const copyCount = copied.length;
-    await click("Report a problem", container);
-    const preview = await until(() => [...document.querySelectorAll('[role="dialog"]')]
-      .find(candidate => candidate.querySelector("h2")?.textContent === "Report a problem"), "Report a problem dialog");
+    const preview = await openReportPreview(container);
     assert.match(preview.textContent ?? "", /GitHub issue will be public/);
     assert.deepEqual(browserRequests, []);
     assert.equal(copied.length, copyCount);
@@ -201,6 +212,17 @@ async function exercise(entry: Entry) {
       assert.doesNotMatch(displayed, /fixture-model|private model|private\.example/);
     }
 
+    if (protocolBlocked) {
+      const failedWrite = Promise.withResolvers<void>();
+      finishClipboardWrite = failedWrite.promise;
+      await click("Copy and open GitHub", preview);
+      await act(async () => failedWrite.reject(new Error("fixture clipboard failure")));
+      assert.ok(preview.querySelector('[role="alert"]'), "the clipboard failure is visible in the dialog");
+      assert.deepEqual(browserRequests, []);
+      assert.equal(copied.length, copyCount);
+      assert.equal(preview.querySelector("pre")?.textContent, displayed);
+    }
+
     const clipboardWrite = Promise.withResolvers<void>();
     finishClipboardWrite = clipboardWrite.promise;
     await click("Copy and open GitHub", preview);
@@ -210,6 +232,29 @@ async function exercise(entry: Entry) {
     assert.equal(copied[copyCount], displayed);
     // Exact equality rules out report content in any part of the URL or IPC payload.
     assert.deepEqual(browserRequests, [{ value: "https://github.com/x-metheus/metheus/issues/new?template=bug_report.yml" }]);
+  }
+
+  if (entry === "report-protocol-refresh") {
+    await click("Check again");
+    await until(() => protocolProbes === 2 || undefined, "pending protocol recheck");
+    const preview = await openReportPreview(root);
+    const original = await until(() => preview.querySelector("pre")?.textContent, "original report");
+    assert.match(original, /Protocol version \(\/health\): 6/);
+
+    const clipboardWrite = Promise.withResolvers<void>();
+    finishClipboardWrite = clipboardWrite.promise;
+    await click("Copy and open GitHub", preview);
+    await act(async () => protocolRefresh.resolve());
+    const refreshed = await until(() => {
+      const text = preview.querySelector("pre")?.textContent;
+      return text?.includes("Protocol version (/health): 8") ? text : undefined;
+    }, "report for the refreshed protocol version");
+    await act(async () => clipboardWrite.resolve());
+    assert.deepEqual(browserRequests, [], "a superseded report does not open GitHub");
+    await click("Copy and open GitHub", preview);
+    await until(() => browserRequests.length === 1 || undefined, "GitHub opened for the refreshed report");
+    assert.equal(copied.at(-1), refreshed);
+    return;
   }
 
   const banner = () => [...root.querySelectorAll('[role="status"]')]

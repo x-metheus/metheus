@@ -21,6 +21,7 @@ export function ReportProblem({ protocolBlock }: { protocolBlock?: ProtocolBlock
   const { locale } = useDisplayLanguage();
   const [open, setOpen] = useState(false);
   const title = translate(locale, "diagnostics.reportProblem");
+  const previewKey = JSON.stringify([locale, protocolBlock?.mismatch.daemonVersion, protocolBlock?.local]);
 
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger render={<Button type="button" variant="outline" className="justify-self-start" />}>
@@ -32,7 +33,7 @@ export function ReportProblem({ protocolBlock }: { protocolBlock?: ProtocolBlock
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>{translate(locale, "diagnostics.publicIssue")}</DialogDescription>
       </DialogHeader>
-      {open && <ReportPreview key={locale} locale={locale} protocolBlock={protocolBlock} onOpened={() => setOpen(false)} />}
+      {open && <ReportPreview key={previewKey} locale={locale} protocolBlock={protocolBlock} onOpened={() => setOpen(false)} />}
     </DialogContent>
   </Dialog>;
 }

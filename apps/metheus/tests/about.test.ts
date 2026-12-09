@@ -25,6 +25,10 @@ test("the protocol block page copies diagnostics, previews a problem report, and
   await exerciseAbout("protocol");
 });
 
+test("the protocol block report stays usable when a recheck changes the daemon protocol during a copy", async () => {
+  await exerciseAbout("report-protocol-refresh");
+});
+
 test("remote About copies diagnostics, reports problems with a temporary provider opt-in, and opens only App logs", async () => {
   await exerciseAbout("settings");
 });
