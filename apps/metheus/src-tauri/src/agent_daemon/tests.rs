@@ -370,6 +370,7 @@ async fn reconnect_only_marks_the_active_managed_boot_as_managed() {
         let ready = serde_json::to_value(ready.unwrap().unwrap()).unwrap();
         assert_eq!(ready["attached"], true);
         assert_eq!(ready["managed"], managed);
+        assert_eq!(ready["protocolVersion"], PROTOCOL_VERSION);
     }
 }
 
@@ -902,6 +903,23 @@ async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_cod
 }
 
 #[tokio::test]
+async fn remote_health_reports_the_daemon_home_identity_and_protocol() {
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let base_url = local_origin(listener.local_addr().unwrap());
+    let client = local_client().unwrap();
+    let instance_id = Uuid::new_v4();
+    let (health, ()) = tokio::join!(
+        probe_remote_protocol(&client, &base_url, REQUEST_TIMEOUT),
+        report_health(&listener, SERVICE, instance_id),
+    );
+    let health = health.expect("read compatible daemon health");
+    assert_eq!(health.instance_id, instance_id);
+    assert_eq!(health.protocol_version, PROTOCOL_VERSION);
+}
+
+#[tokio::test]
 async fn pairing_distinguishes_a_rejected_code_from_an_invalid_daemon_response() {
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -1062,7 +1080,7 @@ fn readiness_attaches_when_a_standalone_daemon_wins_the_lock() {
             let legacy = serde_json::json!({"service": SERVICE, "instanceId": id});
             write_health(&mut stream, &legacy.to_string()).await;
         });
-        assert_eq!(result.unwrap().unwrap().protocol_version, Some(0));
+        assert_eq!(result.unwrap().unwrap().protocol_version, 0);
         assert!(!daemon.replace_outdated_child(address).unwrap());
     });
 }
@@ -1411,7 +1429,7 @@ fn native_launcher_recovers_from_stale_local_daemons() {
     tauri::async_runtime::block_on(async {
         drop(reserved);
         let owner = paired_launcher("owner");
-        check(&owner.0, LaunchMode::Normal, Some(0)).await;
+        check(&owner.0, LaunchMode::Normal, 0).await;
         let at_login = paired_launcher("login");
         let registrar = TestRegistrar::default();
         at_login
@@ -1426,7 +1444,7 @@ fn native_launcher_recovers_from_stale_local_daemons() {
         assert!(owner.0.replace_outdated_child(address).unwrap());
         let ready = owner.0.readiness(address, intent).await.unwrap().unwrap();
         assert!(ready.attached);
-        assert_eq!(ready.protocol_version, None);
+        assert_eq!(ready.protocol_version, PROTOCOL_VERSION);
         let owner_profile = profile.join("owner");
         let original = fs::read_to_string(owner_profile.join("managed-session.legacy")).unwrap();
         let replacement =
@@ -1435,15 +1453,15 @@ fn native_launcher_recovers_from_stale_local_daemons() {
         drop(owner);
 
         let standalone = paired_launcher("previous-app");
-        check(&standalone.0, LaunchMode::Normal, Some(0)).await;
+        check(&standalone.0, LaunchMode::Normal, 0).await;
 
         let app = paired_launcher("current-app");
         app.0
             .set_lifecycle_mode(LocalLifecycleMode::Manual, &registrar)
             .unwrap();
-        check(&app.0, LaunchMode::Normal, Some(0)).await;
+        check(&app.0, LaunchMode::Normal, 0).await;
         assert!(!app.0.replace_outdated_child(address).unwrap());
-        check(&app.0, LaunchMode::Retry, Some(0)).await;
+        check(&app.0, LaunchMode::Retry, 0).await;
         drop(standalone);
 
         for mode in [LaunchMode::Normal, LaunchMode::Recover, LaunchMode::Retry] {
@@ -1452,7 +1470,7 @@ fn native_launcher_recovers_from_stale_local_daemons() {
         app.0
             .set_lifecycle_mode(LocalLifecycleMode::AppBound, &registrar)
             .unwrap();
-        check(&app.0, LaunchMode::Retry, None).await;
+        check(&app.0, LaunchMode::Retry, PROTOCOL_VERSION).await;
         drop(app);
 
         at_login.0.start_at_login().await.unwrap();

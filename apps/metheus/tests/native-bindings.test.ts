@@ -30,7 +30,7 @@ function recordNative(options: Parameters<typeof installNativeFixture>[0] = {}, 
   const replies = {
     pair_remote_connection: null,
     set_local_daemon_mode: null,
-    ensure_local_daemon: { attached: true, managed: false },
+    ensure_local_daemon: { attached: true, managed: false, protocolVersion: 7 },
     local_daemon_pairing_code: null,
     set_desktop_tools_enabled: null,
     show_device_notification: null,
@@ -456,6 +456,7 @@ test("local setup saves the default mode on submit and retries launch failures",
         { command: "ensure_local_daemon", args: { initialize: true, retry: null, connectionGeneration: "0" } },
         { command: "ensure_local_daemon", args: { initialize: true, retry: true, connectionGeneration: "0" } },
       ]);
+      expect(calls.at(-1)).toEqual({ command: "local_daemon_pairing_code", args: { connectionGeneration: "0" } });
       expect(browser.document.querySelector("details blockquote")).toBeNull();
       expect(browser.document.body.textContent).toContain("Agent Daemon を更新");
       expect(browser.document.body.textContent).toContain("プロトコル 6");

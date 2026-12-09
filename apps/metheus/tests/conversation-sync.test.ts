@@ -35,11 +35,13 @@ import { connectionState, disconnectService, initializeConnection, pairService }
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
+import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const protocol = { version: 7 };
 const service = "metheus-agent-daemon";
+const daemonHealth = { service, protocolVersion: protocol.version, instanceId: fixtureDaemonInstanceId };
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
 const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
 const reply: AgentMessage = { id: 9, role: "assistant", text: "The draft reads well." };
@@ -1045,7 +1047,7 @@ test("Conversation Sync reports a terminal storage problem from the live stream"
   const restoreNative = installNativeFixture({ protocol, baseUrl });
   const problem = { code: "storage_failed", message: "English operator diagnostic" };
   const fetcher = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
+    .mockResolvedValueOnce(Response.json(daemonHealth))
     .mockResolvedValueOnce(new Response(`event: caught_up\ndata: null\n\nevent: error\ndata: ${JSON.stringify(problem)}\n\n`, {
       headers: { "content-type": "text/event-stream" },
     }));
@@ -1461,7 +1463,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
   let streams = 0;
   fetcher.mockImplementation((async (url: string | URL | Request) => String(url) === `${baseUrl}/bots`
     ? Response.json([bot])
-    : String(url) === `${baseUrl}/health` ? Response.json({ service, protocolVersion: protocol.version })
+    : String(url) === `${baseUrl}/health` ? Response.json(daemonHealth)
     : sse(++streams === 1
       ? alert("100", "background_result") + marker + liveAlert
       : alert("121", "actionable_failure") + marker + alert("122", "background_result", summary))) as typeof fetch);
@@ -1516,12 +1518,12 @@ test.each([
   const restoreNative = installNativeFixture({ protocol, baseUrl });
   const fetcher = spyOn(globalThis, "fetch");
   if (reconnect) {
-    fetcher.mockResolvedValueOnce(Response.json({ service, protocolVersion: protocol.version }))
+    fetcher.mockResolvedValueOnce(Response.json(daemonHealth))
       .mockResolvedValueOnce(new Response("", { headers: { "content-type": "text/event-stream" } }));
   }
   fetcher.mockImplementation((async (url: string | URL | Request) => {
     if (String(url) !== `${baseUrl}/health`) throw new Error("An incompatible daemon must not receive an authenticated request");
-    return Response.json({ service, ...health });
+    return Response.json({ service, instanceId: fixtureDaemonInstanceId, ...health });
   }) as typeof fetch);
   try {
     await syncConversations(
@@ -1584,7 +1586,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
     const headers = new Headers(options?.headers);
     if (url === `${baseUrl}/health`) {
       expect(headers.has("Authorization")).toBe(false);
-      return Response.json({ service, protocolVersion: protocol.version });
+      return Response.json(daemonHealth);
     }
     expect(headers.get("Authorization")).toBe("Bearer fixture-pairing");
     expect(headers.get("x-metheus-protocol-version")).toBe(String(protocol.version));

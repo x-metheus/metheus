@@ -3,8 +3,8 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window, type Element as DomElement, type HTMLElement as DomHTMLElement } from "happy-dom";
 import { act } from "react";
-import type { BootstrapState, ConnectionScope, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
-import { nativeDefaults } from "./native-defaults.ts";
+import type { BootstrapState, ConnectionScope, DaemonHealthObservation, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
+import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
 type Entry = "onboarding" | "waiting" | "protocol" | "settings" | "local" | "menu" | "switch" | "update" | "updates-off"
   | "banner" | "banner-restored" | "banner-invalidated" | "about-install-error" | "about-remote-mismatch"
@@ -68,7 +68,10 @@ async function exercise(entry: Entry) {
   });
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
-  const newHealth = Promise.withResolvers<string>();
+  const health = (connectionGeneration: string): DaemonHealthObservation => ({
+    connectionGeneration, protocolVersion: 7, instanceId: fixtureDaemonInstanceId,
+  });
+  const newHealth = Promise.withResolvers<DaemonHealthObservation>();
   let newHealthStarted = false;
   const automaticPreferences: string[] = [];
   let updateChecks = 0;
@@ -175,7 +178,7 @@ async function exercise(entry: Entry) {
       case "ensure_local_daemon": {
         checkedAfterStart = daemonStarted;
         return daemonStarted || entry === "banner-local"
-          ? { attached: true, managed: daemonStarted, protocolVersion: null } : null;
+          ? { attached: true, managed: daemonStarted, protocolVersion: 7 } : null;
       }
       case "probe_daemon_protocol": {
         if (daemonUpgraded) {
@@ -195,7 +198,7 @@ async function exercise(entry: Entry) {
           if (++protocolProbes === 1) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 6 };
           return protocolRefresh.promise.then(() => { throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 }; });
         }
-        return entry === "waiting" ? new Promise(() => {}) : bootstrap.connectionGeneration;
+        return entry === "waiting" ? new Promise(() => {}) : health(bootstrap.connectionGeneration);
       }
       case "daemon_json_request": {
         const { request, scope } = payload as { request: JsonRequest; scope: ConnectionScope };
@@ -429,7 +432,7 @@ async function exercise(entry: Entry) {
     assert.doesNotMatch(banner()?.textContent ?? "", /Upgrade instructions/);
     assert.deepEqual(installRequests, []);
 
-    await act(async () => newHealth.resolve("1"));
+    await act(async () => newHealth.resolve(health("1")));
     await click("Install and restart", await until(banner, "ready update banner"));
     await click("Install and restart", await until(findConfirmation, "install confirmation"));
     assert.deepEqual(installRequests, [expectedInstallWithWarning(warning)]);

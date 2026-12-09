@@ -24,7 +24,7 @@ export const commands = {
 	/**  Release the next frame only after the WebView has processed this delivery. */
 	acknowledgeDaemonStream: (handle: CancellationHandle, sequence: number, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("acknowledge_daemon_stream", { handle, sequence }, options)),
 	/**  Verify the Agent Daemon's protocol using its unauthenticated health endpoint. */
-	probeDaemonProtocol: (scope: ConnectionScope, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<ConnectionGeneration, ShellError>(__TAURI_INVOKE("probe_daemon_protocol", { scope, cancellationId }, options)),
+	probeDaemonProtocol: (scope: ConnectionScope, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<DaemonHealthObservation, ShellError>(__TAURI_INVOKE("probe_daemon_protocol", { scope, cancellationId }, options)),
 	/**  Reserve a cancellation handle before starting the request so an early abort cannot race registration. */
 	registerDaemonRequest: (handle: CancellationHandle, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("register_daemon_request", { handle }, options)),
 	/**  Cancel a registered request in its original connection scope. */
@@ -187,6 +187,13 @@ export type DaemonDiagnostics = {
 	lastPanic: DiagnosticPanic | null,
 };
 
+/**  Protocol and Daemon Home identity from a successful scoped health probe. */
+export type DaemonHealthObservation = {
+	connectionGeneration: ConnectionGeneration,
+	protocolVersion: number,
+	instanceId: string,
+};
+
 /**  The exact protocol version used by this desktop. */
 export type DaemonProtocol = {
 	version: number,
@@ -281,7 +288,7 @@ export type LocalLifecycleMode = "background" | "app-bound" | "manual";
 export type LocalReadiness = {
 	attached: boolean,
 	managed: boolean,
-	protocolVersion?: number | null,
+	protocolVersion: number,
 };
 
 /**  The fixed log folders that may be opened from the main WebView. */

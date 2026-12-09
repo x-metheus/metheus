@@ -2,7 +2,7 @@ import {
   connectionChanged, currentConnectionSnapshot, DaemonError, desktopProtocolVersion, normalizeNotAgentDaemon,
   withDaemonCancellation, type ActiveConnectionSnapshot,
 } from "./daemonIpc.ts";
-import { commands, type ConnectionGeneration, type ConnectionScope } from "./generated/bindings.ts";
+import { commands, type ConnectionGeneration, type ConnectionScope, type DaemonHealthObservation } from "./generated/bindings.ts";
 import { problemFromError } from "./problems.ts";
 
 const protocolMismatchCode = "protocol_version_mismatch";
@@ -23,6 +23,11 @@ const healthListeners = new Set<() => void>();
 
 export function daemonHealthProtocol({ expectedOrigin, connectionGeneration }: ConnectionScope): number | undefined {
   return healthProtocols.get(connectionGeneration)?.get(expectedOrigin);
+}
+
+export function daemonSupportsProtocol(scope: ConnectionScope, minimumVersion: number): boolean {
+  const observed = daemonHealthProtocol(scope);
+  return observed !== undefined && observed >= minimumVersion;
 }
 
 export function subscribeDaemonHealthProtocol(listener: () => void): () => void {
@@ -126,9 +131,9 @@ async function probeDaemonHealth(scope: ConnectionScope, snapshot: ActiveConnect
       (purpose === "paired" && !current.paired) || (current.paired && current.baseUrl !== scope.expectedOrigin)) throw connectionChanged();
   };
   checkScope(snapshot);
-  let generation: ConnectionGeneration;
+  let health: DaemonHealthObservation;
   try {
-    generation = await withDaemonCancellation(scope, signal, cancellationId => commands.probeDaemonProtocol(scope, cancellationId));
+    health = await withDaemonCancellation(scope, signal, cancellationId => commands.probeDaemonProtocol(scope, cancellationId));
   } catch (cause) {
     checkScope(await currentConnectionSnapshot());
     const mismatch = nativeProtocolMismatch(cause, scope.expectedOrigin, purpose !== "refresh", snapshot.protocolVersion, scope.connectionGeneration);
@@ -140,8 +145,7 @@ async function probeDaemonHealth(scope: ConnectionScope, snapshot: ActiveConnect
     throw new DaemonError(undefined, problem, { cause });
   }
   checkScope(await currentConnectionSnapshot());
-  if (generation !== scope.connectionGeneration) throw connectionChanged();
-  // Native /health probing succeeds only when the daemon protocol equals the desktop protocol.
-  if (purpose === "refresh" || snapshot.paired) recordDaemonHealthProtocol(scope, snapshot.protocolVersion);
-  return snapshot.protocolVersion;
+  if (health.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+  if (purpose === "refresh" || snapshot.paired) recordDaemonHealthProtocol(scope, health.protocolVersion);
+  return health.protocolVersion;
 }

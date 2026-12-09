@@ -598,6 +598,16 @@ async fn paired_request<R: Runtime>(
         .await
 }
 
+/// Protocol and Daemon Home identity from a successful scoped health probe.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DaemonHealthObservation {
+    connection_generation: ConnectionGeneration,
+    protocol_version: u32,
+    #[specta(type = String)]
+    instance_id: uuid::Uuid,
+}
+
 /// Verify the Agent Daemon's protocol using its unauthenticated health endpoint.
 #[tauri::command]
 #[specta::specta]
@@ -606,19 +616,19 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
     proxy: State<'_, CurrentProxy>,
     scope: ConnectionScope,
     cancellation_id: Option<CancellationId>,
-) -> Result<ConnectionGeneration, ShellError> {
+) -> Result<DaemonHealthObservation, ShellError> {
     require_main(&webview)?;
     let proxy = proxy.get();
     proxy
         .run(&scope, cancellation_id, async {
             let url = proxy.probe_origin(&scope)?;
-            if url.scheme() == "https" {
+            let health = if url.scheme() == "https" {
                 probe_remote_protocol(
                     proxy.https().await?,
                     &scope.expected_origin,
                     Duration::from_secs(5),
                 )
-                .await?;
+                .await?
             } else {
                 let id = proxy
                     .connection
@@ -628,9 +638,13 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
                 webview
                     .state::<LocalDaemon>()
                     .probe_verified_protocol(&scope.expected_origin, id)
-                    .await?;
-            }
-            Ok(scope.connection_generation)
+                    .await?
+            };
+            Ok(DaemonHealthObservation {
+                connection_generation: scope.connection_generation,
+                protocol_version: health.protocol_version,
+                instance_id: health.instance_id,
+            })
         })
         .await
 }

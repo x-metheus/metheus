@@ -5,8 +5,8 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLTextAreaElement } from "happy-dom";
 import { act } from "react";
 import type { AgentBot, AgentSettings, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
-import type { BootstrapState, CancellationHandle, ConnectionScope, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
-import { nativeDefaults } from "./native-defaults.ts";
+import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
+import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
 const emptySettings: AgentSettings = { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true };
 const savedSettings: AgentSettings = {
@@ -85,8 +85,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         assert.deepEqual(args.scope, { expectedOrigin: current.baseUrl, connectionGeneration: current.connectionGeneration });
         current = { ...current, paired: false, baseUrl: null, connectionGeneration: "1" };
         return current;
-      case "ensure_local_daemon": return { attached: true, managed: false, protocolVersion: null };
-      case "probe_daemon_protocol": return current.connectionGeneration;
+      case "ensure_local_daemon": return { attached: true, managed: false, protocolVersion: 7 };
+      case "probe_daemon_protocol": return {
+        connectionGeneration: current.connectionGeneration, protocolVersion: 7, instanceId: fixtureDaemonInstanceId,
+      } satisfies DaemonHealthObservation;
       case "daemon_json_request": {
         const { path, method, body } = args.request as JsonRequest;
         const { connectionGeneration } = args.scope as ConnectionScope;
