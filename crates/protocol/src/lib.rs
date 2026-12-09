@@ -512,6 +512,7 @@ pub enum ShellProblem {
     },
     ShellUpdateCheckFailed,
     ShellUpdateUnavailable,
+    ShellUpdateDaemonStopFailed,
     ShellUpdateInstallFailed,
     ShellMcpCallbackFailed,
     ShellMcpCallbackLimit,

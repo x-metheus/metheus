@@ -56,6 +56,7 @@ export const enProblems = problemMessages({
   shell_image_too_large: "The image exceeds {max_mib} MiB. Choose a smaller image.",
   shell_update_check_failed: "Could not check for a Metheus update. Check your connection and try again.",
   shell_update_unavailable: "A newer version of Metheus is not available yet.",
+  shell_update_daemon_stop_failed: "Could not stop the Managed Agent Daemon for the update. Stop it and try again.",
   shell_update_install_failed: "Could not install the Metheus update. Try again or install the latest release manually.",
   shell_mcp_callback_failed: "Metheus could not receive the MCP authorization result. Start authorization again.",
   shell_mcp_callback_limit: "Too many MCP authorizations are pending. Cancel one and try again.",

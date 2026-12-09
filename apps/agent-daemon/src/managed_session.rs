@@ -1,6 +1,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufReader};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -25,6 +26,7 @@ struct SessionFile<'a> {
     #[serde(flatten)]
     identity: ManagedSessionIdentity,
     token: &'a str,
+    address: SocketAddr,
 }
 
 #[derive(Deserialize)]
@@ -45,15 +47,30 @@ impl<'home> ManagedSession<'home> {
         home: &'home LockedDaemonHome,
         instance_id: Uuid,
         token: &str,
+        address: SocketAddr,
     ) -> Result<Option<Self>> {
         let Some(path) = env::var_os(MANAGED_SESSION_PATH_ENV).map(PathBuf::from) else {
             return Ok(None);
         };
+        Self::publish_at(home, path, instance_id, token, address).map(Some)
+    }
+
+    fn publish_at(
+        home: &'home LockedDaemonHome,
+        path: PathBuf,
+        instance_id: Uuid,
+        token: &str,
+        address: SocketAddr,
+    ) -> Result<Self> {
         let identity = ManagedSessionIdentity {
             instance_id,
             boot_id: Uuid::new_v4(),
         };
-        let session = SessionFile { identity, token };
+        let session = SessionFile {
+            identity,
+            token,
+            address,
+        };
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -75,11 +92,11 @@ impl<'home> ManagedSession<'home> {
         temp.persist(&path)
             .map_err(|failure| failure.error)
             .context("managed_session_write_failed")?;
-        Ok(Some(Self {
+        Ok(Self {
             path: Some(path),
             identity,
             _home: home,
-        }))
+        })
     }
 
     /// Removes the session while the Daemon Home still belongs to this boot.
@@ -108,5 +125,29 @@ impl<'home> ManagedSession<'home> {
 impl Drop for ManagedSession<'_> {
     fn drop(&mut self) {
         self.remove_file();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metheus_daemon_instance::DaemonHome;
+
+    #[test]
+    fn a_managed_session_records_the_bound_loopback_address() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
+        let path = directory.path().join("managed-session.json");
+        let instance_id = Uuid::new_v4();
+        let address = "127.0.0.1:32145".parse().unwrap();
+        let session =
+            ManagedSession::publish_at(&home, path.clone(), instance_id, "token", address).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record["address"], "127.0.0.1:32145");
+        assert_eq!(record["instanceId"], instance_id.to_string());
+        assert_eq!(record["bootId"], session.identity.boot_id.to_string());
+        assert_eq!(record["token"], "token");
+        session.cleanup();
+        assert!(!path.exists());
     }
 }

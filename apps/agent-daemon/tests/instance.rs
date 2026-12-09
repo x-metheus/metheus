@@ -610,7 +610,11 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
         .unwrap();
     assert_eq!(
         active,
-        json!({"instanceId": session["instanceId"], "bootId": session["bootId"]})
+        json!({
+            "instanceId": session["instanceId"],
+            "bootId": session["bootId"],
+            "pid": daemon.0.id(),
+        })
     );
     let boot_id = session["bootId"].as_str().expect("session bootId");
     assert_eq!(uuid::Uuid::parse_str(boot_id).unwrap().get_version_num(), 4);
@@ -620,6 +624,7 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
             "instanceId": fs::read_to_string(home.join("instance-id")).unwrap(),
             "bootId": boot_id,
             "token": "managed-token",
+            "address": endpoint.strip_prefix("http://").unwrap(),
         })
     );
     #[cfg(unix)]
