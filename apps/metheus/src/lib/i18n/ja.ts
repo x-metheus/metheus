@@ -22,6 +22,7 @@ export const ja = {
   "about.open": "アプリ情報を表示",
   "about.appVersion": "アプリのバージョン {version}",
   "about.checkForUpdates": "更新を確認",
+  "about.automaticUpdateChecks": "更新を自動的に確認",
   "about.updateChecking": "更新を確認しています…",
   "about.updateDownloading": "Metheus {version} をダウンロードしています…",
   "about.updateReady": "Metheus {version} をインストールできます",
@@ -29,6 +30,9 @@ export const ja = {
   "update.releaseNotes": "リリースノート",
   "update.later": "後で",
   "about.updateUpToDate": "Metheus は最新です。",
+  "about.daemonVersion": "Agent Daemon のバージョン {version}",
+  "about.daemonVersionLoading": "Agent Daemon のバージョンを確認しています…",
+  "about.daemonVersionUnavailable": "Agent Daemon のバージョンを取得できません（{code}）",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "バックグラウンド作業の結果を会話で確認できます。",
@@ -39,6 +43,7 @@ export const ja = {
 
   "native.menu.application": "Metheus",
   "native.menu.about": "Metheus について",
+  "native.menu.checkForUpdates": "更新を確認…",
   "native.menu.services": "サービス",
   "native.menu.hide": "Metheus を隠す",
   "native.menu.hideOthers": "ほかを隠す",

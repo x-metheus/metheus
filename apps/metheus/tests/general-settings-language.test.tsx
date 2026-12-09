@@ -258,13 +258,13 @@ test("the open Conversation and composer follow a language change", async () => 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 6 },
+    protocol: { version: 7 },
     baseUrl: serviceUrl,
   });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
   const message = "message text must be nonempty";
   const fetcher = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ service: "metheus-agent-daemon", protocolVersion: 6 }))
+    .mockResolvedValueOnce(Response.json({ service: "metheus-agent-daemon", protocolVersion: 7 }))
     .mockResolvedValueOnce(Response.json({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] }))
     .mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } }))
     .mockResolvedValueOnce(Response.json({ code: "message_text_required", field: "text", message }, { status: 400 }));

@@ -10,7 +10,11 @@ import { AppUpdateBanner } from "./components/AppUpdateBanner.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
-import { queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference, setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration } from "./lib/appUiStore.ts";
+import {
+  getAutomaticUpdateChecks, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference,
+  setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration,
+} from "./lib/appUiStore.ts";
+import { syncAutomaticUpdateChecks } from "./lib/appUpdates.ts";
 import { applicationMenuLabels } from "./lib/applicationMenu.ts";
 import { daemonBootstrap, resultOf } from "./lib/daemonIpc.ts";
 import { commands, events, type BootstrapState, type PairingDecision, type PendingPairingInfo } from "./lib/generated/bindings.ts";
@@ -137,6 +141,8 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
 export async function startApp(): Promise<void> {
   const root = createRoot(document.getElementById("root")!);
   restoreDismissedUpdatePreference();
+  restoreAutomaticUpdateChecksPreference();
+  syncAutomaticUpdateChecks(getAutomaticUpdateChecks());
   let bootstrap: BootstrapState;
   try {
     bootstrap = await daemonBootstrap();
@@ -153,7 +159,6 @@ export async function startApp(): Promise<void> {
     console.warn("Could not remove cached Conversations for unpaired daemons.", error);
   });
   initializeConnection(bootstrap, cacheReady);
-  restoreAutomaticUpdateChecksPreference();
   root.render(
     <StrictMode>
       <DisplayLanguageProvider preferredLanguages={bootstrap.preferredLanguages}>

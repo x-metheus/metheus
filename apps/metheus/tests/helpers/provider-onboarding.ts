@@ -39,7 +39,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: ["en"], macos: false, protocol: { version: 6 },
+    preferredLanguages: ["en"], macos: false, protocol: { version: 7 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
@@ -70,6 +70,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     switch (command) {
       case "bootstrap": return current;
       case "pending_pairing_request":
+      case "set_automatic_update_checks":
       case "set_desktop_tools_enabled":
       case "register_daemon_request":
       case "acknowledge_daemon_stream":

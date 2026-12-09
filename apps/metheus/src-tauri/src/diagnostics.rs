@@ -1,0 +1,27 @@
+//! Diagnostics for the desktop process.
+
+use std::env::consts;
+
+use metheus_daemon_instance::{os_version, PROTOCOL_VERSION};
+use metheus_protocol::diagnostics::DesktopDiagnostics;
+use tauri::{Manager, Runtime, Webview};
+
+use crate::{daemon_proxy, shell_error::ShellError};
+
+/// Read desktop diagnostics from the main WebView, regardless of pairing state.
+#[tauri::command]
+#[specta::specta]
+pub(super) fn desktop_diagnostics<R: Runtime>(
+    webview: Webview<R>,
+) -> Result<DesktopDiagnostics, ShellError> {
+    daemon_proxy::require_main(&webview)?;
+    Ok(DesktopDiagnostics {
+        app_version: webview.package_info().version.to_string(),
+        protocol_version: PROTOCOL_VERSION,
+        os: consts::OS.into(),
+        os_version: os_version(),
+        arch: consts::ARCH.into(),
+        recent_errors: Vec::new(),
+        last_panic: None,
+    })
+}

@@ -1,7 +1,7 @@
 //! Credential-free Agent Daemon connection metadata and its Tauri IPC bindings.
 
 use metheus_daemon_instance::PROTOCOL_VERSION;
-use metheus_protocol::{Problem, ProblemBody};
+use metheus_protocol::{diagnostics::DaemonDiagnostics, Problem, ProblemBody};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Runtime, State, Webview};
@@ -169,6 +169,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new()
         .commands(tauri_specta::collect_commands![
             bootstrap::<tauri::Wry>,
+            crate::diagnostics::desktop_diagnostics::<tauri::Wry>,
             daemon_proxy::daemon_json_request::<tauri::Wry>,
             daemon_proxy::attachments::preview_daemon_attachment::<tauri::Wry>,
             daemon_proxy::attachments::download_daemon_attachment::<tauri::Wry>,
@@ -189,6 +190,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             crate::updates::app_update_state::<tauri::Wry>,
             crate::updates::check_for_app_update::<tauri::Wry>,
             crate::updates::install_update::<tauri::Wry>,
+            crate::updates::set_automatic_update_checks::<tauri::Wry>,
             agent_daemon::ensure_local_daemon,
             agent_daemon::set_local_daemon_mode,
             desktop_tools::set_desktop_tools_enabled,
@@ -207,6 +209,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             crate::updates::UpdateStateChanged,
         ])
         .typ::<CancellationHandle>()
+        .typ::<DaemonDiagnostics>()
         .error_handling(tauri_specta::ErrorHandlingMode::Result)
         // Match the protocol problem snapshot's unified Serde representation.
         .disable_serde_phases()

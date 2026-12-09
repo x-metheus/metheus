@@ -10,7 +10,7 @@ const dist = path.join(root, ".lane/dist");
 const binaries = path.join(root, "apps/metheus/src-tauri/binaries");
 const name = `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`;
 const executable = path.join(target, "release", name);
-const env = { ...process.env, CARGO_TARGET_DIR: target };
+const env = { ...process.env, CARGO_TARGET_DIR: target, METHEUS_DAEMON_BUILD_VERSION: version };
 
 async function run(command: string[]) {
   const child = Bun.spawn(command, { cwd: root, env, stdin: "ignore", stdout: "inherit", stderr: "inherit" });

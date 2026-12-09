@@ -25,16 +25,28 @@ test("the protocol block page opens About with the App version", async () => {
   await exerciseAbout("protocol");
 });
 
-test("the Desktop Settings About section opens the root About dialog", async () => {
+test("the Desktop Settings About section shows the remote Agent Daemon version", async () => {
   await exerciseAbout("settings");
+});
+
+test("About shows the local Agent Daemon version", async () => {
+  await exerciseAbout("local");
+});
+
+test("About ignores a delayed version from a previous pairing at the same origin", async () => {
+  await exerciseAbout("switch");
 });
 
 test("the macOS About menu event opens About without a workspace", async () => {
   await exerciseAbout("menu");
 });
 
-test("About shows checking, downloading, and ready while a manual check runs", async () => {
+test("the About switch persists the automatic setting without disabling manual checks", async () => {
   await exerciseAbout("update");
+});
+
+test("desktop startup sends the saved off preference before opening About", async () => {
+  await exerciseAbout("updates-off");
 });
 
 test("the update banner opens release notes, installs the ready version, and saves Later", async () => {

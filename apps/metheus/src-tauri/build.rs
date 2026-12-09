@@ -2,6 +2,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "bootstrap",
+            "desktop_diagnostics",
             "daemon_json_request",
             "preview_daemon_attachment",
             "download_daemon_attachment",
@@ -22,6 +23,7 @@ fn main() {
             "app_update_state",
             "check_for_app_update",
             "install_update",
+            "set_automatic_update_checks",
             "ensure_local_daemon",
             "set_local_daemon_mode",
             "set_desktop_tools_enabled",

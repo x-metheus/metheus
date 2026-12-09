@@ -14,6 +14,12 @@ export async function installAppUpdate(version: string): Promise<void> {
   await resultOf(commands.installUpdate(version));
 }
 
+export function syncAutomaticUpdateChecks(enabled: boolean): void {
+  void resultOf(commands.setAutomaticUpdateChecks(enabled)).catch(error => {
+    console.warn("Could not sync the automatic update-check preference.", error);
+  });
+}
+
 export function watchAppUpdates(receive: (state: UpdateState) => void, onError: (error: unknown) => void): () => void {
   let active = true;
   let receivedEvent = false;

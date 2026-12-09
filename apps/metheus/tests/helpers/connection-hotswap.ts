@@ -27,7 +27,7 @@ self.onmessage = async ({ data: mode }) => {
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
-    protocol: { version: 6 }, problem: null,
+    protocol: { version: 7 }, problem: null,
   };
   const opened: string[] = [];
   const cancelled: string[] = [];
@@ -89,6 +89,7 @@ self.onmessage = async ({ data: mode }) => {
         current = { ...current, paired: true, baseUrl: current.localDaemon.baseUrl, connectionGeneration: "1",
           localDaemon: { ...current.localDaemon, paired: true, managed: true } };
         return current;
+      case "set_automatic_update_checks":
       case "set_desktop_tools_enabled":
       case "register_daemon_request": return null;
       case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : current.connectionGeneration;

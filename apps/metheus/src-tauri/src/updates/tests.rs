@@ -8,7 +8,11 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use tauri::test::{mock_builder, mock_context, noop_assets};
+use tauri::{
+    menu::{MenuEvent, MenuId},
+    test::{mock_builder, mock_context, noop_assets, MockRuntime},
+    Listener, WebviewUrl, WebviewWindowBuilder,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -53,7 +57,7 @@ impl Feed {
         self.updater_for("1.0.0", offline)
     }
 
-    fn updater_for(&self, current_version: &str, offline: bool) -> Updater {
+    fn context(&self, current_version: &str) -> tauri::Context<MockRuntime> {
         let mut context = mock_context(noop_assets());
         context.package_info_mut().version = current_version.parse().unwrap();
         context.config_mut().plugins.0.insert(
@@ -64,14 +68,22 @@ impl Feed {
                 "endpoints": [self.url("/latest.json")],
             }),
         );
+        context
+    }
+
+    fn updater_builder(&self, current_version: &str) -> tauri_plugin_updater::UpdaterBuilder {
         let app = mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(context)
+            .build(self.context(current_version))
             .unwrap();
         app.updater_builder()
             .target("test-target")
             .executable_path("test-path/metheus")
             .no_proxy()
+    }
+
+    fn updater_for(&self, current_version: &str, offline: bool) -> Updater {
+        self.updater_builder(current_version)
             .configure_client(move |client| {
                 assert!(!offline, "offline restore must not make a network request");
                 client.timeout(Duration::from_secs(3))
@@ -102,7 +114,7 @@ impl Feed {
         result.unwrap();
     }
 
-    async fn reply(&self, path: &str, status: &str, body: &[u8]) {
+    async fn request(&self, path: &str) -> tokio::net::TcpStream {
         tokio::time::timeout(Duration::from_secs(3), async {
             let (mut socket, _) = self.0.accept().await.unwrap();
             let mut reader = BufReader::new(&mut socket);
@@ -116,16 +128,234 @@ impl Feed {
                     break;
                 }
             }
-            let headers = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            socket.write_all(headers.as_bytes()).await.unwrap();
-            socket.write_all(body).await.unwrap();
+            socket
         })
         .await
-        .expect("fake feed request");
+        .expect("fake feed request")
     }
+
+    async fn reply(&self, path: &str, status: &str, body: &[u8]) {
+        let mut socket = self.request(path).await;
+        let headers = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        socket.write_all(body).await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn automatic_checks_start_after_fifteen_seconds_and_repeat_every_six_hours() {
+    let started = tokio::time::Instant::now();
+    let (preference, enabled) = tokio::sync::watch::channel(false);
+    let (checked, mut checks) = tokio::sync::mpsc::unbounded_channel();
+    let schedule = tokio::spawn(run_schedule(started, enabled, move |_| {
+        checked.send(started.elapsed()).unwrap();
+        std::future::ready(())
+    }));
+    preference.send(true).unwrap();
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(16), checks.recv())
+            .await
+            .unwrap(),
+        Some(Duration::from_secs(15))
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(6 * 3600 + 1), checks.recv())
+            .await
+            .unwrap(),
+        Some(Duration::from_secs(6 * 3600 + 15))
+    );
+
+    preference.send(false).unwrap();
+    tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+    assert!(checks.try_recv().is_err());
+
+    drop(preference);
+    schedule.await.unwrap();
+}
+
+#[tokio::test]
+async fn automatic_feed_and_download_failures_keep_the_ready_release_and_emit_no_error() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = AppUpdates::new(Ok(profile.path().join("updates")));
+    let feed = Feed::bind().await;
+    feed.cache_v2(&cache).await;
+    let (_enabled, mut preference) = watch::channel(true);
+    let manifest = feed.manifest("3.0.0", SIGNATURE_V3);
+
+    for (feed_status, package_status) in [
+        ("404 Not Found", None),
+        ("200 OK", Some("500 Internal Server Error")),
+        ("200 OK", Some("200 OK")),
+    ] {
+        let (result, ()) = tokio::join!(
+            cache.run_check(
+                Ok(feed.updater(false)),
+                CheckTrigger::Automatic(&mut preference),
+                |state| {
+                    assert!(!matches!(state.activity, UpdateActivity::Error { .. }));
+                }
+            ),
+            async {
+                feed.reply("/latest.json", feed_status, manifest.to_string().as_bytes())
+                    .await;
+                if let Some(status) = package_status {
+                    feed.reply("/package", status, PACKAGE_V3).await;
+                }
+            }
+        );
+        if package_status == Some("200 OK") {
+            result.unwrap();
+            assert_eq!(cache.state().ready.unwrap().version, "3.0.0");
+        } else {
+            assert!(result.is_err());
+            assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
+        }
+    }
+}
+
+#[tokio::test]
+async fn switching_off_before_the_automatic_download_prevents_the_package_request() {
+    let profile = tempfile::tempdir().unwrap();
+    let cache = AppUpdates::new(Ok(profile.path().join("updates")));
+    let feed = Feed::bind().await;
+    let (enabled, mut preference) = watch::channel(true);
+    let request_preference = preference.clone();
+    let updater = feed
+        .updater_builder("1.0.0")
+        .configure_client(move |client| {
+            assert!(
+                *request_preference.borrow(),
+                "an automatic request started while disabled"
+            );
+            client.timeout(Duration::from_secs(3))
+        })
+        .build();
+    let manifest = feed.manifest("2.0.0", SIGNATURE_V2);
+
+    let (result, ()) = tokio::join!(
+        cache.run_check(updater, CheckTrigger::Automatic(&mut preference), |state| {
+            if matches!(state.activity, UpdateActivity::Downloading { .. }) {
+                enabled.send(false).unwrap();
+            }
+        }),
+        feed.announce(&manifest),
+    );
+    result.unwrap();
+    assert!(cache.state().ready.is_none());
+    assert!(matches!(
+        cache.state().activity,
+        UpdateActivity::Idle { checked: false }
+    ));
+}
+
+#[tokio::test]
+async fn switching_off_during_an_automatic_download_cancels_it_and_keeps_the_ready_package() {
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("updates");
+    let cache = AppUpdates::new(Ok(directory.clone()));
+    let feed = Feed::bind().await;
+    feed.cache_v2(&cache).await;
+    let (enabled, mut preference) = watch::channel(true);
+    let (cancelled, stopped) = oneshot::channel();
+    let ((), ()) = tokio::join!(
+        async {
+            cache
+                .run_check(
+                    Ok(feed.updater(false)),
+                    CheckTrigger::Automatic(&mut preference),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            cancelled.send(()).unwrap();
+        },
+        async {
+            feed.announce(&feed.manifest("3.0.0", SIGNATURE_V3)).await;
+            let _unfinished_download = feed.request("/package").await;
+            enabled.send(false).unwrap();
+            tokio::time::timeout(Duration::from_secs(1), stopped)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    );
+    assert_eq!(cache.state().ready.unwrap().version, "2.0.0");
+    assert!(matches!(
+        cache.state().activity,
+        UpdateActivity::Idle { .. }
+    ));
+    assert_eq!(
+        std::fs::read(directory.join("2.0.0/package")).unwrap(),
+        PACKAGE_V2
+    );
+    assert!(!directory.join("3.0.0").exists());
+}
+
+#[tokio::test]
+async fn macos_check_for_updates_menu_opens_about_and_runs_a_manual_check() {
+    use crate::application_menu::{route_menu_event, AboutRequested};
+
+    let profile = tempfile::tempdir().unwrap();
+    let feed = Feed::bind().await;
+    let app = mock_builder()
+        .plugin(
+            tauri_plugin_updater::Builder::new()
+                .target("test-target")
+                .build(),
+        )
+        .manage(AppUpdates::new(Ok(profile.path().join("updates"))))
+        .build(feed.context("1.0.0"))
+        .unwrap();
+    tauri_specta::Builder::<MockRuntime>::new()
+        .events(tauri_specta::collect_events![
+            AboutRequested,
+            UpdateStateChanged
+        ])
+        .mount_events(&app);
+    let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+        .build()
+        .unwrap();
+    let (about, mut about_requested) = tokio::sync::mpsc::unbounded_channel();
+    let (update, mut update_events) = tokio::sync::mpsc::unbounded_channel();
+    window
+        .as_ref()
+        .listen("about-requested", move |_| about.send(()).unwrap());
+    window
+        .as_ref()
+        .listen("update-state-changed", move |event| {
+            update
+                .send(serde_json::from_str::<Value>(event.payload()).unwrap())
+                .unwrap();
+        });
+
+    route_menu_event(
+        app.handle(),
+        MenuEvent {
+            id: MenuId::new("check-for-updates"),
+        },
+    );
+    about_requested
+        .try_recv()
+        .expect("Check for Updates opens About");
+    feed.reply("/latest.json", "404 Not Found", b"").await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(state) = update_events.recv().await {
+            if state["activity"]["kind"] == "error" {
+                assert_eq!(
+                    state["activity"]["error"]["code"],
+                    "shell_update_check_failed"
+                );
+                return;
+            }
+        }
+        panic!("Expected the menu check's manual error");
+    })
+    .await
+    .expect("menu started a check with automatic checks off");
 }
 
 #[tokio::test]

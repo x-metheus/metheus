@@ -28,6 +28,7 @@ mod workspace_path;
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
+use std::time::Instant;
 use std::{env, io};
 
 use anyhow::{Context, Result};
@@ -46,6 +47,11 @@ use tokio::time::timeout_at;
 
 use crate::store::{Store, schema};
 
+/// Build version shared by the daemon's diagnostics and release tooling.
+const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn main() -> AppExit {
@@ -126,6 +132,7 @@ fn run(command: Command) -> Result<AppExit> {
 }
 
 fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
+    let started_at = Instant::now();
     let instance = home.initialize(random_secret::<32>)?;
     let connection = schema::open(&home.database())?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
@@ -194,6 +201,7 @@ fn serve(mut home: LockedDaemonHome) -> Result<AppExit> {
         instance.id,
         recall.clone(),
         desktops.clone(),
+        started_at,
     )
     .layer(axum::Extension(mcp.clone()));
     match env::var(DESKTOP_INGRESS_ENV) {

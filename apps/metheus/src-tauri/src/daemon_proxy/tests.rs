@@ -560,6 +560,11 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         .expect("valid fixture connection");
     for request in [
         json!({"method": "POST", "path": "/internal/shutdown"}),
+        json!({"method": "GET", "path": "/internal/diagnostics"}),
+        json!({"method": "POST", "path": "/diagnostics"}),
+        json!({"method": "HEAD", "path": "/diagnostics"}),
+        json!({"method": "GET", "path": "/diagnostics?"}),
+        json!({"method": "GET", "path": "/diagnostics?detail=true"}),
         json!({"method": "POST", "path": "/api/pairing/exchange"}),
         json!({"method": "GET", "path": "/bots/abc/events"}),
         json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
@@ -596,6 +601,64 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
         json!({"connectionGeneration": "0", "status": 200, "outcome": {"kind": "json", "body": []}})
     );
     server.join().expect("daemon served request");
+}
+
+#[test]
+fn diagnostics_passes_through_the_paired_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let body = r#"{"buildVersion":"1.2.3","protocolVersion":7,"os":"linux","osVersion":"6.12.1","arch":"x86_64","uptimeSeconds":42,"recentErrors":[],"lastPanic":null}"#;
+    let server = fixture.reply("GET /diagnostics HTTP/1.1", "200 OK", body);
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/diagnostics"}),
+    )
+    .expect("get diagnostics through IPC");
+    server.join().expect("daemon served diagnostics");
+    assert_eq!(response["connectionGeneration"], "0");
+    assert_eq!(response["status"], 200);
+    assert_eq!(
+        response["outcome"]["body"],
+        serde_json::from_str::<Value>(body).unwrap()
+    );
+}
+
+#[test]
+fn desktop_diagnostics_works_without_pairing_and_requires_the_main_webview() {
+    let (_app, window) = mock_window(
+        "main",
+        Proxy::new(None, ConnectionGeneration::INITIAL),
+        None,
+    );
+    let mut response = invoke_window(&window, "desktop_diagnostics", json!({})).unwrap();
+    let os_version = response
+        .as_object_mut()
+        .unwrap()
+        .remove("osVersion")
+        .unwrap();
+    assert!(os_version
+        .as_str()
+        .is_some_and(|version| !version.is_empty()));
+    assert_eq!(
+        response,
+        json!({
+            "appVersion": window.package_info().version.to_string(),
+            "protocolVersion": 7,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "recentErrors": [],
+            "lastPanic": null,
+        })
+    );
+    let error = invoke(
+        "secondary",
+        Proxy::new(None, ConnectionGeneration::INITIAL),
+        "desktop_diagnostics",
+        json!({}),
+    )
+    .expect_err("desktop diagnostics requires the main WebView");
+    assert_eq!(error["code"], "shell_command_failed");
 }
 
 #[test]
@@ -1264,6 +1327,7 @@ fn mock_window_with(
         builder
             .manage(CurrentProxy::new(proxy))
             .invoke_handler(tauri::generate_handler![
+                crate::diagnostics::desktop_diagnostics,
                 daemon_json_request,
                 attachments::preview_daemon_attachment,
                 attachments::download_daemon_attachment,

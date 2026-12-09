@@ -22,6 +22,7 @@ export const zhHans = {
   "about.open": "打开关于页面",
   "about.appVersion": "应用版本 {version}",
   "about.checkForUpdates": "检查更新",
+  "about.automaticUpdateChecks": "自动检查更新",
   "about.updateChecking": "正在检查更新…",
   "about.updateDownloading": "正在下载 Metheus {version}…",
   "about.updateReady": "Metheus {version} 已准备就绪",
@@ -29,6 +30,9 @@ export const zhHans = {
   "update.releaseNotes": "发行说明",
   "update.later": "稍后",
   "about.updateUpToDate": "Metheus 已是最新版本。",
+  "about.daemonVersion": "Agent Daemon 版本 {version}",
+  "about.daemonVersionLoading": "正在检查 Agent Daemon 版本…",
+  "about.daemonVersionUnavailable": "无法获取 Agent Daemon 版本（{code}）",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "后台操作已有结果，可在对话中查看。",
@@ -39,6 +43,7 @@ export const zhHans = {
 
   "native.menu.application": "Metheus",
   "native.menu.about": "关于 Metheus",
+  "native.menu.checkForUpdates": "检查更新…",
   "native.menu.services": "服务",
   "native.menu.hide": "隐藏 Metheus",
   "native.menu.hideOthers": "隐藏其他应用",

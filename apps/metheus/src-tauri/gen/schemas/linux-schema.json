@@ -393,6 +393,12 @@
           "markdownDescription": "Enables the daemon_json_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the desktop_diagnostics command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-diagnostics",
+          "markdownDescription": "Enables the desktop_diagnostics command without any pre-configured scope."
+        },
+        {
           "description": "Enables the download_daemon_attachment command without any pre-configured scope.",
           "type": "string",
           "const": "allow-download-daemon-attachment",
@@ -501,6 +507,12 @@
           "markdownDescription": "Enables the set_application_menu_labels command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_automatic_update_checks command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-automatic-update-checks",
+          "markdownDescription": "Enables the set_automatic_update_checks command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_desktop_tools_enabled command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-desktop-tools-enabled",
@@ -571,6 +583,12 @@
           "type": "string",
           "const": "deny-daemon-json-request",
           "markdownDescription": "Denies the daemon_json_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the desktop_diagnostics command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-diagnostics",
+          "markdownDescription": "Denies the desktop_diagnostics command without any pre-configured scope."
         },
         {
           "description": "Denies the download_daemon_attachment command without any pre-configured scope.",
@@ -679,6 +697,12 @@
           "type": "string",
           "const": "deny-set-application-menu-labels",
           "markdownDescription": "Denies the set_application_menu_labels command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_automatic_update_checks command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-automatic-update-checks",
+          "markdownDescription": "Denies the set_automatic_update_checks command without any pre-configured scope."
         },
         {
           "description": "Denies the set_desktop_tools_enabled command without any pre-configured scope.",
