@@ -60,6 +60,7 @@ export const enProblems = problemMessages({
   shell_update_unavailable: "A newer version of Metheus is not available yet.",
   shell_update_daemon_stop_failed: "Could not stop the Managed Agent Daemon for the update. Stop it and try again.",
   shell_update_install_failed: "Could not install the Metheus update. Try again or install the latest release manually.",
+  shell_daemon_update_timeout: "The Agent Daemon did not report version {target} within 60 seconds. Check the service status and logs on its host, then follow the rollback steps in the Agent Daemon guide.",
   shell_mcp_callback_failed: "Metheus could not receive the MCP authorization result. Start authorization again.",
   shell_mcp_callback_limit: "Too many MCP authorizations are pending. Cancel one and try again.",
   shell_notification_failed: "Could not show the Device Notification. Check the system notification settings for Metheus.",

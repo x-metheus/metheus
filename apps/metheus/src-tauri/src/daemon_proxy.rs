@@ -4,6 +4,7 @@ use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
+use metheus_daemon_instance::MIN_DAEMON_PROTOCOL_VERSION;
 use metheus_protocol::{
     diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
 };
@@ -16,7 +17,8 @@ use tauri::{Manager, Runtime, State, Webview};
 use tokio::sync::{oneshot, OnceCell};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent_daemon::{daemon_request_error, probe_remote_protocol, LocalDaemon};
+use crate::agent_daemon::{daemon_request_error, probe_remote_health, LocalDaemon};
+use crate::connection::is_daemon_update_request;
 use crate::connection_ipc::{
     CancellationHandle, CancellationId, ConnectionGeneration, ConnectionScope,
 };
@@ -52,6 +54,7 @@ pub(super) struct Proxy {
     pub(super) connection: Option<Connection>,
     pub(super) generation: ConnectionGeneration,
     https: OnceCell<Client>,
+    outdated_remote_protocol: Mutex<Option<u32>>,
     retired: CancellationToken,
     requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
 }
@@ -80,6 +83,7 @@ impl Proxy {
             connection,
             generation,
             https: OnceCell::new(),
+            outdated_remote_protocol: Mutex::new(None),
             retired: CancellationToken::new(),
             requests: Mutex::new(HashMap::new()),
         }
@@ -319,6 +323,9 @@ impl JsonRequest {
             Method::from_bytes(self.method.as_bytes()).map_err(|_| request_denied("method"))?;
         if self.body.is_some() && !matches!(method, Method::POST | Method::PUT | Method::PATCH) {
             return Err(request_denied("body"));
+        }
+        if is_daemon_update_request(&method, &self.path) {
+            return Ok(method);
         }
         let (path, query) = self
             .path
@@ -663,6 +670,18 @@ async fn paired_request<R: Runtime>(
     method: Method,
     path: &str,
 ) -> Result<RequestBuilder, ShellError> {
+    if !is_daemon_update_request(&method, path) {
+        let outdated = *proxy
+            .outdated_remote_protocol
+            .lock()
+            .expect("proxy protocol lock poisoned");
+        if let Some(version) = outdated {
+            return Err(ShellError::protocol_mismatch(
+                version,
+                connection.base_url.clone(),
+            ));
+        }
+    }
     connection
         .daemon_request(&webview.state::<LocalDaemon>(), method, path, proxy.https())
         .await
@@ -678,7 +697,7 @@ pub(super) struct DaemonHealthObservation {
     instance_id: uuid::Uuid,
 }
 
-/// Verify the Agent Daemon's protocol using its unauthenticated health endpoint.
+/// Read verified health, including the identity of an Agent Daemon below the protocol floor.
 #[tauri::command]
 #[specta::specta]
 pub(super) async fn probe_daemon_protocol<R: Runtime>(
@@ -693,12 +712,21 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
         .run(&scope, cancellation_id, async {
             let url = proxy.probe_origin(&scope)?;
             let health = if url.scheme() == "https" {
-                probe_remote_protocol(
+                let health = probe_remote_health(
                     proxy.https().await?,
                     &scope.expected_origin,
                     Duration::from_secs(5),
                 )
-                .await?
+                .await?;
+                if proxy.connection.is_some() {
+                    *proxy
+                        .outdated_remote_protocol
+                        .lock()
+                        .expect("proxy protocol lock poisoned") = (health.protocol_version
+                        < MIN_DAEMON_PROTOCOL_VERSION)
+                        .then_some(health.protocol_version);
+                }
+                health
             } else {
                 let id = proxy
                     .connection
@@ -707,8 +735,9 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
                     .and_then(|connection| connection.local_instance_id);
                 webview
                     .state::<LocalDaemon>()
-                    .probe_verified_protocol(&scope.expected_origin, id)
+                    .verified_connection(&scope.expected_origin, id)
                     .await?
+                    .1
             };
             Ok(DaemonHealthObservation {
                 connection_generation: scope.connection_generation,

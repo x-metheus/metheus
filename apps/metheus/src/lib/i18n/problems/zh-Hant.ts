@@ -61,6 +61,7 @@ export const zhHantProblems = problemMessages({
   shell_update_unavailable: "目前沒有可用的 Metheus 新版本。",
   shell_update_daemon_stop_failed: "無法停止更新所需的受管理 Agent Daemon。請停止 Agent Daemon 後再試一次。",
   shell_update_install_failed: "無法安裝 Metheus 更新。請重試，或手動安裝最新版本。",
+  shell_daemon_update_timeout: "Agent Daemon 在 60 秒內未回報 {target} 版。請先檢查其所在電腦上的服務狀態與日誌，再依照 Agent Daemon 指南中的步驟復原上一版。",
   shell_mcp_callback_failed: "Metheus 無法接收 MCP 授權結果。請重新開始授權。",
   shell_mcp_callback_limit: "有太多 MCP 授權正在進行。請取消一項後再試一次。",
   shell_notification_failed: "無法顯示裝置通知。請檢查 Metheus 的系統通知設定。",

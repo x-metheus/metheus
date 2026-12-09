@@ -61,6 +61,7 @@ export const jaProblems = problemMessages({
   shell_update_unavailable: "Metheus の新しいバージョンはまだ利用できません。",
   shell_update_daemon_stop_failed: "更新に必要な管理対象の Agent Daemon を停止できませんでした。Agent Daemon を停止してから、もう一度お試しください。",
   shell_update_install_failed: "Metheus の更新をインストールできませんでした。再試行するか、最新リリースを手動でインストールしてください。",
+  shell_daemon_update_timeout: "Agent Daemon は 60 秒以内にバージョン {target} を報告しませんでした。ホストのサービス状態とログを確認してから、Agent Daemon ガイドのロールバック手順に従ってください。",
   shell_mcp_callback_failed: "Metheus が MCP の認証結果を受け取れませんでした。認証をやり直してください。",
   shell_mcp_callback_limit: "進行中の MCP 認証が多すぎます。いずれかをキャンセルして再試行してください。",
   shell_notification_failed: "デバイス通知を表示できませんでした。システムで Metheus の通知設定を確認してください。",

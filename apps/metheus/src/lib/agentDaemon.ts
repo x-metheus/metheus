@@ -185,6 +185,13 @@ export function isRetryableMessageSendError(error: unknown): boolean {
 const messageSendRetryDelays = [250, 500];
 
 type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
+const updatePath = "/update";
+const installUpdatePath = "/update/install";
+
+export interface DaemonUpdateStatus {
+  version: string;
+  state: { kind: "idle" } | { kind: "downloading" | "ready"; version: string } | { kind: "unavailable"; reason: string };
+}
 
 async function pairedScope(): Promise<ConnectionScope> {
   const visible = visibleConnectionScope();
@@ -201,10 +208,13 @@ async function request(path: string, options: JsonRequestOptions = {}, expectedS
   const { signal } = options;
   signal?.throwIfAborted();
   const scope = expectedScope ?? await pairedScope();
+  const method = options.method ?? "GET";
+  const updateOperation = (method === "GET" && path === updatePath) || (method === "POST" && path === installUpdatePath);
   const mismatch = protocolMismatch(scope.expectedOrigin, scope.connectionGeneration);
-  if (mismatch) throw mismatch;
+  if (mismatch && !updateOperation) throw mismatch;
+  if (updateOperation) await assertActiveScope(scope);
   const response = await withDaemonCancellation(scope, signal, cancellationId => commands.daemonJsonRequest(scope, {
-    method: options.method ?? "GET", path, body: options.body ?? null,
+    method, path, body: options.body ?? null,
   }, cancellationId)).catch(async (cause: unknown) => {
     signal?.throwIfAborted();
     await throwNativeHealthMismatch(cause, scope, signal);
@@ -296,6 +306,18 @@ const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export const agentDaemon = {
+  async updateStatus(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonUpdateStatus> {
+    const status = await json<DaemonUpdateStatus>(updatePath, { signal }, scope);
+    if (typeof status?.version !== "string" || !status.version || typeof status.state?.kind !== "string" ||
+      (status.state.kind === "ready" && (typeof status.state.version !== "string" || !status.state.version))) {
+      throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+    }
+    return status;
+  },
+  async installUpdate(scope: ConnectionScope, version: string, signal: AbortSignal): Promise<void> {
+    const response = await request(installUpdatePath, { method: "POST", body: JSON.stringify({ version }), signal }, scope);
+    if (response.status !== 202) throw new DaemonError(response.status, { code: "shell_daemon_response_invalid" });
+  },
   async diagnostics(signal: AbortSignal, scope: ConnectionScope): Promise<DaemonDiagnostics> {
     const diagnostics = await json<DaemonDiagnostics>("/diagnostics", { signal }, scope);
     if (typeof diagnostics?.buildVersion !== "string" || diagnostics.buildVersion.trim() === "") {
