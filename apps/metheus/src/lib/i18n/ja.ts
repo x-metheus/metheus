@@ -21,6 +21,11 @@ export const ja = {
   "about.title": "このアプリについて",
   "about.open": "アプリ情報を表示",
   "about.appVersion": "アプリのバージョン {version}",
+  "about.checkForUpdates": "更新を確認",
+  "about.updateChecking": "更新を確認しています…",
+  "about.updateDownloading": "Metheus {version} をダウンロードしています…",
+  "about.updateReady": "Metheus {version} をインストールできます",
+  "about.updateUpToDate": "Metheus は最新です。",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "バックグラウンド作業の結果を会話で確認できます。",

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { Window } from "happy-dom";
+import { Window, type Element as DomElement } from "happy-dom";
 import { act } from "react";
-import type { BootstrapState, JsonRequest } from "../../src/lib/generated/bindings.ts";
+import type { BootstrapState, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 
 async function exercise(entry: string) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
@@ -20,7 +20,14 @@ async function exercise(entry: string) {
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
   });
-  const baseUrl = entry === "onboarding" || entry === "menu" ? null : "https://daemon.example";
+  const download = Promise.withResolvers<void>();
+  const verify = Promise.withResolvers<void>();
+  let updates: UpdateState = { activity: { kind: "idle", checked: false }, ready: null };
+  async function publishUpdate(state: UpdateState) {
+    updates = state;
+    await emit("update-state-changed", updates);
+  }
+  const baseUrl = entry === "onboarding" || entry === "menu" || entry === "update" ? null : "https://daemon.example";
   mockWindows("main");
   mockIPC((command, payload) => {
     switch (command) {
@@ -29,6 +36,21 @@ async function exercise(entry: string) {
         localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
         preferredLanguages: ["en"], macos: entry === "menu", protocol: { version: 6 }, problem: null, appVersion: "1.2.3",
       } satisfies BootstrapState;
+      case "app_update_state": return updates;
+      case "check_for_app_update": return (async () => {
+        const { ready } = updates;
+        await publishUpdate({ activity: { kind: "checking" }, ready });
+        if (ready) {
+          const error = { code: "shell_update_check_failed", message: "fixture check error" } as const;
+          await publishUpdate({ activity: { kind: "error", error }, ready });
+          throw error;
+        }
+        await download.promise;
+        await publishUpdate({ activity: { kind: "downloading", version: "2.0.0" }, ready: null });
+        await verify.promise;
+        await publishUpdate({ activity: { kind: "idle", checked: true }, ready: { version: "2.0.0", protocolVersion: 7 } });
+        return null;
+      })();
       case "set_application_menu_labels":
       case "pending_pairing_request":
       case "register_daemon_request":
@@ -62,7 +84,7 @@ async function exercise(entry: string) {
     throw new Error(`Missing ${description}. Visible text: ${document.body.textContent}`);
   }
 
-  async function click(label: string, container = document.body) {
+  async function click(label: string, container: DomElement = document.body) {
     const button = await until(() => [...container.querySelectorAll("button")]
       .find(button => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label), label);
     await act(async () => { button.focus(); button.click(); });
@@ -82,6 +104,23 @@ async function exercise(entry: string) {
   const dialog = await until(() => [...document.querySelectorAll('[role="dialog"]')]
     .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
   assert.match(dialog.textContent ?? "", /App version 1\.2\.3/);
+
+  if (entry === "update") {
+    await click("Check for updates", dialog);
+    await until(() => dialog.textContent?.includes("Checking for updates…") || undefined, "checking status");
+    assert.ok([...dialog.querySelectorAll("button")].find(button => button.textContent === "Check for updates")?.disabled);
+    await act(async () => download.resolve());
+    await until(() => dialog.textContent?.includes("Downloading Metheus 2.0.0…") || undefined, "downloading status");
+    await act(async () => verify.resolve());
+    await until(() => dialog.textContent?.includes("Metheus 2.0.0 is ready") || undefined, "ready status");
+    assert.equal([...dialog.querySelectorAll("button")].find(button => button.textContent === "Check for updates")?.disabled, false);
+
+    await click("Check for updates", dialog);
+    const alert = await until(() => dialog.querySelector('[role="alert"]'), "coded update error");
+    assert.match(alert.textContent ?? "", /Could not check for a Metheus update/);
+    assert.match(dialog.textContent ?? "", /Metheus 2\.0\.0 is ready/);
+    assert.doesNotMatch(dialog.textContent ?? "", /fixture check error/);
+  }
 
   if (entry === "settings") {
     const focused = await until(() => dialog.contains(document.activeElement) ? document.activeElement : null, "focus in About");

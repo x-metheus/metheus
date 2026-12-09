@@ -351,6 +351,12 @@
           "markdownDescription": "Enables the acknowledge_daemon_stream command without any pre-configured scope."
         },
         {
+          "description": "Enables the app_update_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-app-update-state",
+          "markdownDescription": "Enables the app_update_state command without any pre-configured scope."
+        },
+        {
           "description": "Enables the bootstrap command without any pre-configured scope.",
           "type": "string",
           "const": "allow-bootstrap",
@@ -367,6 +373,12 @@
           "type": "string",
           "const": "allow-cancel-mcp-oauth-callback",
           "markdownDescription": "Enables the cancel_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_for_app_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-for-app-update",
+          "markdownDescription": "Enables the check_for_app_update command without any pre-configured scope."
         },
         {
           "description": "Enables the check_update command without any pre-configured scope.",
@@ -525,6 +537,12 @@
           "markdownDescription": "Denies the acknowledge_daemon_stream command without any pre-configured scope."
         },
         {
+          "description": "Denies the app_update_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-app-update-state",
+          "markdownDescription": "Denies the app_update_state command without any pre-configured scope."
+        },
+        {
           "description": "Denies the bootstrap command without any pre-configured scope.",
           "type": "string",
           "const": "deny-bootstrap",
@@ -541,6 +559,12 @@
           "type": "string",
           "const": "deny-cancel-mcp-oauth-callback",
           "markdownDescription": "Denies the cancel_mcp_oauth_callback command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_for_app_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-for-app-update",
+          "markdownDescription": "Denies the check_for_app_update command without any pre-configured scope."
         },
         {
           "description": "Denies the check_update command without any pre-configured scope.",

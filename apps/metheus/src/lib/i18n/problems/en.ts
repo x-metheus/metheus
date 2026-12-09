@@ -55,6 +55,7 @@ export const enProblems = problemMessages({
   shell_image_format_unsupported: "Use a link that serves a PNG, JPEG, GIF, or WebP image in a supported encoding.",
   shell_image_too_large: "The image exceeds {max_mib} MiB. Choose a smaller image.",
   shell_update_check_failed: "Could not check for a Metheus update. Check your connection and try again.",
+  shell_update_download_failed: "Could not download or prepare the Metheus update. Try again.",
   shell_update_unavailable: "A newer version of Metheus is not available yet.",
   shell_update_daemon_stop_failed: "Could not stop the Managed Agent Daemon for the update. Stop it and try again.",
   shell_update_install_failed: "Could not install the Metheus update. Try again or install the latest release manually.",

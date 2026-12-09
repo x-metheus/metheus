@@ -511,6 +511,7 @@ pub enum ShellProblem {
         max_mib: u32,
     },
     ShellUpdateCheckFailed,
+    ShellUpdateDownloadFailed,
     ShellUpdateUnavailable,
     ShellUpdateDaemonStopFailed,
     ShellUpdateInstallFailed,

@@ -56,6 +56,7 @@ export const jaProblems = problemMessages({
   shell_image_format_unsupported: "対応するエンコード形式の PNG、JPEG、GIF、WebP 画像へのリンクを使用してください。",
   shell_image_too_large: "画像のサイズが {max_mib} MiB を超えています。小さい画像を選んでください。",
   shell_update_check_failed: "Metheus の更新を確認できませんでした。接続を確認して再試行してください。",
+  shell_update_download_failed: "Metheus の更新をダウンロードできなかったか、準備できませんでした。再試行してください。",
   shell_update_unavailable: "Metheus の新しいバージョンはまだ利用できません。",
   shell_update_daemon_stop_failed: "更新に必要な管理対象の Agent Daemon を停止できませんでした。Agent Daemon を停止してから、もう一度お試しください。",
   shell_update_install_failed: "Metheus の更新をインストールできませんでした。再試行するか、最新リリースを手動でインストールしてください。",

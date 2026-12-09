@@ -82,6 +82,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_image_download_failed: "retry",
   shell_update_check_failed: "retry",
   shell_update_daemon_stop_failed: "retry",
+  shell_update_download_failed: "retry",
   shell_update_install_failed: "retry",
   shell_mcp_callback_failed: "retry",
   // Turn failures (#177)

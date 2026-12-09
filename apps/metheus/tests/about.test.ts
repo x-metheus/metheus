@@ -32,3 +32,7 @@ test("the Desktop Settings About section opens the root About dialog", async () 
 test("the macOS About menu event opens About without a workspace", async () => {
   await exerciseAbout("menu");
 });
+
+test("About shows checking, downloading, and ready while a manual check runs", async () => {
+  await exerciseAbout("update");
+});

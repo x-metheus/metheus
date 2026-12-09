@@ -21,6 +21,8 @@ fn main() {
             "save_remote_image",
             "check_update",
             "install_update",
+            "app_update_state",
+            "check_for_app_update",
             "ensure_local_daemon",
             "set_local_daemon_mode",
             "set_desktop_tools_enabled",
