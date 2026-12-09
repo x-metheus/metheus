@@ -24,6 +24,9 @@ export const en = {
   "about.updateDownloading": "Downloading Metheus {version}…",
   "about.updateReady": "Metheus {version} is ready",
   "about.updateUpToDate": "Metheus is up to date.",
+  "about.daemonVersion": "Agent Daemon version {version}",
+  "about.daemonVersionLoading": "Checking the Agent Daemon version…",
+  "about.daemonVersionUnavailable": "Agent Daemon version unavailable ({code})",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "A background result is ready in the Conversation.",

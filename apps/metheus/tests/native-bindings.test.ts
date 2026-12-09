@@ -536,7 +536,7 @@ test("background result notifications pass the Bot summary through verbatim", as
 test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch from the %s opens the upgrade screen", async path => {
   const baseUrl = "https://protocol-five.example";
   const respondWithMismatch = (_url: string | URL | Request, options?: RequestInit) => {
-    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("6");
+    expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("7");
     return Response.json({
       code: "protocol_version_mismatch",
       message: "the desktop and Agent Daemon protocol versions must match",
@@ -575,7 +575,7 @@ test.each(["HTTP request", "native attachment download"])("a protocol-5 mismatch
       const versions = Object.fromEntries([...browser.document.querySelectorAll("dt")].map(label => [
         label.textContent, label.nextElementSibling?.textContent,
       ]));
-      expect(versions).toEqual({ Metheus: "Protocol 6", "Agent Daemon": "Protocol 5" });
+      expect(versions).toEqual({ Metheus: "Protocol 7", "Agent Daemon": "Protocol 5" });
     });
   } finally {
     const mismatch = protocolMismatch(baseUrl);
@@ -593,7 +593,7 @@ test("the protocol upgrade screen checks for and applies the native update", asy
     install_update: () => { updateCalls.push("install"); return null; },
   } });
   const bootstrap = await bootstrapConnection();
-  const mismatch = reportProtocolMismatch(baseUrl, 7, bootstrap.protocol.version);
+  const mismatch = reportProtocolMismatch(baseUrl, 8, bootstrap.protocol.version);
   try {
     await withNativeDesktop(bootstrap, { paired: false, baseUrl }, async browser => {
       const button = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Check for updates");

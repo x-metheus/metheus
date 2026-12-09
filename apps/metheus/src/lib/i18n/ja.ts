@@ -26,6 +26,9 @@ export const ja = {
   "about.updateDownloading": "Metheus {version} をダウンロードしています…",
   "about.updateReady": "Metheus {version} をインストールできます",
   "about.updateUpToDate": "Metheus は最新です。",
+  "about.daemonVersion": "Agent Daemon のバージョン {version}",
+  "about.daemonVersionLoading": "Agent Daemon のバージョンを確認しています…",
+  "about.daemonVersionUnavailable": "Agent Daemon のバージョンを取得できません（{code}）",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "バックグラウンド作業の結果を会話で確認できます。",

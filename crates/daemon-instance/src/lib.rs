@@ -11,12 +11,14 @@ use zeroize::Zeroizing;
 
 mod home;
 mod http;
+mod os_version;
 
 pub use home::{
     DaemonHome, DaemonHomeError, LockedDaemonHome, prepare_database_backups,
     tighten_database_backup_permissions,
 };
 pub use http::{ReadBoundedError, read_bounded_into};
+pub use os_version::os_version;
 
 const WORKSPACE: &str = "workspace";
 
@@ -155,7 +157,7 @@ pub const MANAGED_SHUTDOWN_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 pub const MANAGED_SESSION_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Header sent with paired-device requests to the Agent Daemon.
 pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";

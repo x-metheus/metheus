@@ -7,6 +7,7 @@ mod connection;
 mod connection_ipc;
 mod daemon_proxy;
 mod desktop_tools;
+mod diagnostics;
 mod http;
 mod logging;
 mod mcp_oauth_callback;

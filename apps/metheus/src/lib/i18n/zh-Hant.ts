@@ -26,6 +26,9 @@ export const zhHant = {
   "about.updateDownloading": "正在下載 Metheus {version}…",
   "about.updateReady": "Metheus {version} 已準備就緒",
   "about.updateUpToDate": "Metheus 已是最新版本。",
+  "about.daemonVersion": "Agent Daemon 版本 {version}",
+  "about.daemonVersionLoading": "正在檢查 Agent Daemon 版本…",
+  "about.daemonVersionUnavailable": "無法取得 Agent Daemon 版本（{code}）",
 
   "native.notification.title": "{botName} · Metheus",
   "native.notification.backgroundResult": "背景作業已產生結果，可在對話中查看。",

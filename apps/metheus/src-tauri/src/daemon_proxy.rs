@@ -373,7 +373,7 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("POST", ["bots", _, "work" | "tools", _, "retry"], None)
         | ("POST", ["bots", _, "approvals" | "credential-requests", _], None)
         | ("GET", ["bots", _, "credential-requests"], Some("status=pending"))
-        | ("GET", ["credential-recoveries"], None)
+        | ("GET", ["credential-recoveries" | "diagnostics"], None)
         | ("POST", ["credential-requests", "host-bindings"], None)
         | ("GET", ["bots", _, "scheduled-tasks"], None)
         | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)

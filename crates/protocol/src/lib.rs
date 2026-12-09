@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod diagnostics;
+
 /// Stable problem codes returned by the Agent Daemon and their display parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", content = "params", rename_all = "snake_case")]
