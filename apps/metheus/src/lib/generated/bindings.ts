@@ -39,7 +39,7 @@ export const commands = {
 	appUpdateState: (options?: InvokeOptions) => typedError<UpdateState, ShellError>(__TAURI_INVOKE("app_update_state", undefined, options)),
 	checkForAppUpdate: (options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("check_for_app_update", undefined, options)),
 	/**  Install the requested release from the verified cache and restart Metheus. */
-	installUpdate: (version: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", { version }, options)),
+	installUpdate: (version: string, confirmation: InstallConfirmationLabels, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("install_update", { version, confirmation }, options)),
 	setAutomaticUpdateChecks: (enabled: boolean, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_automatic_update_checks", { enabled }, options)),
 	ensureLocalDaemon: (initialize: boolean, retry: boolean | null, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<LocalReadiness | null, ShellError>(__TAURI_INVOKE("ensure_local_daemon", { initialize, retry, connectionGeneration }, options)),
 	setLocalDaemonMode: (mode: LocalLifecycleMode, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("set_local_daemon_mode", { mode, connectionGeneration }, options)),
@@ -225,6 +225,13 @@ export type DiagnosticPanic = {
 	version: string,
 	/**  Workspace-relative `file:line`, or `redacted`. */
 	location: string,
+};
+
+export type InstallConfirmationLabels = {
+	title: string,
+	message: string,
+	manualMessage: string,
+	cancel: string,
 };
 
 export type JsonOutcome = { kind: "json"; body: unknown } | { kind: "empty" } | { kind: "problem"; problem: ProblemBody } | { kind: "protocol_mismatch"; protocolVersion: number };

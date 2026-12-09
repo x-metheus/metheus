@@ -407,17 +407,8 @@ async fn app_bound_exit_waits_for_the_adopted_daemon_to_finish_shutdown() {
         .set_lifecycle_mode(LocalLifecycleMode::AppBound, &registrar)
         .unwrap();
 
-    // Both the desktop's restart code and a Windows updater exit skip the daemon entirely.
-    daemon
-        .shutdown_on_exit(crate::RESTART_EXIT_CODE, &crate::UpdateExit::default())
-        .await
-        .unwrap();
-    let updater_exit = crate::UpdateExit(std::sync::atomic::AtomicBool::new(true));
-    daemon.shutdown_on_exit(0, &updater_exit).await.unwrap();
-
     // A standalone restart of the same Daemon Home may leave a stale session file.
-    let normal_exit = crate::UpdateExit::default();
-    let (standalone_exit, ()) = tokio::join!(daemon.shutdown_on_exit(0, &normal_exit), async {
+    let (standalone_exit, ()) = tokio::join!(daemon.shutdown_on_exit(), async {
         report_health(&listener, SERVICE, id).await;
         report_managed_session(&listener, &token, None).await;
     });
@@ -472,10 +463,7 @@ async fn app_bound_exit_stops_the_managed_daemon_before_pairing_is_saved() {
         step_one().await;
         daemon.set_saved_instance(Some(&local)).await;
         daemon.set_saved_instance(replacement.as_ref()).await;
-        daemon
-            .shutdown_on_exit(0, &crate::UpdateExit::default())
-            .await
-            .unwrap();
+        daemon.shutdown_on_exit().await.unwrap();
         assert!(session.exists());
         assert!(
             tokio::time::timeout(Duration::from_millis(20), listener.accept())
@@ -608,10 +596,7 @@ async fn app_bound_exit_after_a_remote_switch_ignores_the_old_daemon_config() {
             .unwrap();
     daemon.set_saved_instance(Some(&remote)).await;
 
-    daemon
-        .shutdown_on_exit(0, &crate::UpdateExit::default())
-        .await
-        .unwrap();
+    daemon.shutdown_on_exit().await.unwrap();
     assert!(fixture.session().exists());
 }
 
@@ -745,9 +730,7 @@ async fn assert_managed_shutdown(
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
         let (result, ()) = tokio::join!(
             async {
-                daemon
-                    .shutdown_on_exit(0, &crate::UpdateExit::default())
-                    .await?;
+                daemon.shutdown_on_exit().await?;
                 assert!(
                     !session.exists(),
                     "the desktop exited before the daemon finished draining"

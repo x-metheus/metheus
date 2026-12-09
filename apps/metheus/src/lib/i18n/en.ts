@@ -29,6 +29,8 @@ export const en = {
   "about.daemonVersionLoading": "Checking the Agent Daemon version…",
   "about.daemonVersionUnavailable": "Agent Daemon version unavailable ({code})",
   "update.installAndRestart": "Install and restart",
+  "update.confirmRestart": "Metheus and the local Agent Daemon will restart. Work in progress will be interrupted.",
+  "update.confirmRestartManual": "In manual mode, you must start the Agent Daemon again after the update.",
   "update.releaseNotes": "Release notes",
   "update.later": "Later",
 

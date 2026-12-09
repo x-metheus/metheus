@@ -38,7 +38,7 @@ export function AppUpdateBanner() {
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <AlertTitle role="status">{translate(locale, "about.updateReady", { version })}</AlertTitle>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" disabled={busy} onClick={() => void runAction("install", () => installAppUpdate(version))}>
+        <Button type="button" size="sm" disabled={busy} onClick={() => void runAction("install", () => installAppUpdate(version, locale))}>
           {pending === "install" && <Spinner data-icon="inline-start" />} {translate(locale, "update.installAndRestart")}
         </Button>
         <Button type="button" size="sm" variant="outline" disabled={busy}

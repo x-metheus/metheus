@@ -1,5 +1,7 @@
 import { resultOf } from "./daemonIpc.ts";
 import { commands, events, type UpdateState } from "./generated/bindings.ts";
+import { translate } from "./i18n/catalogs.ts";
+import type { Locale } from "./i18n/locale.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
 
 export function readAppUpdateState(): Promise<UpdateState> {
@@ -10,8 +12,13 @@ export async function checkForAppUpdate(): Promise<void> {
   await resultOf(commands.checkForAppUpdate());
 }
 
-export async function installAppUpdate(version: string): Promise<void> {
-  await resultOf(commands.installUpdate(version));
+export async function installAppUpdate(version: string, locale: Locale): Promise<void> {
+  await resultOf(commands.installUpdate(version, {
+    title: translate(locale, "update.installAndRestart"),
+    message: translate(locale, "update.confirmRestart"),
+    manualMessage: translate(locale, "update.confirmRestartManual"),
+    cancel: translate(locale, "settings.common.cancel"),
+  }));
 }
 
 export function syncAutomaticUpdateChecks(enabled: boolean): void {
