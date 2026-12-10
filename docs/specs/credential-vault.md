@@ -4,6 +4,8 @@ Status: Proposed for review before implementation.
 
 This specification uses the [Metheus glossary](../../GLOSSARY.md#language) and records the implementation requirements for [ADR 0022](../agents/adr/0022-credential-vault-boundaries.md), extending [ADR 0018](../agents/adr/0018-route-tools-through-agent-daemon.md) and [ADR 0021](../agents/adr/0021-simplify-daemon-home-and-startup.md).
 
+The original at-rest storage decision below was superseded for 0.1.x. Current storage, key handling and recovery requirements are in [Credential Vault encryption at rest](credential-vault-at-rest-encryption.md) and [ADR 0031](../agents/adr/0031-encrypt-credential-vault-secret-values.md).
+
 ## Problem Statement
 
 Users want **Bots** to act on external APIs, authenticated services, and local or remote command-line workflows on their behalf—using personal API tokens, website logins, or one-time values such as verification codes and `sudo` passwords—without pasting secrets into chat. Pasting secrets into a **Conversation** exposes plaintext to model prompts, third-party LLM providers, **Message History**, **Observational Memory**, tool transcripts, and logs, and makes prompt-injection exfiltration trivial.
