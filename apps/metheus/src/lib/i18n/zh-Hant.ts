@@ -19,8 +19,10 @@ export const zhHant = {
   "general.language": "介面語言",
   "general.systemFallback": "跟隨系統 ({language})",
 
+  "onboarding.havingTrouble": "遇到問題？",
   "about.title": "關於",
-  "about.open": "開啟關於頁面",
+  "about.appUpdates": "應用程式更新",
+  "about.diagnostics": "診斷與支援",
   "about.appVersion": "應用程式版本 {version}",
   "about.checkForUpdates": "檢查更新",
   "about.automaticUpdateChecks": "自動檢查更新",

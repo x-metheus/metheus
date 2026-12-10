@@ -7,12 +7,13 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { closeSettings, openSettings, selectSettingsSection, setAboutOpen, useAppUi, type SettingsSectionId } from "../../lib/appUiStore.ts";
+import { closeSettings, openSettings, selectSettingsSection, useAppUi, type SettingsSectionId } from "../../lib/appUiStore.ts";
 import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import { translate, type PlainMessageKey } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
+import { AboutSettings } from "../About.tsx";
 import { BotPermissions } from "./BotPermissions.tsx";
 import { ConnectApps } from "./ConnectApps.tsx";
 import { CredentialVault } from "./CredentialVault.tsx";
@@ -63,16 +64,14 @@ const sections: readonly SettingsSection[] = [
   },
   {
     id: "about", titleKey: "about.title", Icon: InfoIcon, View: AboutSettings,
-    items: [{ id: "settings-about", titleKey: "about.open", keywordsKey: "settings.keywords.about" }],
+    items: [
+      { id: "settings-about", titleKey: "native.menu.about", keywordsKey: "settings.keywords.about" },
+      { id: "about-app-updates", titleKey: "about.appUpdates", keywordsKey: "about.checkForUpdates" },
+      { id: "automatic-update-checks", titleKey: "about.automaticUpdateChecks", keywordsKey: "about.automaticUpdateChecks" },
+      { id: "about-diagnostics", titleKey: "about.diagnostics", keywordsKey: "diagnostics.reportProblem" },
+    ],
   },
 ];
-
-function AboutSettings() {
-  const { locale } = useDisplayLanguage();
-  return <Button id="settings-about" type="button" variant="outline" aria-haspopup="dialog" onClick={() => setAboutOpen(true)}>
-    {translate(locale, "about.open")}
-  </Button>;
-}
 
 const settingsHash = "#/settings";
 

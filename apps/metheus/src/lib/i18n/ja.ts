@@ -19,8 +19,10 @@ export const ja = {
   "general.language": "表示言語",
   "general.systemFallback": "システム ({language})",
 
+  "onboarding.havingTrouble": "お困りですか？",
   "about.title": "このアプリについて",
-  "about.open": "アプリ情報を表示",
+  "about.appUpdates": "アプリの更新",
+  "about.diagnostics": "診断とサポート",
   "about.appVersion": "アプリのバージョン {version}",
   "about.checkForUpdates": "更新を確認",
   "about.automaticUpdateChecks": "更新を自動的に確認",

@@ -19,8 +19,10 @@ export const zhHans = {
   "general.language": "界面语言",
   "general.systemFallback": "跟随系统 ({language})",
 
+  "onboarding.havingTrouble": "遇到问题？",
   "about.title": "关于",
-  "about.open": "打开关于页面",
+  "about.appUpdates": "应用更新",
+  "about.diagnostics": "诊断与支持",
   "about.appVersion": "应用版本 {version}",
   "about.checkForUpdates": "检查更新",
   "about.automaticUpdateChecks": "自动检查更新",
