@@ -4,6 +4,7 @@ use std::io::{self, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::ptr::NonNull;
 
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions, OpenOptionsExt};
@@ -53,26 +54,30 @@ pub(super) fn write_private(
     Ok(())
 }
 
+unsafe extern "C" {
+    fn acl_init(count: libc::c_int) -> *mut c_void;
+    fn acl_set_fd_np(fd: libc::c_int, acl: *mut c_void, acl_type: libc::c_uint) -> libc::c_int;
+    fn acl_free(acl: *mut c_void) -> libc::c_int;
+}
+
+struct Acl(NonNull<c_void>);
+
+impl Drop for Acl {
+    fn drop(&mut self) {
+        // SAFETY: This is the sole release of the ACL allocated by acl_init.
+        unsafe { acl_free(self.0.as_ptr()) };
+    }
+}
+
 fn remove_inherited_acl(file: &File) -> io::Result<()> {
     const ACL_TYPE_EXTENDED: libc::c_uint = 0x100;
 
-    unsafe extern "C" {
-        fn acl_init(count: libc::c_int) -> *mut c_void;
-        fn acl_set_fd_np(fd: libc::c_int, acl: *mut c_void, acl_type: libc::c_uint) -> libc::c_int;
-        fn acl_free(acl: *mut c_void) -> libc::c_int;
-    }
-
     // SAFETY: Zero requests an empty ACL. The function returns an owned handle or null.
     let acl = unsafe { acl_init(0) };
-    if acl.is_null() {
-        return Err(io::Error::last_os_error());
-    }
+    let acl = Acl(NonNull::new(acl).ok_or_else(io::Error::last_os_error)?);
     // SAFETY: The open file and allocated ACL remain valid for the duration of this call.
-    let result = unsafe { acl_set_fd_np(file.as_raw_fd(), acl, ACL_TYPE_EXTENDED) };
-    let error = (result != 0).then(io::Error::last_os_error);
-    // SAFETY: This is the sole release of the ACL allocated by acl_init above.
-    unsafe { acl_free(acl) };
-    match error {
+    let result = unsafe { acl_set_fd_np(file.as_raw_fd(), acl.0.as_ptr(), ACL_TYPE_EXTENDED) };
+    match (result != 0).then(io::Error::last_os_error) {
         // A filesystem without ACL support cannot inherit an ACL.
         Some(error) if error.kind() != io::ErrorKind::Unsupported => Err(error),
         _ => Ok(()),

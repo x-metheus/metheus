@@ -6,7 +6,7 @@ use std::{error, fmt};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
-use super::vault::{KeySource, encrypt_legacy_values};
+use super::vault::{KeySource, encrypt_legacy_values, finish_legacy_wal_cleanup};
 
 mod backup;
 pub(crate) use backup::BackupOperation;
@@ -17,6 +17,7 @@ mod v4;
 // "MTHS" in the SQLite file header. This marker is shared by all released schemas.
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const VAULT_ENCRYPTION_VERSION: i32 = 8;
 
 #[derive(Clone, Copy)]
 struct Migration {
@@ -244,6 +245,15 @@ fn initialize_with_key(
         }
     }
 
+    if found_version >= VAULT_ENCRYPTION_VERSION {
+        finish_legacy_wal_cleanup(db).map_err(|cause| OpenError::MigrationFailed {
+            from: VAULT_ENCRYPTION_VERSION - 1,
+            to: VAULT_ENCRYPTION_VERSION,
+            backup_path: None,
+            cause,
+        })?;
+    }
+
     let backup_path = match path {
         Some(path) if 0 < found_version && found_version < current_version => {
             Some(backup::create(db, path, found_version).map_err(OpenError::BackupFailed)?)
@@ -259,7 +269,13 @@ fn initialize_with_key(
     let completed =
         usize::try_from(found_version).expect("validated schema version is nonnegative");
     for (to, migration) in (1..=current_version).zip(migrations).skip(completed) {
-        if let Err(cause) = apply_migration(db, migration, to, source) {
+        let result = apply_migration(db, migration, to, source).and_then(|()| {
+            if to == VAULT_ENCRYPTION_VERSION {
+                finish_legacy_wal_cleanup(db)?;
+            }
+            Ok(())
+        });
+        if let Err(cause) = result {
             return Err(OpenError::MigrationFailed {
                 from: to - 1,
                 to,

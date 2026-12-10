@@ -6,7 +6,8 @@ use anyhow::Result;
 use rusqlite::Transaction;
 
 use super::{
-    Credential, FieldInput, Input, KeySource, VaultStore, WriteError, normalize_allowed_hosts, read,
+    Credential, FieldInput, Input, RuntimeKey, VaultStore, WriteError, normalize_allowed_hosts,
+    read,
 };
 use crate::credential_requests::{
     CAPTURE_NAME_LIMIT, CaptureError, Fulfillment, Persistence, Request,
@@ -16,33 +17,33 @@ use crate::ephemeral_credentials::SecretValue;
 impl VaultStore {
     pub(in crate::store) fn save_capture(
         tx: &Transaction<'_>,
-        key: &KeySource,
+        key: &RuntimeKey,
         request: &Request,
-        name: String,
-        allowed_hosts: Vec<String>,
-        mut values: BTreeMap<String, SecretValue>,
+        name: &str,
+        allowed_hosts: &[String],
+        values: &BTreeMap<String, SecretValue>,
     ) -> Result<(Fulfillment, String)> {
         if name.chars().count() > CAPTURE_NAME_LIMIT as usize {
             return Err(CaptureError::NameTooLong.into());
         }
-        request.validate_capture_fields(&values)?;
+        request.validate_capture_fields(values)?;
         let fields = request
             .fields
             .iter()
             .map(|field| FieldInput {
                 name: field.name.clone(),
                 label: Some(field.label.clone()),
-                value: values.remove(&field.name).map(Some),
+                value: values.get(&field.name).cloned().map(Some),
             })
             .collect();
         let saved = Self::create_in(
             tx,
             key,
-            Input {
+            &Input {
                 kind: Some(request.kind),
-                name: Some(name),
+                name: Some(name.to_owned()),
                 description: None,
-                allowed_hosts: Some(allowed_hosts),
+                allowed_hosts: Some(allowed_hosts.to_vec()),
                 require_approval_on_use: None,
                 allow_in_query: None,
                 revision: None,

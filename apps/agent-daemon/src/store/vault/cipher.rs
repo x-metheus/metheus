@@ -3,7 +3,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
 
 use super::ProtectionError;
-use super::key::{KeySource, KeyUse, MasterKey};
+use super::key::MasterKey;
 
 const VERSION: u8 = 1;
 const HEADER_LEN: usize = 1 + aead::NONCE_LEN;
@@ -11,16 +11,6 @@ const HEADER_LEN: usize = 1 + aead::NONCE_LEN;
 pub(super) struct FieldCipher(LessSafeKey);
 
 impl FieldCipher {
-    pub(super) fn existing<'a>(
-        cipher: &'a mut Option<Result<Self, ProtectionError>>,
-        source: &KeySource,
-    ) -> Result<&'a Self, ProtectionError> {
-        cipher
-            .get_or_insert_with(|| Self::new(&source.acquire(KeyUse::Existing)?))
-            .as_ref()
-            .map_err(|error| *error)
-    }
-
     pub(super) fn new(key: &MasterKey) -> Result<Self, ProtectionError> {
         let key =
             UnboundKey::new(&AES_256_GCM, &key[..]).map_err(|_| ProtectionError::KeyInvalid)?;

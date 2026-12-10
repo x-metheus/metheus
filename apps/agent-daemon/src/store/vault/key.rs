@@ -23,12 +23,26 @@ use super::ProtectionError;
 
 pub(crate) type MasterKey = Zeroizing<[u8; 32]>;
 
+#[cfg(any(target_os = "macos", windows))]
+fn decode_native_key(bytes: Vec<u8>) -> Result<MasterKey, ProtectionError> {
+    let bytes = Zeroizing::new(bytes);
+    let mut key = MasterKey::new([0; 32]);
+    if bytes.len() != key.len() {
+        return Err(ProtectionError::KeyInvalid);
+    }
+    key.copy_from_slice(&bytes);
+    Ok(key)
+}
+
 /// The Vault chooses when a writable source may create its initial key.
 #[derive(Clone, Copy)]
-pub(super) enum KeyUse {
+pub(crate) enum KeyUse {
     Existing,
     FirstWrite,
 }
+
+#[cfg(test)]
+type TestLoader = dyn Fn(KeyUse) -> Result<MasterKey, ProtectionError> + Send + Sync;
 
 #[derive(Clone)]
 pub(crate) enum KeySource {
@@ -43,6 +57,8 @@ pub(crate) enum KeySource {
     Unavailable,
     #[cfg(test)]
     Fixture,
+    #[cfg(test)]
+    Test(std::sync::Arc<TestLoader>),
 }
 
 impl KeySource {
@@ -77,6 +93,8 @@ impl KeySource {
             (Self::Unavailable, _) => Err(ProtectionError::KeyUnavailable),
             #[cfg(test)]
             (Self::Fixture, _) => Ok(Zeroizing::new([0x73; 32])),
+            #[cfg(test)]
+            (Self::Test(load), purpose) => load(purpose),
         }
     }
 }

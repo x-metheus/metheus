@@ -1,12 +1,12 @@
-use std::fs;
+use std::{fs, time::Duration};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, config::DbConfig, params};
 use serde_json::json;
 
 use super::{KeySource, MIGRATIONS, Migration, backup_paths, initialize, open, pragma};
 use crate::store::Store;
-use crate::store::schema::{OpenError, initialize_with_key, open_with_key};
-use crate::store::vault::{ProtectionError, References};
+use crate::store::schema::{OpenError, apply_in_transaction, initialize_with_key, open_with_key};
+use crate::store::vault::{ProtectionError, References, finish_legacy_wal_cleanup};
 
 const HANDLE: &str = "vault:fixture";
 const SECRET: &str = "legacy-vault-secret-marker";
@@ -25,6 +25,70 @@ fn assert_secret_free(bytes: &[u8]) {
     for marker in [SECRET.as_bytes(), KEY.as_slice()] {
         assert!(!bytes.windows(marker.len()).any(|window| window == marker));
     }
+}
+
+#[test]
+fn legacy_wal_truncation_retries_after_the_migration_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("metheus.sqlite3");
+    let wal = directory.path().join("metheus.sqlite3-wal");
+    let mut db = Connection::open(&database).unwrap();
+    initialize(&mut db, Some(&database), &MIGRATIONS[..7]).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    db.execute(
+        "INSERT INTO vault_credentials (handle, revision, metadata, created_at, updated_at)
+         VALUES (?1, 1, '{}', 'now', 'now')",
+        [HANDLE],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO vault_fields (handle, name, label, secret, secret_value)
+         VALUES (?1, 'password', 'Password', 1, ?2)",
+        params![HANDLE, SECRET],
+    )
+    .unwrap();
+    assert!(
+        fs::read(&wal)
+            .unwrap()
+            .windows(SECRET.len())
+            .any(|bytes| bytes == SECRET.as_bytes())
+    );
+
+    let reader = Connection::open(&database).unwrap();
+    reader
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    let snapshot = reader.unchecked_transaction().unwrap();
+    assert_eq!(
+        snapshot
+            .query_row("SELECT secret_value FROM vault_fields", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        SECRET
+    );
+    db.busy_timeout(Duration::ZERO).unwrap();
+    apply_in_transaction(&mut db, &MIGRATIONS[7], 8, &KeySource::Fixture).unwrap();
+    assert!(finish_legacy_wal_cleanup(&db).is_err());
+    assert_eq!(pragma::<i32>(&db, "user_version"), 8);
+    drop(snapshot);
+    drop(reader);
+    drop(db);
+
+    // Simulate reopening after the committed migration and interrupted cleanup.
+    // It must complete without obtaining the key again.
+    let db = open(&database).unwrap();
+    assert_eq!(pragma::<String>(&db, "journal_mode"), "wal");
+    assert!(!ciphertext(&db).is_empty());
+    assert_secret_free(&fs::read(&database).unwrap());
+    assert_secret_free(&fs::read(&wal).unwrap());
+    assert!(
+        !db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'vault_legacy_wal_pending'")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
 }
 
 #[tokio::test]

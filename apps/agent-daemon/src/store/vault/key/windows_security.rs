@@ -69,7 +69,8 @@ pub(super) fn account_sid() -> io::Result<String> {
     if converted == 0 {
         return Err(io::Error::last_os_error());
     }
-    let sid = LocalAllocation::new(sid.cast())?;
+    // SAFETY: The conversion succeeded and transferred its LocalFree allocation.
+    let sid = unsafe { LocalAllocation::new(sid.cast()) }?;
     let text = sid.as_ptr().cast::<u16>();
     // SAFETY: The converted SID is a NUL-terminated UTF-16 string owned by sid.
     let text = unsafe { slice::from_raw_parts(text, lstrlenW(text) as usize) };
@@ -100,7 +101,8 @@ impl OwnerSecurity {
         if converted == 0 {
             return Err(io::Error::last_os_error());
         }
-        LocalAllocation::new(descriptor).map(Self)
+        // SAFETY: The conversion succeeded and transferred its LocalFree allocation.
+        unsafe { LocalAllocation::new(descriptor) }.map(Self)
     }
 
     pub(super) fn as_ptr(&self) -> *mut c_void {
@@ -116,23 +118,25 @@ impl OwnerSecurity {
     }
 }
 
-struct LocalAllocation(NonNull<c_void>);
+pub(super) struct LocalAllocation(NonNull<c_void>);
 
 impl LocalAllocation {
-    fn new(pointer: *mut c_void) -> io::Result<Self> {
+    /// # Safety
+    /// A non-null pointer must be an owned Win32 allocation releasable with `LocalFree`.
+    pub(super) unsafe fn new(pointer: *mut c_void) -> io::Result<Self> {
         NonNull::new(pointer)
             .map(Self)
             .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
-    fn as_ptr(&self) -> *mut c_void {
+    pub(super) fn as_ptr(&self) -> *mut c_void {
         self.0.as_ptr()
     }
 }
 
 impl Drop for LocalAllocation {
     fn drop(&mut self) {
-        // SAFETY: This is the sole release of a buffer allocated by a Win32 conversion.
+        // SAFETY: This is the sole release of the owned Win32 allocation.
         unsafe { LocalFree(self.as_ptr()) };
     }
 }

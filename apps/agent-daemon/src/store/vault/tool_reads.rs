@@ -12,10 +12,9 @@ use serde::Serialize;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
-use super::cipher::FieldCipher;
 use super::{
-    Credential, CredentialKind, Metadata, ProtectionError, VaultStore, WriteError, credential,
-    visit_secret_values,
+    Credential, CredentialKind, KeyUse, Metadata, ProtectionError, VaultStore, WriteError,
+    credential, visit_secret_values,
 };
 use crate::ephemeral_credentials::SecretValue;
 
@@ -149,9 +148,9 @@ impl VaultStore {
     /// Read current secret patterns for in-process redaction of user-visible status text.
     pub(crate) async fn redaction_values(&self) -> Result<Vec<Zeroizing<String>>> {
         self.0
-            .run(|db| {
+            .run_with_vault_key(KeyUse::Existing, |db, key| {
                 let mut values = Vec::new();
-                visit_secret_values(&db.connection, &db.vault_key, |value| values.push(value))?;
+                visit_secret_values(&db.connection, || key.cipher(), |value| values.push(value))?;
                 Ok(values)
             })
             .await
@@ -220,19 +219,17 @@ impl VaultStore {
         &self,
         references: References,
     ) -> Result<Option<BTreeMap<String, ResolvedCredential>>> {
-        self.0.run(move |db| {
-            let source = &db.vault_key;
+        self.0.run_with_vault_key(KeyUse::Existing, move |db, key| {
             let db = db.connection.transaction()?;
             let mut resolved = BTreeMap::new();
-            let mut cipher = None;
             let mut metadata = db.prepare_cached(
                 "SELECT revision, metadata FROM vault_credentials WHERE handle = ?1",
             )?;
             let mut field = db.prepare_cached(
                 "SELECT public_value, secret_ciphertext FROM vault_fields WHERE handle = ?1 AND name = ?2",
             )?;
-            for (handle, names) in references {
-                let Some((revision, json)) = metadata.query_row([&handle], |row| {
+            for (handle, names) in &references {
+                let Some((revision, json)) = metadata.query_row([handle], |row| {
                     Ok((row.get(0)?, row.get::<_, String>(1)?))
                 }).optional()? else {
                     return Ok(None);
@@ -241,7 +238,7 @@ impl VaultStore {
                 let header_name = if metadata.kind == CredentialKind::ApiToken {
                     db.query_row(
                         "SELECT public_value FROM vault_fields WHERE handle = ?1 AND name = 'header_name'",
-                        [&handle], |row| row.get(0),
+                        [handle], |row| row.get(0),
                     ).optional()?.flatten()
                 } else {
                     None
@@ -252,14 +249,13 @@ impl VaultStore {
                     let Some(row) = rows.next()? else {
                         return Ok(None);
                     };
-                    let value = if metadata.kind.is_secret(&name) {
+                    let value = if metadata.kind.is_secret(name) {
                         let ciphertext = match row.get_ref(1)? {
                             ValueRef::Null => return Ok(None),
                             ValueRef::Blob(bytes) => bytes,
                             _ => return Err(ProtectionError::CiphertextUnreadable.into()),
                         };
-                        let cipher = FieldCipher::existing(&mut cipher, source)?;
-                        let plaintext = cipher.open(&handle, &name, ciphertext)?;
+                        let plaintext = key.cipher()?.open(handle, name, ciphertext)?;
                         ResolvedField::Secret(SecretValue::from_zeroizing(plaintext))
                     } else {
                         let Some(value) = row.get::<_, Option<String>>(0)? else {
@@ -267,9 +263,9 @@ impl VaultStore {
                         };
                         ResolvedField::Public(value)
                     };
-                    fields.insert(name, value);
+                    fields.insert(name.clone(), value);
                 }
-                resolved.insert(handle, ResolvedCredential {
+                resolved.insert(handle.clone(), ResolvedCredential {
                     name: metadata.name,
                     revision: Some(revision),
                     allowed_hosts: metadata.allowed_hosts,
