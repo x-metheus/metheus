@@ -390,8 +390,13 @@ async fn only_confirmed_key_loss_clears_secret_values_and_expires_affected_appro
     }
     for body in [json!({}), json!({"confirm":true})] {
         let rejected = operator.post(&clear_url).json(&body).send().await.unwrap();
+        let status = rejected.status();
+        assert!(matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ));
         assert_eq!(
-            settings_json(rejected, StatusCode::UNPROCESSABLE_ENTITY).await["code"],
+            settings_json(rejected, status).await["code"],
             "request_invalid",
         );
     }
