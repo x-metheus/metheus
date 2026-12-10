@@ -369,12 +369,18 @@ async fn external_key_errors_preserve_saved_fields_and_leave_other_operations_av
                 Method::PATCH,
                 handle,
                 Some(json!({
-                    "fields": [{"name": "username", "value": "new-public-user"}],
+                    "name": "Renamed external key login",
+                    "fields": [
+                        {"name": "username", "value": "new-public-user"},
+                        {"name": "password", "label": "Renamed password"},
+                    ],
                 })),
                 StatusCode::OK,
             )
             .await;
+        assert_eq!(public["name"], "Renamed external key login");
         assert_eq!(field(&public, "username")["value"], "new-public-user");
+        assert_eq!(field(&public, "password")["label"], "Renamed password");
         assert_eq!(field(&public, "password")["hasValue"], true);
         daemon.create(&super::http_client()).await;
         daemon.stop().await;
@@ -399,6 +405,91 @@ async fn external_key_errors_preserve_saved_fields_and_leave_other_operations_av
         .await;
     assert_eq!(field(&restored, "password")["hasValue"], true);
     assert_eq!(field(&restored, "username")["value"], "new-public-user");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn unavailable_key_cannot_clear_or_delete_last_saved_secret() {
+    assert_failed_removal_preserves_last_secret(None, Value::Null, "vault_key_unavailable").await;
+}
+
+#[tokio::test]
+async fn wrong_key_cannot_clear_or_delete_last_saved_secret() {
+    assert_failed_removal_preserves_last_secret(
+        Some(&[0x94; 32]),
+        json!(""),
+        "vault_ciphertext_unreadable",
+    )
+    .await;
+}
+
+async fn assert_failed_removal_preserves_last_secret(
+    replacement_key: Option<&[u8; 32]>,
+    clear_value: Value,
+    code: &str,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let key = directory.path().join("metheus-vault-test.key");
+    let provider = Provider::start().await;
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    let client = unauthenticated_client();
+    let token = pair(&daemon, &client, "Vault secret removal").await;
+    let api = VaultApi {
+        daemon: &daemon,
+        client: &client,
+        token: &token,
+    };
+    let saved = api
+        .create(
+            json!({
+                "kind": "custom", "name": "Last populated credential",
+                "fields": [{"name": "secret", "value": SECRETS[3]}],
+            }),
+            StatusCode::CREATED,
+        )
+        .await;
+    let handle = saved["handle"].as_str().unwrap();
+    daemon.stop().await;
+
+    std::fs::remove_file(&key).unwrap();
+    if let Some(bytes) = replacement_key {
+        std::fs::write(&key, bytes).unwrap();
+    }
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    let api = VaultApi {
+        daemon: &daemon,
+        client: &client,
+        token: &token,
+    };
+    let clear = json!({
+        "revision": saved["revision"], "name": "Uncommitted name",
+        "fields": [{"name": "secret", "value": clear_value}],
+    });
+    for (method, body) in [(Method::PATCH, Some(clear.clone())), (Method::DELETE, None)] {
+        let error = api
+            .call(method, handle, body, StatusCode::SERVICE_UNAVAILABLE)
+            .await;
+        assert_eq!(error["code"], code);
+        assert_eq!(
+            api.call(Method::GET, handle, None, StatusCode::OK).await,
+            saved
+        );
+    }
+    daemon.stop().await;
+
+    std::fs::write(&key, super::VAULT_FIXTURE_KEY).unwrap();
+    let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    let api = VaultApi {
+        daemon: &daemon,
+        client: &client,
+        token: &token,
+    };
+    let cleared = api
+        .call(Method::PATCH, handle, Some(clear), StatusCode::OK)
+        .await;
+    assert_eq!(cleared["revision"], 2);
+    assert_eq!(field(&cleared, "secret")["hasValue"], false);
     daemon.stop().await;
 }
 

@@ -7,8 +7,13 @@ use super::cipher::FieldCipher;
 use super::{KeyUse, ProtectionError};
 use crate::store::{Database, Store};
 
-#[derive(Debug)]
-struct NeedsKey;
+struct NeedsKey(KeyUse);
+
+impl fmt::Debug for NeedsKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
 
 impl fmt::Display for NeedsKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -21,11 +26,11 @@ impl std::error::Error for NeedsKey {}
 pub(in crate::store) struct RuntimeKey(Option<Result<FieldCipher, ProtectionError>>);
 
 impl RuntimeKey {
-    pub(super) fn cipher(&self) -> Result<&FieldCipher> {
+    pub(super) fn cipher(&self, purpose: KeyUse) -> Result<&FieldCipher> {
         Ok(self
             .0
             .as_ref()
-            .ok_or(NeedsKey)?
+            .ok_or(NeedsKey(purpose))?
             .as_ref()
             .map_err(|error| *error)?)
     }
@@ -44,7 +49,6 @@ impl Store {
     /// the key must return the error before committing or changing in-memory state.
     pub(in crate::store) async fn run_with_vault_key<T: Send + 'static>(
         &self,
-        allowed_use: KeyUse,
         mut operation: impl FnMut(&mut Database, &RuntimeKey) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (mut operation, result) = self
@@ -53,39 +57,37 @@ impl Store {
                 Ok((operation, result))
             })
             .await?;
-        if !result.as_ref().is_err_and(|error| error.is::<NeedsKey>()) {
+        let Some(&NeedsKey(purpose)) = result.as_ref().err().and_then(|error| error.downcast_ref())
+        else {
             return result;
-        }
+        };
 
-        let mut write_guard = None;
-        let mut acquire_for = allowed_use;
-        if matches!(allowed_use, KeyUse::FirstWrite) {
-            // Serialize only writers that need a key, from the emptiness check
-            // through commit. A competing writer may have added ciphertext since
-            // the first attempt, in which case generation is forbidden.
-            write_guard = Some(self.vault_secret_writes.clone().lock_owned().await);
-            if self
-                .with_connection(|db| Ok(has_secret_values(db)?))
-                .await?
-            {
-                acquire_for = KeyUse::Existing;
-            }
-        }
         let source = self.vault_key.clone();
+        let db = self.db.clone();
         let shutdown = self.shutdown().clone();
-        let (write_guard, key) = tokio::task::spawn_blocking(move || {
+        let key = tokio::task::spawn_blocking(move || {
+            let purpose = if matches!(purpose, KeyUse::FirstWrite) {
+                // Check immediately before acquisition. Concurrent first writes
+                // share the key published by the source's no-replace creation.
+                let db = db.lock().expect("SQLite connection lock poisoned");
+                if has_secret_values(&db.connection)? {
+                    KeyUse::Existing
+                } else {
+                    KeyUse::FirstWrite
+                }
+            } else {
+                KeyUse::Existing
+            };
             anyhow::ensure!(!shutdown.storage_closed(), "daemon_shutting_down");
             let cipher = source
-                .acquire(acquire_for)
+                .acquire(purpose)
                 .and_then(|key| FieldCipher::new(&key));
-            Ok::<_, anyhow::Error>((write_guard, RuntimeKey(Some(cipher))))
+            Ok::<_, anyhow::Error>(RuntimeKey(Some(cipher)))
         })
         .await??;
-        self.run(move |db| {
-            let _write_guard = write_guard;
-            operation(db, &key)
-        })
-        .await
+        // Replay against current state. Writes authenticate any existing values
+        // against the acquired key within the same transaction as their changes.
+        self.run(move |db| operation(db, &key)).await
     }
 }
 
@@ -99,11 +101,44 @@ mod tests {
 
     use super::*;
     use crate::store::schema::open_in_memory;
+    use crate::store::vault::Input;
     use crate::store::vault::key::{KeySource, MasterKey};
-    use crate::store::vault::{Input, VaultStore};
 
     #[tokio::test]
-    async fn slow_first_key_load_leaves_storage_free_and_next_writer_uses_existing_key() {
+    async fn clearing_an_empty_secret_and_deleting_its_credential_need_no_key() {
+        let source = KeySource::Test(Arc::new(|_| {
+            panic!("empty secret must not open the key source")
+        }));
+        let store = Store::recover_on_startup(open_in_memory().unwrap(), source).unwrap();
+        let vault = store.vault();
+        let saved = vault
+            .create(
+                serde_json::from_value(json!({
+                    "kind": "custom", "name": "fixture", "fields": [{"name": "secret"}],
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        for value in [json!(null), json!("")] {
+            let cleared = vault
+                .update(
+                    saved.handle.clone(),
+                    serde_json::from_value(json!({
+                        "fields": [{"name": "secret", "value": value}],
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(cleared.fields[0].has_value, Some(false));
+        }
+        vault.delete(saved.handle).await.unwrap();
+        assert!(vault.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn slow_first_key_load_allows_a_competing_commit_and_checks_the_winning_key() {
         let limit = Duration::from_secs(5);
         let (started, first_load) = oneshot::channel();
         let started = Mutex::new(Some(started));
@@ -112,11 +147,17 @@ mod tests {
         let (observed, loads) = mpsc::channel();
         let key = KeySource::Test(Arc::new(move |purpose| {
             observed.send(purpose).unwrap();
-            if let Some(started) = started.lock().unwrap().take() {
+            let started = started.lock().unwrap().take();
+            if let Some(started) = started {
                 started.send(()).unwrap();
                 blocked.lock().unwrap().recv_timeout(limit).unwrap();
+                // Simulate a source returning stale key material only to this writer.
+                return Ok(MasterKey::new([0x51; 32]));
             }
-            Ok(MasterKey::new([0x51; 32]))
+            if matches!(purpose, KeyUse::Existing) {
+                return Err(ProtectionError::KeyUnavailable);
+            }
+            Ok(MasterKey::new([0x52; 32]))
         }));
         let store = Store::recover_on_startup(open_in_memory().unwrap(), key).unwrap();
         let input = || -> Input {
@@ -133,38 +174,31 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(loads.try_recv().unwrap(), KeyUse::FirstWrite));
-        let competing_store = store.clone();
-        let (attempted, second_attempt) = oneshot::channel();
-        let second = tokio::spawn(async move {
-            let mut attempted = Some(attempted);
-            let input = input();
-            competing_store
-                .run_with_vault_key(KeyUse::FirstWrite, move |db, key| {
-                    let tx = db.connection.transaction()?;
-                    let saved = VaultStore::create_in(&tx, key, &input);
-                    if let Some(attempted) = attempted.take() {
-                        assert!(saved.as_ref().is_err_and(|error| error.is::<NeedsKey>()));
-                        attempted.send(()).unwrap();
-                    }
-                    let saved = saved?;
-                    tx.commit()?;
-                    Ok(saved)
-                })
-                .await
-        });
-        tokio::time::timeout(limit, second_attempt)
-            .await
-            .unwrap()
-            .unwrap();
-        // This reads the same Store connection while key acquisition is parked.
-        tokio::time::timeout(limit, store.settings())
-            .await
-            .unwrap()
-            .unwrap();
+        let vault = store.vault();
+        let settings = tokio::time::timeout(limit, store.settings()).await;
+        let second = tokio::time::timeout(limit, vault.create(input())).await;
         resume.send(()).unwrap();
-        first.await.unwrap().unwrap();
-        second.await.unwrap().unwrap();
+        settings.unwrap().unwrap();
+        second
+            .expect("another write can commit during key I/O")
+            .unwrap();
+        assert!(matches!(loads.try_recv().unwrap(), KeyUse::FirstWrite));
+        assert!(matches!(
+            first
+                .await
+                .unwrap()
+                .err()
+                .unwrap()
+                .downcast_ref::<ProtectionError>(),
+            Some(ProtectionError::CiphertextUnreadable)
+        ));
+
+        let missing_key = vault.create(input()).await.err().unwrap();
+        assert!(matches!(
+            missing_key.downcast_ref::<ProtectionError>(),
+            Some(ProtectionError::KeyUnavailable)
+        ));
         assert!(matches!(loads.try_recv().unwrap(), KeyUse::Existing));
-        assert_eq!(store.vault().list().await.unwrap().len(), 2);
+        assert_eq!(vault.list().await.unwrap().len(), 1);
     }
 }

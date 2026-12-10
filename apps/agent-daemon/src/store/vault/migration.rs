@@ -1,15 +1,31 @@
 use anyhow::Result;
 use rusqlite::{Connection, Transaction, params};
 
-use super::KeySource;
 use super::cipher::FieldCipher;
 use super::key::KeyUse;
+use super::{KeySource, ProtectionError};
+
+/// Acquire the migration key before opening a write transaction. Startup holds the Daemon Home
+/// lock, and the Store is unavailable until migration completes.
+pub(in crate::store) fn load_legacy_cipher(
+    db: &Connection,
+    source: &KeySource,
+) -> Result<Option<FieldCipher>> {
+    let populated: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM vault_fields WHERE secret_value IS NOT NULL)",
+        [],
+        |row| row.get(0),
+    )?;
+    populated
+        .then(|| FieldCipher::new(&source.acquire(KeyUse::FirstWrite)?))
+        .transpose()
+        .map_err(Into::into)
+}
 
 /// Convert populated development fixtures before the migration transaction advances user_version.
-/// Startup holds the Daemon Home lock and has yet to expose the Store to other work.
 pub(in crate::store) fn encrypt_legacy_values(
     tx: &Transaction<'_>,
-    source: &KeySource,
+    cipher: Option<&FieldCipher>,
 ) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE vault_fields_encrypted (
@@ -31,15 +47,12 @@ pub(in crate::store) fn encrypt_legacy_values(
             "SELECT handle, name, secret_value FROM vault_fields WHERE secret_value IS NOT NULL",
         )?;
         let mut rows = fields.query([])?;
-        let mut cipher = None;
         let mut update = tx.prepare(
             "UPDATE vault_fields_encrypted SET secret_ciphertext = ?3 WHERE handle = ?1 AND name = ?2",
         )?;
         while let Some(row) = rows.next()? {
-            let cipher = cipher
-                .get_or_insert_with(|| FieldCipher::new(&source.acquire(KeyUse::FirstWrite)?))
-                .as_ref()
-                .map_err(|error| *error)?;
+            // An unexpected legacy value after an empty preflight must roll back the upgrade.
+            let cipher = cipher.ok_or(ProtectionError::KeyUnavailable)?;
             let handle_ref = row.get_ref(0)?;
             let handle = handle_ref.as_str()?;
             let name_ref = row.get_ref(1)?;

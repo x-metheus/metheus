@@ -11,10 +11,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{
-    Store, events, notifications,
-    vault::{KeyUse, VaultStore},
-};
+use super::{Store, events, notifications, vault::VaultStore};
 use crate::credential_requests::{
     Admission, Answer, CaptureError, EVENT, Event, FulfillmentMetadata, Persistence, Request,
     Resolution, Status,
@@ -201,14 +198,7 @@ impl Store {
     ) -> Result<bool> {
         let store = self.clone();
         let submitted = Instant::now();
-        let purpose = match &resolution {
-            Resolution::Save {
-                persistence: Persistence::Vault,
-                ..
-            } => KeyUse::FirstWrite,
-            _ => KeyUse::Existing,
-        };
-        self.run_with_vault_key(purpose, move |db, key| {
+        self.run_with_vault_key(move |db, key| {
             let Some(live) = db
                 .pending_credential_requests
                 .get(&id)

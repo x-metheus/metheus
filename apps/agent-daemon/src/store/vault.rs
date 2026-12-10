@@ -14,18 +14,20 @@ use std::fmt;
 
 use anyhow::Result;
 use chrono::Utc;
-use rusqlite::{Connection, Row, Transaction, params};
+use rusqlite::{Connection, Row, Rows, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use self::cipher::FieldCipher;
+pub(in crate::store) use self::cipher::FieldCipher;
 pub(crate) use self::key::KeySource;
-pub(super) use self::key::KeyUse;
+use self::key::KeyUse;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use self::key::export_native_key;
-pub(in crate::store) use self::migration::{encrypt_legacy_values, finish_legacy_wal_cleanup};
+pub(in crate::store) use self::migration::{
+    encrypt_legacy_values, finish_legacy_wal_cleanup, load_legacy_cipher,
+};
 pub(crate) use self::protection_error::ProtectionError;
 use self::runtime_key::RuntimeKey;
 use crate::ephemeral_credentials::SecretValue;
@@ -285,7 +287,7 @@ impl VaultStore {
     /// Creates a credential with a stable handle and initial revision.
     pub(crate) async fn create(&self, input: Input) -> Result<Credential> {
         self.0
-            .run_with_vault_key(KeyUse::FirstWrite, move |db, key| {
+            .run_with_vault_key(move |db, key| {
                 let tx = db.connection.transaction()?;
                 let saved = Self::create_in(&tx, key, &input)?;
                 tx.commit()?;
@@ -337,7 +339,7 @@ impl VaultStore {
 
     /// Applies metadata changes and field mutations atomically.
     pub(crate) async fn update(&self, handle: String, input: Input) -> Result<Credential> {
-        let commit = self.0.run_with_vault_key(KeyUse::FirstWrite, move |db, key| {
+        let commit = self.0.run_with_vault_key(move |db, key| {
             db.commit_expiring_approvals(|tx| {
                 let mut previous = read(tx, &handle)?;
                 if input.revision.is_some_and(|expected| expected != previous.revision) {
@@ -394,8 +396,9 @@ impl VaultStore {
     pub(crate) async fn delete(&self, handle: String) -> Result<()> {
         let commit = self
             .0
-            .run(move |db| {
+            .run_with_vault_key(move |db, key| {
                 db.commit_expiring_approvals(|tx| {
+                    authenticate_removal(tx, key, &handle, None)?;
                     if tx.execute("DELETE FROM vault_credentials WHERE handle = ?1", [&handle])?
                         == 0
                     {
@@ -462,7 +465,7 @@ fn write_fields(
         .iter()
         .any(|field| kind.is_secret(&field.name) && matches!(field.value, Some(Some(_))))
         .then(|| {
-            let cipher = key.cipher()?;
+            let cipher = key.cipher(KeyUse::FirstWrite)?;
             visit_secret_values(tx, || Ok(cipher), drop)?;
             Ok::<_, anyhow::Error>(cipher)
         })
@@ -483,6 +486,9 @@ fn write_fields(
             .as_ref()
             .and_then(Option::as_ref)
             .map(SecretValue::expose);
+        if secret && changed && value.is_none() && cipher.is_none() {
+            authenticate_removal(tx, key, handle, Some(&field.name))?;
+        }
         let (public_value, ciphertext) = match (secret, value) {
             (true, Some(value)) => {
                 let cipher = cipher.expect("secret writes acquire a cipher");
@@ -504,15 +510,39 @@ fn write_fields(
     Ok(())
 }
 
+fn authenticate_removal(
+    tx: &Transaction<'_>,
+    key: &RuntimeKey,
+    handle: &str,
+    name: Option<&str>,
+) -> Result<()> {
+    let mut fields = tx.prepare_cached(
+        "SELECT handle, name, secret_ciphertext FROM vault_fields
+         WHERE handle = ?1 AND (?2 IS NULL OR name = ?2) AND secret_ciphertext IS NOT NULL",
+    )?;
+    visit_secret_rows(
+        fields.query(params![handle, name])?,
+        || key.cipher(KeyUse::Existing),
+        drop,
+    )
+}
+
 fn visit_secret_values<'key>(
     db: &Connection,
     cipher: impl FnOnce() -> Result<&'key FieldCipher>,
-    mut visit: impl FnMut(Zeroizing<String>),
+    visit: impl FnMut(Zeroizing<String>),
 ) -> Result<()> {
     let mut fields = db.prepare_cached(
         "SELECT handle, name, secret_ciphertext FROM vault_fields WHERE secret_ciphertext IS NOT NULL",
     )?;
-    let mut rows = fields.query([])?;
+    visit_secret_rows(fields.query([])?, cipher, visit)
+}
+
+fn visit_secret_rows<'key>(
+    mut rows: Rows<'_>,
+    cipher: impl FnOnce() -> Result<&'key FieldCipher>,
+    mut visit: impl FnMut(Zeroizing<String>),
+) -> Result<()> {
     let Some(mut row) = rows.next()? else {
         return Ok(());
     };

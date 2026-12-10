@@ -148,9 +148,13 @@ impl VaultStore {
     /// Read current secret patterns for in-process redaction of user-visible status text.
     pub(crate) async fn redaction_values(&self) -> Result<Vec<Zeroizing<String>>> {
         self.0
-            .run_with_vault_key(KeyUse::Existing, |db, key| {
+            .run_with_vault_key(|db, key| {
                 let mut values = Vec::new();
-                visit_secret_values(&db.connection, || key.cipher(), |value| values.push(value))?;
+                visit_secret_values(
+                    &db.connection,
+                    || key.cipher(KeyUse::Existing),
+                    |value| values.push(value),
+                )?;
                 Ok(values)
             })
             .await
@@ -219,7 +223,7 @@ impl VaultStore {
         &self,
         references: References,
     ) -> Result<Option<BTreeMap<String, ResolvedCredential>>> {
-        self.0.run_with_vault_key(KeyUse::Existing, move |db, key| {
+        self.0.run_with_vault_key(move |db, key| {
             let db = db.connection.transaction()?;
             let mut resolved = BTreeMap::new();
             let mut metadata = db.prepare_cached(
@@ -255,7 +259,7 @@ impl VaultStore {
                             ValueRef::Blob(bytes) => bytes,
                             _ => return Err(ProtectionError::CiphertextUnreadable.into()),
                         };
-                        let plaintext = key.cipher()?.open(handle, name, ciphertext)?;
+                        let plaintext = key.cipher(KeyUse::Existing)?.open(handle, name, ciphertext)?;
                         ResolvedField::Secret(SecretValue::from_zeroizing(plaintext))
                     } else {
                         let Some(value) = row.get::<_, Option<String>>(0)? else {

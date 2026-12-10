@@ -69,7 +69,18 @@ fn legacy_wal_truncation_retries_after_the_migration_commit() {
         SECRET
     );
     db.busy_timeout(Duration::ZERO).unwrap();
-    apply_in_transaction(&mut db, &MIGRATIONS[7], 8, &KeySource::Fixture).unwrap();
+    let database_for_probe = database.clone();
+    let source = KeySource::Test(std::sync::Arc::new(move |_| {
+        let mut probe = Connection::open(&database_for_probe).unwrap();
+        probe.busy_timeout(Duration::ZERO).unwrap();
+        probe
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("key acquisition must leave SQLite available to another writer")
+            .rollback()
+            .unwrap();
+        Ok(zeroize::Zeroizing::new(*KEY))
+    }));
+    apply_in_transaction(&mut db, &MIGRATIONS[7], 8, &source).unwrap();
     assert!(finish_legacy_wal_cleanup(&db).is_err());
     assert_eq!(pragma::<i32>(&db, "user_version"), 8);
     drop(snapshot);

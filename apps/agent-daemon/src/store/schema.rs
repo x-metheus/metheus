@@ -6,7 +6,9 @@ use std::{error, fmt};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
-use super::vault::{KeySource, encrypt_legacy_values, finish_legacy_wal_cleanup};
+use super::vault::{
+    FieldCipher, KeySource, encrypt_legacy_values, finish_legacy_wal_cleanup, load_legacy_cipher,
+};
 
 mod backup;
 pub(crate) use backup::BackupOperation;
@@ -23,7 +25,7 @@ const VAULT_ENCRYPTION_VERSION: i32 = 8;
 struct Migration {
     // SQL scripts and Rust hooks run in the supplied transaction. Only the runner
     // manages transactions and sets user_version, application_id, and foreign_keys.
-    apply: fn(&Transaction<'_>, &KeySource) -> anyhow::Result<()>,
+    apply: fn(&Transaction<'_>, Option<&FieldCipher>) -> anyhow::Result<()>,
     disable_foreign_keys: bool,
 }
 
@@ -323,8 +325,13 @@ fn apply_in_transaction(
     to: i32,
     source: &KeySource,
 ) -> anyhow::Result<()> {
+    let cipher = if to == VAULT_ENCRYPTION_VERSION {
+        load_legacy_cipher(db, source)?
+    } else {
+        None
+    };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    (migration.apply)(&tx, source)?;
+    (migration.apply)(&tx, cipher.as_ref())?;
     if migration.disable_foreign_keys {
         let has_violation = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
         anyhow::ensure!(!has_violation, "foreign key check found a violation");

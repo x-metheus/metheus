@@ -8,7 +8,7 @@ use super::key::MasterKey;
 const VERSION: u8 = 1;
 const HEADER_LEN: usize = 1 + aead::NONCE_LEN;
 
-pub(super) struct FieldCipher(LessSafeKey);
+pub(in crate::store) struct FieldCipher(LessSafeKey);
 
 impl FieldCipher {
     pub(super) fn new(key: &MasterKey) -> Result<Self, ProtectionError> {
