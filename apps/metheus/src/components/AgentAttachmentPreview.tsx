@@ -16,6 +16,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands, type ConnectionScope } from "../lib/generated/bindings.ts";
+import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -122,6 +123,8 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
     mutationFn: () => resultOf(commands.saveRemoteImage(url,
       sanitizeFilename(name || "Image"))),
   });
+  const write = useMutationGuard();
+  const saveImage = () => void write.run(() => save.mutateAsync());
   const { isPending: saving, isSuccess: saved } = save;
   const saveError = save.isError && shellNotice(save.error, { code: "shell_download_save_failed" });
   const [load, setLoad] = useState<"loading" | "loaded" | "error">("loading");
@@ -133,10 +136,10 @@ function RemoteImagePreview({ url, name }: RemoteImage) {
           className={cn("max-h-full max-w-full object-contain", load !== "loaded" && "invisible")}
           onLoad={() => setLoad("loaded")} onError={() => setLoad("error")} />}
     </div>
-    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => save.mutate() }} busy={saving || load === "error"} />}
+    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: saveImage }} busy={saving || load === "error"} />}
     <p role="status" className={cn("text-sm text-muted-foreground", !saved && "sr-only")}>{saved ? translate(locale, "conversation.attachment.imageSaved") : ""}</p>
     <DialogFooter>
-      <Button disabled={saving || load === "error"} onClick={() => save.mutate()}>
+      <Button disabled={saving || load === "error"} onClick={saveImage}>
         {saving ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
         {translate(locale, "conversation.attachment.saveImage")}
       </Button>
@@ -160,6 +163,8 @@ function AttachmentPreviewDetails({ botId, scope, attachment, connected, gallery
       return agentDaemon.saveAttachment(botId, attachment.id, hasExtension ? name : `${name}.${extension}`, undefined, scope);
     },
   });
+  const write = useMutationGuard();
+  const saveAttachment = () => void write.run(() => save.mutateAsync());
   const saving = save.isPending;
   const saveError = save.isError && !(save.error instanceof ProtocolMismatch) && problemFromError(save.error);
 
@@ -173,14 +178,14 @@ function AttachmentPreviewDetails({ botId, scope, attachment, connected, gallery
         preview.kind === "error" ? <ProblemDisplay problem={preview.problem} /> :
         <Alert><CircleAlertIcon /><AlertDescription>{translate(locale, "conversation.contentUnavailable")}</AlertDescription></Alert>}
     </div>
-    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: () => save.mutate() }} busy={saving || !canSave} />}
+    {saveError && <ProblemDisplay problem={saveError} actions={{ retry: saveAttachment }} busy={saving || !canSave} />}
     <DialogFooter showCloseButton={!gallery} closeLabel={translate(locale, "conversation.close")}>
       {gallery?.reuse && attachment.available &&
         <DialogClose disabled={gallery.reuseDisabled} render={<Button variant="outline" />} onClick={gallery.reuse}>
           {translate(locale, "conversation.attachment.reuseInMessage")}
         </DialogClose>}
       {(gallery || canSave) &&
-        <Button disabled={saving || !canSave} onClick={() => save.mutate()}>
+        <Button disabled={saving || !canSave} onClick={saveAttachment}>
           {saving ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
           {translate(locale, gallery ? "conversation.attachment.saveImage" : "conversation.attachment.saveSubmittedContent")}
         </Button>}

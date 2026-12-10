@@ -22,6 +22,7 @@ import { problemField, problemFromError } from "../../lib/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { en } from "../../lib/i18n/en.ts";
+import { useMutationGuard } from "../../lib/useMutationGuard.ts";
 import { filterVaultCredentials, vaultCredentialUpdate, vaultKindLabelKeys } from "../../lib/vaultCredentials.ts";
 import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
@@ -112,6 +113,7 @@ function VaultEditor({ scope, credential, close, refresh }: {
   const { locale } = useDisplayLanguage();
   const [deleting, setDeleting] = useState(false);
   const submission = useRef<VaultCredentialUpdate>(null);
+  const guard = useMutationGuard();
   const write = useMutation({
     gcTime: 0,
     networkMode: "always",
@@ -137,21 +139,24 @@ function VaultEditor({ scope, credential, close, refresh }: {
   const error = write.isError ? problemFromError(write.error) : undefined;
 
   function save(update: VaultCredentialUpdate) {
-    if (pending || submission.current) return;
-    submission.current = update;
-    write.mutate("save");
+    void guard.run(() => {
+      submission.current = update;
+      return write.mutateAsync("save");
+    });
   }
 
   function remove() {
-    if (credential && !pending && !submission.current) write.mutate("delete");
+    if (credential) void guard.run(() => write.mutateAsync("delete"));
   }
+
+  const cancel = () => { if (!pending && !guard.isRunning()) close(); };
 
   function reload() {
     close();
     void refresh();
   }
 
-  return <Dialog open onOpenChange={open => { if (!open && !pending) close(); }}>
+  return <Dialog open onOpenChange={open => { if (!open) cancel(); }}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg" showCloseButton={!pending}
       closeLabel={translate(locale, "settings.common.close")}>
       <DialogHeader className="pr-7">
@@ -159,9 +164,10 @@ function VaultEditor({ scope, credential, close, refresh }: {
           ? translate(locale, "settings.common.editNamed", { name: credential.name })
           : translate(locale, "settings.vault.add")}</DialogTitle>
       </DialogHeader>
-      <VaultForm credential={credential} disabled={!!pending} saving={pending === "save"} close={close}
-        problem={deleting ? undefined : error} reload={reload} save={save} />
+      <VaultForm credential={credential} disabled={!!pending} saving={pending === "save"} close={cancel}
+        problem={deleting ? undefined : error} reload={reload} save={save} isWriteInFlight={guard.isRunning} />
       {credential && <ConfirmDialog open={deleting} onOpenChange={open => {
+        if (guard.isRunning()) return;
         write.reset();
         setDeleting(open);
       }} disabled={!!pending}
@@ -179,12 +185,13 @@ function VaultEditor({ scope, credential, close, refresh }: {
   </Dialog>;
 }
 
-function VaultForm({ credential, disabled, saving, close, save, problem, reload }: {
+function VaultForm({ credential, disabled, saving, close, save, isWriteInFlight, problem, reload }: {
   credential: VaultCredential | undefined;
   disabled: boolean;
   saving: boolean;
   close: () => void;
   save: (update: VaultCredentialUpdate) => void;
+  isWriteInFlight: () => boolean;
   problem: DisplayProblem | undefined;
   reload: () => void;
 }) {
@@ -245,7 +252,7 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
 
   return <form autoComplete="off" noValidate onSubmit={event => {
     event.preventDefault();
-    if (disabled) return;
+    if (disabled || isWriteInFlight()) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     const missing = Array.from(form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[required], textarea[required]"))

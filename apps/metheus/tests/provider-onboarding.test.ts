@@ -18,6 +18,10 @@ test("pairing and saving an inline provider unlocks Bot creation in the same win
   await exerciseOnboarding("save");
 });
 
+test.each(["provider", "bot"])("back-to-back submits send one %s write while its request is pending", async resource => {
+  await exerciseOnboarding(`${resource}-double-submit`);
+});
+
 test("a failed initial settings fetch shows Retry and then loads the provider form", async () => {
   await exerciseOnboarding("retry");
 });

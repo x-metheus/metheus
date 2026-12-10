@@ -10,6 +10,7 @@ import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { isLanguagePreference, languageNames } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
 import { shellNotice } from "../../lib/problems.ts";
+import { useMutationGuard } from "../../lib/useMutationGuard.ts";
 import { LocalLifecycleOptions } from "../LocalLifecycleOptions.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
@@ -20,6 +21,8 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
     networkMode: "always",
     mutationFn: (next: LocalLifecycleMode) => local.setMode(next),
   });
+  const write = useMutationGuard();
+  const saveMode = (next: LocalLifecycleMode) => void write.run(() => changeMode.mutateAsync(next));
   const saving = changeMode.isPending;
   const failedMode = changeMode.isError ? changeMode.variables : undefined;
   const modeError = changeMode.isError && shellNotice(changeMode.error, { code: "shell_local_autostart_failed" });
@@ -36,11 +39,11 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
       {!modeError && local.modeProblem && <ProblemDisplay problem={local.modeProblem} />}
       {local.mode === null && !local.modeProblem && <FieldDescription>{translate(locale, "general.localMode.legacy")}</FieldDescription>}
       <LocalLifecycleOptions labelledBy="autostart" options={localModes} mode={local.mode}
-        disabled={saving} onChange={changeMode.mutate} />
+        disabled={saving} onChange={saveMode} />
       {local.mode === "app-bound" && local.attached && !local.managed && <Alert role="status">
         <AlertDescription>{translate(locale, "general.localMode.unmanaged")}</AlertDescription>
       </Alert>}
-      {modeError && failedMode && <ProblemDisplay problem={modeError} actions={{ retry: () => changeMode.mutate(failedMode) }} busy={saving} />}
+      {modeError && failedMode && <ProblemDisplay problem={modeError} actions={{ retry: () => saveMode(failedMode) }} busy={saving} />}
     </Field>}
     <Field orientation="responsive">
       <FieldLabel id="appearance-label" tabIndex={-1} className="flex-1">{translate(locale, "general.appearance")}</FieldLabel>

@@ -34,6 +34,7 @@ import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.t
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
 import { problemField, problemFromError, ProblemError, shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { useAgentSettings } from "../lib/providerSettings.ts";
+import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
@@ -186,18 +187,21 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
 
 function PairingProblem({ problem }: { problem: DisplayProblem }) {
   const retry = useMutation({ networkMode: "always", mutationFn: retryDisableLocalLoginStartup });
+  const write = useMutationGuard();
   if (problem.code !== "shell_local_login_autostart_failed") return <ProblemDisplay problem={problem} />;
   const retryProblem = retry.isError ? shellNotice(retry.error, { code: "shell_local_login_autostart_failed" }) : undefined;
-  return <ProblemDisplay problem={retryProblem ?? problem} actions={{ retry: () => retry.mutate() }} busy={retry.isPending} />;
+  return <ProblemDisplay problem={retryProblem ?? problem} actions={{ retry: () => void write.run(() => retry.mutateAsync()) }} busy={retry.isPending} />;
 }
 
 function DisconnectService({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const [open, setOpen] = useState(false);
   const disconnect = useMutation({ networkMode: "always", mutationFn: () => disconnectService(scope) });
+  const write = useMutationGuard();
   const busy = disconnect.isPending || disconnect.isSuccess;
   const label = translate(locale, "connection.disconnect");
   return <ConfirmDialog open={open} onOpenChange={next => {
+    if (write.isRunning()) return;
     if (next) disconnect.reset();
     setOpen(next);
   }} disabled={busy} focusCancel
@@ -206,7 +210,7 @@ function DisconnectService({ scope }: { scope: ConnectionScope }) {
     description={translate(locale, "connection.disconnectHint")}
     cancelLabel={translate(locale, "conversation.cancel")}
     confirmLabel={<>{busy && <Spinner data-icon="inline-start" />} {label}</>}
-    confirmVariant="destructive" onConfirm={() => disconnect.mutate()}>
+    confirmVariant="destructive" onConfirm={() => void write.run(() => disconnect.mutateAsync())}>
     {disconnect.isError && <ProblemDisplay problem={shellNotice(disconnect.error)} />}
   </ConfirmDialog>;
 }
@@ -497,6 +501,7 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
   const nameRef = useRef<HTMLInputElement>(null);
   const deleting = action.kind === "delete";
   const providerRequired = action.kind === "create" ? unconfiguredSettings : undefined;
+  const write = useMutationGuard();
   const saveMutation = useMutation({
     networkMode: "always",
     mutationFn: ({ name, update }: { name: string; update: BotUpdate }) => {
@@ -514,10 +519,11 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
     const update: BotUpdate = {};
     if (action.kind === "edit" && trimmed !== action.bot.name) update.name = trimmed;
     if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
-    saveMutation.mutate({ name: trimmed, update });
+    void write.run(() => saveMutation.mutateAsync({ name: trimmed, update }));
   }
 
-  const closeOnDismiss = (open: boolean) => { if (!open && !busy) close(); };
+  const cancel = () => { if (!busy && !write.isRunning()) close(); };
+  const closeOnDismiss = (open: boolean) => { if (!open) cancel(); };
   const notice = error && <ProblemDisplay problem={error} actions={{ reload }} />;
   if (deleting) return <ConfirmDialog open onOpenChange={closeOnDismiss} disabled={busy} focusCancel
     title={translate(locale, "conversation.nav.deletePrompt", { name: action.bot.name })}
@@ -558,7 +564,7 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
           </Field>}
         </FieldGroup>
         <DialogFooter>
-          <Button variant="outline" onClick={close} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
+          <Button variant="outline" onClick={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy || Boolean(providerRequired)}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, action.kind === "create" ? "conversation.nav.createBot" : "conversation.nav.saveChanges")}
           </Button>

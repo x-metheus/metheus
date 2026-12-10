@@ -5,6 +5,7 @@ import { daemonQueries } from "./daemonQueries.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { problemFromError } from "./problems.ts";
+import { useMutationGuard } from "./useMutationGuard.ts";
 
 export function useAgentSettings(scope: ConnectionScope, enabled = true) {
   return useQuery({ ...daemonQueries.settings(scope), enabled });
@@ -64,6 +65,7 @@ export type ProviderSaveFeedback<Success> =
 /** Runs Provider Configuration writes with confirmation and retry state shared by Onboarding and Desktop Settings. */
 export function useProviderSave<Success = void>(disabled = false) {
   const [success, setSuccess] = useState<{ value: Success }>();
+  const write = useMutationGuard();
   const save = useMutation({
     gcTime: 0,
     networkMode: "always",
@@ -87,9 +89,11 @@ export function useProviderSave<Success = void>(disabled = false) {
     onSuccess?: () => Success,
     confirmed = false,
   ) {
-    if (disabled || save.isPending) return;
-    setSuccess(undefined);
-    save.mutate({ action, onSuccess, confirmed });
+    if (disabled) return;
+    void write.run(() => {
+      setSuccess(undefined);
+      return save.mutateAsync({ action, onSuccess, confirmed });
+    });
   }
 
   let feedback: ProviderSaveFeedback<Success> | undefined;

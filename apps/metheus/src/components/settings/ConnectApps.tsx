@@ -25,6 +25,7 @@ import { problemField, problemFromError, shellNotice } from "../../lib/problems.
 import { daemonQueries } from "../../lib/daemonQueries.ts";
 import { resultOf } from "../../lib/daemonIpc.ts";
 import { commands, type ConnectionScope } from "../../lib/generated/bindings.ts";
+import { useMutationGuard } from "../../lib/useMutationGuard.ts";
 import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
@@ -143,12 +144,20 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
   });
   const app = detail.data;
   const detailProblem = detail.isError ? problemFromError(detail.error) : undefined;
+  const write = useMutationGuard();
+  const submission = useRef<McpAppUpdate>(null);
   const saveApp = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: (update: McpAppUpdate) => id === undefined ? agentDaemon.createMcpApp(update, scope) : app?.official
-      ? agentDaemon.saveMcpPermissions(id, update.permission, scope)
-      : agentDaemon.saveMcpApp(id, update, scope),
+    mutationFn: () => {
+      // The update can contain a bearer token.
+      const update = submission.current;
+      submission.current = null;
+      if (!update) throw new Error("Missing MCP app update");
+      if (id === undefined) return agentDaemon.createMcpApp(update, scope);
+      if (app?.official) return agentDaemon.saveMcpPermissions(id, update.permission, scope);
+      return agentDaemon.saveMcpApp(id, update, scope);
+    },
     onSuccess: async saved => {
       await client.cancelQueries({ queryKey: listKey, exact: true });
       client.setQueryData(listKey, apps => apps && (apps.some(app => app.id === saved.id)
@@ -201,13 +210,16 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
   }
 
   function save(update: McpAppUpdate) {
-    if (pending || authorization.current) return;
-    clearFeedback();
-    saveApp.mutate(update);
+    if (authorization.current) return;
+    void write.run(() => {
+      clearFeedback();
+      submission.current = update;
+      return saveApp.mutateAsync();
+    });
   }
 
   async function authorize(connection?: string) {
-    if (!app?.official?.authorizationMode || pending || authorization.current) return;
+    if (!app?.official?.authorizationMode || write.isRunning() || authorization.current) return;
     const attempt = new AbortController();
     authorization.current = attempt;
     setAuthorizing(true);
@@ -227,9 +239,11 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
   }
 
   function remove(connection: string | undefined) {
-    if (pending || authorization.current || id === undefined) return;
-    clearFeedback();
-    removeApp.mutate({ appId: id, connection });
+    if (authorization.current || id === undefined) return;
+    void write.run(() => {
+      clearFeedback();
+      return removeApp.mutateAsync({ appId: id, connection });
+    });
   }
 
   function removalDialog(target: Pick<McpApp, "id" | "account">, appName: string, connection?: string) {
@@ -243,6 +257,7 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
     const label = translate(locale, messages.label, { name });
     const title = translate(locale, messages.title, { name });
     return <ConfirmDialog open={removal === target.id} onOpenChange={open => {
+      if (write.isRunning()) return;
       clearFeedback();
       setRemoval(open ? target.id : undefined);
     }} disabled={!!pending}
@@ -270,7 +285,7 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
     : editing ? (app ? translate(locale, "mcpStore.editNamedApp", { name: app.name }) : translate(locale, "mcpStore.editApp"))
     : app?.name ?? translate(locale, "mcpStore.appDetails");
 
-  return <Dialog open onOpenChange={open => { if (!open && !pending) close(); }}>
+  return <Dialog open onOpenChange={open => { if (!open && !pending && !write.isRunning() && !authorization.current) close(); }}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl" showCloseButton={!pending}
       closeLabel={translate(locale, "mcpStore.close")}>
       <DialogHeader className="pr-7">
@@ -278,6 +293,7 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
       </DialogHeader>
       {editing ? <McpAppForm app={app} saving={pending === "save"} problem={feedback?.problem} save={save}
         clearProblem={clearFeedback} reload={reload} cancel={() => {
+          if (write.isRunning()) return;
           clearFeedback();
           if (id === undefined) close();
           else setEditing(false);
