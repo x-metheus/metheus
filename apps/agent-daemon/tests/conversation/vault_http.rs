@@ -1185,6 +1185,8 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
             .unwrap();
         hooks.push(hook);
     }
+    daemon.stop().await;
+    let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
     let fire = |hook: &Value| {
         client
             .post(format!("{}{}", daemon.url, hook["path"].as_str().unwrap()))
