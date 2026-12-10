@@ -1,6 +1,6 @@
 //! The default Keychain item for the daemon account's Credential Vault.
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use core_foundation::base::TCFType as _;
 use keyring::Entry;
@@ -13,23 +13,40 @@ use super::{KeyUse, MasterKey, ProtectionError, decode_native_key};
 
 const SERVICE: &str = "com.metheus.agent-daemon";
 const ACCOUNT: &str = "credential-vault-key";
-static KEYCHAIN_NONINTERACTIVE: OnceLock<Result<(), ProtectionError>> = OnceLock::new();
+static KEYCHAIN_NONINTERACTIVE: Mutex<bool> = Mutex::new(false);
 
 pub(super) fn acquire(purpose: KeyUse) -> Result<MasterKey, ProtectionError> {
-    KEYCHAIN_NONINTERACTIVE
-        .get_or_init(|| {
-            // Only the daemon and its offline export command use this Keychain item.
-            // Leave the process-wide setting disabled for all concurrent lookups.
+    with_noninteractive_keychain(
+        &KEYCHAIN_NONINTERACTIVE,
+        || {
             // SAFETY: This Security framework function takes a Boolean by value.
-            let status = unsafe { SecKeychainSetUserInteractionAllowed(0) };
-            if status == errSecSuccess {
-                Ok(())
-            } else {
-                Err(ProtectionError::KeyUnavailable)
+            unsafe { SecKeychainSetUserInteractionAllowed(0) }
+        },
+        || acquire_key(purpose),
+    )
+}
+
+fn with_noninteractive_keychain(
+    initialized: &Mutex<bool>,
+    disable_interaction: impl FnOnce() -> i32,
+    operation: impl FnOnce() -> Result<MasterKey, ProtectionError>,
+) -> Result<MasterKey, ProtectionError> {
+    {
+        // The setting is process-wide. Serialize setup and publish only success.
+        let mut initialized = initialized
+            .lock()
+            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        if !*initialized {
+            if disable_interaction() != errSecSuccess {
+                return Err(ProtectionError::KeyUnavailable);
             }
-        })
-        .as_ref()
-        .map_err(|error| *error)?;
+            *initialized = true;
+        }
+    }
+    operation()
+}
+
+fn acquire_key(purpose: KeyUse) -> Result<MasterKey, ProtectionError> {
     let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
         .map_err(|_| ProtectionError::KeyUnavailable)?;
     let entry = Entry::new(SERVICE, ACCOUNT).map_err(|_| ProtectionError::KeyUnavailable)?;
@@ -103,7 +120,37 @@ fn acquire_from(
 
 #[cfg(test)]
 mod tests {
+    use security_framework_sys::base::errSecIO;
+
     use super::*;
+
+    #[test]
+    fn transient_noninteractive_setup_failure_allows_retry() {
+        let initialized = Mutex::new(false);
+        let result = with_noninteractive_keychain(
+            &initialized,
+            || errSecIO,
+            || panic!("failed setup must prevent Keychain access"),
+        );
+        assert!(matches!(result, Err(ProtectionError::KeyUnavailable)));
+
+        let original = [0x7a; 32];
+        let key = with_noninteractive_keychain(
+            &initialized,
+            || errSecSuccess,
+            || Ok(MasterKey::new(original)),
+        )
+        .expect("the same process should retry setup and read the key");
+        assert_eq!(key.as_ref(), &original);
+
+        let key = with_noninteractive_keychain(
+            &initialized,
+            || panic!("successful setup should be reused"),
+            || Ok(MasterKey::new(original)),
+        )
+        .unwrap();
+        assert_eq!(key.as_ref(), &original);
+    }
 
     #[test]
     fn inaccessible_keychain_cannot_create_a_key() {

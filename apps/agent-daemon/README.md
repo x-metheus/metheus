@@ -36,7 +36,7 @@ The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_po
 
 With `vault_key_file` omitted, the Managed Agent Daemon and the standalone daemon use the same item in the daemon account's default Keychain. The service is `com.metheus.agent-daemon` and the account is `credential-vault-key`. Keep the item for restarts, signed upgrades, and compatible rollbacks.
 
-Keychain access runs without authorization prompts. If Vault use reports `vault_key_unavailable`, restore access to the original item and restart, or configure an [external key file](#external-credential-vault-key) with the original 32 bytes. For a new Vault that must run before login, provision an external key file before saving secrets.
+Keychain access runs without authorization prompts. If Vault use reports `vault_key_unavailable`, restore the daemon account's access to the original item. For headless use where Keychain is unavailable, set `vault_key_file` in `config.toml` to a protected [external key file](#external-credential-vault-key) and restart the Agent Daemon. For an existing Vault, use the original 32 bytes from a backup or [export the key](#export-the-macos-vault-key) when Keychain is accessible. For a new Vault that must run before login, provision the external key file before saving secrets.
 
 #### Export the macOS Vault key
 
@@ -82,7 +82,7 @@ Keep a protected copy of the key separately from Daemon Home backups. If a Vault
 
 ### External Credential Vault key
 
-Set `vault_key_file` to the absolute path of an operator-provisioned file outside Daemon Home. The file must contain exactly 32 random bytes. On Unix, generate the bytes directly into a new protected file, using a directory already restricted to the daemon account.
+Set `vault_key_file` to the absolute path of an operator-provisioned file outside Daemon Home. The file must contain exactly 32 bytes. For an existing Vault, provision a protected copy of the original key. For a new Vault on Unix, generate the key directly into a protected file in a directory restricted to the daemon account.
 
 ```sh
 (umask 077 && set -C && openssl rand 32 > /path/outside/daemon-home/vault.key)
@@ -94,7 +94,7 @@ vault_key_file = "/path/outside/daemon-home/vault.key"
 
 A systemd service can use `vault_key_file = '$CREDENTIALS_DIRECTORY/vault.key'` with a credential named `vault.key` supplied by `LoadCredential=` or `LoadCredentialEncrypted=`. For Docker or Podman, set `vault_key_file` to the absolute path of the read-only secret mount. Supply the same 32 bytes across service restarts and container replacements. An explicit source takes precedence over the platform default, and the daemon opens it read-only. Keep all copies and aliases of the key outside Daemon Home. Keep a separately protected copy of the original bytes for recovery.
 
-If Vault use reports an unavailable or invalid key, restore access to the original file and restart the Agent Daemon. If decryption fails, verify that the file contains the original key and that the database copy is intact. Vault metadata and unrelated daemon operations remain available with the current schema. If the original key is lost, follow [Clear stored secret values after key loss](#clear-stored-secret-values-after-key-loss) to refill the existing entries.
+If Vault use reports `vault_key_unavailable`, restore the original key file at the configured path or mount and make sure the daemon account can read it. For `vault_key_invalid`, restore the original 32-byte file. Restart the Agent Daemon after restoring the source. If decryption fails, verify that the file contains the original key and that the database copy is intact. Vault metadata and unrelated daemon operations remain available with the current schema. If the original key is lost, follow [Clear stored secret values after key loss](#clear-stored-secret-values-after-key-loss) to refill the existing entries.
 
 ### Standalone updates
 

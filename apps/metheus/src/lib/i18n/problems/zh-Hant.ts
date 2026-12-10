@@ -95,7 +95,7 @@ export const zhHantProblems = problemMessages({
   vault_field_required: "請輸入此欄位的值。",
   vault_metadata_too_large: "請縮短憑證名稱、描述、主機繫結或 Bot 可讀取的欄位。",
   vault_key_path_invalid: "請將憑證庫的金鑰檔案設在 Daemon Home 之外，然後重新啟動 Agent Daemon。",
-  vault_key_unavailable: "請恢復對憑證庫原始金鑰的存取權，然後重新啟動 Agent Daemon。",
+  vault_key_unavailable: "請讓執行 Agent Daemon 的帳號可以從預設金鑰儲存區或已設定的金鑰檔案讀取憑證庫的原始金鑰。如果 macOS 在無圖形介面的情況下無法存取鑰匙圈，請在 config.toml 中將 vault_key_file 指向 Daemon Home 之外受保護的檔案。既有的加密值需要原始的 32 位元組金鑰。完成後請重新啟動 Agent Daemon。",
   vault_key_invalid: "請還原憑證庫原始的 32 位元組金鑰，然後重新啟動 Agent Daemon。",
   vault_ciphertext_unreadable: "無法解密已存憑證的其中一個值。請檢查原始金鑰及憑證庫備份。",
   vault_encryption_failed: "Agent Daemon 無法加密此憑證值。請再試一次。",

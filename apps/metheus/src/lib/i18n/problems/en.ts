@@ -94,7 +94,7 @@ export const enProblems = problemMessages({
   vault_field_required: "Enter a value for this field.",
   vault_metadata_too_large: "Shorten the credential name, description, host bindings, or fields visible to the Bot.",
   vault_key_path_invalid: "Configure the Vault key file outside the Daemon Home and restart the Agent Daemon.",
-  vault_key_unavailable: "Restore access to the original Credential Vault key and restart the Agent Daemon.",
+  vault_key_unavailable: "Restore the daemon account's access to the original Credential Vault key in the default key store or configured key file. If Keychain is unavailable on headless macOS, set vault_key_file in config.toml to a protected file outside Daemon Home. Use the original 32-byte key for existing encrypted values. Restart the Agent Daemon.",
   vault_key_invalid: "Restore the original 32-byte Credential Vault key and restart the Agent Daemon.",
   vault_ciphertext_unreadable: "A saved Vault value could not be decrypted. Check the original key and the Vault backup.",
   vault_encryption_failed: "The Agent Daemon could not encrypt this Vault value. Try again.",
