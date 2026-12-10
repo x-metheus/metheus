@@ -136,7 +136,7 @@ enum Command {
         directory: PathBuf,
         download: bool,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     ExportVaultKey {
         home: LockedDaemonHome,
         destination: PathBuf,
@@ -145,7 +145,7 @@ enum Command {
 
 fn command(arguments: &[OsString]) -> Result<Command> {
     let mut args = arguments.iter().skip(1).peekable();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if args
         .peek()
         .is_some_and(|argument| *argument == "export-vault-key")
@@ -200,7 +200,7 @@ fn run(
                 })?;
             println!("Verified Recall model and CPU inference");
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         Command::ExportVaultKey { home, destination } => {
             store::vault::export_native_key(&home, &destination)?;
         }

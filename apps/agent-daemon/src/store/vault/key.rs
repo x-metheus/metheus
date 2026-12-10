@@ -1,18 +1,22 @@
 //! Selects one Vault key source for this daemon start.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod export;
 mod external_file;
 #[cfg(target_os = "linux")]
 mod linux_file;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+mod windows_security;
 
 use std::path::Path;
 
 use zeroize::Zeroizing;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) use self::export::export_native_key;
 use self::external_file::ExternalKeyFile;
 use super::ProtectionError;
@@ -33,7 +37,9 @@ pub(crate) enum KeySource {
     Linux(Result<linux_file::LinuxKeyFile, ProtectionError>),
     #[cfg(target_os = "macos")]
     Macos,
-    #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(windows)]
+    Windows,
+    #[cfg(any(test, not(any(target_os = "linux", target_os = "macos", windows))))]
     Unavailable,
     #[cfg(test)]
     Fixture,
@@ -48,7 +54,9 @@ impl KeySource {
             None => Self::Linux(linux_file::LinuxKeyFile::select(daemon_home)),
             #[cfg(target_os = "macos")]
             None => Self::Macos,
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            #[cfg(windows)]
+            None => Self::Windows,
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             None => Self::Unavailable,
         }
     }
@@ -63,7 +71,9 @@ impl KeySource {
             }
             #[cfg(target_os = "macos")]
             (Self::Macos, purpose) => macos::acquire(purpose),
-            #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+            #[cfg(windows)]
+            (Self::Windows, purpose) => windows::acquire(purpose),
+            #[cfg(any(test, not(any(target_os = "linux", target_os = "macos", windows))))]
             (Self::Unavailable, _) => Err(ProtectionError::KeyUnavailable),
             #[cfg(test)]
             (Self::Fixture, _) => Ok(Zeroizing::new([0x73; 32])),

@@ -9,8 +9,12 @@ use super::{ExternalKeyFile, KeySource, KeyUse, MasterKey, ProtectionError};
 
 #[cfg(target_os = "macos")]
 mod unix;
+#[cfg(windows)]
+mod windows;
 #[cfg(target_os = "macos")]
 use unix::write_private;
+#[cfg(windows)]
+use windows::write_private;
 
 /// Transfers an existing native key while holding the stopped instance's home lock.
 pub(crate) fn export_native_key(home: &LockedDaemonHome, destination: &Path) -> Result<()> {

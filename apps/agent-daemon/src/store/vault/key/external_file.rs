@@ -87,7 +87,7 @@ impl ExternalKeyFile {
         read_key(file)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn open_export_destination(
         daemon_home: &Dir,
         destination: &Path,

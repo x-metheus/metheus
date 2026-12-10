@@ -48,6 +48,32 @@ Stop the daemon and disable its launchers. While the daemon account's Keychain i
 
 The command reads the existing item, writes the raw bytes to a new owner-only file, and exits. If `vault_key_file` is already configured, copy that source file separately. For a restore, provision the exported key as `vault_key_file` on the destination and verify an authorized Vault use before retiring the source. See [Offline backup and restore](#offline-backup-and-restore).
 
+### Windows Credential Manager
+
+With `vault_key_file` omitted, managed and standalone launches use the Generic Credential `com.metheus.agent-daemon.credential-vault-key` in the Windows daemon account's Credential Manager. Keep that credential and run under the same account across restarts, App updates, and manual standalone executable replacements. A launcher running unattended must use a Windows logon that can access the account's Credential Manager.
+
+If Vault use reports `vault_key_unavailable`, restore the daemon account's access to the original credential and restart, or point `vault_key_file` to a private copy of the original 32 bytes. The daemon preserves encrypted values while access is unavailable.
+
+#### Export and restore the Windows Vault key
+
+1. Stop the source daemon and disable its launchers. As the source daemon account, run the following command in PowerShell. Choose a new absolute destination in an existing protected directory on a volume that supports Windows ACLs. Keep this directory outside Daemon Home and separate from the database backup. The daemon resolves directory junctions before checking that separation.
+
+   ```powershell
+   & 'C:\Program Files\Metheus\metheus-agent-daemon.exe' export-vault-key 'D:\PrivateRecovery\vault.key'
+   Get-Acl -LiteralPath 'D:\PrivateRecovery\vault.key' | Format-List Owner, AreAccessRulesProtected, Access
+   ```
+
+   The file contains the original 32 bytes and has a protected ACL granting access only to the account that ran the export. If `vault_key_file` is already configured, transfer a protected copy of that file.
+
+2. Transfer the file as binary data using encrypted, access-controlled storage. While the receiving daemon is stopped, provision the copy under the receiving daemon account in an existing protected directory outside its Daemon Home. Set that account as the file owner and apply a protected ACL that grants access only to that account. Use the file's **Properties → Security → Advanced** settings to inspect ownership, inheritance, and access after copying.
+3. Set the receiving daemon's `config.toml` to the restored key path. The TOML literal string keeps the Windows path separators as written.
+
+   ```toml
+   vault_key_file = 'D:\PrivateRecovery\vault.key'
+   ```
+
+   Follow [Offline backup and restore](#offline-backup-and-restore) for the database and verify an authorized Vault use as the receiving account before retiring the source.
+
 ### Linux Credential Vault key
 
 With `vault_key_file` unset, the daemon uses `$XDG_CONFIG_HOME/metheus/vault.key`. If `XDG_CONFIG_HOME` is empty, unset, or relative, it uses `~/.config/metheus/vault.key` under the daemon account. The first secret write creates a `0700` Metheus directory and a `0600` key file when absent. Restart under the same account and with the same `XDG_CONFIG_HOME` setting, including when launching with `nohup`. If you restore a key at the default path, make sure the daemon account owns both the directory and file and their modes are `0700` and `0600`.
