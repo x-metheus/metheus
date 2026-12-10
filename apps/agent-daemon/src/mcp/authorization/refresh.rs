@@ -68,7 +68,7 @@ impl Registry {
         {
             return Err(Error::Authorization);
         }
-        if current.metadata.oauth_token_rejected || grant.is_expired()? {
+        if grant.is_expired()? || current.metadata.oauth_token_rejected {
             let endpoint = Url::parse(app.endpoint()).map_err(|_| Error::Unavailable)?;
             let network = network(config, &endpoint).map_err(|_| Error::Unavailable)?;
             grant = refresh(&grant, &network)
