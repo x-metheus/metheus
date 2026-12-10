@@ -56,7 +56,7 @@ function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings
 export type DaemonReadiness = { scope: ConnectionScope; managed: boolean };
 
 export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
-  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0, onDaemonReadiness }: {
+  pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0, onDaemonReadiness, onWorkspaceChange }: {
   daemon: LocalDaemonInfo;
   paired: boolean;
   baseUrl: string;
@@ -68,6 +68,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   menuProblem?: ShellNotice | undefined;
   notificationOpenProblem?: ShellNotice | undefined;
   onDaemonReadiness?: (readiness: DaemonReadiness | undefined) => void;
+  onWorkspaceChange?: (active: boolean) => void;
 }) {
   const { locale } = useDisplayLanguage();
   const local = useLocalDaemon(daemon, paired, connectionGeneration, daemonRecoveryStarts);
@@ -103,8 +104,11 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const phase = resolveDesktopPhase(paired, connectionReady, settings.data, settings.isError,
     providerStepSkipped, enteredGeneration === connectionGeneration);
   useLayoutEffect(() => {
-    if (phase === "workspace") setEnteredGeneration(connectionGeneration);
-  }, [phase, connectionGeneration]);
+    if (phase !== "workspace") return;
+    setEnteredGeneration(connectionGeneration);
+    onWorkspaceChange?.(true);
+    return () => onWorkspaceChange?.(false);
+  }, [phase, connectionGeneration, onWorkspaceChange]);
 
   useEffect(() => {
     if (!paired || !cacheAvailable) return;

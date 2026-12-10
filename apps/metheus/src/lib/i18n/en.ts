@@ -17,8 +17,10 @@ export const en = {
   "general.language": "Language",
   "general.systemFallback": "System ({language})",
 
+  "onboarding.havingTrouble": "Having trouble?",
   "about.title": "About",
-  "about.open": "Open About",
+  "about.appUpdates": "App updates",
+  "about.diagnostics": "Diagnostics and support",
   "about.appVersion": "App version {version}",
   "about.checkForUpdates": "Check for updates",
   "about.automaticUpdateChecks": "Automatically check for updates",

@@ -3,16 +3,16 @@ import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFoo
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { StrictMode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
-import { AboutDialog } from "./components/About.tsx";
+import { AboutContext, AboutDialog } from "./components/About.tsx";
 import { AppUpdateBanner } from "./components/AppUpdateBanner.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop, type DaemonReadiness } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
 import { useDaemonUpdate } from "./hooks/use-daemon-update.ts";
 import {
-  getAutomaticUpdateChecks, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference,
+  getAutomaticUpdateChecks, openSettings, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference,
   setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration, useAppUi,
 } from "./lib/appUiStore.ts";
 import { syncAutomaticUpdateChecks } from "./lib/appUpdates.ts";
@@ -45,6 +45,12 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const connection = useSyncExternalStore(subscribeConnection, connectionState);
   const { locale } = useDisplayLanguage();
   const [menuProblem, setMenuProblem] = useState<ShellNotice>();
+  const [workspaceActive, setWorkspaceActive] = useState(false);
+  const settingsOpen = useAppUi(state => state.settings.open);
+  const openAboutFromMenu = useEffectEvent(() => {
+    if (workspaceActive && settingsOpen) openSettings("about");
+    else setAboutOpen(true);
+  });
   const [notificationOpenProblem, setNotificationOpenProblem] = useState<ShellNotice>();
   const [pairingRequestProblem, setPairingRequestProblem] = useState<ShellNotice>();
   const [link, setLink] = useState<PendingPairingInfo>();
@@ -65,7 +71,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   }, error => setNotificationOpenProblem(shellNotice(error, { code: "shell_notification_failed" }))), []);
   useEffect(() => {
     if (!bootstrap.macos) return;
-    return subscribeNativeEvent(events.aboutRequested, () => setAboutOpen(true),
+    return subscribeNativeEvent(events.aboutRequested, openAboutFromMenu,
       error => setMenuProblem(shellNotice(error, { code: "shell_application_menu_failed" })));
   }, [bootstrap.macos]);
   useEffect(() => subscribePairingRequests(request => {
@@ -112,10 +118,10 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   [connection.paired, connection.serviceUrl, connection.connectionGeneration]);
   const readyDaemon = daemonReadiness && isCurrentConnection(daemonReadiness.scope) ? daemonReadiness : undefined;
   const ownsManagedDaemon = readyDaemon?.managed ?? (connection.localDaemon.paired && connection.localDaemon.managed);
-  const aboutOpen = useAppUi(state => state.aboutOpen);
+  const aboutOpen = useAppUi(state => state.aboutOpen || (state.settings.open && state.settings.section === "about"));
   const daemonUpdate = useDaemonUpdate(scope, readyDaemon !== undefined && !mismatch, aboutOpen);
   return (
-    <TooltipProvider>
+    <AboutContext value={{ appVersion: bootstrap.appVersion, daemonUpdate, ownsManagedDaemon }}>
       <div className="flex h-full flex-col">
         <AppUpdateBanner
           daemonUpdate={daemonUpdate}
@@ -132,7 +138,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
               daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
               connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
-              daemonRecoveryStarts={daemonRecoveryStarts} onDaemonReadiness={setDaemonReadiness}
+              daemonRecoveryStarts={daemonRecoveryStarts} onDaemonReadiness={setDaemonReadiness} onWorkspaceChange={setWorkspaceActive}
               pairingError={connection.problem ?? pairingRequestProblem}
               pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
         </div>
@@ -155,9 +161,9 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>}
-        <AboutDialog appVersion={bootstrap.appVersion} daemonUpdate={daemonUpdate} ownsManagedDaemon={ownsManagedDaemon} />
+        <AboutDialog />
       </div>
-    </TooltipProvider>
+    </AboutContext>
   );
 }
 
@@ -185,7 +191,7 @@ export async function startApp(): Promise<void> {
   root.render(
     <StrictMode>
       <DisplayLanguageProvider preferredLanguages={bootstrap.preferredLanguages}>
-        <Root bootstrap={bootstrap} />
+        <TooltipProvider><Root bootstrap={bootstrap} /></TooltipProvider>
       </DisplayLanguageProvider>
     </StrictMode>,
   );

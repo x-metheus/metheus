@@ -66,7 +66,7 @@ async function exercise(entry: Entry) {
   const bootstrap: BootstrapState = {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: ["en"], macos: entry === "menu" || entry === "local" || entry === "switch",
+    preferredLanguages: ["en"], macos: ["menu", "local", "switch", "settings"].includes(entry),
     protocol: { version: 8, minDaemonVersion: 8 }, problem: null, appVersion: "1.2.3",
   };
   const copied: string[] = [];
@@ -966,7 +966,6 @@ async function exercise(entry: Entry) {
   } else if (entry === "settings") {
     await click("Settings");
     await click("About");
-    await click("Open About");
   } else {
     const pageText = entry === "protocol" ? "Update Metheus" : entry === "waiting" ? "Checking the Agent Daemon" : "Connect to an Agent Daemon";
     await until(() => root.textContent?.includes(pageText) || undefined, pageText);
@@ -978,10 +977,16 @@ async function exercise(entry: Entry) {
       assert.doesNotMatch(report, /daemon\.example|Build version:/);
       await reportProblem(root, true);
     }
-    await click("About");
+    await click("Having trouble?");
   }
-  const dialog = await until(() => [...document.querySelectorAll('[role="dialog"]')]
-    .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
+  const dialog = entry === "settings"
+    ? await until(() => document.querySelector('[role="region"][aria-label="About"]'), "About settings section")
+    : await until(() => [...document.querySelectorAll('[role="dialog"]')]
+      .find(candidate => candidate.querySelector("h2")?.textContent === "About Metheus"), "About dialog");
+  if (entry === "settings") {
+    assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+    assert.ok(dialog.querySelector("#automatic-update-checks"));
+  }
   assert.match(dialog.textContent ?? "", /App version 1\.2\.3/);
   if (entry === "switch") {
     await until(() => oldRequests === 1 || undefined, "version request from the previous pairing");
@@ -1088,12 +1093,13 @@ async function exercise(entry: Entry) {
     await act(async () => {
       focused.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    await until(() => !dialog.isConnected || undefined, "About dialog to close");
-    assert.ok(document.querySelector('[role="dialog"] [role="region"][aria-label="About"]'), "About section is still open");
-    await click("Open About");
+    await until(() => !document.querySelector('[role="dialog"]') || undefined, "Settings to close");
+    await click("Settings");
+    await act(async () => emit("about-requested"));
+    assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
     const reopened = await until(() => document.querySelector('[role="checkbox"]'), "provider type checkbox after reopening");
     assert.equal(reopened.getAttribute("aria-checked"), "false");
-    const reopenedAbout = reopened.closest('[role="dialog"]');
+    const reopenedAbout = reopened.closest('[role="region"][aria-label="About"]');
     assert.ok(reopenedAbout);
     await reportProblem(reopenedAbout, false);
   }
