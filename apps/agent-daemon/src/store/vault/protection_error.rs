@@ -24,7 +24,11 @@ impl ProtectionError {
             Self::KeyUnavailable => (
                 "vault_key_unavailable",
                 Problem::VaultKeyUnavailable,
-                "Restore access to the original Vault key, then restart the Agent Daemon.",
+                if cfg!(target_os = "macos") {
+                    "Restore access to the original Vault key in Keychain or configure vault_key_file with the original key bytes, then restart the Agent Daemon."
+                } else {
+                    "Restore access to the original Vault key, then restart the Agent Daemon."
+                },
             ),
             Self::KeyInvalid => (
                 "vault_key_invalid",

@@ -22,6 +22,8 @@ use zeroize::Zeroizing;
 use self::cipher::FieldCipher;
 pub(crate) use self::key::KeySource;
 use self::key::KeyUse;
+#[cfg(target_os = "macos")]
+pub(crate) use self::key::export_native_key;
 pub(in crate::store) use self::migration::encrypt_legacy_values;
 pub(crate) use self::protection_error::ProtectionError;
 use crate::ephemeral_credentials::SecretValue;

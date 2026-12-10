@@ -96,6 +96,27 @@ impl ExternalKeyFile {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn open_export_destination(
+        daemon_home: &Dir,
+        destination: &Path,
+    ) -> Result<(Dir, PathBuf), ProtectionError> {
+        let parent = destination
+            .parent()
+            .ok_or(ProtectionError::KeyPathInvalid)?
+            .canonicalize()
+            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        let name = destination
+            .file_name()
+            .ok_or(ProtectionError::KeyPathInvalid)?;
+        let target = Self {
+            home_identity: directory_identity(daemon_home)?,
+            path: parent.join(name),
+        };
+        let directory = target.open_external_directory(&parent)?;
+        Ok((directory, target.path))
+    }
+
     /// Resolve links before checking separation. The key or its mount may be absent at startup.
     pub(super) fn validate_location(&self) -> Result<PathBuf, ProtectionError> {
         if !self.path.is_absolute() || self.path.file_name().is_none() {

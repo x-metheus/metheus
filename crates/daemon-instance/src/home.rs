@@ -282,7 +282,7 @@ impl LockedDaemonHome {
         &mut self,
         generate_token: impl FnOnce() -> io::Result<String>,
     ) -> Result<Instance, DaemonHomeError> {
-        let config = self.home.config()?;
+        let config = self.config()?;
         let workspace = self.workspace(&config.workspace)?;
         #[cfg(unix)]
         for name in ["cache", "logs"] {
@@ -309,6 +309,15 @@ impl LockedDaemonHome {
             id,
             token,
         })
+    }
+
+    /// Loads startup settings while holding the Daemon Home lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be read or parsed.
+    pub fn config(&self) -> Result<Config, DaemonHomeError> {
+        self.home.config()
     }
 
     /// Returns the path of the locked Daemon Home.

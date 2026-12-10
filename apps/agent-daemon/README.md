@@ -32,6 +32,22 @@ http_request_enabled = true
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
 
+### macOS Keychain
+
+With `vault_key_file` omitted, the Managed Agent Daemon and the standalone daemon use the same item in the daemon account's default Keychain. The service is `com.metheus.agent-daemon` and the account is `credential-vault-key`. Keep the item for restarts, signed upgrades, and compatible rollbacks.
+
+Keychain access runs without authorization prompts. If Vault use reports `vault_key_unavailable`, restore access to the original item and restart, or configure an [external key file](#external-credential-vault-key) with the original 32 bytes. For a new Vault that must run before login, provision an external key file before saving secrets.
+
+#### Export the macOS Vault key
+
+Stop the daemon and disable its launchers. While the daemon account's Keychain is accessible, run the same daemon executable that can already read the item. Use an absolute path for a new file in an existing protected directory outside Daemon Home and separate from the database backup.
+
+```sh
+/path/to/metheus-agent-daemon export-vault-key /path/to/protected-storage/vault.key
+```
+
+The command reads the existing item, writes the raw bytes to a new owner-only file, and exits. If `vault_key_file` is already configured, copy that source file separately. For a restore, provision the exported key as `vault_key_file` on the destination and verify an authorized Vault use before retiring the source. See [Offline backup and restore](#offline-backup-and-restore).
+
 ### External Credential Vault key
 
 Set `vault_key_file` to the absolute path of an operator-provisioned file outside Daemon Home. The file must contain exactly 32 random bytes. On Unix, generate the bytes directly into a new protected file, using a directory already restricted to the daemon account.

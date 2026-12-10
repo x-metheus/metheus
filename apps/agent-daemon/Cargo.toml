@@ -75,6 +75,12 @@ libc = { version = "0.2", default-features = false }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+keyring = { version = "=3.6.3", features = ["apple-native"] }
+security-framework = "2.11"
+security-framework-sys = "2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 

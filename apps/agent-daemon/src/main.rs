@@ -136,10 +136,26 @@ enum Command {
         directory: PathBuf,
         download: bool,
     },
+    #[cfg(target_os = "macos")]
+    ExportVaultKey {
+        home: LockedDaemonHome,
+        destination: PathBuf,
+    },
 }
 
 fn command(arguments: &[OsString]) -> Result<Command> {
     let mut args = arguments.iter().skip(1).peekable();
+    #[cfg(target_os = "macos")]
+    if args
+        .peek()
+        .is_some_and(|argument| *argument == "export-vault-key")
+    {
+        args.next();
+        let destination = PathBuf::from(args.next().context("missing_vault_export_destination")?);
+        anyhow::ensure!(args.next().is_none(), "unexpected_vault_export_argument");
+        let home = DaemonHome::default_home()?.lock()?;
+        return Ok(Command::ExportVaultKey { home, destination });
+    }
     if let Some(option @ ("--prepare-recall-model" | "--verify-recall-model")) =
         args.peek().and_then(|value| value.to_str())
     {
@@ -183,6 +199,10 @@ fn run(
                     anyhow::Error::msg("recall_model_preparation_failed")
                 })?;
             println!("Verified Recall model and CPU inference");
+        }
+        #[cfg(target_os = "macos")]
+        Command::ExportVaultKey { home, destination } => {
+            store::vault::export_native_key(&home, &destination)?;
         }
         Command::Start { home, .. } => return serve(home, diagnostics, launch),
     }

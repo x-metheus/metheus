@@ -342,6 +342,11 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
         }
         return;
     }
+    if let Some(error) = error.downcast_ref::<crate::store::vault::ProtectionError>() {
+        let (error_code, _, remedy) = error.diagnostic();
+        tracing::error!(error_code, remedy, "{MESSAGE}");
+        return;
+    }
     let error_code = error
         .downcast_ref::<DaemonHomeError>()
         .map(DaemonHomeError::code)
