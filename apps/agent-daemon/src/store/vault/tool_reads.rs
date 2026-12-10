@@ -151,11 +151,7 @@ impl VaultStore {
         self.0
             .run(|db| {
                 let mut values = Vec::new();
-                drop(visit_secret_values(
-                    &db.connection,
-                    &db.vault_key,
-                    |value| values.push(value),
-                )?);
+                visit_secret_values(&db.connection, &db.vault_key, |value| values.push(value))?;
                 Ok(values)
             })
             .await
