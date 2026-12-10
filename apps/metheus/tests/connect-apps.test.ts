@@ -14,13 +14,18 @@ const app: McpApp = {
 };
 const official: McpApp = {
   ...app, id: "asana/fixture", name: "Asana", description: "Tasks and projects", endpoint: "https://mcp.asana.com/v2/mcp",
-  account: null, authentication: "oauth", hasCredential: false, status: "unavailable", tools: [],
+  account: null, authentication: "oauth", hasCredential: true, status: "unavailable", tools: [],
   official: {
     serviceId: "asana", documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
-    category: "Project management",
-    setupProblem: { code: "mcp_oauth_unconfigured", message: "OAuth is unconfigured." },
+    category: "Project management", authorizationMode: "direct",
   },
-  connections: [{ id: "account/fixture", account: "Design", identity: null, status: "unavailable", tools: [] }],
+  connections: [{
+    id: "account/fixture", account: "Design", status: "unavailable", tools: [],
+    identity: {
+      accountId: "account-1", accountName: "Morgan", accountEmail: "morgan@example.com",
+      workspaceId: "workspace-1", workspaceName: "Design",
+    },
+  }],
 };
 
 test("Connect Apps searches app metadata and filters by connection status", () => {

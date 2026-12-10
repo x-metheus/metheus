@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlink
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import type { Health, PairedDevices, PairingCode, PairingExchange, RecallAvailability } from "../../apps/metheus/src/lib/generated/daemonApi.ts";
 
 const nativeScript = path.join(import.meta.dirname, "windows-app/native.ps1");
 const archive = process.env.METHEUS_SMOKE_AGENT_ARCHIVE;
@@ -112,13 +113,13 @@ async function request(origin: string, route: string, authorization?: string | D
 }
 async function ready(origin: string) {
   return until("Agent Daemon listener", async () => {
-    const health = await (await request(origin, "/health")).json();
-    return health.service === "metheus-agent-daemon" && health;
+    const health: Health = await (await request(origin, "/health")).json();
+    return health.service === "metheus-agent-daemon" ? health : undefined;
   });
 }
 async function recallReady(origin: string, token: string) {
   await until("offline bundled Recall", async () => {
-    const status = await (await request(origin, "/recall/status", token)).json();
+    const status: RecallAvailability = await (await request(origin, "/recall/status", token)).json();
     if (status.status === "unavailable") throw new Error(JSON.stringify(status));
     return status.status === "ready";
   });
@@ -256,8 +257,8 @@ try {
   const status = await (await request(origin, "/settings", operator, settings, "PUT")).json();
   assert.deepEqual(status.active, { provider: "openai", model: settings.model, source: "saved" });
   assert.equal(status.storedCredentials.openai, true);
-  const { code } = await (await request(origin, "/api/pairing/codes", operator, { name: "Release smoke" })).json();
-  const { token } = await (await request(origin, "/api/pairing/exchange", undefined, { code })).json();
+  const { code }: PairingCode = await (await request(origin, "/api/pairing/codes", operator, { name: "Release smoke" })).json();
+  const { token }: PairingExchange = await (await request(origin, "/api/pairing/exchange", undefined, { code })).json();
   assert.ok(token);
   const device = { token, protocolVersion: health.protocolVersion };
   const { id } = await (await request(origin, "/bots", device, { name: "Standalone fixture" })).json();
@@ -308,7 +309,8 @@ try {
     await closeDesktop();
     await openDesktop();
     await visible("Standalone fixture");
-    assert.equal((await (await request(local, "/api/devices/paired", operator)).json()).devices.length, 2);
+    const { devices }: PairedDevices = await (await request(local, "/api/devices/paired", operator)).json();
+    assert.equal(devices.length, 2);
     pass("Packaged WebView honors disabled launch, starts the bundled daemon in the shared Daemon Home, and reopens the paired desktop with the standalone Bot");
     await click("Settings");
     await visible("Start the local daemon on launch");

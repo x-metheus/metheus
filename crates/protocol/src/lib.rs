@@ -30,7 +30,7 @@ pub fn accepts_daemon(version: u32) -> bool {
 }
 
 /// Identity and compatibility reported by the Agent Daemon’s health endpoint.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Type)]
 pub struct Health {
     /// Stable service name used to identify an Agent Daemon.
     pub service: String,

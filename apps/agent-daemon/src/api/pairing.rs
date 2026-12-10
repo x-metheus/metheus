@@ -196,7 +196,18 @@ async fn no_store(request: Request, next: Next) -> Response {
     uncached(next.run(request).await)
 }
 
+#[cfg(test)]
+pub(super) fn register_response_types(types: specta::Types) -> specta::Types {
+    types
+        .register::<Health>()
+        .register::<ProtocolMismatch>()
+        .register::<Issued>()
+        .register::<Paired>()
+        .register::<Devices>()
+}
+
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 struct ProtocolMismatch {
     code: &'static str,
     message: &'static str,
@@ -218,9 +229,11 @@ struct Name {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "PairingCode", rename_all = "camelCase")]
 struct Issued {
     code: String,
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     expires_at: u64,
 }
 
@@ -274,6 +287,8 @@ struct Exchange {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "PairingExchange")]
 struct Paired {
     token: String,
     device: Device,
@@ -347,6 +362,8 @@ async fn revoke(
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "PairedDevices")]
 struct Devices {
     devices: Vec<Device>,
 }

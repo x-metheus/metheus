@@ -53,8 +53,11 @@ use request::{RequestJson, RequestPath, RequestQuery};
 
 #[cfg(test)]
 pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
-    types
+    pairing::register_response_types(types)
+        .register::<Availability>()
+        .register::<crate::store::web_search::Status>()
         .register::<providers::Models>()
+        .register::<update::InstallVersion>()
         .register::<webhooks::Setup>()
 }
 

@@ -15,6 +15,7 @@ cap-std.workspace = true
 metheus-private-fs.workspace = true
 ring = "0.17"
 serde.workspace = true
+specta = { workspace = true, features = ["uuid"] }
 tempfile.workspace = true
 thiserror = "2"
 toml = "1"

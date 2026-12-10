@@ -74,7 +74,12 @@ pub(crate) enum LookupScope {
 }
 
 #[derive(Clone, Copy, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(
+    rename = "RecallAvailability",
+    tag = "status",
+    rename_all = "snake_case"
+)]
 pub(crate) enum Availability {
     Loading,
     Ready,
@@ -82,7 +87,8 @@ pub(crate) enum Availability {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "RecallUnavailable", rename_all = "snake_case")]
 pub(crate) enum Unavailable {
     NotConfigured,
     ModelMissing,
