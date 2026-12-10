@@ -9,8 +9,16 @@ export function useMutationGuard() {
     async run(mutate: () => Promise<unknown>) {
       if (inFlight.current) return;
       inFlight.current = true;
+      let pending: Promise<unknown>;
       try {
-        await mutate();
+        pending = mutate();
+      } catch (error) {
+        // A synchronous failure never reached the mutation, so nothing else reports it.
+        inFlight.current = false;
+        throw error;
+      }
+      try {
+        await pending;
       } catch {
         // The mutation exposes its error to the caller.
       } finally {
