@@ -1,10 +1,10 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import type { DaemonUpdate } from "../hooks/use-daemon-update.ts";
 import { agentDaemon, type DaemonUpdateStatus } from "../lib/agentDaemon.ts";
 import { setAboutOpen, setAutomaticUpdateChecks, useAppUi } from "../lib/appUiStore.ts";
@@ -28,34 +28,62 @@ import { UpdateInstallActions, useRemoteUpdateWarning } from "./UpdateInstallAct
 export function AboutLink() {
   const { locale } = useDisplayLanguage();
   return <Button type="button" variant="link" size="sm" aria-haspopup="dialog" onClick={() => setAboutOpen(true)}>
-    {translate(locale, "about.title")}
+    {translate(locale, "onboarding.havingTrouble")}
   </Button>;
 }
 
-export function AboutDialog({ appVersion, daemonUpdate, ownsManagedDaemon }: {
+export const AboutContext = createContext<{
   appVersion: string;
   daemonUpdate: DaemonUpdate | undefined;
   ownsManagedDaemon: boolean;
-}) {
+} | null>(null);
+
+export function AboutSettings() {
+  const { locale } = useDisplayLanguage();
+  return <div className="grid gap-4">
+    <h2 id="settings-about" tabIndex={-1} className="text-xl font-semibold">{translate(locale, "native.menu.about")}</h2>
+    <AboutContent />
+  </div>;
+}
+
+export function AboutDialog() {
   const { locale } = useDisplayLanguage();
   const open = useAppUi(state => state.aboutOpen);
   return <Dialog open={open} onOpenChange={setAboutOpen}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" closeLabel={translate(locale, "conversation.close")}>
       <DialogHeader className="pr-8">
         <DialogTitle>{translate(locale, "native.menu.about")}</DialogTitle>
-        <DialogDescription>{translate(locale, "about.appVersion", { version: appVersion })}</DialogDescription>
       </DialogHeader>
-      {open && <AboutDaemonUpdate update={daemonUpdate} ownsManagedDaemon={ownsManagedDaemon} />}
-      {open && <AboutUpdateControls />}
-      {open && <AboutDiagnostics />}
+      {open && <AboutContent />}
     </DialogContent>
   </Dialog>;
 }
 
+function AboutContent() {
+  const { locale } = useDisplayLanguage();
+  const about = useContext(AboutContext);
+  if (!about) throw new Error("AboutContent requires AboutContext");
+  return <div className="grid gap-5">
+    <section className="grid gap-3">
+      <h3 id="about-app-updates" tabIndex={-1} className="font-medium">{translate(locale, "about.appUpdates")}</h3>
+      <p className="text-sm text-muted-foreground">{translate(locale, "about.appVersion", { version: about.appVersion })}</p>
+      <AboutUpdateControls />
+    </section>
+    <Separator />
+    <section className="grid gap-3">
+      <h3 className="font-medium">Agent Daemon</h3>
+      <AboutDaemonUpdate update={about.daemonUpdate} ownsManagedDaemon={about.ownsManagedDaemon} />
+    </section>
+    <Separator />
+    <AboutDiagnostics />
+  </div>;
+}
+
 function AboutDiagnostics() {
+  const { locale } = useDisplayLanguage();
   const { connectionGeneration, paired, localDaemon } = useSyncExternalStore(subscribeConnection, connectionState);
   return <section key={connectionGeneration} className="grid gap-3">
-    <Separator />
+    <h3 id="about-diagnostics" tabIndex={-1} className="font-medium">{translate(locale, "about.diagnostics")}</h3>
     <CopyDiagnostics />
     <ReportProblem />
     <LogFolders localFolder={localDaemon.paired ? { kind: "local-daemon", connectionGeneration } : undefined}

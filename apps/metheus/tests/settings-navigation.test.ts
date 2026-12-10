@@ -9,6 +9,7 @@ test.each([
   ["#/settings/bot/permissions/", "bot"],
   ["#/settings/connect-apps", "connect-apps"],
   ["#/settings/credential-vault", "credential-vault"],
+  ["#/settings/about", "about"],
   ["#/settings/unknown", "general"],
 ] as const)("opens %s in the %s section", (hash, id) => {
   expect(resolveSettingsSection(hash)?.id).toBe(id);
@@ -27,6 +28,8 @@ test.each([
   ["rotate login", ["settings-credential-vault"]],
   ["always ask", ["rules-always-ask"]],
   ["approval rules", ["rules-always-ask", "rules-allow"]],
+  ["check for updates", ["about-app-updates", "automatic-update-checks"]],
+  ["report a problem", ["about-diagnostics"]],
   ["model MCP", []],
 ])("matches specific settings for %j", (query, ids) => {
   expect(searchSettingsItems(query).map(({ item }) => item.id)).toEqual(ids);
