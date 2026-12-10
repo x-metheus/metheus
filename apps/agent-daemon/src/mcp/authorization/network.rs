@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::net::IpAddr;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
 
 use metheus_egress::AddressSelection;
 use oauth2::http::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -92,13 +93,21 @@ impl Network {
     }
 
     async fn client(&self, url: &Url) -> Result<Client, Error> {
+        self.client_with_lookup(url, system_lookup).await
+    }
+
+    async fn client_with_lookup(
+        &self,
+        url: &Url,
+        lookup: impl AsyncFnOnce(&str, u16) -> io::Result<Vec<SocketAddr>>,
+    ) -> Result<Client, Error> {
         self.validate_url(url)?;
         let trusted = self.trusted_origins.contains(&url.origin());
         pinned_client(
             egress_client_builder(),
             url,
-            AddressSelection::RequireAll,
-            system_lookup,
+            AddressSelection::KeepAllowed,
+            lookup,
             |ip| {
                 if url.scheme() == "http" {
                     ip.is_loopback()
@@ -270,4 +279,49 @@ struct Redirects {
 #[derive(Deserialize)]
 struct OAuthErrorResponse {
     error: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keeps_public_dns_addresses_for_untrusted_https_origins() {
+        let network = Network::default();
+        let url = Url::parse("https://api.example.org").expect("valid fixture URL");
+        let public = "8.8.8.8:443".parse().expect("public fixture address");
+        let private = "10.0.0.1:443".parse().expect("private fixture address");
+        network
+            .client_with_lookup(&url, async |host, port| {
+                assert_eq!((host, port), ("api.example.org", 443));
+                Ok(vec![private, public])
+            })
+            .await
+            .expect("pin a client using the public address");
+        let result = network
+            .client_with_lookup(&url, async |_, _| Ok(vec![private]))
+            .await;
+        assert!(matches!(result, Err(Error::DiscoveryFailed)));
+    }
+
+    #[tokio::test]
+    async fn keeps_only_loopback_dns_addresses_for_http_origins() {
+        let mut network = Network::default();
+        let url = Url::parse("http://localhost").expect("valid fixture URL");
+        network.trust_origin(&url).expect("trust loopback origin");
+        let loopback = "127.0.0.1:80".parse().expect("loopback fixture address");
+        let private = "10.0.0.1:80".parse().expect("private fixture address");
+        let public = "8.8.8.8:80".parse().expect("public fixture address");
+        network
+            .client_with_lookup(&url, async |host, port| {
+                assert_eq!((host, port), ("localhost", 80));
+                Ok(vec![private, loopback, public])
+            })
+            .await
+            .expect("pin a client using the loopback address");
+        let result = network
+            .client_with_lookup(&url, async |_, _| Ok(vec![private, public]))
+            .await;
+        assert!(matches!(result, Err(Error::DiscoveryFailed)));
+    }
 }

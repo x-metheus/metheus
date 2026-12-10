@@ -68,7 +68,7 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
     | `*`, `*.*`, `*.com` | Never valid (rejected at save/request time) | — |
 
   - **Network class allowlist / denylist**:
-    - Plaintext `http://` bindings are permitted **only** for loopback (`localhost`, `127.0.0.0/8`, `::1`), RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and IPv6 ULA (`fc00::/7`) hosts (or explicitly bound internal hostnames that resolve to at least one address in those classes).
+    - Plaintext `http://` bindings are permitted **only** for loopback (`localhost`, `127.0.0.0/8`, `::1`), RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and IPv6 ULA (`fc00::/7`) hosts (or explicitly bound internal hostnames whose resolved IPs all fall within those classes).
     - Always deny link-local / cloud metadata ranges (`169.254.0.0/16`, `fe80::/10`), unspecified addresses (`0.0.0.0/8`, `::`), multicast, CGNAT (`100.64.0.0/10`), and IPv4-mapped IPv6 encodings that resolve into denied ranges.
   - Saving an `api_token` or `login` **Vault Credential** through **Desktop Settings** or a **Credential Request** requires at least one valid `allowed_hosts` entry. Updates that would leave either kind without a binding are rejected. For shell-only use, a `custom` **Vault Credential** or an **Ephemeral Secret** can have an empty list. `http_request` rejects every credential with an empty list before dispatch.
 
@@ -119,7 +119,7 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
   - Re-parse and re-validate the final URL and `allowed_hosts` **after** substitution.
 - **Hardened outbound transport** (reusing the `web_fetch` transport discipline):
   - Reject URL userinfo, port `0`, and oversize URLs.
-  - Resolve DNS **once** per hop. Keep only addresses in the network class allowed by the bound `allowed_hosts` rule. Standard HTTPS bindings permit public addresses, and explicitly bound private HTTP destinations permit loopback, RFC 1918, and ULA addresses. Reject an empty result and pin the remaining addresses on the HTTP connector to prevent DNS rebinding.
+  - Resolve DNS **once** per hop. Reject an empty answer or any answer that contains an address outside the network class allowed by the bound `allowed_hosts` rule. Standard HTTPS bindings permit public addresses, and explicitly bound private HTTP destinations permit loopback, RFC 1918, and ULA addresses. Pin all addresses in an accepted answer on the HTTP connector to prevent DNS rebinding.
   - Disable implicit environment proxies (`.no_proxy()`).
   - Disable automatic redirect following (`Policy::none()`) and use a bounded manual redirect loop (max 5 hops): on credentialed requests, **refuse any redirect to a different host, different port, or scheme downgrade** without forwarding credentials and return the redirect target metadata to the Bot.
 - **Response hygiene and untrusted labeling**:

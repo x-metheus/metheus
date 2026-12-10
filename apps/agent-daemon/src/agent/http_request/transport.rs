@@ -127,11 +127,18 @@ impl Destination {
     }
 
     pub(super) async fn client(&self) -> Result<Client, Failure> {
+        self.client_with_lookup(lookup_bound_host).await
+    }
+
+    async fn client_with_lookup(
+        &self,
+        lookup: impl AsyncFnOnce(&str, u16) -> io::Result<Vec<SocketAddr>>,
+    ) -> Result<Client, Failure> {
         network::pinned_client(
             network::uncompressed_egress_client_builder(),
             &self.0,
-            AddressSelection::KeepAllowed,
-            lookup_bound_host,
+            AddressSelection::RequireAll,
+            lookup,
             |ip| self.allows_ip(ip),
         )
         .await
@@ -256,4 +263,25 @@ fn response_headers(
         headers.push(header);
     }
     (headers, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_mixed_or_empty_dns_answers() {
+        let destination = destination("https://api.example.org").expect("valid fixture URL");
+        let public = "8.8.8.8:443".parse().expect("public fixture address");
+        let private = "10.0.0.1:443".parse().expect("private fixture address");
+        for addresses in [vec![public, private], vec![]] {
+            let result = destination
+                .client_with_lookup(async |host, port| {
+                    assert_eq!((host, port), ("api.example.org", 443));
+                    Ok(addresses)
+                })
+                .await;
+            assert!(matches!(result, Err(Failure::NetworkClass)));
+        }
+    }
 }
