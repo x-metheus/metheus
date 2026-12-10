@@ -1,6 +1,8 @@
 //! Selects one Vault key source for this daemon start.
 
 mod external_file;
+#[cfg(target_os = "linux")]
+mod linux_file;
 
 use std::path::Path;
 
@@ -21,6 +23,9 @@ pub(super) enum KeyUse {
 #[derive(Clone)]
 pub(crate) enum KeySource {
     Explicit(Result<ExternalKeyFile, ProtectionError>),
+    #[cfg(target_os = "linux")]
+    Linux(Result<linux_file::LinuxKeyFile, ProtectionError>),
+    #[cfg(any(not(target_os = "linux"), test))]
     Unavailable,
     #[cfg(test)]
     Fixture,
@@ -31,6 +36,9 @@ impl KeySource {
     pub(crate) fn select(daemon_home: &Path, explicit: Option<&Path>) -> Self {
         match explicit {
             Some(path) => Self::Explicit(ExternalKeyFile::select(daemon_home, path)),
+            #[cfg(target_os = "linux")]
+            None => Self::Linux(linux_file::LinuxKeyFile::select(daemon_home)),
+            #[cfg(not(target_os = "linux"))]
             None => Self::Unavailable,
         }
     }
@@ -39,6 +47,11 @@ impl KeySource {
     pub(super) fn acquire(&self, purpose: KeyUse) -> Result<MasterKey, ProtectionError> {
         match (self, purpose) {
             (Self::Explicit(source), _) => source.as_ref().map_err(|error| *error)?.load(),
+            #[cfg(target_os = "linux")]
+            (Self::Linux(source), purpose) => {
+                source.as_ref().map_err(|error| *error)?.acquire(purpose)
+            }
+            #[cfg(any(not(target_os = "linux"), test))]
             (Self::Unavailable, _) => Err(ProtectionError::KeyUnavailable),
             #[cfg(test)]
             (Self::Fixture, _) => Ok(Zeroizing::new([0x73; 32])),

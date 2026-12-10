@@ -32,6 +32,12 @@ http_request_enabled = true
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
 
+### Linux Credential Vault key
+
+With `vault_key_file` unset, the daemon uses `$XDG_CONFIG_HOME/metheus/vault.key`. If `XDG_CONFIG_HOME` is empty, unset, or relative, it uses `~/.config/metheus/vault.key` under the daemon account. The first secret write creates a `0700` Metheus directory and a `0600` key file when absent. Restart under the same account and with the same `XDG_CONFIG_HOME` setting, including when launching with `nohup`. If you restore a key at the default path, make sure the daemon account owns both the directory and file and their modes are `0700` and `0600`.
+
+Keep a protected copy of the key separately from Daemon Home backups. If a Vault already contains encrypted values and the key is missing, restore the original key before using those values.
+
 ### External Credential Vault key
 
 Set `vault_key_file` to the absolute path of an operator-provisioned file outside Daemon Home. The file must contain exactly 32 random bytes. On Unix, generate the bytes directly into a new protected file, using a directory already restricted to the daemon account.
@@ -44,7 +50,7 @@ Set `vault_key_file` to the absolute path of an operator-provisioned file outsid
 vault_key_file = "/path/outside/daemon-home/vault.key"
 ```
 
-A systemd service can use `vault_key_file = '$CREDENTIALS_DIRECTORY/vault.key'` with a credential named `vault.key`. A container can use the absolute path of a read-only secret mount. The daemon reads the selected file without changing it. Keep all copies and aliases of the key outside Daemon Home. Keep a separately protected copy of the original bytes for recovery.
+A systemd service can use `vault_key_file = '$CREDENTIALS_DIRECTORY/vault.key'` with a credential named `vault.key` supplied by `LoadCredential=` or `LoadCredentialEncrypted=`. For Docker or Podman, set `vault_key_file` to the absolute path of the read-only secret mount. Supply the same 32 bytes across service restarts and container replacements. An explicit source takes precedence over the platform default, and the daemon opens it read-only. Keep all copies and aliases of the key outside Daemon Home. Keep a separately protected copy of the original bytes for recovery.
 
 If Vault use reports an unavailable or invalid key, restore access to the original file and restart the Agent Daemon. If decryption fails, verify that the file contains the original key and that the database copy is intact. Vault metadata and unrelated daemon operations remain available with the current schema. If the original key is lost, follow [Clear stored secret values after key loss](#clear-stored-secret-values-after-key-loss) to refill the existing entries.
 
