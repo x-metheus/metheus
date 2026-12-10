@@ -1,3 +1,7 @@
+#[cfg(any(target_os = "macos", windows))]
+#[path = "vault_settings/native.rs"]
+mod native;
+
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
