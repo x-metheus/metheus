@@ -335,15 +335,19 @@ impl LockedDaemonHome {
                 let value = Zeroizing::new(generate().map_err(|error| {
                     DaemonHomeError::caused_by("daemon_bootstrap_failed", error)
                 })?);
-                self.write_bootstrap(&path, value.as_bytes())
+                self.write_bootstrap(name, value.as_bytes())
                     .map_err(|error| DaemonHomeError::caused_by("daemon_bootstrap_failed", error))
             }
             Err(error) => Err(DaemonHomeError::caused_by(invalid_code, error)),
         }
     }
 
-    fn write_bootstrap(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut file = NamedTempFile::new_in(&self.home.path)?;
+    fn write_bootstrap(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let home = self.path();
+        // tempfile passes both paths directly to Win32. Canonicalize for the extended-length prefix.
+        #[cfg(windows)]
+        let home = &home.canonicalize()?;
+        let mut file = NamedTempFile::new_in(home)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -353,7 +357,7 @@ impl LockedDaemonHome {
         }
         file.write_all(bytes)?;
         file.as_file().sync_all()?;
-        file.persist(path).map_err(|error| error.error)?;
+        file.persist(home.join(name)).map_err(|error| error.error)?;
         Ok(())
     }
 }
@@ -479,6 +483,47 @@ mod tests {
             .unwrap();
         assert_eq!(restarted.id, instance.id);
         assert_eq!(restarted.token.as_str(), instance.token.as_str());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_start_persists_bootstrap_files_in_a_long_daemon_home_path() {
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::{Component, Prefix};
+
+        const MAX_PATH: usize = 260;
+        let profile = tempfile::tempdir().unwrap();
+        let component = "nested-profile-".repeat(6);
+        let nested_profile = profile
+            .path()
+            .join(&component)
+            .join(&component)
+            .join(&component);
+        fs::create_dir_all(&nested_profile).expect("create the existing Windows profile");
+        let path = nested_profile.join(".metheus");
+        assert!(
+            matches!(path.components().next(), Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..))),
+            "the fixture must use an ordinary absolute Windows path: {path:?}"
+        );
+        for name in [INSTANCE_ID, SETTINGS_TOKEN] {
+            assert!(
+                path.join(name).as_os_str().encode_wide().count() > MAX_PATH,
+                "the unprefixed {name} path must exceed MAX_PATH"
+            );
+        }
+
+        let home = DaemonHome::at(path).unwrap();
+        let mut locked = home.clone().lock().unwrap();
+        let token = URL_SAFE_NO_PAD.encode([7; 32]);
+        let instance = locked.initialize(|| Ok(token.clone())).unwrap();
+        drop(locked);
+
+        assert_eq!(home.instance_id().unwrap(), instance.id);
+        assert_eq!(
+            home.settings_token_for(instance.id).unwrap().as_str(),
+            token
+        );
     }
 
     #[test]
