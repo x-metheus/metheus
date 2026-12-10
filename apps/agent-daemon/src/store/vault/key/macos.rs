@@ -33,9 +33,7 @@ fn with_noninteractive_keychain(
 ) -> Result<MasterKey, ProtectionError> {
     {
         // The setting is process-wide. Serialize setup and publish only success.
-        let mut initialized = initialized
-            .lock()
-            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        let mut initialized = initialized.lock().expect("Keychain setup mutex poisoned");
         if !*initialized {
             if disable_interaction() != errSecSuccess {
                 return Err(ProtectionError::KeyUnavailable);
