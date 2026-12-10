@@ -212,7 +212,7 @@ test("General switches local lifecycle modes, explains unmanaged attachment and 
     return <GeneralSettings local={local} />;
   }
   try {
-    await daemonBootstrap();
+    initializeConnection(await daemonBootstrap());
     await withDesktop(async (browser, start) => {
       await start(["en"]);
       const getButton = (text: string) => [...browser.document.querySelectorAll("button")]
