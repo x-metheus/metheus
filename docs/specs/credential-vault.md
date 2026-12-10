@@ -68,7 +68,7 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
     | `*`, `*.*`, `*.com` | Never valid (rejected at save/request time) | — |
 
   - **Network class allowlist / denylist**:
-    - Plaintext `http://` bindings are permitted **only** for loopback (`localhost`, `127.0.0.0/8`, `::1`), RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and IPv6 ULA (`fc00::/7`) hosts (or explicitly bound internal hostnames whose resolved IPs all fall within those classes).
+    - Plaintext `http://` bindings are permitted **only** for loopback (`localhost`, `127.0.0.0/8`, `::1`), RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and IPv6 ULA (`fc00::/7`) hosts (or explicitly bound internal hostnames that resolve to at least one address in those classes).
     - Always deny link-local / cloud metadata ranges (`169.254.0.0/16`, `fe80::/10`), unspecified addresses (`0.0.0.0/8`, `::`), multicast, CGNAT (`100.64.0.0/10`), and IPv4-mapped IPv6 encodings that resolve into denied ranges.
   - Saving an `api_token` or `login` **Vault Credential** through **Desktop Settings** or a **Credential Request** requires at least one valid `allowed_hosts` entry. Updates that would leave either kind without a binding are rejected. For shell-only use, a `custom` **Vault Credential** or an **Ephemeral Secret** can have an empty list. `http_request` rejects every credential with an empty list before dispatch.
 
@@ -119,11 +119,11 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
   - Re-parse and re-validate the final URL and `allowed_hosts` **after** substitution.
 - **Hardened outbound transport** (reusing the `web_fetch` transport discipline):
   - Reject URL userinfo, port `0`, and oversize URLs.
-  - Resolve DNS **once** per hop, verify every resolved IP matches the network class allowed by the bound `allowed_hosts` rule (public-only for standard HTTPS bindings; explicitly permitted loopback/RFC 1918/ULA only for matching private bindings; always blocking denied link-local/metadata/multicast/CGNAT ranges), and pin only the checked addresses on the HTTP connector to prevent DNS-rebinding SSRF.
+  - Resolve DNS **once** per hop. Keep only addresses in the network class allowed by the bound `allowed_hosts` rule. Standard HTTPS bindings permit public addresses, and explicitly bound private HTTP destinations permit loopback, RFC 1918, and ULA addresses. Reject an empty result and pin the remaining addresses on the HTTP connector to prevent DNS rebinding.
   - Disable implicit environment proxies (`.no_proxy()`).
   - Disable automatic redirect following (`Policy::none()`) and use a bounded manual redirect loop (max 5 hops): on credentialed requests, **refuse any redirect to a different host, different port, or scheme downgrade** without forwarding credentials and return the redirect target metadata to the Bot.
 - **Response hygiene and untrusted labeling**:
-  - Reuse `web_fetch`'s response limits (`BODY_LIMIT = 512 KiB`, `TEXT_LIMIT = 24 KiB`) and wrap returned payloads with `untrusted_content` and `truncated` metadata; reject or summarize non-text binary content types.
+  - Apply the Agent Daemon's shared response limits of 512 KiB for the body and 24 KiB for the returned text. Include `untrusted_content` and `truncated` metadata. Reject or summarize non-text binary content types.
   - The daemon resolves and injects secrets internally. The model-facing request and daemon-generated records carry only references and non-secret data. An authorized upstream can echo or transform the injected value in a response, and an arbitrary transformation can evade scrubbing. Treat all returned upstream content as untrusted.
   - Apply **best-effort scrubbing** of injected `secret: true` values (raw, URL-encoded, standard/URL-safe Base64) from returned response headers, body, and transport error messages. Redact sensitive header names (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and configured `header_name`) from echoed request summaries.
   - Update `last_used_at` on each referenced **Vault Credential** on dispatch.

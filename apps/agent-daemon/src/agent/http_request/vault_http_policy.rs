@@ -4,10 +4,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::http::StatusCode;
+use metheus_egress::AddressSelection;
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use super::transport::{destination, validate_addresses};
+use super::transport::destination;
 use super::{DispatchError, Failure, RequestArgs, RequestContext, execute};
 use crate::store::Store;
 
@@ -127,17 +128,23 @@ fn host_bindings_use_the_canonical_scheme_host_and_port() {
 }
 
 #[test]
-fn all_resolved_addresses_must_be_in_the_bound_network_class() {
+fn keeps_only_resolved_addresses_in_the_bound_network_class() {
     let https = destination("https://api.example.com/v1").unwrap();
     let http = destination("http://local.internal/v1").unwrap();
     let addr = |address: &str| address.parse::<SocketAddr>().unwrap();
     let public = addr("8.8.8.8:443");
     let loopback = addr("127.0.0.1:80");
-    assert_eq!(validate_addresses(&https, vec![public]).unwrap(), [public]);
-    assert!(validate_addresses(&https, vec![public, loopback]).is_err());
-    assert!(validate_addresses(&https, vec![]).is_err());
-    let private = vec![loopback, addr("10.0.0.1:80"), addr("[fd00::1]:80")];
-    assert_eq!(validate_addresses(&http, private.clone()).unwrap(), private);
+    let select = AddressSelection::KeepAllowed;
+    assert_eq!(
+        select.select([public, loopback], |ip| https.allows_ip(ip)),
+        Some(vec![public])
+    );
+    assert_eq!(select.select([], |ip| https.allows_ip(ip)), None);
+    let private = [loopback, addr("10.0.0.1:80"), addr("[fd00::1]:80")];
+    assert_eq!(
+        select.select(private, |ip| http.allows_ip(ip)),
+        Some(private.to_vec())
+    );
     for denied in [
         "8.8.8.8:80",
         "169.254.169.254:80",
@@ -149,9 +156,10 @@ fn all_resolved_addresses_must_be_in_the_bound_network_class() {
         "[::]:80",
         "[::ffff:169.254.1.2]:80",
     ] {
-        assert!(
-            validate_addresses(&http, vec![loopback, addr(denied)]).is_err(),
-            "accepted mixed answer containing {denied}"
+        assert_eq!(
+            select.select([loopback, addr(denied)], |ip| http.allows_ip(ip)),
+            Some(vec![loopback]),
+            "kept disallowed address {denied}"
         );
     }
 }

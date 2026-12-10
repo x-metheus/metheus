@@ -8,9 +8,8 @@ mod windows;
 
 use std::path::PathBuf;
 
-use metheus_daemon_instance::{
-    MANAGED_SESSION_PATH_ENV, MANAGED_SHUTDOWN_TOKEN_ENV, PROVIDER_CREDENTIAL_ENV,
-};
+use metheus_credential_redaction::PROVIDER_CREDENTIAL_ENV;
+use metheus_daemon_instance::{MANAGED_SESSION_PATH_ENV, MANAGED_SHUTDOWN_TOKEN_ENV};
 use rig_core::tool::Tool;
 use rig_harness::prelude::{App, AppPerCallExt, PerCallShell, Processes, Resource, ToolOptions};
 use rig_harness::rig_tools::{Edit, Read, Shell, Write};

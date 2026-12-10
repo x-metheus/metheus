@@ -3998,6 +3998,7 @@ dependencies = [
  "libc",
  "metheus-credential-redaction",
  "metheus-daemon-instance",
+ "metheus-egress",
  "metheus-logging",
  "metheus-private-fs",
  "metheus-protocol",
@@ -4058,6 +4059,7 @@ dependencies = [
  "libc",
  "metheus-credential-redaction",
  "metheus-daemon-instance",
+ "metheus-egress",
  "metheus-logging",
  "metheus-private-fs",
  "metheus-protocol",
@@ -4121,16 +4123,23 @@ dependencies = [
  "cap-std",
  "metheus-private-fs",
  "nix 0.32.0",
- "reqwest",
  "ring",
- "rustls",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "metheus-egress"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

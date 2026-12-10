@@ -129,17 +129,6 @@ async fn large_text_responses_are_truncated_at_a_character_boundary() {
     assert!(body.starts_with(&result.untrusted_content));
 }
 
-#[test]
-fn dns_answers_must_all_be_public() {
-    let public = "93.184.215.14:0".parse().expect("public test address");
-    let private = "[::ffff:10.0.0.1]:0".parse().expect("private test address");
-    assert!(super::network::public_addresses([public, private].into_iter()).is_err());
-    let accepted = super::network::public_addresses([public].into_iter())
-        .expect("public address is usable by the connector")
-        .collect::<Vec<_>>();
-    assert_eq!(accepted, vec![public]);
-}
-
 #[tokio::test]
 async fn approval_controls_each_http_request_including_redirects() {
     let database = tempfile::NamedTempFile::new().expect("temporary database");

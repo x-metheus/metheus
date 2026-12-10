@@ -26,6 +26,7 @@ pub(crate) fn target(value: &str) -> &str {
                 | "metheus_agent_daemon"
                 | "metheus_credential_redaction"
                 | "metheus_daemon_instance"
+                | "metheus_egress"
                 | "metheus_logging"
                 | "metheus_private_fs"
                 | "metheus_protocol"
@@ -79,6 +80,7 @@ pub(crate) fn panic_location(value: &str) -> String {
         "crates/credential-files/",
         "crates/credential-redaction/",
         "crates/daemon-instance/",
+        "crates/egress/",
         "crates/logging/",
         "crates/private-fs/",
         "crates/protocol/",

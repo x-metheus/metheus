@@ -1,19 +1,20 @@
 use std::collections::HashSet;
 use std::net::IpAddr;
 
+use metheus_egress::AddressSelection;
 use oauth2::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use oauth2::http::{Method, Response, StatusCode};
 use reqwest::{Client, Url};
 use rmcp::transport::auth::{OAuthHttpClient, OAuthHttpClientFuture, OAuthHttpRequest};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use tokio::net::lookup_host;
 use tokio::time::timeout;
 use url::{Host, Origin, form_urlencoded};
 
 use super::Error;
 use crate::network::{
-    CONNECT_TIMEOUT, REQUEST_TIMEOUT, egress_client_builder, public_ip, trusted_local_ip,
+    CONNECT_TIMEOUT, PinError, REQUEST_TIMEOUT, URL_LIMIT, egress_client_builder, pinned_client,
+    public_ip, system_lookup, trusted_local_ip,
 };
 
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -92,34 +93,31 @@ impl Network {
 
     async fn client(&self, url: &Url) -> Result<Client, Error> {
         self.validate_url(url)?;
-        let mut builder = egress_client_builder();
-        if let Some(Host::Domain(host)) = url.host() {
-            let port = url.port_or_known_default().ok_or(Error::InvalidSetup)?;
-            let trusted = self.trusted_origins.contains(&url.origin());
-            let addresses: Vec<_> = lookup_host((host, port))
-                .await
-                .map_err(|_| Error::DiscoveryFailed)?
-                .filter(|address| {
-                    if url.scheme() == "http" {
-                        address.ip().is_loopback()
-                    } else {
-                        allows_ip(address.ip(), trusted)
-                    }
-                })
-                .collect();
-            if addresses.is_empty() {
-                return Err(Error::DiscoveryFailed);
-            }
-            // Pin the checked lookup for the actual connection. Keep the URL's
-            // hostname for HTTP routing and TLS certificate verification.
-            builder = builder.resolve_to_addrs(host, &addresses);
-        }
-        builder.build().map_err(|_| Error::DiscoveryFailed)
+        let trusted = self.trusted_origins.contains(&url.origin());
+        pinned_client(
+            egress_client_builder(),
+            url,
+            AddressSelection::RequireAll,
+            system_lookup,
+            |ip| {
+                if url.scheme() == "http" {
+                    ip.is_loopback()
+                } else {
+                    allows_ip(ip, trusted)
+                }
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            PinError::InvalidUrl => Error::InvalidSetup,
+            _ => Error::DiscoveryFailed,
+        })
     }
 }
 
 pub(super) fn web_url(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http")
+        && url.as_str().len() <= URL_LIMIT
         && url.host().is_some()
         && url.username().is_empty()
         && url.password().is_none()
