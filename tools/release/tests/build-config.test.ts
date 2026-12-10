@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { expect, test } from "bun:test";
 
 const releaseEnv = {
@@ -96,4 +97,22 @@ test("private Linux smoke allows a loopback HTTP updater endpoint", () => {
   const windows = buildConfig(["--windows-release"], env);
   expect(windows.exitCode).toBe(1);
   expect(windows.stderr.toString()).toContain("Updater endpoint must use HTTPS");
+});
+
+test("platform scripts generate the overlay only from the shell's environment", async () => {
+  // Bun auto-loads `.env`, which the calling shell cannot see. The scripts decide signing and
+  // updater checks from their own environment, so the generator must not read `.env` either.
+  for (const script of ["../linux-app/build-in-container.sh", "../macos-app/build.sh", "../windows-app/build.ps1"]) {
+    const text = await Bun.file(`${import.meta.dir}/${script}`).text();
+    expect(text, script).toContain("bun --no-env-file tools/release/build-config.ts");
+  }
+  const directory = `${Bun.env.TMPDIR ?? "/tmp"}/build-config-env-${process.pid}`;
+  await Bun.write(`${directory}/.env`, "WINDOWS_CERTIFICATE_THUMBPRINT=stale-thumbprint\nTAURI_SIGNING_PRIVATE_KEY=stale-key\n");
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", `${import.meta.dir}/../build-config.ts`, "--windows-preview"], {
+    cwd: directory,
+    env: { ...process.env, WINDOWS_CERTIFICATE_THUMBPRINT: undefined, TAURI_SIGNING_PRIVATE_KEY: undefined },
+  });
+  await rm(directory, { recursive: true, force: true });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString()).bundle.shortDescription).toBe("Metheus Windows unsigned preview");
 });

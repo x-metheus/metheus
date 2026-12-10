@@ -4,7 +4,7 @@ bash /src/tools/release/linux-app/prepare-bundler.sh
 bun install --cwd tools/release --frozen-lockfile
 bun install --cwd apps/metheus --frozen-lockfile
 bun tools/release/build-agent-daemon.ts
-config=$(bun tools/release/build-config.ts)
+config=$(bun --no-env-file tools/release/build-config.ts)
 version=$(bun -e 'console.log(JSON.parse(process.argv[1]).version)' "$config")
 cd apps/metheus
 product_name=$(bun -e 'console.log((await Bun.file("src-tauri/tauri.conf.json").json()).productName)')

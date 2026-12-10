@@ -14,7 +14,7 @@ try {
   & bun install --cwd apps/metheus --frozen-lockfile
   if ($LASTEXITCODE) { throw 'Desktop dependency install failed' }
   $mode = if ($Release) { '--windows-release' } else { '--windows-preview' }
-  $overlay = & bun tools/release/build-config.ts $mode
+  $overlay = & bun --no-env-file tools/release/build-config.ts $mode
   if ($LASTEXITCODE) { throw 'Tauri build config generation failed' }
   if ($Release) {
     if (-not (Select-String -Path apps/metheus/src-tauri/Cargo.toml -Pattern '^tauri-plugin-updater\s*=' -Quiet)) { throw 'The desktop app must include tauri-plugin-updater to build a release.' }

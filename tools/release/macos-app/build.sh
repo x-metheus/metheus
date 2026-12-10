@@ -33,7 +33,7 @@ case $(uname -m) in
   *) echo 'Only arm64 and x64 macOS are supported' >&2; exit 1 ;;
 esac
 export APP_VERSION=${APP_VERSION:-$(bun -e 'console.log(JSON.parse(await Bun.file("apps/metheus/src-tauri/tauri.conf.json").text()).version)')}
-build_config=$(bun tools/release/build-config.ts)
+build_config=$(bun --no-env-file tools/release/build-config.ts)
 version=$APP_VERSION
 export CARGO_TARGET_DIR="$root/.lane/macos-app/target"
 export CARGO_HOME="$root/.lane/macos-app/cargo"
