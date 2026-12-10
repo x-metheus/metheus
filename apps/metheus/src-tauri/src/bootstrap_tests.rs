@@ -37,8 +37,8 @@ fn bootstrap_returns_only_public_connection_metadata() {
             "connectionGeneration": "0",
             "localDaemon": {"baseUrl": "http://127.0.0.1:8765", "mode": "background", "paired": false, "managed": false},
             "protocol": {
-                "version": metheus_daemon_instance::PROTOCOL_VERSION,
-                "minDaemonVersion": metheus_daemon_instance::MIN_DAEMON_PROTOCOL_VERSION,
+                "version": metheus_protocol::PROTOCOL_VERSION,
+                "minDaemonVersion": metheus_protocol::MIN_DAEMON_PROTOCOL_VERSION,
             },
             "problem": null,
             "revokedOrigin": null,
@@ -825,10 +825,10 @@ fn main_capability_matches_all_tauri_commands() {
 
 #[test]
 fn health_wire_shape_stays_frozen() {
-    let value = serde_json::to_value(metheus_daemon_instance::Health {
-        service: metheus_daemon_instance::SERVICE.into(),
+    let value = serde_json::to_value(metheus_protocol::Health {
+        service: metheus_protocol::SERVICE.into(),
         instance_id: uuid::Uuid::nil(),
-        protocol_version: metheus_daemon_instance::PROTOCOL_VERSION,
+        protocol_version: metheus_protocol::PROTOCOL_VERSION,
     })
     .expect("serialize Health");
     let mut keys: Vec<_> = value

@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use bevy_ecs::resource::Resource;
-use metheus_daemon_instance::{McpOAuthConfig, McpReadTool};
 use metheus_protocol::Problem;
 use rig_core::wire::Secret;
 use schemars::JsonSchema;
@@ -14,6 +13,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::approvals::Source;
+use crate::config::{McpOAuthConfig, McpReadTool};
 use crate::store::Store;
 
 use super::Definition;

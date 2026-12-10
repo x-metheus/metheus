@@ -5,9 +5,8 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
-use metheus_daemon_instance::MIN_DAEMON_PROTOCOL_VERSION;
 use metheus_protocol::{
-    diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
+    accepts_daemon, diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
 };
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
@@ -140,8 +139,8 @@ impl Proxy {
             .expect("proxy protocol lock poisoned");
         // The daemon's advertised version does not tell us its minimum client version.
         if !matches!(*mismatch, Some(PeerProtocolMismatch::AppTooOld(_))) {
-            *mismatch = (version < MIN_DAEMON_PROTOCOL_VERSION)
-                .then_some(PeerProtocolMismatch::DaemonTooOld(version));
+            *mismatch =
+                (!accepts_daemon(version)).then_some(PeerProtocolMismatch::DaemonTooOld(version));
         }
     }
 

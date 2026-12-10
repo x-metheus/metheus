@@ -1,0 +1,16 @@
+# Assign responsibilities to shared Rust crates
+
+## Status
+
+Accepted. Refines [ADR 0021](0021-simplify-daemon-home-and-startup.md).
+
+## Decision
+
+Keep each contract in the crate shared by its readers and writers. The desktop can attach to a local **Agent Daemon** running a newer release because it reads `listen_port` and tolerates additional configuration keys. The daemon owns strict startup configuration, workspace resolution, and database preparation and backups.
+
+- `metheus-protocol` owns shared wire types, including the frozen health response, and protocol version compatibility.
+- `metheus-daemon-instance` owns the **Daemon Home** and **Managed Agent Daemon** session contracts. The same types describe the files the daemon writes and the desktop reads, and the authenticated managed-session response.
+- `metheus-egress` will own public egress checks and bounded response reads. [#311](https://github.com/x-metheus/metheus/issues/311)
+- `metheus-private-fs`, planned as a rename of `metheus-credential-files`, will own private filesystem primitives. [#310](https://github.com/x-metheus/metheus/issues/310)
+- `metheus-credential-redaction` owns secret scrubbing.
+- `metheus-logging` owns logging, diagnostics, and OS version lookup.

@@ -1,4 +1,4 @@
-use metheus_daemon_instance::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_protocol::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
 

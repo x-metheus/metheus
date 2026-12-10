@@ -11,9 +11,11 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Layer, SubscriberExt};
 
 mod diagnostics;
+mod os_version;
 mod validation;
 
 pub use diagnostics::Diagnostics;
+pub use os_version::os_version;
 pub use validation::{diagnostic_version, sanitize_daemon_diagnostics};
 
 const ROTATION_BYTES: u64 = 5 * 1024 * 1024;

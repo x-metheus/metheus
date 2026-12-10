@@ -1,12 +1,12 @@
 //! Join OAuth, the connection registry, and the SQLite Store protected by OS permissions.
 
-use metheus_daemon_instance::{McpOAuthApp, McpOAuthRegistration};
 use metheus_protocol::{Problem, ProblemBody};
 use rig_core::wire::Secret;
 use serde_json::{Map, Value};
 use url::Url;
 use uuid::Uuid;
 
+use crate::config::{McpOAuthApp, McpOAuthRegistration};
 use crate::mcp::{Binding, Entry, Registry, SettingsError, Status};
 use crate::store::mcp::GrantSave;
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes [ADR 0019](0019-use-one-root-per-daemon-instance.md).
+Accepted. Supersedes [ADR 0019](0019-use-one-root-per-daemon-instance.md). [ADR 0031](0031-shared-crate-responsibilities.md) refines the responsibilities of `metheus-daemon-instance`.
 
 ## Decision
 

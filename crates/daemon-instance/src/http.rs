@@ -80,6 +80,8 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_oversized_bodies_with_or_without_content_length() {
+        // Reqwest can initialize TLS even for this HTTP fixture when desktop features are unified.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         for (wire, length) in [
             ("Content-Length: 5\r\n\r\n", Some(5)),
             (

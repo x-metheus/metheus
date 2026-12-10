@@ -11,7 +11,7 @@ use rig_core::message::{Message, Origin, UserContent};
 use rig_core::serve::{Dispatch, Reply, Serve};
 use serde_json::{Value, json};
 
-use crate::random_secret;
+use crate::instance::Instance;
 use crate::store::web_search::{
     Provider::{Brave, Tavily},
     Update,
@@ -134,13 +134,12 @@ async fn handles_empty_results_and_a_source_without_a_snippet() {
 #[tokio::test]
 async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     let directory = tempfile::tempdir().expect("temporary Daemon Home");
-    let mut home = DaemonHome::at(directory.path())
+    let home = DaemonHome::at(directory.path())
         .expect("absolute Daemon Home")
         .lock()
         .expect("lock Daemon Home");
-    home.initialize(random_secret::<32>)
-        .expect("initialize Daemon Home");
-    let store = Store::open(&home.database()).expect("open store");
+    let instance = Instance::initialize(&home).expect("initialize Daemon Home");
+    let store = Store::open(&instance.database).expect("open store");
     let bot = store
         .create_bot("Search Bot".into())
         .await

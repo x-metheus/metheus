@@ -1,10 +1,10 @@
 //! Operator configuration for the shared OAuth flow.
 
 use anyhow::{Context, Result, ensure};
-use metheus_daemon_instance::{McpOAuthApp, McpOAuthConfig, McpOAuthRegistration};
 use serde::Serialize;
 use url::Url;
 
+use crate::config::{McpOAuthApp, McpOAuthConfig, McpOAuthRegistration};
 use crate::mcp::catalog::{AuthorizationUnavailable, CatalogEntry};
 
 pub(in crate::mcp) const FIXTURE: &str = "controlled-fixture";

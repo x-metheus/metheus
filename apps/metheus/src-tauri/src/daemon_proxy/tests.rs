@@ -3,7 +3,8 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, SERVICE};
+use metheus_daemon_instance::DaemonHome;
+use metheus_protocol::{PROTOCOL_VERSION, SERVICE};
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::MockRuntime;

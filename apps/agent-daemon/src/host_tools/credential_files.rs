@@ -29,11 +29,7 @@ impl CredentialFiles {
         workspace: &Path,
         host_tools_enabled: bool,
     ) -> io::Result<Option<Self>> {
-        let home_path = home.database();
-        let home_path = home_path
-            .parent()
-            .expect("database is inside Daemon Home")
-            .canonicalize()?;
+        let home_path = home.path().canonicalize()?;
         let home_directory = home.directory();
         ensure_dir_identity(home_directory, &home_path)?;
         let cache = if host_tools_enabled {

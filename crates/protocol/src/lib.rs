@@ -4,8 +4,43 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use uuid::Uuid;
 
 pub mod diagnostics;
+
+/// Protocol version shared by this release of the Agent Daemon and desktop.
+pub const PROTOCOL_VERSION: u32 = 8;
+
+/// Oldest desktop protocol version accepted by the Agent Daemon.
+pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 8;
+
+/// Oldest Agent Daemon protocol version accepted by the desktop.
+pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 8;
+
+/// Header sent with paired-device requests to the Agent Daemon.
+pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";
+
+/// Stable name advertised by the Agent Daemon in [`Health`].
+pub const SERVICE: &str = "metheus-agent-daemon";
+
+/// Returns whether the desktop supports the Agent Daemon's reported protocol version.
+#[must_use]
+pub fn accepts_daemon(version: u32) -> bool {
+    version >= MIN_DAEMON_PROTOCOL_VERSION
+}
+
+/// Identity and compatibility reported by the Agent Daemon’s health endpoint.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Health {
+    /// Stable service name used to identify an Agent Daemon.
+    pub service: String,
+    /// Persisted identity of the Daemon Home.
+    #[serde(rename = "instanceId")]
+    pub instance_id: Uuid,
+    /// Zero identifies a health response from before protocol negotiation.
+    #[serde(rename = "protocolVersion", default)]
+    pub protocol_version: u32,
+}
 
 /// The desktop surface opened when an actionable Device Notification is activated.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]

@@ -2,8 +2,9 @@
 
 use std::env::consts;
 
-use metheus_daemon_instance::{os_version, PROTOCOL_VERSION};
+use metheus_logging::os_version;
 use metheus_protocol::diagnostics::DesktopDiagnostics;
+use metheus_protocol::PROTOCOL_VERSION;
 use tauri::{Manager, Runtime, State, Webview};
 
 use crate::{daemon_proxy, shell_error::ShellError};

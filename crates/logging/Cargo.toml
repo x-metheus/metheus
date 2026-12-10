@@ -15,5 +15,11 @@ tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std"] }
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", features = ["feature"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_System_SystemInformation"] }
+
 [lints]
 workspace = true
