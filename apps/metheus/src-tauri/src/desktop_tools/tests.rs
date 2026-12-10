@@ -241,7 +241,7 @@ async fn local_channel_never_sends_a_bearer_to_a_replacement_with_the_wrong_id()
         assert!(verified.is_ok());
 
         // Serve the replacement identity at the same address without releasing the port.
-        let client = client().unwrap();
+        let client = https_client(CONNECT_TIMEOUT).unwrap();
         let approval = Arc::default();
         let (channel, ()) = tokio::join!(
             Peer::connect(&client, &fixture.local, &fixture.connection, &approval),
@@ -260,8 +260,13 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
         let address = listener.local_addr().unwrap();
         let fixture = Fixture::new(address);
-        let (mut peer, _events, _socket) =
-            open_channel(&fixture, &listener, &client().unwrap(), &Arc::default()).await;
+        let (mut peer, _events, _socket) = open_channel(
+            &fixture,
+            &listener,
+            &https_client(CONNECT_TIMEOUT).unwrap(),
+            &Arc::default(),
+        )
+        .await;
         peer.connection.native_credential = Some("inert-native-fixture".into());
 
         assert!(peer
@@ -310,7 +315,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
         let fixture = Fixture::new(listener.local_addr().unwrap());
-        let client = client().unwrap();
+        let client = https_client(CONNECT_TIMEOUT).unwrap();
         let approval = Arc::default();
         let (_, mut events, socket) = open_channel(&fixture, &listener, &client, &approval).await;
         drop(socket);
@@ -432,8 +437,13 @@ async fn manually_paired_selected_instance_opens_its_desktop_channel() {
             Some(fixture.instance_id)
         );
         assert_eq!(fixture.connection.base_url, format!("http://{address}"));
-        let (peer, _, _) =
-            open_channel(&fixture, &listener, &client().unwrap(), &Arc::default()).await;
+        let (peer, _, _) = open_channel(
+            &fixture,
+            &listener,
+            &https_client(CONNECT_TIMEOUT).unwrap(),
+            &Arc::default(),
+        )
+        .await;
         assert_eq!(peer.ready.device, fixture.instance_id);
     })
     .await
@@ -491,7 +501,7 @@ async fn an_unbound_loopback_origin_cannot_use_plaintext() {
     listener.set_nonblocking(true).unwrap();
     let mut fixture = Fixture::new(listener.local_addr().unwrap());
     fixture.connection.local_instance_id = None;
-    let client = client().unwrap();
+    let client = https_client(CONNECT_TIMEOUT).unwrap();
     let approval = Arc::default();
     let channel = Peer::connect(&client, &fixture.local, &fixture.connection, &approval).await;
     assert!(channel.is_err());

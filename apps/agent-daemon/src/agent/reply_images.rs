@@ -223,8 +223,8 @@ async fn load_images(
             operation: format!("{:?}", Local.canonical(&workspace.join(path))),
             arguments: ReviewArguments::DaemonHost(json!({"path": path})),
         };
-        let revision = match approvals::authorize(&store, proposal, check.clone()).await {
-            Ok(Some(revision)) => revision,
+        let revision = match approvals::authorize_attempt(&store, proposal, check.clone()).await {
+            Ok(Some(authorization)) => authorization.revision(),
             Ok(None) => {
                 return Err(format!(
                     "Reading {path:?} was denied or its approval expired."

@@ -195,11 +195,7 @@ impl Definition {
         match self {
             Self::FileSha256 { path, .. } => {
                 let content = read(path, MAX_BYTES)?;
-                let mut hex = String::with_capacity(64);
-                for byte in digest(&SHA256, &content).as_ref() {
-                    write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
-                }
-                Ok(hex)
+                Ok(sha256_hex(&content))
             }
             Self::Script(script) => {
                 let expression = script::Expression::compile(&script.expression, &script.inputs)
@@ -368,6 +364,17 @@ fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, Failur
         ));
     }
     Ok(content)
+}
+
+/// Lowercase hex SHA-256 digest.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+            hex
+        })
 }
 
 #[cfg(test)]

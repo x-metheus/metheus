@@ -147,17 +147,6 @@ impl DaemonHome {
         self.path.join("logs")
     }
 
-    /// Creates the private file log directory without acquiring the daemon lock.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error if Daemon Home is missing or the directory cannot be made private.
-    pub fn log_dir(&self) -> io::Result<PathBuf> {
-        let path = self.logs_path();
-        private_directory(&path)?;
-        Ok(path)
-    }
-
     /// Loads optional daemon configuration for startup or desktop attachment.
     ///
     /// # Errors
@@ -343,7 +332,9 @@ impl LockedDaemonHome {
     ///
     /// Returns an I/O error if the directory cannot be created or made private.
     pub fn log_dir(&self) -> io::Result<PathBuf> {
-        self.home.log_dir()
+        let path = self.home.logs_path();
+        private_directory(&path)?;
+        Ok(path)
     }
 
     fn workspace(&self, configured: &Path) -> Result<PathBuf, DaemonHomeError> {

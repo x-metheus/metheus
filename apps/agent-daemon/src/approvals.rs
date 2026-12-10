@@ -296,6 +296,11 @@ impl Check {
         }
     }
 
+    /// Current while the Bot that requested the operation still exists.
+    pub(crate) fn bot_exists(bot: Uuid) -> Self {
+        Self::database(move |db| Ok(crate::store::bot_exists(db, bot)?))
+    }
+
     pub(crate) fn with_filesystem(
         mut self,
         check: impl Fn() -> bool + Send + Sync + 'static,
@@ -327,16 +332,6 @@ impl Authorization {
             Self::Automatic(revision) | Self::Once(revision) => revision,
         }
     }
-}
-
-pub(crate) async fn authorize(
-    store: &Store,
-    proposal: Proposal,
-    check: Check,
-) -> Result<Option<i64>> {
-    Ok(authorize_attempt(store, proposal, check)
-        .await?
-        .map(Authorization::revision))
 }
 
 pub(crate) async fn authorize_attempt(

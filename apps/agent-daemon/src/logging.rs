@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::store::InvalidTimelineItem;
 use crate::store::schema::{BackupOperation, OpenError};
+use crate::{credential_requests, desktop_tools, host_tools, mcp, recall};
 
 pub(super) fn init(
     directory: Option<std::io::Result<PathBuf>>,
@@ -43,25 +44,22 @@ pub(super) fn init(
 
 /// Give dynamic tool names and user-authored titles a fixed label. Their contents can be secrets.
 pub(crate) fn tool_name(name: &str) -> &'static str {
-    match name {
-        "shell" => "shell",
-        "read" => "read",
-        "edit" => "edit",
-        "write" => "write",
-        "desktop_read" => "desktop_read",
-        "desktop_edit" => "desktop_edit",
-        "desktop_write" => "desktop_write",
-        "desktop_shell" => "desktop_shell",
-        "http_request" => "http_request",
-        "vault_list" => "vault_list",
-        "mcp_call" => "mcp_call",
-        "attach_images" => "attach_images",
-        "ask_question" => "ask_question",
-        "recall" => "recall",
-        "scheduled_tasks" => "scheduled_tasks",
-        "request_credential" => "request_credential",
-        _ => "tool",
-    }
+    use crate::agent::{ASK_QUESTION, SCHEDULED_TASKS, http_request, reply_images};
+    host_tools::NAMES
+        .into_iter()
+        .chain(desktop_tools::names())
+        .chain([
+            http_request::REQUEST,
+            http_request::LIST,
+            mcp::CALL,
+            reply_images::NAME,
+            ASK_QUESTION,
+            recall::TOOL_NAME,
+            SCHEDULED_TASKS,
+            credential_requests::TOOL,
+        ])
+        .find(|known| *known == name)
+        .unwrap_or("tool")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
