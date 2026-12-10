@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { MonitorIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -9,15 +9,20 @@ import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { isLanguagePreference, languageNames } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
-import { shellNotice, type ShellNotice } from "../../lib/problems.ts";
+import { shellNotice } from "../../lib/problems.ts";
 import { LocalLifecycleOptions } from "../LocalLifecycleOptions.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const localModes = ["background", "app-bound", "manual"] as const satisfies readonly LocalLifecycleMode[];
 
 export function GeneralSettings({ local }: { local: LocalDaemonController }) {
-  const [modeError, setModeError] = useState<{ problem: ShellNotice; mode: LocalLifecycleMode }>();
-  const [saving, setSaving] = useState(false);
+  const changeMode = useMutation({
+    networkMode: "always",
+    mutationFn: (next: LocalLifecycleMode) => local.setMode(next),
+  });
+  const saving = changeMode.isPending;
+  const failedMode = changeMode.isError ? changeMode.variables : undefined;
+  const modeError = changeMode.isError && shellNotice(changeMode.error, { code: "shell_local_autostart_failed" });
   const { mode, setMode } = useAppearance();
   const { locale, preference, setPreference, systemFallsBackToEnglish } = useDisplayLanguage();
   const systemLabel = systemFallsBackToEnglish
@@ -25,25 +30,17 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
     : translate(locale, "general.system");
   const languageOptions = { system: systemLabel, ...languageNames };
 
-  async function changeMode(next: LocalLifecycleMode) {
-    setModeError(undefined);
-    setSaving(true);
-    try { await local.setMode(next); }
-    catch (error) { setModeError({ mode: next, problem: shellNotice(error, { code: "shell_local_autostart_failed" }) }); }
-    finally { setSaving(false); }
-  }
-
   return <FieldGroup>
     {local.canSetMode && <Field data-disabled={saving}>
       <FieldLabel id="autostart" tabIndex={-1}>{translate(locale, "general.autostart")}</FieldLabel>
       {!modeError && local.modeProblem && <ProblemDisplay problem={local.modeProblem} />}
       {local.mode === null && !local.modeProblem && <FieldDescription>{translate(locale, "general.localMode.legacy")}</FieldDescription>}
       <LocalLifecycleOptions labelledBy="autostart" options={localModes} mode={local.mode}
-        disabled={saving} onChange={next => void changeMode(next)} />
+        disabled={saving} onChange={changeMode.mutate} />
       {local.mode === "app-bound" && local.attached && !local.managed && <Alert role="status">
         <AlertDescription>{translate(locale, "general.localMode.unmanaged")}</AlertDescription>
       </Alert>}
-      {modeError && <ProblemDisplay problem={modeError.problem} actions={{ retry: () => void changeMode(modeError.mode) }} busy={saving} />}
+      {modeError && failedMode && <ProblemDisplay problem={modeError} actions={{ retry: () => changeMode.mutate(failedMode) }} busy={saving} />}
     </Field>}
     <Field orientation="responsive">
       <FieldLabel id="appearance-label" tabIndex={-1} className="flex-1">{translate(locale, "general.appearance")}</FieldLabel>

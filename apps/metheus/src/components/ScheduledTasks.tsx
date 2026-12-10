@@ -6,6 +6,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, DaemonError, type ScheduledRunFailure, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
 import { openSettings } from "../lib/appUiStore.ts";
+import { daemonQueries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -14,8 +15,6 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemControls, problemFromError, renderProblem } from "../lib/problems.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
-
 export function ScheduledTasks({ scope, botId, close }: {
   scope: ConnectionScope;
   botId: string;
@@ -23,8 +22,8 @@ export function ScheduledTasks({ scope, botId, close }: {
 }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const queryKey = scheduledTasksKey(scope.expectedOrigin, botId);
-  const tasks = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal, scope) });
+  const options = daemonQueries.scheduledTasks(scope, botId);
+  const tasks = useQuery(options);
   const update = useMutation({
     mutationFn: async ({ id, enabled }: { id: string; enabled?: boolean }) => {
       if (enabled !== undefined) {
@@ -38,12 +37,12 @@ export function ScheduledTasks({ scope, botId, close }: {
         if (!(cause instanceof DaemonError && cause.code === "scheduled_task_not_found")) throw cause;
       }
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: options.queryKey }),
   });
 
   const dismiss = useMutation({
     mutationFn: (run: string) => agentDaemon.dismissScheduledRunFailure(botId, run, scope),
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: options.queryKey }),
   });
   const { plans, failures } = tasks.data ?? {};
   const error = tasks.error ?? update.error ?? dismiss.error;

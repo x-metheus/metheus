@@ -35,7 +35,7 @@ test("attachment previews keep the MIME type and byte values through native IPC"
   } });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
   try {
-    expect(await agentDaemon.attachment(botId, attachmentId, new AbortController().signal)).toEqual(value);
+    expect(await agentDaemon.attachment(botId, attachmentId, new AbortController().signal, scope)).toEqual(value);
     const handle = register.mock.calls[0]?.[0];
     expect(handle).toEqual({ ...scope, cancellationId: expect.any(String) });
     expect(preview).toHaveBeenCalledWith(scope, attachmentPath, handle?.cancellationId);
@@ -58,7 +58,7 @@ test.each([
     connectionGeneration: "12", status, outcome: { kind: "problem", problem: { code, message: "Fixture diagnostic" } },
   } });
   try {
-    await expect(agentDaemon.attachment(botId, attachmentId, new AbortController().signal)).rejects.toMatchObject({ status, code });
+    await expect(agentDaemon.attachment(botId, attachmentId, new AbortController().signal, scope)).rejects.toMatchObject({ status, code });
   } finally {
     bootstrap.mockRestore();
     register.mockRestore();
@@ -74,7 +74,7 @@ test("attachment downloads return the native collision path without WebView fetc
   } });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
   try {
-    expect(await agentDaemon.saveAttachment(botId, attachmentId, "report.txt")).toBe(path);
+    expect(await agentDaemon.saveAttachment(botId, attachmentId, "report.txt", undefined, scope)).toBe(path);
     expect(download).toHaveBeenCalledWith(scope, { path: attachmentPath, filename: "report.txt" }, null);
     expect(fetcher).not.toHaveBeenCalled();
   } finally {
@@ -92,7 +92,7 @@ test.each([
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const download = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "error", error });
   try {
-    await expect(agentDaemon.saveAttachment(botId, attachmentId, "report.txt")).rejects.toEqual(error);
+    await expect(agentDaemon.saveAttachment(botId, attachmentId, "report.txt", undefined, scope)).rejects.toMatchObject({ code: error.code, problem: error });
   } finally {
     bootstrap.mockRestore();
     download.mockRestore();
@@ -111,7 +111,7 @@ test.each([
     return completed.promise;
   });
   try {
-    const pending = agentDaemon.saveAttachment(botId, attachmentId, "report.txt");
+    const pending = agentDaemon.saveAttachment(botId, attachmentId, "report.txt", undefined, scope);
     await started.promise;
     bootstrap.mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
     completed.resolve(result);
@@ -130,7 +130,7 @@ test("JSON callers use a scoped native request without WebView fetch", async () 
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
   try {
-    expect(await agentDaemon.bots()).toEqual([bot]);
+    expect(await agentDaemon.bots(undefined, scope)).toEqual([bot]);
     expect(request).toHaveBeenCalledWith(scope, expect.objectContaining({ method: "GET", path: "/bots" }), null);
     expect(fetcher).not.toHaveBeenCalled();
   } finally {
@@ -155,7 +155,7 @@ test("an aborted JSON query cancels its original native request", async () => {
     return { status: "ok", data: null };
   });
   try {
-    const pending = agentDaemon.bots(controller.signal);
+    const pending = agentDaemon.bots(controller.signal, scope);
     await started.promise;
     const id = request.mock.calls[0]?.[2];
     expect(id).toEqual(expect.any(String));
@@ -174,8 +174,7 @@ test("an aborted JSON query cancels its original native request", async () => {
 
 test.each([401, 409])("an HTTP %d from a previous generation cannot change the active connection", async status => {
   const bootstrap = spyOn(commands, "bootstrap")
-    .mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } })
-    .mockResolvedValueOnce({ status: "ok", data: snapshot });
+    .mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
   const request = spyOn(commands, "daemonJsonRequest").mockResolvedValue({ status: "ok", data: {
     connectionGeneration: "12", status,
     outcome: status === 401
@@ -183,7 +182,8 @@ test.each([401, 409])("an HTTP %d from a previous generation cannot change the a
       : { kind: "protocol_mismatch", protocolVersion: 6 },
   } });
   try {
-    await expect(agentDaemon.bots()).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
+    await expect(agentDaemon.bots(undefined, scope)).rejects.toMatchObject({ problem: { code: "desktop_connection_changed" } });
+    expect(request).toHaveBeenCalledWith(scope, expect.objectContaining({ path: "/bots" }), null);
     expect(protocolMismatch(baseUrl)).toBeUndefined();
   } finally {
     bootstrap.mockRestore();
@@ -200,9 +200,9 @@ test("the protocol upgrade requires the native mismatch outcome and HTTP 409", a
     connectionGeneration: "12", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 6 },
   } });
   try {
-    await expect(agentDaemon.bots()).rejects.toMatchObject({ code: "provider_switch_confirmation_required", status: 409 });
+    await expect(agentDaemon.bots(undefined, scope)).rejects.toMatchObject({ code: "provider_switch_confirmation_required", status: 409 });
     expect(protocolMismatch(baseUrl)).toBeUndefined();
-    await expect(agentDaemon.bots()).rejects.toBeInstanceOf(ProtocolMismatch);
+    await expect(agentDaemon.bots(undefined, scope)).rejects.toBeInstanceOf(ProtocolMismatch);
     expect(protocolMismatch(baseUrl)).toMatchObject({ daemonVersion: 6, reason: "app-too-old" });
   } finally {
     const mismatch = protocolMismatch(baseUrl);
@@ -267,7 +267,7 @@ test.each([
   try {
     const signal = AbortSignal.timeout(1500);
     if (name === "Conversation") {
-      await followConversation("bot", "41", signal, () => {}, frame => delivered.push(frame));
+      await followConversation("bot", "41", signal, () => {}, frame => delivered.push(frame), scope);
     } else {
       await followConversationSync(scope, signal, frame => delivered.push(frame));
     }
@@ -305,7 +305,7 @@ test.each(["abort", "generation", "frame generation"] as const)("a stream cancel
   const received = () => { throw new Error("Received a cancelled or stale frame"); };
   try {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
-    const pending = followConversation("bot", "41", signal, received, received);
+    const pending = followConversation("bot", "41", signal, received, received, scope);
     const channel = await incoming.promise;
     const active = Promise.withResolvers<Awaited<ReturnType<typeof commands.bootstrap>>>();
     bootstrap.mockReturnValue(active.promise);

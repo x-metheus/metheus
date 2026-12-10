@@ -1,5 +1,4 @@
-import { useState, useSyncExternalStore, type ReactElement } from "react";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { useSyncExternalStore, type ReactElement } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { appReleasesUrl, isAppUpdateIncompatible } from "../lib/appUpdates.ts";
@@ -8,6 +7,7 @@ import type { ConnectionScope, ReadyUpdate } from "../lib/generated/bindings.ts"
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 type RemoteUpdateWarning = { text: string; confirmationKey: string };
 
@@ -62,21 +62,7 @@ export function RemoteInstallConfirmation({ trigger, label, warning, install, on
   onDismiss?: () => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const [open, setOpen] = useState(trigger === undefined);
-  return <AlertDialog open={open} onOpenChange={next => {
-    setOpen(next);
-    if (!next) onDismiss?.();
-  }}>
-    {trigger && <AlertDialogTrigger render={trigger} />}
-    <AlertDialogContent>
-      <AlertDialogHeader>
-        <AlertDialogTitle>{label}</AlertDialogTitle>
-        <AlertDialogDescription>{warning}</AlertDialogDescription>
-      </AlertDialogHeader>
-      <AlertDialogFooter>
-        <AlertDialogCancel>{translate(locale, "conversation.cancel")}</AlertDialogCancel>
-        <AlertDialogAction type="button" variant="outline" onClick={() => { setOpen(false); install(); }}>{label}</AlertDialogAction>
-      </AlertDialogFooter>
-    </AlertDialogContent>
-  </AlertDialog>;
+  return <ConfirmDialog {...(trigger && { trigger })} onOpenChange={open => { if (!open) onDismiss?.(); }}
+    title={label} description={warning} cancelLabel={translate(locale, "conversation.cancel")}
+    confirmLabel={label} confirmVariant="outline" onConfirm={install} />;
 }

@@ -13,6 +13,7 @@ import { agentDaemon, type VaultCredential } from "../lib/agentDaemon.ts";
 import { compatibleVaultCredentials, takeCredentialFields, type CredentialRequest, type CredentialResolution } from "../lib/credentialRequests.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemField, problemFromError, shellNotice } from "../lib/problems.ts";
+import { daemonQueries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands, type ConnectionScope } from "../lib/generated/bindings.ts";
 import { vaultKindLabels } from "../lib/vaultCredentials.ts";
@@ -40,7 +41,6 @@ export function CredentialRequestCard(props: Props) {
 }
 
 function CredentialCaptureForm({ request, scope, disabled }: Props) {
-  const daemon = scope.expectedOrigin;
   const id = useId();
   const submitLock = useRef(false);
   const [sending, setSending] = useState(false);
@@ -52,16 +52,12 @@ function CredentialCaptureForm({ request, scope, disabled }: Props) {
   const requestedHosts = bindings.split(/[\s,]+/).filter(Boolean);
   const enabled = !disabled && !sending;
   const vault = useQuery({
-    queryKey: ["credential-vault", daemon],
-    queryFn: ({ signal }) => agentDaemon.vaultCredentials(signal, scope),
-    refetchOnMount: "always",
+    ...daemonQueries.vault(scope),
     enabled: !disabled,
   });
   const bindingsPreview = useQuery({
-    queryKey: ["credential-request-host-bindings", daemon, requestedHosts],
-    queryFn: ({ signal }) => agentDaemon.validateCredentialBindings(requestedHosts, signal, scope),
+    ...daemonQueries.credentialBindings(scope, requestedHosts),
     enabled: enabled && !selection && requestedHosts.length > 0,
-    retry: false,
   });
   const choices = compatibleVaultCredentials(vault.data ?? [], request);
   const selected = selection && choices.find(item => item.handle === selection.handle && item.revision === selection.revision);

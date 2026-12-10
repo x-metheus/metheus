@@ -4,6 +4,8 @@ import { agentDaemon, DaemonError } from "../src/lib/agentDaemon.ts";
 import { renderProblem } from "../src/lib/problems.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 
+const scope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
+
 test("a response stream that drops after headers reports a transport failure", async () => {
   const restoreNative = installNativeFixture({
     protocol: { version: 8, minDaemonVersion: 8 },
@@ -17,7 +19,7 @@ test("a response stream that drops after headers reports a transport failure", a
   } });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
   try {
-    await expect(agentDaemon.bots()).rejects.toMatchObject({ problem: { code: "shell_daemon_unreachable" } });
+    await expect(agentDaemon.bots(undefined, scope)).rejects.toMatchObject({ problem: { code: "shell_daemon_unreachable" } });
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -33,7 +35,7 @@ test.each([
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Failed to fetch"));
   try {
-    await expect(agentDaemon.bots()).rejects.toMatchObject({ problem: { code } });
+    await expect(agentDaemon.bots(undefined, scope)).rejects.toMatchObject({ problem: { code } });
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -53,7 +55,7 @@ test.each([
   });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(response());
   try {
-    await expect(agentDaemon.bots()).rejects.toMatchObject({ problem: { code: "shell_daemon_response_invalid" } });
+    await expect(agentDaemon.bots(undefined, scope)).rejects.toMatchObject({ problem: { code: "shell_daemon_response_invalid" } });
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -72,7 +74,7 @@ test("a future daemon problem has generic text in every Display Language", async
     },
   });
   try {
-    const error = await agentDaemon.bots().catch((cause: unknown) => cause);
+    const error = await agentDaemon.bots(undefined, scope).catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(DaemonError);
     if (!(error instanceof DaemonError)) throw new Error("Expected a DaemonError");
     expect(error).toMatchObject({ status: 409, message, problem: { daemonCode: code } });
@@ -96,7 +98,7 @@ test("the daemon's Bot-not-found response is exposed as a typed problem", async 
   });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(botNotFound, { status: 404 }));
   try {
-    const error = await agentDaemon.conversation("missing-bot").catch((error: unknown) => error);
+    const error = await agentDaemon.conversation("missing-bot", undefined, scope).catch((error: unknown) => error);
     expect(error).toBeInstanceOf(DaemonError);
     if (!(error instanceof DaemonError)) throw new Error("Expected a DaemonError");
     expect(error.problem).toMatchObject({ code: "bot_not_found" });

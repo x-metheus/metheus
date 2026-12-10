@@ -6,12 +6,14 @@ import { createRoot } from "react-dom/client";
 import { ProblemDisplay } from "../src/components/ProblemDisplay.tsx";
 import { ProviderSettings } from "../src/components/settings/ProviderSettings.tsx";
 import { agentDaemon, DaemonError, type ProviderConfiguration } from "../src/lib/agentDaemon.ts";
+import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import type { ProblemBody } from "../src/lib/generated/bindings.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../src/lib/i18n/problems/types.ts";
 import { isRetryableInfrastructure, renderProblem } from "../src/lib/problems.ts";
+import { waitForText } from "./helpers/waitForText.ts";
 
-const baseUrl = "https://daemon.example";
+const scope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
 const diagnostic = "English operator diagnostic";
 const configuration: ProviderConfiguration = {
   name: "Fixture provider", id: "custom", baseUrl: "https://models.example/v1",
@@ -32,17 +34,17 @@ async function withDesktop(run: (browser: Window) => Promise<void>, language = "
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false, gcTime: Infinity } } });
-  client.setQueryData(["agent-settings", baseUrl, "0"], {
-    writable: true, active: { provider: "openai", model: "model" }, storedCredentials: { openai: true },
+  client.setQueryData(daemonQueries.settings(scope).queryKey, {
+    writable: true, active: { provider: "openai", model: "model", source: "saved" }, storedCredentials: { openai: true, anthropic: false },
   });
-  client.setQueryData(["provider-configurations", baseUrl, "0"], { configurations: [configuration], currentId: null });
+  client.setQueryData(daemonQueries.providerConfigurations(scope).queryKey, { configurations: [configuration], currentId: null });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
   const root = createRoot(element as unknown as HTMLElement);
   try {
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings scope={{ expectedOrigin: baseUrl, connectionGeneration: "0" }} />}</DisplayLanguageProvider>
+        <DisplayLanguageProvider preferredLanguages={[language]}>{content ?? <ProviderSettings scope={scope} />}</DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
     await run(browser);
@@ -80,6 +82,7 @@ test.each([
     await withDesktop(async browser => {
       await click(browser, '[aria-label="「OpenAI」を編集"]');
       await click(browser, 'button[type="submit"]');
+      await waitForText(() => browser.document.body.textContent, message);
       expectFieldError(browser, id, message);
     }, "ja");
   } finally {
@@ -123,6 +126,7 @@ test.each([
       await click(browser, '[aria-label="Edit Fixture provider"]');
       await act(async () => listed.promise);
       await click(browser, 'button[type="submit"]');
+      await waitForText(() => browser.document.body.textContent, message);
       expectFieldError(browser, id, message);
       if (code === "provider_model_not_listed") {
         const reload = [...browser.document.querySelectorAll<BrowserButton>("button")].find(button => button.textContent === "Reload")!;
@@ -264,6 +268,7 @@ test("asks for confirmation in the Display Language before switching providers",
     await withDesktop(async browser => {
       await click(browser, '[aria-label="「OpenAI」を編集"]');
       await click(browser, 'button[type="submit"]');
+      await waitForText(() => browser.document.body.textContent, "この Agent Daemon で作業中の Bot が中断される場合があります。");
       const alert = browser.document.querySelector('[role="alertdialog"]')!;
       const description = browser.document.getElementById(alert.getAttribute("aria-describedby")!)!;
       expect(description.textContent).toContain("この Agent Daemon で作業中の Bot が中断される場合があります。");

@@ -6,6 +6,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, type BotPermissionSettings } from "../../lib/agentDaemon.ts";
+import { daemonQueries } from "../../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
@@ -21,16 +22,13 @@ type Draft = {
 export function BotPermissions({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const client = useQueryClient();
-  const key = ["bot-permissions", scope.expectedOrigin, scope.connectionGeneration];
-  const permissions = useQuery({
-    queryKey: key,
-    queryFn: ({ signal }) => agentDaemon.botPermissions(signal, scope),
-  });
+  const options = daemonQueries.botPermissions(scope);
+  const permissions = useQuery(options);
   const [draft, setDraft] = useState<Draft>();
   const save = useMutation({
     mutationFn: (update: BotPermissionSettings) => agentDaemon.saveBotPermissions(update, scope),
     onSuccess: saved => {
-      client.setQueryData(key, saved);
+      client.setQueryData(options.queryKey, saved);
       setDraft(undefined);
     },
   });

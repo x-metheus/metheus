@@ -39,6 +39,8 @@ import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
+const daemonScope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
+
 const protocol = { version: 8, minDaemonVersion: 8 };
 const service = "metheus-agent-daemon";
 const daemonHealth = { service, protocolVersion: protocol.version, instanceId: fixtureDaemonInstanceId };
@@ -89,7 +91,7 @@ function inEnglish(content: ReactNode) {
 function conversationMarkup(feed: ConversationFeed, language = "en") {
   return renderToStaticMarkup(createElement(DisplayLanguageProvider, {
     preferredLanguages: [language], children: createElement(QueryClientProvider, {
-      client: new QueryClient(), children: createElement(AgentConversationView, { baseUrl: "https://daemon.example",
+      client: new QueryClient(), children: createElement(AgentConversationView, { scope: daemonScope,
         bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
       }),
     }),
@@ -239,7 +241,7 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
-    await followConversation(bot.id, feed.cursor, new AbortController().signal, () => {}, frame => applyConversationFrame(feed, frame));
+    await followConversation(bot.id, feed.cursor, new AbortController().signal, () => {}, frame => applyConversationFrame(feed, frame), daemonScope);
     expect(feed.provisional.size).toBe(0);
     expect(feed.cursor).toBe(snapshot.cursor);
     reconcileConversationSnapshot(feed, snapshot);
@@ -345,9 +347,9 @@ test("a rejected Bot Question answer shows the localized problem on that questio
   }, { status: 400 }));
   const browser = new Window();
   try {
-    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request, daemonScope));
     browser.document.body.innerHTML = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
-      preferredLanguages: ["ja"], children: createElement(AgentConversationView, { baseUrl: "https://daemon.example",
+      preferredLanguages: ["ja"], children: createElement(AgentConversationView, { scope: daemonScope,
         bot, feed, onMissing: () => {}, onScheduledTasksChanged: () => {}, target: undefined,
       }),
     }));
@@ -357,19 +359,19 @@ test("a rejected Bot Question answer shows the localized problem on that questio
     expect(browser.document.body.textContent).not.toContain("Operator diagnostic only");
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "question_unknown_fixture", message: "Operator diagnostic only" }, { status: 400 }));
-    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request, daemonScope));
     expect(conversationMarkup(feed)).toContain("The Agent Daemon reported an error.");
     expect(conversationMarkup(feed)).not.toContain("Operator diagnostic only");
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "request_invalid", message: "Operator diagnostic only" }, { status: 422 }));
-    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request, daemonScope));
     const rejected = conversationMarkup(feed);
     expect(rejected).toContain("The Agent Daemon could not read this request.");
     expect(rejected).toContain(">Try again</button>");
     expect(rejected).not.toContain("Operator diagnostic only");
 
     fetcher.mockResolvedValueOnce(Response.json({ code: "storage_writer_unavailable", message: "Operator diagnostic only" }, { status: 503 }));
-    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request));
+    await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request, daemonScope));
     expect(conversationMarkup(feed)).toContain("The Agent Daemon could not confirm the change.");
     expect(feed.cardSubmission?.request.requestId).toBeDefined();
   } finally {
@@ -423,7 +425,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     question: { card, messageId: question.id, outcome: "pending" },
     disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
     feedback: feed.cardResponseFeedback,
-    respond: input => submitCardResponse(feed, input, request => agentDaemon.respondToCard(bot.id, request)),
+    respond: input => submitCardResponse(feed, input, request => agentDaemon.respondToCard(bot.id, request, daemonScope)),
   }))));
   const button = (label: string) => [...element.querySelectorAll("button")].find(button => button.textContent === label)!;
   try {
@@ -761,7 +763,7 @@ test("a fragment snapshot replaces stale provisional text before live fragments 
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
-    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame));
+    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame), daemonScope);
     expect([...feed.provisional.values()]).toEqual([{ turnId, segment: 3, text: "The quick fox jumps" }]);
   } finally {
     fetcher.mockRestore();
@@ -787,7 +789,7 @@ test("the live stream refreshes Activity Status and ignores an earlier turn's cl
     const status: (ConversationFeed["activityStatus"])[] = [];
     await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, received => {
       if (applyConversationFrame(feed, received) && received.event === "activity_status") status.push(feed.activityStatus);
-    });
+    }, daemonScope);
     expect(status).toEqual([null, next]);
     expect(feed.activityStatus).toEqual(next);
     expect(feed.nativeDesktopConsentPending).toBe(true);
@@ -1077,7 +1079,7 @@ test("a message send retries the same requestId and restores the draft after rej
     .mockResolvedValueOnce(Response.json({ message: "The message was rejected." }, { status: 422 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: agentDaemon.send });
+      const { session } = await open(messageSnapshot([]), { send: (botId, text, selected) => agentDaemon.send(botId, text, selected, daemonScope) });
       const draft = "Check the draft before publishing.";
       await act(async () => { session().setDraft(draft); });
       await act(async () => session().send());
@@ -1544,7 +1546,7 @@ test("startup and reconnect request a live stream without a cursor", async () =>
     expect(connectionState()).toMatchObject({ paired: true, pending: false, serviceUrl: baseUrl });
     expect(connectionState().problem).toEqual({ code: "desktop_pairing_protocol_mismatch" });
     expect(fetcher).not.toHaveBeenCalled();
-    expect(await agentDaemon.bots()).toEqual([bot]);
+    expect(await agentDaemon.bots(undefined, daemonScope)).toEqual([bot]);
     await syncConversations(
       (signal, receive) => followConversationSync({ expectedOrigin: baseUrl, connectionGeneration: "0" }, signal, receive),
       AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
@@ -1766,6 +1768,7 @@ test("synced user attachments show up to three image tiles and count the dimmed 
     const message = { ...user, attachments: [notes, ...images.slice(0, count)] };
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
     const html = renderToStaticMarkup(inEnglish(createElement(AgentMessageAttachments, {
+      scope: daemonScope,
       botId: bot.id,
       message: selectOrderedMessages(feed)[0]!,
       connected: true,
@@ -1786,7 +1789,7 @@ function renderSyncedReply(text: string, attachments: NonNullable<AgentMessage["
   reconcileConversationSnapshot(feed, messageSnapshot([{ ...reply, text, attachments }]));
   return renderToStaticMarkup(inEnglish(createElement(ConversationMessage, {
     message: selectOrderedMessages(feed)[0]!,
-    attachmentContext: { botId: bot.id, connected: true, reuseDisabled: false, onReuse: () => {} },
+    attachmentContext: { scope: daemonScope, botId: bot.id, connected: true, reuseDisabled: false, onReuse: () => {} },
   })));
 }
 

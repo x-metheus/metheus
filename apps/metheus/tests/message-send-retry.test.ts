@@ -2,6 +2,8 @@ import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, DaemonError, isRetryableMessageSendError } from "../src/lib/agentDaemon.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 
+const scope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
+
 test("a failed send keeps one request ID through retries and reports the unconfirmed submission", async () => {
   const restoreNative = installNativeFixture({
     protocol: { version: 8, minDaemonVersion: 8 },
@@ -9,7 +11,7 @@ test("a failed send keeps one request ID through retries and reports the unconfi
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => new Response(null, { status: 504 })) as typeof fetch);
   try {
-    await expect(agentDaemon.send("my-bot", "Hello", [])).rejects.toMatchObject({
+    await expect(agentDaemon.send("my-bot", "Hello", [], scope)).rejects.toMatchObject({
       problem: { code: "desktop_message_send_unconfirmed" },
     });
     const requestIds = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).requestId);
@@ -26,7 +28,7 @@ test("an unsupported attachment has a code and its filename for the composer", a
   });
   const attachment = new File(["%PDF"], "report.pdf", { type: "application/pdf" });
   try {
-    await expect(agentDaemon.send("my-bot", "Hello", [attachment])).rejects.toMatchObject({
+    await expect(agentDaemon.send("my-bot", "Hello", [attachment], scope)).rejects.toMatchObject({
       problem: { code: "desktop_attachment_format_unsupported", params: { name: "report.pdf" } },
     });
   } finally {

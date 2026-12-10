@@ -16,7 +16,7 @@ const imageTileLimit = 3;
 
 export type MessageAttachmentContext = {
   botId: string;
-  scope?: ConnectionScope | undefined;
+  scope: ConnectionScope;
   message: AgentMessage;
   connected: boolean;
   reuseDisabled: boolean;
