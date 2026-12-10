@@ -359,6 +359,34 @@ impl VaultStore {
         Ok(commit.output)
     }
 
+    /// Clears stored secret values after confirmed key loss, without opening the key source.
+    pub(crate) async fn clear_secret_values(&self) -> Result<()> {
+        let commit = self
+            .0
+            .run(|db| {
+                db.commit_expiring_approvals(|tx| {
+                    tx.execute(
+                        "UPDATE vault_credentials SET revision = revision + 1
+                         WHERE handle IN (
+                             SELECT handle FROM vault_fields WHERE secret_ciphertext IS NOT NULL
+                         )",
+                        [],
+                    )?;
+                    tx.execute(
+                        "UPDATE vault_fields SET secret_ciphertext = NULL
+                         WHERE secret_ciphertext IS NOT NULL",
+                        [],
+                    )?;
+                    Ok(())
+                })
+            })
+            .await?;
+        if commit.expired_approvals {
+            self.0.events_changed();
+        }
+        Ok(())
+    }
+
     /// Deletes the credential and its fields from the vault.
     pub(crate) async fn delete(&self, handle: String) -> Result<()> {
         let commit = self
