@@ -1,5 +1,6 @@
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{ErrorKind, Read as _};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
@@ -64,7 +65,7 @@ impl ExternalKeyFile {
             // A substituted FIFO must not block an Agent Daemon worker.
             options.custom_flags(libc::O_NONBLOCK);
         }
-        let mut file = directory
+        let file = directory
             .open_with(name, &options)
             .map_err(|_| ProtectionError::KeyUnavailable)?;
         let metadata = file
@@ -83,17 +84,7 @@ impl ExternalKeyFile {
         }
         // Reconfirm the opened parent still names the resolved external directory.
         ensure_dir_identity(&directory, parent).map_err(|_| ProtectionError::KeyUnavailable)?;
-        let mut key = Zeroizing::new([0; 32]);
-        file.read_exact(&mut key[..])
-            .map_err(|error| match error.kind() {
-                ErrorKind::UnexpectedEof => ProtectionError::KeyInvalid,
-                _ => ProtectionError::KeyUnavailable,
-            })?;
-        match file.read_exact(&mut Zeroizing::new([0; 1])[..]) {
-            Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(key),
-            Ok(()) => Err(ProtectionError::KeyInvalid),
-            Err(_) => Err(ProtectionError::KeyUnavailable),
-        }
+        read_key(file)
     }
 
     #[cfg(target_os = "macos")]
@@ -127,12 +118,17 @@ impl ExternalKeyFile {
             match existing.canonicalize() {
                 Ok(resolved) => break resolved,
                 Err(error) if error.kind() == ErrorKind::NotFound => {
-                    // A dangling link is not an absent directory entry.
-                    if fs::symlink_metadata(existing).is_ok()
-                        || self
-                            .path
-                            .components()
-                            .any(|part| part == Component::ParentDir)
+                    if fs::symlink_metadata(existing).is_ok() {
+                        // A concurrent publisher may have created the path after canonicalize.
+                        // If it still cannot resolve, treat the entry as invalid, not absent.
+                        break existing
+                            .canonicalize()
+                            .map_err(|_| ProtectionError::KeyPathInvalid)?;
+                    }
+                    if self
+                        .path
+                        .components()
+                        .any(|part| part == Component::ParentDir)
                     {
                         return Err(ProtectionError::KeyPathInvalid);
                     }
@@ -173,6 +169,14 @@ impl ExternalKeyFile {
     }
 
     fn open_external_directory(&self, parent: &Path) -> Result<Dir, ProtectionError> {
+        self.walk_external_directory(parent, open_dir)
+    }
+
+    pub(super) fn walk_external_directory(
+        &self,
+        parent: &Path,
+        open_child: impl Fn(&Dir, &OsStr) -> io::Result<Dir>,
+    ) -> Result<Dir, ProtectionError> {
         // Traverse opened directories without following replacement links. Comparing
         // identities also catches alternate spellings on case-insensitive volumes.
         let root = parent
@@ -186,7 +190,7 @@ impl ExternalKeyFile {
             .map_err(|_| ProtectionError::KeyUnavailable)?;
         self.reject_home(&directory)?;
         for component in relative.components() {
-            directory = open_dir(&directory, component.as_os_str())
+            directory = open_child(&directory, component.as_os_str())
                 .map_err(|_| ProtectionError::KeyUnavailable)?;
             self.reject_home(&directory)?;
         }
@@ -198,6 +202,20 @@ impl ExternalKeyFile {
             return Err(ProtectionError::KeyPathInvalid);
         }
         Ok(())
+    }
+}
+
+pub(super) fn read_key(mut file: impl Read) -> Result<MasterKey, ProtectionError> {
+    let mut key = Zeroizing::new([0; 32]);
+    file.read_exact(&mut key[..])
+        .map_err(|error| match error.kind() {
+            ErrorKind::UnexpectedEof => ProtectionError::KeyInvalid,
+            _ => ProtectionError::KeyUnavailable,
+        })?;
+    match file.read_exact(&mut Zeroizing::new([0; 1])[..]) {
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(key),
+        Ok(()) => Err(ProtectionError::KeyInvalid),
+        Err(_) => Err(ProtectionError::KeyUnavailable),
     }
 }
 

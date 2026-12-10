@@ -234,10 +234,11 @@ async fn sync_event(stream: &mut ReplyStream, expected: &str) -> Value {
 }
 
 #[tokio::test]
-async fn restarted_daemon_dispatches_saved_vault_credentials_with_the_original_key() {
+async fn stopped_vault_snapshot_dispatches_with_the_original_key_on_a_separate_profile() {
     let upstream = Server::start(0).await;
     let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let source = directory.path().join("source/.metheus");
+    let db = source.join("metheus.sqlite3");
     let mut provider = Provider::start().await;
     let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
     let client = http_client();
@@ -246,25 +247,69 @@ async fn restarted_daemon_dispatches_saved_vault_credentials_with_the_original_k
     let saved = save(
         &client,
         &daemon,
-        api_token("Restart token", &upstream.url("")),
+        api_token("Offline restore token", &upstream.url("")),
     )
     .await;
     let handle = saved["handle"].as_str().unwrap();
     daemon.stop().await;
 
-    let key = directory.path().join("metheus-vault-test.key");
-    std::fs::remove_file(&key).unwrap();
-    for (contents, expected_error) in [
-        (None, Some("vault_key_unavailable")),
-        (Some(&[0; 32][..]), Some("vault_ciphertext_unreadable")),
-        (Some(super::VAULT_FIXTURE_KEY.as_slice()), None),
+    let backup = directory.path().join("offline-backup");
+    let restored = directory.path().join("destination/.metheus");
+    std::fs::create_dir(&backup).unwrap();
+    std::fs::create_dir_all(&restored).unwrap();
+    let snapshot = backup.join("metheus.sqlite3");
+    {
+        let source_db = rusqlite::Connection::open(&db).unwrap();
+        let mut backup_db = rusqlite::Connection::open(&snapshot).unwrap();
+        rusqlite::backup::Backup::new(&source_db, &mut backup_db)
+            .unwrap()
+            .run_to_completion(128, Duration::from_millis(1), None)
+            .unwrap();
+    }
+    assert_secret_free(&std::fs::read(&snapshot).unwrap());
+    for name in ["config.toml", "instance-id", "settings-token"] {
+        std::fs::copy(source.join(name), backup.join(name)).unwrap();
+    }
+    for name in [
+        "config.toml",
+        "instance-id",
+        "settings-token",
+        "metheus.sqlite3",
     ] {
-        if let Some(contents) = contents {
-            std::fs::write(&key, contents).unwrap();
+        std::fs::copy(backup.join(name), restored.join(name)).unwrap();
+    }
+
+    let source_key = source.parent().unwrap().join("metheus-vault-test.key");
+    let key = restored.parent().unwrap().join("metheus-vault-test.key");
+    let db = restored.join("metheus.sqlite3");
+    let metadata_url =
+        |daemon: &Daemon| format!("{}/settings/credential-vault/{handle}", daemon.url);
+    for expected_error in [
+        Some("vault_key_unavailable"),
+        Some("vault_ciphertext_unreadable"),
+        None,
+    ] {
+        match expected_error {
+            Some("vault_key_unavailable") => assert!(!key.exists()),
+            Some(_) => std::fs::write(&key, [0; 32]).unwrap(),
+            None => {
+                std::fs::copy(&source_key, &key).unwrap();
+            }
         }
         let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
-        let mut stream =
-            ReplyStream::new(daemon.send(&client, bot, "Check the bound fixture.").await);
+        assert_eq!(
+            settings_json(
+                client.get(metadata_url(&daemon)).send().await.unwrap(),
+                StatusCode::OK,
+            )
+            .await["fields"],
+            saved["fields"],
+        );
+        let mut stream = ReplyStream::new(
+            daemon
+                .send(&client, bot, "Check the restored credential.")
+                .await,
+        );
         let call = provider.next().await;
         let (call, output) = call_tool(
             &mut provider,
@@ -286,6 +331,190 @@ async fn restarted_daemon_dispatches_saved_vault_credentials_with_the_original_k
         chat_reply(call, &mut stream, "Fixture finished.").await;
         daemon.stop().await;
     }
+}
+
+#[tokio::test]
+async fn only_confirmed_key_loss_clears_secret_values_and_expires_affected_approvals() {
+    let upstream = Server::start(0).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let key = directory.path().join("metheus-vault-test.key");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
+    let operator = http_client();
+    let browser = super::unauthenticated_client();
+    let device = pair(&daemon, &browser, "Vault Settings desktop").await;
+    let mut gated = api_token("Credential to refill", &upstream.url(""));
+    gated["requireApprovalOnUse"] = json!(true);
+    let gated = save(&operator, &daemon, gated).await;
+    let handle = gated["handle"].as_str().unwrap();
+    let get_url = |daemon: &Daemon| format!("{}/settings/credential-vault/{handle}", daemon.url);
+    let mut other = save(
+        &operator,
+        &daemon,
+        json!({"kind":"custom", "name":"Second credential", "fields":[
+            {"name":"backup", "value":TOKEN}, {"name":"primary", "value":TOKEN},
+        ]}),
+    )
+    .await;
+    other["revision"] = json!(2);
+    other["fields"][0]["hasValue"] = json!(false);
+    other["fields"][1]["hasValue"] = json!(false);
+    let empty = save(
+        &operator,
+        &daemon,
+        json!({"kind":"custom", "name":"Metadata only", "fields":[{"name":"key"}]}),
+    )
+    .await;
+    let bot = daemon.create(&operator).await;
+    let bot = bot_id(&bot);
+    let mut events = daemon.events(&operator, bot, 0).await;
+    let mut reply = ReplyStream::new(daemon.send(&operator, bot, "Use the stored token.").await);
+    let request = auth(upstream.url("/status"), "GET", handle);
+    tool(provider.next().await, 1, HTTP, request.clone()).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    std::fs::remove_file(&key).unwrap();
+
+    let clear_url = format!("{}/api/credential-vault/clear-secret-values", daemon.url);
+    let confirmation = json!({"confirm":"key_lost"});
+    for request in [
+        browser.post(&clear_url),
+        browser.post(&clear_url).bearer_auth(&device),
+    ] {
+        let denied = request.json(&confirmation).send().await.unwrap();
+        assert_eq!(
+            settings_json(denied, StatusCode::UNAUTHORIZED).await["code"],
+            "device_operator_token_required",
+        );
+    }
+    for body in [json!({}), json!({"confirm":true})] {
+        let rejected = operator.post(&clear_url).json(&body).send().await.unwrap();
+        let status = rejected.status();
+        assert!(matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ));
+        assert_eq!(
+            settings_json(rejected, status).await["code"],
+            "request_invalid",
+        );
+    }
+    let before = operator.get(get_url(&daemon)).send().await.unwrap();
+    assert_eq!(settings_json(before, StatusCode::OK).await, gated);
+    for _ in 0..2 {
+        let cleared = operator
+            .post(&clear_url)
+            .json(&confirmation)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
+        assert_eq!(cleared.headers()["cache-control"], "no-store");
+        assert!(cleared.bytes().await.unwrap().is_empty());
+    }
+    assert!(
+        !key.exists(),
+        "clearing must work without provisioning a key"
+    );
+    let stale = approval(&mut events).await;
+    assert_eq!(stale["id"], pending["id"]);
+    assert_eq!(stale["status"], "stale");
+    let approve_url = |daemon: &Daemon, id: &Value| {
+        format!(
+            "{}/bots/{bot}/approvals/{}",
+            daemon.url,
+            id.as_str().unwrap()
+        )
+    };
+    let rejected = operator
+        .post(approve_url(&daemon, &pending["id"]))
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("vault_approval_denied_or_stale"));
+    assert!(upstream.take().is_empty());
+    chat_reply(call, &mut reply, "The approval expired.").await;
+
+    let mut expected = gated.clone();
+    expected["revision"] = json!(2);
+    expected["fields"][1]["hasValue"] = json!(false);
+    let response = operator
+        .get(format!("{}/settings/credential-vault", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    let list = settings_json(response, StatusCode::OK).await;
+    let credentials = list.as_array().unwrap();
+    assert_eq!(credentials.len(), 3);
+    assert!(credentials.contains(&expected));
+    assert!(credentials.contains(&other));
+    assert!(credentials.contains(&empty));
+    let conversation = daemon.read(&operator, bot).await;
+    daemon.stop().await;
+
+    let replacement_key = [0x37; 32];
+    std::fs::write(&key, replacement_key).unwrap();
+    let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
+    assert_eq!(daemon.read(&operator, bot).await, conversation);
+    let replacement_token = super::vault_settings::SECRETS[4];
+    let refill = json!({"revision":2,"fields":[{"name":"token","value":replacement_token}]});
+    let mut stale_edit = refill.clone();
+    stale_edit["revision"] = gated["revision"].clone();
+    let rejected = operator
+        .patch(get_url(&daemon))
+        .json(&stale_edit)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        settings_json(rejected, StatusCode::CONFLICT).await["code"],
+        "vault_revision_conflict",
+    );
+    let response = operator
+        .patch(get_url(&daemon))
+        .json(&refill)
+        .send()
+        .await
+        .unwrap();
+    let refilled = settings_json(response, StatusCode::OK).await;
+    assert_eq!(refilled["revision"], 3);
+    assert_eq!(refilled["fields"], gated["fields"]);
+    assert_eq!(std::fs::read(&key).unwrap(), replacement_key.as_slice());
+
+    let mut events = daemon.events(&operator, bot, 0).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&operator, bot, "Use the replacement token.")
+            .await,
+    );
+    tool(provider.next().await, 1, HTTP, request).await;
+    let pending = loop {
+        let event = approval(&mut events).await;
+        if event["status"] == "pending" && event["id"] != stale["id"] {
+            break event;
+        }
+    };
+    let accepted = operator
+        .post(approve_url(&daemon, &pending["id"]))
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    let call = provider.next().await;
+    assert_eq!(
+        serde_json::from_str::<Value>(latest_result(&call)).unwrap()["status"],
+        200
+    );
+    let hits = upstream.take();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].headers["x-private-token"], replacement_token);
+    chat_reply(call, &mut reply, "The replacement token worked.").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -1185,6 +1414,8 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
             .unwrap();
         hooks.push(hook);
     }
+    daemon.stop().await;
+    let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
     let fire = |hook: &Value| {
         client
             .post(format!("{}{}", daemon.url, hook["path"].as_str().unwrap()))

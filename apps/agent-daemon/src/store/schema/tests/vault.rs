@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::{KeySource, MIGRATIONS, Migration, backup_paths, initialize, open, pragma};
 use crate::store::Store;
-use crate::store::schema::{initialize_with_key, open_with_key};
+use crate::store::schema::{OpenError, initialize_with_key, open_with_key};
 use crate::store::vault::{ProtectionError, References};
 
 const HANDLE: &str = "vault:fixture";
@@ -108,6 +108,17 @@ async fn populated_v7_upgrade_retries_and_later_migration_snapshots_contain_only
         disable_foreign_keys: false,
     });
     initialize_with_key(&mut db, Some(&database), &migrations, &source).unwrap();
+    assert!(matches!(
+        initialize_with_key(&mut db, Some(&database), MIGRATIONS, &source),
+        Err(OpenError::SchemaTooNew {
+            found_version: 9,
+            supported_version: 8,
+        })
+    ));
+    assert_eq!(pragma::<i32>(&db, "user_version"), 9);
+    assert_eq!(ciphertext(&db), envelope);
+    drop(db);
+
     let snapshot = backup_paths(&home.join("backups"))
         .into_iter()
         .find(|path| {
@@ -118,12 +129,16 @@ async fn populated_v7_upgrade_retries_and_later_migration_snapshots_contain_only
         })
         .unwrap();
     assert_secret_free(&fs::read(&snapshot).unwrap());
-    let snapshot = Connection::open(&snapshot).unwrap();
-    assert_eq!(pragma::<i32>(&snapshot, "user_version"), 8);
-    assert_eq!(ciphertext(&snapshot), envelope);
+    let rollback_db = home.join("rollback.sqlite3");
+    fs::copy(&snapshot, &rollback_db).unwrap();
+    let restored = open_with_key(&rollback_db, &source).unwrap();
+    assert_eq!(pragma::<i32>(&restored, "user_version"), 8);
+    assert_eq!(ciphertext(&restored), envelope);
 
-    let store = Store::recover_on_startup(snapshot, source).unwrap();
+    let store = Store::recover_on_startup(restored, source).unwrap();
     let vault = store.vault();
+    let saved = vault.resolve_saved(refs).await.unwrap().unwrap();
+    assert_eq!(saved[HANDLE].fields["password"].value(), SECRET);
     let mut unknown_version = envelope.clone();
     unknown_version[0] = 255;
     let mut modified_tag = envelope.clone();
