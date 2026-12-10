@@ -1,11 +1,10 @@
 //! Descriptor-relative access to files in the Agent Workspace.
 
 use std::io;
-use std::path::Path;
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::ambient_authority;
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
+use metheus_private_fs::open_dir;
 
 pub(crate) fn validate(path: &str) -> Result<(), &'static str> {
     if path.len() > 1024
@@ -22,28 +21,10 @@ pub(crate) fn validate(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(crate) fn open_workspace(workspace: &Path) -> io::Result<Dir> {
-    let root = workspace
-        .ancestors()
-        .last()
-        .filter(|root| workspace.is_absolute() && root.has_root())
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let mut directory = Dir::open_ambient_dir(root, ambient_authority())?;
-    for part in workspace
-        .strip_prefix(root)
-        .expect("workspace ancestor")
-        .components()
-    {
-        // The operator resolved this location at startup. Refuse replacement symlinks.
-        directory = directory.open_dir_nofollow(part.as_os_str())?;
-    }
-    Ok(directory)
-}
-
 pub(crate) fn open_parent(mut directory: Dir, path: &str) -> io::Result<(Dir, &str)> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     for part in parent.split('/').filter(|part| !part.is_empty()) {
-        directory = directory.open_dir_nofollow(part)?;
+        directory = open_dir(&directory, part.as_ref())?;
     }
     Ok((directory, name))
 }

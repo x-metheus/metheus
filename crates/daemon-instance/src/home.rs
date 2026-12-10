@@ -1,12 +1,14 @@
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata};
+use metheus_private_fs::{create_private_dir, is_singly_linked_file};
 use serde::{Deserialize, de::DeserializeOwned};
+use tempfile::NamedTempFile;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -15,8 +17,6 @@ use crate::valid_token;
 const INSTANCE_ID: &str = "instance-id";
 const SETTINGS_TOKEN: &str = "settings-token";
 const DAEMON_LOCK: &str = "daemon.lock";
-#[cfg(unix)]
-const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 /// The port used when `config.toml` does not set `listen_port`.
 pub const DEFAULT_LISTEN_PORT: u16 = 8765;
@@ -206,7 +206,7 @@ impl DaemonHome {
     ///
     /// Returns `daemon_already_running` on contention or a filesystem error on failure.
     pub fn lock(self) -> Result<LockedDaemonHome, DaemonHomeError> {
-        private_directory(&self.path)
+        create_private_dir(&self.path)
             .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
         let directory = Dir::open_ambient_dir(&self.path, cap_std::ambient_authority())
             .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
@@ -275,7 +275,7 @@ impl LockedDaemonHome {
             // The consumers handle unavailable optional directories when they need them.
             let path = self.home.path.join(name);
             if path.is_dir() {
-                set_mode(&path, 0o700).map_err(|error| {
+                metheus_private_fs::set_private_dir_permissions(&path).map_err(|error| {
                     DaemonHomeError::caused_by("daemon_directory_permissions_failed", error)
                 })?;
             }
@@ -307,7 +307,7 @@ impl LockedDaemonHome {
     /// Returns an I/O error if the directory cannot be created or made private.
     pub fn cache_dir(&self) -> io::Result<PathBuf> {
         let path = self.home.path.join("cache");
-        private_directory(&path)?;
+        create_private_dir(&path)?;
         Ok(path)
     }
 
@@ -318,7 +318,7 @@ impl LockedDaemonHome {
     /// Returns an I/O error if the directory cannot be created or made private.
     pub fn log_dir(&self) -> io::Result<PathBuf> {
         let path = self.home.logs_path();
-        private_directory(&path)?;
+        create_private_dir(&path)?;
         Ok(path)
     }
 
@@ -335,37 +335,26 @@ impl LockedDaemonHome {
                 let value = Zeroizing::new(generate().map_err(|error| {
                     DaemonHomeError::caused_by("daemon_bootstrap_failed", error)
                 })?);
-                self.write_bootstrap(name, &path, value.as_bytes())
+                self.write_bootstrap(&path, value.as_bytes())
                     .map_err(|error| DaemonHomeError::caused_by("daemon_bootstrap_failed", error))
             }
             Err(error) => Err(DaemonHomeError::caused_by(invalid_code, error)),
         }
     }
 
-    fn write_bootstrap(&self, name: &str, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let temp = self
-            .home
-            .path
-            .join(format!(".{name}.{}.tmp", Uuid::new_v4()));
-        let mut file = private_file_options()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        let written = (|| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(fs::Permissions::from_mode(0o600))?;
-            }
-            file.write_all(bytes)?;
-            file.sync_all()
-        })();
-        drop(file);
-        let installed = written.and_then(|()| fs::rename(&temp, path));
-        if installed.is_err() {
-            let _ = fs::remove_file(temp);
+    fn write_bootstrap(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut file = NamedTempFile::new_in(&self.home.path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Restore owner permissions even under a restrictive process umask.
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        installed
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 }
 
@@ -409,44 +398,15 @@ fn open_daemon_lock(directory: &Dir) -> io::Result<File> {
 
 fn require_single_link_lock(metadata: &Metadata) -> io::Result<()> {
     #[cfg(windows)]
-    {
-        use cap_fs_ext::OsMetadataExt;
-
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+    if metheus_private_fs::is_alias(metadata) {
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    if !metadata.is_file() || metadata.nlink() != 1 {
+    if !is_singly_linked_file(metadata) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "daemon lock must be a singly linked regular file",
         ));
     }
-    Ok(())
-}
-
-fn private_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    let created = {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .mode(PRIVATE_DIRECTORY_MODE)
-            .create(path)
-    };
-    #[cfg(not(unix))]
-    let created = fs::create_dir(path);
-    match created {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if !fs::metadata(path)?.is_dir() {
-                return Err(error);
-            }
-        }
-        Err(error) => return Err(error),
-    }
-    #[cfg(unix)]
-    set_mode(path, PRIVATE_DIRECTORY_MODE)?;
     Ok(())
 }
 
@@ -470,18 +430,6 @@ fn private_file(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     set_mode(path, 0o600)?;
     Ok(())
-}
-
-fn private_file_options() -> OpenOptions {
-    let options = OpenOptions::new();
-    #[cfg(unix)]
-    let options = {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = options;
-        options.mode(0o600);
-        options
-    };
-    options
 }
 
 #[cfg(unix)]
@@ -512,6 +460,12 @@ mod tests {
             .unwrap();
         for name in ["cache", "logs", "config.toml"] {
             assert!(!path.join(name).exists(), "unexpected {name}");
+        }
+        #[cfg(unix)]
+        for name in [SETTINGS_TOKEN, INSTANCE_ID] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(path.join(name)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{name}");
         }
         assert_eq!(home.cache_dir().unwrap(), path.join("cache"));
         assert_eq!(home.log_dir().unwrap(), path.join("logs"));

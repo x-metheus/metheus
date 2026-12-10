@@ -1,6 +1,7 @@
-//! Private, directory-relative files for one approved shell execution.
+//! Private filesystem primitives and directory-relative files for approved shell executions.
 
 use std::ffi::OsStr;
+use std::fs;
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
@@ -8,6 +9,114 @@ use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, DirBuilder, File, Metadata, OpenOptions};
 use uuid::Uuid;
+
+#[cfg(unix)]
+const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
+
+/// Creates a trusted directory and sets its Unix permissions to `0700`.
+///
+/// The parent must exist. An existing directory is accepted, including one
+/// reached through a symlink. Use [`create_private_dir_at`] for a child that
+/// must be opened without following aliases.
+///
+/// # Errors
+///
+/// Returns an I/O error if creation or permission changes fail, or the path
+/// exists as something other than a directory.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    match private_dir_builder().create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if !fs::metadata(path)?.is_dir() {
+                return Err(error);
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    set_private_dir_permissions(path)?;
+    Ok(())
+}
+
+/// Creates missing directories with Unix mode `0700` subject to the umask.
+///
+/// Existing directory permissions are preserved.
+///
+/// # Errors
+///
+/// Returns an I/O error if a directory cannot be created.
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    private_dir_builder().recursive(true).create(path)
+}
+
+fn private_dir_builder() -> fs::DirBuilder {
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(PRIVATE_DIRECTORY_MODE);
+        builder
+    };
+    builder
+}
+
+/// Sets an existing trusted directory's Unix permissions to `0700`.
+///
+/// This follows symlinks. For an opened directory use [`set_private_dir_permissions_at`].
+///
+/// # Errors
+///
+/// Returns an I/O error if the permissions cannot be set.
+#[cfg(unix)]
+pub fn set_private_dir_permissions(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE))
+}
+
+/// Creates or opens a private direct child without following directory aliases.
+///
+/// # Errors
+///
+/// Returns an I/O error if the child cannot be created, opened, or made private.
+pub fn create_private_dir_at(parent: &Dir, name: &OsStr) -> io::Result<Dir> {
+    match create_new_private_dir_at(parent, name) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let directory = open_dir(parent, name)?;
+    #[cfg(unix)]
+    set_private_dir_permissions_at(&directory)?;
+    Ok(directory)
+}
+
+/// Sets the Unix permissions of an opened directory to `0700`.
+///
+/// # Errors
+///
+/// Returns an I/O error if the permissions cannot be set.
+#[cfg(unix)]
+pub fn set_private_dir_permissions_at(directory: &Dir) -> io::Result<()> {
+    use cap_std::fs::PermissionsExt;
+    directory.set_permissions(
+        ".",
+        cap_std::fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
+    )
+}
+
+fn create_new_private_dir_at(parent: &Dir, name: &OsStr) -> io::Result<()> {
+    validate_component(name)?;
+    let builder = DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use cap_std::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(PRIVATE_DIRECTORY_MODE);
+        builder
+    };
+    parent.create_dir_with(name, &builder)
+}
 
 /// Selects the host's best-effort overwrite and startup sweep behavior.
 #[derive(Debug, Clone, Copy)]
@@ -73,12 +182,7 @@ pub fn ensure_dir_identity(directory: &Dir, path: &Path) -> io::Result<()> {
 /// Returns an I/O error if `name` is not a single filename or the child cannot
 /// be opened as a real directory.
 pub fn open_dir(parent: &Dir, name: &OsStr) -> io::Result<Dir> {
-    let path = Path::new(name);
-    if !matches!(path.components().next(), Some(Component::Normal(part)) if part == name)
-        || (cfg!(windows) && name.as_encoded_bytes().contains(&b':'))
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    validate_component(name)?;
     let dir = parent.open_dir_nofollow(name)?;
     #[cfg(windows)]
     if is_alias(&dir.dir_metadata()?) {
@@ -87,7 +191,19 @@ pub fn open_dir(parent: &Dir, name: &OsStr) -> io::Result<Dir> {
     Ok(dir)
 }
 
-fn is_alias(metadata: &Metadata) -> bool {
+fn validate_component(name: &OsStr) -> io::Result<()> {
+    let path = Path::new(name);
+    if !matches!(path.components().next(), Some(Component::Normal(part)) if part == name)
+        || (cfg!(windows) && name.as_encoded_bytes().contains(&b':'))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(())
+}
+
+/// Reports whether the inspected entry is a Windows reparse point or a symlink on other platforms.
+#[must_use]
+pub fn is_alias(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use cap_fs_ext::OsMetadataExt;
@@ -96,6 +212,18 @@ fn is_alias(metadata: &Metadata) -> bool {
     }
     #[cfg(not(windows))]
     metadata.is_symlink()
+}
+
+/// Reports whether the inspected entry is a regular file free of symlinks and reparse points.
+#[must_use]
+pub fn is_regular_file(metadata: &Metadata) -> bool {
+    metadata.is_file() && !is_alias(metadata)
+}
+
+/// Reports whether the inspected entry is a regular file with exactly one hard link.
+#[must_use]
+pub fn is_singly_linked_file(metadata: &Metadata) -> bool {
+    is_regular_file(metadata) && metadata.nlink() == 1
 }
 
 /// Owns a private execution directory and removes it when dropped.
@@ -118,15 +246,7 @@ impl FileLease {
     pub fn new(root: &Dir, root_path: &Path, prefix: &str, cleanup: Cleanup) -> io::Result<Self> {
         validate_name(prefix)?;
         let name = format!("{prefix}{}", Uuid::new_v4());
-        let builder = DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use cap_std::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        root.create_dir_with(&name, &builder)?;
+        create_new_private_dir_at(root, name.as_ref())?;
         let directory = open_dir(root, name.as_ref()).inspect_err(|_| {
             let _ = root.remove_dir(&name);
         })?;
@@ -262,9 +382,7 @@ fn wipe_fields(directory: &Dir, prefix: &str, max_bytes: u64) -> io::Result<()> 
             && field.file_type()?.is_file()
             && let Ok(mut file) = field.open_with(&options)
             && let Ok(metadata) = file.metadata()
-            && metadata.is_file()
-            && !is_alias(&metadata)
-            && metadata.nlink() == 1
+            && is_singly_linked_file(&metadata)
         {
             overwrite(&mut file, metadata.len().min(max_bytes));
         }

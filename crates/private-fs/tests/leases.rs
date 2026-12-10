@@ -1,6 +1,6 @@
 use std::fs;
 
-use metheus_credential_files::{Cleanup, FileLease, open_absolute_dir, sweep};
+use metheus_private_fs::{Cleanup, FileLease, open_absolute_dir, sweep};
 
 const DAEMON: Cleanup = Cleanup::OverwriteFields {
     prefix: "field-",
@@ -103,7 +103,7 @@ fn sweep_removes_a_nested_junction_and_preserves_its_target() {
     let stale = root.join("execution-stale");
     let target = root.join("target");
     fs::create_dir_all(stale.join("nested")).unwrap();
-    fs::create_dir(&target).unwrap();
+    fs::create_dir_all(target.join("workspace")).unwrap();
     let retained = target.join("field-0");
     fs::write(&retained, "keep fixture").unwrap();
     let output = Command::new("cmd.exe")
@@ -129,6 +129,13 @@ fn sweep_removes_a_nested_junction_and_preserves_its_target() {
         fs::read_to_string(stale.join("nested/junction/field-0")).unwrap(),
         "keep fixture",
     );
+
+    let aliased_workspace = stale.join("nested/junction/workspace");
+    assert!(
+        aliased_workspace.is_dir(),
+        "junction must lead to the workspace fixture"
+    );
+    assert!(open_absolute_dir(&aliased_workspace).is_err());
 
     sweep(&open_absolute_dir(&root).unwrap(), EXECUTION_PREFIX, DAEMON).unwrap();
 

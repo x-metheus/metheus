@@ -12,9 +12,11 @@ test-util = []
 base64.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true
+metheus-private-fs.workspace = true
 reqwest.workspace = true
 ring = "0.17"
 serde.workspace = true
+tempfile.workspace = true
 thiserror = "2"
 toml = "1"
 uuid.workspace = true
@@ -25,7 +27,6 @@ nix = { version = "0.32", features = ["fs"] }
 
 [dev-dependencies]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
 
 [lints]

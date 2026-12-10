@@ -33,10 +33,10 @@ fastembed = { version = "=4.9.1", default-features = false, optional = true }
 flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-metheus-credential-files.workspace = true
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
 metheus-logging.workspace = true
+metheus-private-fs.workspace = true
 metheus-protocol.workspace = true
 mime = "0.3"
 minisign-verify = "0.3"

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use metheus_private_fs::open_absolute_dir;
 use metheus_protocol::{Problem, ProblemBody};
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
@@ -337,7 +338,7 @@ impl Drop for ReadGuard {
 }
 
 fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, Failure> {
-    let directory = workspace_path::open_workspace(workspace).map_err(|_| {
+    let directory = open_absolute_dir(workspace).map_err(|_| {
         Failure::new(
             Problem::PrecheckWorkspaceUnavailable,
             "The configured Agent Workspace is unavailable or has moved.",

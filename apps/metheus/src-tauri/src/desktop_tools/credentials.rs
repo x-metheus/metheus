@@ -4,12 +4,13 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
-use cap_std::fs::{Dir, DirBuilder, Metadata, OpenOptions};
-use metheus_credential_files::{
-    ensure_dir_identity, open_absolute_dir, open_dir, sweep, Cleanup, FileLease,
-};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
 use metheus_credential_redaction::Scrubber;
+use metheus_private_fs::{
+    create_private_dir_at, ensure_dir_identity, is_regular_file, is_singly_linked_file,
+    open_absolute_dir, sweep, Cleanup, FileLease,
+};
 use rig_tools::LineFilter;
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -149,26 +150,8 @@ fn initialize(root: &Path) -> io::Result<(PathBuf, LockedRoot)> {
     fs::create_dir_all(parent)?;
     let parent = open_absolute_dir(&parent.canonicalize()?)?;
     let name = root.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let builder = DirBuilder::new();
-    #[cfg(unix)]
-    let builder = {
-        use cap_std::fs::DirBuilderExt;
-        let mut builder = builder;
-        builder.mode(0o700);
-        builder
-    };
-    match parent.create_dir_with(name, &builder) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let directory = open_dir(&parent, name)?;
-    #[cfg(unix)]
-    {
-        use cap_std::fs::PermissionsExt;
-        directory.set_permissions(".", cap_std::fs::Permissions::from_mode(0o700))?;
-    }
     // LocalAppData grants access through the Windows user profile ACL.
+    let directory = create_private_dir_at(&parent, name)?;
     let lock = lock_root(&directory)?;
     let canonical = root.canonicalize()?;
     ensure_dir_identity(&directory, &canonical)?;
@@ -185,7 +168,7 @@ fn initialize(root: &Path) -> io::Result<(PathBuf, LockedRoot)> {
 fn lock_root(root: &Dir) -> io::Result<File> {
     if root
         .symlink_metadata("lock")
-        .is_ok_and(|metadata| !regular_file(&metadata))
+        .is_ok_and(|metadata| !is_regular_file(&metadata))
     {
         return Err(io::Error::other(
             "private desktop credential lock is not a regular file",
@@ -199,8 +182,7 @@ fn lock_root(root: &Dir) -> io::Result<File> {
         options.mode(0o600).custom_flags(libc::O_NONBLOCK);
     }
     let lock = root.open_with("lock", &options)?;
-    let metadata = lock.metadata()?;
-    if !regular_file(&metadata) || metadata.nlink() != 1 {
+    if !is_singly_linked_file(&lock.metadata()?) {
         return Err(io::Error::other(
             "private desktop credential lock must be a singly linked regular file",
         ));
@@ -208,18 +190,6 @@ fn lock_root(root: &Dir) -> io::Result<File> {
     let lock = lock.into_std();
     lock.try_lock().map_err(io::Error::other)?;
     Ok(lock)
-}
-
-fn regular_file(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use cap_fs_ext::OsMetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return false;
-        }
-    }
-    metadata.is_file()
 }
 
 pub(super) struct Attachment {

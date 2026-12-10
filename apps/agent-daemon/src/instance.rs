@@ -5,14 +5,13 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use metheus_daemon_instance::{DaemonIdentity, LockedDaemonHome, generate_token};
+use metheus_private_fs::create_private_dir;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::config::{Config, WORKSPACE};
 
 const BACKUPS: &str = "backups";
-#[cfg(unix)]
-const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 /// The daemon's startup settings, resolved workspace, and credentials.
 pub(crate) struct Instance {
@@ -82,7 +81,7 @@ fn workspace(home: &Path, configured: &Path) -> Result<PathBuf> {
             return Err(error).context("default_workspace_unavailable");
         }
     }
-    private_directory(&default).context("default_workspace_unavailable")?;
+    create_private_dir(&default).context("default_workspace_unavailable")?;
     Ok(workspace)
 }
 
@@ -119,7 +118,7 @@ fn prepare_database(home: &Path) -> io::Result<PathBuf> {
 /// Returns an I/O error if the directory cannot be created or made private.
 pub(crate) fn prepare_database_backups(database_parent: &Path) -> io::Result<PathBuf> {
     let directory = database_parent.join(BACKUPS);
-    private_directory(&directory)?;
+    create_private_dir(&directory)?;
     #[cfg(unix)]
     tighten_backup_files(&directory)?;
     Ok(directory)
@@ -136,7 +135,7 @@ pub(crate) fn tighten_database_backup_permissions(database_parent: &Path) -> io:
     {
         let directory = database_parent.join(BACKUPS);
         if directory.is_dir() {
-            set_mode(&directory, PRIVATE_DIRECTORY_MODE)?;
+            metheus_private_fs::set_private_dir_permissions(&directory)?;
             tighten_backup_files(&directory)?;
         }
     }
@@ -153,30 +152,6 @@ fn tighten_backup_files(directory: &Path) -> io::Result<()> {
             set_mode(&entry.path(), 0o600)?;
         }
     }
-    Ok(())
-}
-
-fn private_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    let created = {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .mode(PRIVATE_DIRECTORY_MODE)
-            .create(path)
-    };
-    #[cfg(not(unix))]
-    let created = fs::create_dir(path);
-    match created {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if !fs::metadata(path)?.is_dir() {
-                return Err(error);
-            }
-        }
-        Err(error) => return Err(error),
-    }
-    #[cfg(unix)]
-    set_mode(path, PRIVATE_DIRECTORY_MODE)?;
     Ok(())
 }
 

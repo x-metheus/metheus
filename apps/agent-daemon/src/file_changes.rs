@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use cap_std::fs::{Dir, Metadata};
 use cap_std::time::SystemTime;
+use metheus_private_fs::open_absolute_dir;
 use rig_harness::prelude::Wake;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use uuid::Uuid;
@@ -109,7 +110,7 @@ pub(crate) async fn validate(
         .map_err(|_| "The Agent Workspace could not be checked. Try again.")?;
     let probe = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let directory = workspace_path::open_workspace(&workspace)
+        let directory = open_absolute_dir(&workspace)
             .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
         let snapshot = snapshot(directory, &path).map_err(|_| UNSAFE_PATH)?;
         Ok(InitialSnapshot { path, snapshot })
@@ -139,7 +140,7 @@ async fn watch_files(
 
         let workspace = Arc::clone(&workspace);
         let observations = tokio::task::spawn_blocking(move || {
-            let directory = workspace_path::open_workspace(&workspace);
+            let directory = open_absolute_dir(&workspace);
             registrations
                 .into_values()
                 .map(|watch| {
@@ -368,8 +369,7 @@ mod tests {
             initial: None,
         };
         let mut observe = || {
-            let state =
-                snapshot(workspace_path::open_workspace(&workspace).unwrap(), path).unwrap();
+            let state = snapshot(open_absolute_dir(&workspace).unwrap(), path).unwrap();
             baselines.observe(watch.clone(), Some(state)).map(|event| {
                 let EventData::FileChange {
                     path: observed,
@@ -400,8 +400,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().canonicalize().unwrap();
         let path = "watched.txt";
-        let sample =
-            || snapshot(workspace_path::open_workspace(&workspace).unwrap(), path).unwrap();
+        let sample = || snapshot(open_absolute_dir(&workspace).unwrap(), path).unwrap();
         let mut baselines = Baselines::default();
         let mut watch = Watch {
             registration: registration(path),
@@ -471,12 +470,13 @@ mod tests {
             "directory",
             "../private.txt",
         ] {
-            assert!(snapshot(workspace_path::open_workspace(&workspace).unwrap(), path).is_err());
+            assert!(snapshot(open_absolute_dir(&workspace).unwrap(), path).is_err());
         }
         let moved = workspace.with_extension("moved");
         fs::rename(&workspace, &moved).unwrap();
-        std::os::unix::fs::symlink(outside.path(), &workspace).unwrap();
-        assert!(workspace_path::open_workspace(&workspace).is_err());
+        std::os::unix::fs::symlink(&moved, &workspace).unwrap();
+        assert!(open_absolute_dir(&workspace).is_err());
+        assert!(open_absolute_dir(&workspace.join("directory")).is_err());
         fs::remove_file(&workspace).unwrap();
         fs::rename(moved, &workspace).unwrap();
     }

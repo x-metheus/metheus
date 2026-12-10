@@ -22,6 +22,7 @@ These paths are starting points. Follow imports, contracts, and tests when a cha
 | Rig execution, work control, and memory | `apps/agent-daemon/src/agent/`, `apps/agent-daemon/src/user_memory.rs`, `apps/agent-daemon/src/recall.rs` | [Agent Daemon guide](../apps/agent-daemon/README.md) and Conversation scenarios in `apps/agent-daemon/tests/` |
 | MCP connections and tool execution | `apps/agent-daemon/src/mcp.rs`, `apps/agent-daemon/src/mcp/`, `apps/agent-daemon/src/api/mcp.rs`, `apps/agent-daemon/src/store/mcp.rs` | [MCP module layout](research/mcp-client-and-authorization.md#daemon-的-mcp-模块布局) and [support list](mcp-support.md) |
 | Desktop IPC proxy, onboarding, and UI state | `apps/metheus/src-tauri/src/connection_ipc.rs`, `apps/metheus/src-tauri/src/daemon_proxy/`, `apps/metheus/src/lib/generated/bindings.ts`, `apps/metheus/src/lib/appUiStore.ts`, `apps/metheus/src/lib/providerSettings.ts` | [ADR 0027](agents/adr/0027-proxy-daemon-traffic-through-tauri-ipc.md), [frontend instructions](../apps/metheus/AGENTS.md), and `apps/metheus/tests/native-bindings.test.ts` |
+| Private filesystem access | `crates/private-fs/` | [ADR 0031](agents/adr/0031-shared-crate-responsibilities.md), the Daemon Home, and credential file roots in the App and Agent Daemon |
 | Runtime logging | `crates/logging/` | App and Agent Daemon log destinations in their respective `src/logging.rs` files |
 | Platform packaging and updates | `.github/workflows/app-release.yml`, `tools/release/` | Platform WebView release checks and release manifest tests |
 

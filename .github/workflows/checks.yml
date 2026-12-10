@@ -4,10 +4,10 @@ on:
     paths:
       - 'apps/agent-daemon/**'
       - 'apps/metheus/**'
-      - 'crates/credential-files/**'
       - 'crates/credential-redaction/**'
       - 'crates/logging/**'
       - 'crates/daemon-instance/**'
+      - 'crates/private-fs/**'
       - 'crates/protocol/**'
       - 'tools/release/**'
       - 'tools/memory-eval/**'
@@ -33,7 +33,7 @@ jobs:
       - run: bun --cwd=apps/metheus run typecheck
       - run: bun test
         working-directory: apps/metheus
-      - run: cargo test --locked -p metheus -p metheus-credential-files -p metheus-credential-redaction -p metheus-logging
+      - run: cargo test --locked -p metheus -p metheus-credential-redaction -p metheus-logging -p metheus-private-fs
   agent-daemon:
     runs-on: ubuntu-24.04
     steps:
@@ -47,6 +47,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.1
       - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
+      - run: cargo test --locked -p metheus-private-fs
   tooling:
     runs-on: ubuntu-24.04
     defaults:
