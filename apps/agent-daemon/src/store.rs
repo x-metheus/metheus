@@ -281,7 +281,6 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
-    vault_key: vault::KeySource,
     settings: Settings,
     active_executions: Arc<AtomicUsize>,
     pending_approvals: HashMap<Uuid, approvals::Pending>,
@@ -316,6 +315,8 @@ impl Database {
 #[derive(Clone)]
 pub(crate) struct Store {
     db: Arc<Mutex<Database>>,
+    vault_key: vault::KeySource,
+    vault_secret_writes: Arc<tokio::sync::Mutex<()>>,
     user_memory: CurrentMemory,
     changes: watch::Sender<u64>,
     live: Arc<events::LiveReplies>,
@@ -361,12 +362,13 @@ impl Store {
         Ok(Self {
             db: Arc::new(Mutex::new(Database {
                 connection,
-                vault_key,
                 settings,
                 active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),
                 pending_credential_requests: HashMap::new(),
             })),
+            vault_key,
+            vault_secret_writes: Arc::default(),
             user_memory,
             changes: watch::Sender::new(0),
             live: Arc::new(live),

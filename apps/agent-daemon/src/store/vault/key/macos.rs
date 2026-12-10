@@ -1,31 +1,35 @@
 //! The default Keychain item for the daemon account's Credential Vault.
 
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use core_foundation::base::TCFType as _;
 use keyring::Entry;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
 use security_framework_sys::base::{SecKeychainRef, errSecDuplicateItem, errSecSuccess};
+use security_framework_sys::keychain::SecKeychainSetUserInteractionAllowed;
 
-use super::{KeyUse, MasterKey, ProtectionError};
+use super::{KeyUse, MasterKey, ProtectionError, decode_native_key};
 
 const SERVICE: &str = "com.metheus.agent-daemon";
 const ACCOUNT: &str = "credential-vault-key";
-static KEYCHAIN_INTERACTION: Mutex<()> = Mutex::new(());
+static KEYCHAIN_NONINTERACTIVE: OnceLock<Result<(), ProtectionError>> = OnceLock::new();
 
 pub(super) fn acquire(purpose: KeyUse) -> Result<MasterKey, ProtectionError> {
-    // The interaction flag belongs to the process and the guard resets it on drop.
-    let _serialized = KEYCHAIN_INTERACTION
-        .lock()
-        .map_err(|_| ProtectionError::KeyUnavailable)?;
-    let interaction_allowed =
-        SecKeychain::user_interaction_allowed().map_err(|_| ProtectionError::KeyUnavailable)?;
-    let _interaction = if interaction_allowed {
-        Some(SecKeychain::disable_user_interaction().map_err(|_| ProtectionError::KeyUnavailable)?)
-    } else {
-        None
-    };
+    KEYCHAIN_NONINTERACTIVE
+        .get_or_init(|| {
+            // Only the daemon and its offline export command use this Keychain item.
+            // Leave the process-wide setting disabled for all concurrent lookups.
+            // SAFETY: This Security framework function takes a Boolean by value.
+            let status = unsafe { SecKeychainSetUserInteractionAllowed(0) };
+            if status == errSecSuccess {
+                Ok(())
+            } else {
+                Err(ProtectionError::KeyUnavailable)
+            }
+        })
+        .as_ref()
+        .map_err(|error| *error)?;
     let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
         .map_err(|_| ProtectionError::KeyUnavailable)?;
     let entry = Entry::new(SERVICE, ACCOUNT).map_err(|_| ProtectionError::KeyUnavailable)?;
@@ -45,15 +49,7 @@ fn read_key(
     confirm_access: impl FnOnce() -> Result<(), ProtectionError>,
 ) -> Result<Option<MasterKey>, ProtectionError> {
     match result {
-        Ok(bytes) => {
-            let bytes = zeroize::Zeroizing::new(bytes);
-            let mut key = MasterKey::new([0; 32]);
-            if bytes.len() != key.len() {
-                return Err(ProtectionError::KeyInvalid);
-            }
-            key.copy_from_slice(&bytes);
-            Ok(Some(key))
-        }
+        Ok(bytes) => decode_native_key(bytes).map(Some),
         Err(keyring::Error::NoEntry) => {
             confirm_access()?;
             Ok(None)

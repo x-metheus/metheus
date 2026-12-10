@@ -2,9 +2,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use cap_std::fs::Dir;
 use metheus_daemon_instance::LockedDaemonHome;
+use rusqlite::{Connection, OpenFlags};
 
+use super::super::{cipher::FieldCipher, visit_secret_values};
 use super::{ExternalKeyFile, KeySource, KeyUse, MasterKey, ProtectionError};
 
 #[cfg(target_os = "macos")]
@@ -22,13 +23,13 @@ pub(crate) fn export_native_key(home: &LockedDaemonHome, destination: &Path) -> 
         home.config()?.vault_key_file.is_none(),
         "vault_export_source_is_external_file"
     );
-    export_from(home.directory(), destination, || {
+    export_from(home, destination, || {
         KeySource::select(home.path(), None).acquire(KeyUse::Existing)
     })
 }
 
 fn export_from(
-    daemon_home: &Dir,
+    home: &LockedDaemonHome,
     destination: &Path,
     load: impl FnOnce() -> Result<MasterKey, ProtectionError>,
 ) -> Result<()> {
@@ -40,7 +41,7 @@ fn export_from(
         return Err(ProtectionError::KeyPathInvalid.into());
     }
     let (directory, destination) =
-        ExternalKeyFile::open_export_destination(daemon_home, destination)?;
+        ExternalKeyFile::open_export_destination(home.directory(), destination)?;
     let name = destination
         .file_name()
         .ok_or(ProtectionError::KeyPathInvalid)?;
@@ -50,7 +51,94 @@ fn export_from(
         Err(_) => anyhow::bail!("vault_export_destination_unavailable"),
     }
     let key = load()?;
+    authenticate_saved_values(&home.database(), &key)?;
     write_private(&directory, &destination, &key).context("vault_export_write_failed")
+}
+
+fn authenticate_saved_values(database: &Path, key: &MasterKey) -> Result<()> {
+    match database.try_exists() {
+        Ok(false) => return Ok(()),
+        Err(error) => return Err(error).context("vault_export_database_unavailable"),
+        Ok(true) => {}
+    }
+    // The caller holds the stopped instance's home lock. Read committed WAL
+    // frames through SQLite without opening for writes or running migrations.
+    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .context("vault_export_database_unavailable")?;
+    let encrypted_fields: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('vault_fields') WHERE name = 'secret_ciphertext')",
+        [],
+        |row| row.get(0),
+    ).context("vault_export_database_unavailable")?;
+    if encrypted_fields {
+        let cipher = FieldCipher::new(key)?;
+        visit_secret_values(&db, || Ok(&cipher), drop)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod database_tests {
+    use std::fs;
+
+    use metheus_daemon_instance::DaemonHome;
+    use rusqlite::{config::DbConfig, params};
+
+    use super::*;
+    use crate::store::schema;
+
+    #[test]
+    fn stopped_export_rejects_a_wrong_key_for_ciphertext_in_the_wal() {
+        let profile = tempfile::tempdir().unwrap();
+        let home = DaemonHome::at(profile.path().join(".metheus"))
+            .unwrap()
+            .lock()
+            .unwrap();
+        let path = home.database();
+        let wal = path.with_file_name("metheus.sqlite3-wal");
+        fs::File::create(&path).unwrap();
+        let db = schema::open_with_key(&path, &KeySource::Unavailable).unwrap();
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+
+        let key = MasterKey::new([0x51; 32]);
+        let other = MasterKey::new([0x52; 32]);
+        let empty_destination = profile.path().join("empty.key");
+        export_from(&home, &empty_destination, || Ok(other.clone())).unwrap();
+
+        let cipher = FieldCipher::new(&key).unwrap();
+        let ciphertext = cipher
+            .seal("vault:fixture", "password", "export fixture")
+            .unwrap();
+        db.execute(
+            "INSERT INTO vault_credentials (handle, revision, metadata, created_at, updated_at)
+                    VALUES ('vault:fixture', 1, '{}', 'now', 'now')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO vault_fields (handle, name, label, secret, secret_ciphertext)
+                    VALUES ('vault:fixture', 'password', 'Password', 1, ?1)",
+            params![ciphertext],
+        )
+        .unwrap();
+        drop(db);
+
+        let original_database = fs::read(&path).unwrap();
+        let original_wal = fs::read(&wal).unwrap();
+        let destination = profile.path().join("vault.key");
+        let error = export_from(&home, &destination, || Ok(other)).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ProtectionError>(),
+            Some(ProtectionError::CiphertextUnreadable)
+        ));
+        assert!(!destination.exists());
+        export_from(&home, &destination, || Ok(key.clone())).unwrap();
+        assert!(fs::read(destination).unwrap() == key.as_ref());
+        assert!(fs::read(path).unwrap() == original_database);
+        assert!(fs::read(wal).unwrap() == original_wal);
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -59,7 +147,6 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::process::Command;
 
-    use cap_std::ambient_authority;
     use metheus_daemon_instance::DaemonHome;
 
     use super::*;
@@ -67,9 +154,10 @@ mod tests {
     #[test]
     fn export_preserves_the_original_bytes_in_a_private_non_replacing_file() {
         let profile = tempfile::tempdir().unwrap();
-        let home = profile.path().join(".metheus");
-        fs::create_dir(&home).unwrap();
-        let home = Dir::open_ambient_dir(home, ambient_authority()).unwrap();
+        let home = DaemonHome::at(profile.path().join(".metheus"))
+            .unwrap()
+            .lock()
+            .unwrap();
         let destination = profile.path().join("vault.key");
         let key = [0xe3; 32];
         assert!(
@@ -112,7 +200,7 @@ mod tests {
             .unwrap();
         let destination = profile.path().join("vault.key");
 
-        let result = export_from(home.directory(), &destination, || {
+        let result = export_from(&home, &destination, || {
             fs::write(&destination, b"existing fixture").unwrap();
             Ok(MasterKey::new([0x11; 32]))
         });
@@ -151,8 +239,7 @@ mod tests {
     fn export_rejects_a_redirect_into_daemon_home_before_loading_the_key() {
         let profile = tempfile::tempdir().unwrap();
         let home_path = profile.path().join(".metheus");
-        fs::create_dir(&home_path).unwrap();
-        let home = Dir::open_ambient_dir(&home_path, ambient_authority()).unwrap();
+        let home = DaemonHome::at(home_path.clone()).unwrap().lock().unwrap();
         let alias = profile.path().join("alias");
         symlink(&home_path, &alias).unwrap();
 

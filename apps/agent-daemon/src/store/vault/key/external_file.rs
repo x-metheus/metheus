@@ -52,11 +52,15 @@ impl ExternalKeyFile {
         let path = self.validate_location()?;
         let parent = path.parent().ok_or(ProtectionError::KeyPathInvalid)?;
         let name = path.file_name().ok_or(ProtectionError::KeyPathInvalid)?;
+        let directory = self.open_external_directory(parent)?;
+        Self::load_at(&directory, parent, name)
+    }
+
+    fn load_at(directory: &Dir, parent: &Path, name: &OsStr) -> Result<MasterKey, ProtectionError> {
         #[cfg(windows)]
         if name.as_encoded_bytes().contains(&b':') {
             return Err(ProtectionError::KeyPathInvalid);
         }
-        let directory = self.open_external_directory(parent)?;
         let mut options = OpenOptions::new();
         options.read(true).follow(FollowSymlinks::No);
         #[cfg(unix)]
@@ -71,19 +75,9 @@ impl ExternalKeyFile {
         let metadata = file
             .metadata()
             .map_err(|_| ProtectionError::KeyUnavailable)?;
-        if !metadata.is_file() {
-            return Err(ProtectionError::KeyPathInvalid);
-        }
-        #[cfg(windows)]
-        {
-            use cap_fs_ext::OsMetadataExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(ProtectionError::KeyPathInvalid);
-            }
-        }
+        validate_key_metadata(&metadata)?;
         // Reconfirm the opened parent still names the resolved external directory.
-        ensure_dir_identity(&directory, parent).map_err(|_| ProtectionError::KeyUnavailable)?;
+        ensure_dir_identity(directory, parent).map_err(|_| ProtectionError::KeyUnavailable)?;
         read_key(file)
     }
 
@@ -153,7 +147,15 @@ impl ExternalKeyFile {
                 return Err(ProtectionError::KeyPathInvalid);
             }
             let parent = resolved.parent().ok_or(ProtectionError::KeyPathInvalid)?;
-            self.open_external_directory(parent)?;
+            let name = resolved
+                .file_name()
+                .ok_or(ProtectionError::KeyPathInvalid)?;
+            let directory = self.open_external_directory(parent)?;
+            // cap-std obtains this metadata from a handle on Windows, including the link count.
+            let metadata = directory
+                .symlink_metadata(name)
+                .map_err(|_| ProtectionError::KeyUnavailable)?;
+            validate_key_metadata(&metadata)?;
             Ok(resolved)
         } else {
             if !metadata.is_dir() {
@@ -205,6 +207,21 @@ impl ExternalKeyFile {
     }
 }
 
+fn validate_key_metadata(metadata: &cap_std::fs::Metadata) -> Result<(), ProtectionError> {
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(ProtectionError::KeyPathInvalid);
+    }
+    #[cfg(windows)]
+    {
+        use cap_fs_ext::OsMetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(ProtectionError::KeyPathInvalid);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read_key(mut file: impl Read) -> Result<MasterKey, ProtectionError> {
     let mut key = Zeroizing::new([0; 32]);
     file.read_exact(&mut key[..])
@@ -224,4 +241,35 @@ fn directory_identity(directory: &Dir) -> Result<(u64, u64), ProtectionError> {
         .dir_metadata()
         .map_err(|_| ProtectionError::KeyUnavailable)?;
     Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_key_rejects_hard_links_at_selection_and_after_opening() {
+        let profile = tempfile::tempdir().unwrap();
+        let home = profile.path().join("daemon");
+        let external = profile.path().join("vault.key");
+        let inside = home.join("vault.key");
+        fs::create_dir(&home).unwrap();
+        fs::write(&external, [0x51; 32]).unwrap();
+        let source = ExternalKeyFile::select(&home, &external).unwrap();
+        let resolved = source.validate_location().unwrap();
+        let parent = resolved.parent().unwrap();
+        let directory = source.open_external_directory(parent).unwrap();
+
+        fs::hard_link(&external, &inside).unwrap();
+        assert!(matches!(
+            ExternalKeyFile::select(&home, &external),
+            Err(ProtectionError::KeyPathInvalid)
+        ));
+        assert!(matches!(
+            ExternalKeyFile::load_at(&directory, parent, resolved.file_name().unwrap()),
+            Err(ProtectionError::KeyPathInvalid)
+        ));
+        fs::remove_file(inside).unwrap();
+        assert_eq!(*source.load().unwrap(), [0x51; 32]);
+    }
 }

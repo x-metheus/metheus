@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Threading::{
 use zeroize::Zeroizing;
 
 use super::windows_security::{OwnerSecurity, account_sid, wide_string};
-use super::{KeyUse, MasterKey, ProtectionError};
+use super::{KeyUse, MasterKey, ProtectionError, decode_native_key};
 
 const SERVICE: &str = "com.metheus.agent-daemon";
 const ACCOUNT: &str = "credential-vault-key";
@@ -51,17 +51,11 @@ fn acquire_entry(entry: &Entry, purpose: KeyUse) -> Result<MasterKey, Protection
 }
 
 fn load(entry: &Entry) -> Result<Option<MasterKey>, ProtectionError> {
-    let bytes = match entry.get_secret() {
-        Ok(bytes) => Zeroizing::new(bytes),
-        Err(keyring::Error::NoEntry) => return Ok(None),
-        Err(_) => return Err(ProtectionError::KeyUnavailable),
-    };
-    let mut key = Zeroizing::new([0; 32]);
-    if bytes.len() != key.len() {
-        return Err(ProtectionError::KeyInvalid);
+    match entry.get_secret() {
+        Ok(bytes) => decode_native_key(bytes).map(Some),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(ProtectionError::KeyUnavailable),
     }
-    key.copy_from_slice(&bytes);
-    Ok(Some(key))
 }
 
 struct CreationLock {
