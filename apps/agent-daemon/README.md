@@ -11,7 +11,7 @@ The Daemon Home is under the running account's home directory. On Linux and macO
 | Path in the Daemon Home | Contents |
 | --- | --- |
 | `config.toml` | Optional startup settings. Omitted fields use defaults. |
-| `metheus.sqlite3` | Bots, Conversations, Settings, device pairing, Scheduled Tasks, and the Credential Vault. Vault Credentials and Provider, MCP, and Web Search credentials are stored here without application-level encryption. |
+| `metheus.sqlite3` | Bots, Conversations, Settings, device pairing, Scheduled Tasks, and the Credential Vault. Saved Vault secret fields are encrypted. Vault metadata, public fields, and Provider, MCP, and Web Search credentials are stored without application-level encryption. |
 | `settings-token` | Persistent operator Bearer token used for HTTP authorization and to derive Scheduled Task webhook credentials. |
 | `instance-id` | Stable UUID reported by `GET /health` and used by the desktop to detect a reset. |
 | `daemon.lock` | OS lock held for the lifetime of the process. A second launch using the same home fails with `daemon_already_running`. |
@@ -31,6 +31,22 @@ http_request_enabled = true
 ```
 
 The daemon prints `LISTENING http://127.0.0.1:<port>` when ready. Use `listen_port = 0` to get an available port for standalone tests. Desktop launch and attach require a fixed port. Use `--file-logs` to write `~/.metheus/logs/agent-daemon.log`. With an empty provider configuration, an authenticated desktop can create Bots and read Conversations. Sending a message requires an active provider.
+
+### External Credential Vault key
+
+Set `vault_key_file` to the absolute path of an operator-provisioned file outside Daemon Home. The file must contain exactly 32 random bytes. On Unix, generate the bytes directly into a new protected file, using a directory already restricted to the daemon account.
+
+```sh
+(umask 077 && set -C && openssl rand 32 > /path/outside/daemon-home/vault.key)
+```
+
+```toml
+vault_key_file = "/path/outside/daemon-home/vault.key"
+```
+
+A systemd service can use `vault_key_file = '$CREDENTIALS_DIRECTORY/vault.key'` with a credential named `vault.key`. A container can use the absolute path of a read-only secret mount. The daemon reads the selected file without changing it. Keep all copies and aliases of the key outside Daemon Home. Keep a separately protected copy of the original bytes for recovery.
+
+If Vault use reports an unavailable or invalid key, restore access to the original file and restart the Agent Daemon. If decryption fails, verify that the file contains the original key and that the database copy is intact. Vault metadata and unrelated daemon operations remain available with the current schema.
 
 ### Standalone updates
 

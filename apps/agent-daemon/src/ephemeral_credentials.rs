@@ -12,7 +12,8 @@ use zeroize::Zeroizing;
 
 use crate::credential_requests::{CaptureError, Fulfillment, Persistence, Request};
 use crate::store::vault::{
-    References, ResolvedCredential, ResolvedField, VaultStore, normalize_allowed_hosts,
+    ProtectionError, References, ResolvedCredential, ResolvedField, VaultStore,
+    normalize_allowed_hosts,
 };
 
 const TTL: Duration = Duration::from_secs(10 * 60);
@@ -36,6 +37,10 @@ impl fmt::Debug for SecretValue {
 }
 
 impl SecretValue {
+    pub(crate) fn from_zeroizing(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+
     pub(crate) fn expose(&self) -> &str {
         self.0.as_str()
     }
@@ -213,6 +218,7 @@ impl OneTimeCapture {
 pub(crate) enum ResolutionError {
     EphemeralUnavailable,
     SavedMissing,
+    Protection(ProtectionError),
     Vault,
 }
 
@@ -266,7 +272,12 @@ pub(crate) async fn resolve_credentials(
         let saved = vault
             .resolve_saved(references)
             .await
-            .map_err(|_| ResolutionError::Vault)?
+            .map_err(|error| {
+                error
+                    .downcast_ref::<ProtectionError>()
+                    .copied()
+                    .map_or(ResolutionError::Vault, ResolutionError::Protection)
+            })?
             .ok_or(ResolutionError::SavedMissing)?;
         resolved.extend(saved);
     }

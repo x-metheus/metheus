@@ -393,6 +393,7 @@ fn resolution_error(error: ResolutionError) -> ToolExecutionError {
         ResolutionError::SavedMissing => ToolExecutionError::refused(
             "A saved Vault Credential or field is unavailable. Ask the user to review the Credential Vault in Desktop Settings.",
         ).with_code(MISSING_CREDENTIAL),
+        ResolutionError::Protection(error) => error.tool_error(),
         ResolutionError::Vault => approval_unavailable(),
     }
 }

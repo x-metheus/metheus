@@ -110,6 +110,7 @@ impl Daemon {
         command
             .env("HOME", profile)
             .env("USERPROFILE", profile)
+            .env("CREDENTIALS_DIRECTORY", profile)
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
             .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
@@ -1656,6 +1657,9 @@ async fn conversation_history_preserves_text_written_by_the_previous_schema() {
 }
 
 const SETTINGS_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+const VAULT_FIXTURE_KEY: &[u8; 32] = b"fixture-external-vault-key-bytes";
+const VAULT_FIXTURE_CONFIG: &str =
+    "vault_key_file = '$CREDENTIALS_DIRECTORY/metheus-vault-test.key'\n";
 const BOOTSTRAP_KEY: &str = "fixture-openai-bootstrap-credential";
 const OPENAI_KEY: &str = "fixture-openai-initial-credential";
 const REPLACEMENT_KEY: &str = "fixture-openai-replacement-credential";
@@ -1687,6 +1691,11 @@ fn assert_secret_free(bytes: &[u8]) {
             "daemon leaked a fixture credential"
         );
     }
+    assert!(
+        !bytes
+            .windows(VAULT_FIXTURE_KEY.len())
+            .any(|window| window == VAULT_FIXTURE_KEY)
+    );
     vault_http::assert_no_echoes(bytes);
 }
 
@@ -1702,7 +1711,9 @@ fn provision_settings(db: &Path) {
     std::fs::create_dir_all(home).unwrap();
     let config = home.join("config.toml");
     if !config.exists() {
-        std::fs::write(config, "listen_port = 0\n").unwrap();
+        let profile = home.parent().unwrap();
+        std::fs::write(profile.join("metheus-vault-test.key"), VAULT_FIXTURE_KEY).unwrap();
+        std::fs::write(config, format!("listen_port = 0\n{VAULT_FIXTURE_CONFIG}")).unwrap();
     }
     let token = home.join("settings-token");
     if !token.exists() {

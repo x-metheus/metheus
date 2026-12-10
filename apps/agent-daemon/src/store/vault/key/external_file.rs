@@ -1,0 +1,188 @@
+use std::fs;
+use std::io::{ErrorKind, Read as _};
+use std::path::{Component, Path, PathBuf};
+
+use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, OpenOptions};
+use metheus_credential_files::{ensure_dir_identity, open_dir};
+use zeroize::Zeroizing;
+
+use super::{MasterKey, ProtectionError};
+
+#[derive(Clone)]
+pub(crate) struct ExternalKeyFile {
+    home_identity: (u64, u64),
+    path: PathBuf,
+}
+
+impl ExternalKeyFile {
+    pub(super) fn select(daemon_home: &Path, configured: &Path) -> Result<Self, ProtectionError> {
+        let path = if let Ok(relative) = configured.strip_prefix("$CREDENTIALS_DIRECTORY") {
+            if relative.as_os_str().is_empty()
+                || relative
+                    .components()
+                    .any(|part| !matches!(part, Component::Normal(_)))
+            {
+                return Err(ProtectionError::KeyPathInvalid);
+            }
+            let directory = std::env::var_os("CREDENTIALS_DIRECTORY")
+                .map(PathBuf::from)
+                .ok_or(ProtectionError::KeyUnavailable)?;
+            if !directory.is_absolute() {
+                return Err(ProtectionError::KeyPathInvalid);
+            }
+            directory.join(relative)
+        } else {
+            configured.to_owned()
+        };
+        let home = Dir::open_ambient_dir(daemon_home, ambient_authority())
+            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        let home_identity = directory_identity(&home)?;
+        let source = Self {
+            home_identity,
+            path,
+        };
+        source.validate_location()?;
+        Ok(source)
+    }
+
+    pub(super) fn load(&self) -> Result<MasterKey, ProtectionError> {
+        let path = self.validate_location()?;
+        let parent = path.parent().ok_or(ProtectionError::KeyPathInvalid)?;
+        let name = path.file_name().ok_or(ProtectionError::KeyPathInvalid)?;
+        #[cfg(windows)]
+        if name.as_encoded_bytes().contains(&b':') {
+            return Err(ProtectionError::KeyPathInvalid);
+        }
+        let directory = self.open_external_directory(parent)?;
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            // A substituted FIFO must not block an Agent Daemon worker.
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let mut file = directory
+            .open_with(name, &options)
+            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        if !metadata.is_file() {
+            return Err(ProtectionError::KeyPathInvalid);
+        }
+        #[cfg(windows)]
+        {
+            use cap_fs_ext::OsMetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(ProtectionError::KeyPathInvalid);
+            }
+        }
+        // Reconfirm the opened parent still names the resolved external directory.
+        ensure_dir_identity(&directory, parent).map_err(|_| ProtectionError::KeyUnavailable)?;
+        let mut key = Zeroizing::new([0; 32]);
+        file.read_exact(&mut key[..])
+            .map_err(|error| match error.kind() {
+                ErrorKind::UnexpectedEof => ProtectionError::KeyInvalid,
+                _ => ProtectionError::KeyUnavailable,
+            })?;
+        match file.read_exact(&mut Zeroizing::new([0; 1])[..]) {
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(key),
+            Ok(()) => Err(ProtectionError::KeyInvalid),
+            Err(_) => Err(ProtectionError::KeyUnavailable),
+        }
+    }
+
+    /// Resolve links before checking separation. The key or its mount may be absent at startup.
+    pub(super) fn validate_location(&self) -> Result<PathBuf, ProtectionError> {
+        if !self.path.is_absolute() || self.path.file_name().is_none() {
+            return Err(ProtectionError::KeyPathInvalid);
+        }
+        let mut existing = self.path.as_path();
+        let resolved = loop {
+            match existing.canonicalize() {
+                Ok(resolved) => break resolved,
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    // A dangling link is not an absent directory entry.
+                    if fs::symlink_metadata(existing).is_ok()
+                        || self
+                            .path
+                            .components()
+                            .any(|part| part == Component::ParentDir)
+                    {
+                        return Err(ProtectionError::KeyPathInvalid);
+                    }
+                    existing = existing.parent().ok_or(ProtectionError::KeyUnavailable)?;
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::NotADirectory | ErrorKind::InvalidInput
+                    ) =>
+                {
+                    return Err(ProtectionError::KeyPathInvalid);
+                }
+                Err(_) => return Err(ProtectionError::KeyUnavailable),
+            }
+        };
+        let metadata = resolved
+            .metadata()
+            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        if existing == self.path {
+            if !metadata.is_file() {
+                return Err(ProtectionError::KeyPathInvalid);
+            }
+            let parent = resolved.parent().ok_or(ProtectionError::KeyPathInvalid)?;
+            self.open_external_directory(parent)?;
+            Ok(resolved)
+        } else {
+            if !metadata.is_dir() {
+                return Err(ProtectionError::KeyPathInvalid);
+            }
+            self.open_external_directory(&resolved)?;
+            let suffix = self
+                .path
+                .strip_prefix(existing)
+                .map_err(|_| ProtectionError::KeyPathInvalid)?;
+            Ok(resolved.join(suffix))
+        }
+    }
+
+    fn open_external_directory(&self, parent: &Path) -> Result<Dir, ProtectionError> {
+        // Traverse opened directories without following replacement links. Comparing
+        // identities also catches alternate spellings on case-insensitive volumes.
+        let root = parent
+            .ancestors()
+            .last()
+            .ok_or(ProtectionError::KeyPathInvalid)?;
+        let relative = parent
+            .strip_prefix(root)
+            .map_err(|_| ProtectionError::KeyPathInvalid)?;
+        let mut directory = Dir::open_ambient_dir(root, ambient_authority())
+            .map_err(|_| ProtectionError::KeyUnavailable)?;
+        self.reject_home(&directory)?;
+        for component in relative.components() {
+            directory = open_dir(&directory, component.as_os_str())
+                .map_err(|_| ProtectionError::KeyUnavailable)?;
+            self.reject_home(&directory)?;
+        }
+        Ok(directory)
+    }
+
+    fn reject_home(&self, directory: &Dir) -> Result<(), ProtectionError> {
+        if directory_identity(directory)? == self.home_identity {
+            return Err(ProtectionError::KeyPathInvalid);
+        }
+        Ok(())
+    }
+}
+
+fn directory_identity(directory: &Dir) -> Result<(u64, u64), ProtectionError> {
+    let metadata = directory
+        .dir_metadata()
+        .map_err(|_| ProtectionError::KeyUnavailable)?;
+    Ok((metadata.dev(), metadata.ino()))
+}

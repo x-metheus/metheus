@@ -1,0 +1,60 @@
+use anyhow::Result;
+use rusqlite::{Transaction, params};
+
+use super::KeySource;
+use super::cipher::FieldCipher;
+use super::key::KeyUse;
+
+/// Convert populated development fixtures before the migration transaction advances user_version.
+pub(in crate::store) fn encrypt_legacy_values(
+    tx: &Transaction<'_>,
+    source: &KeySource,
+) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE vault_fields_encrypted (
+            handle TEXT NOT NULL REFERENCES vault_credentials(handle) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            label TEXT NOT NULL,
+            secret INTEGER NOT NULL,
+            public_value TEXT,
+            secret_ciphertext BLOB,
+            PRIMARY KEY (handle, name),
+            CHECK ((secret = 0 AND secret_ciphertext IS NULL) OR (secret = 1 AND public_value IS NULL)),
+            CHECK (secret_ciphertext IS NULL OR typeof(secret_ciphertext) = 'blob')
+        );
+        INSERT INTO vault_fields_encrypted (handle, name, label, secret, public_value)
+            SELECT handle, name, label, secret, public_value FROM vault_fields;",
+    )?;
+    {
+        let mut fields = tx.prepare(
+            "SELECT handle, name, secret_value FROM vault_fields WHERE secret_value IS NOT NULL",
+        )?;
+        let mut rows = fields.query([])?;
+        let mut cipher = None;
+        let mut update = tx.prepare(
+            "UPDATE vault_fields_encrypted SET secret_ciphertext = ?3 WHERE handle = ?1 AND name = ?2",
+        )?;
+        while let Some(row) = rows.next()? {
+            let cipher = cipher
+                .get_or_insert_with(|| FieldCipher::new(&source.acquire(KeyUse::FirstWrite)?))
+                .as_ref()
+                .map_err(|error| *error)?;
+            let handle_ref = row.get_ref(0)?;
+            let handle = handle_ref.as_str()?;
+            let name_ref = row.get_ref(1)?;
+            let name = name_ref.as_str()?;
+            let value_ref = row.get_ref(2)?;
+            let ciphertext = cipher.seal(handle, name, value_ref.as_str()?)?;
+            update.execute(params![handle, name, ciphertext])?;
+        }
+    }
+    // Remove the legacy table's plaintext from its old pages before committing.
+    let secure_delete = tx.pragma_query_value(None, "secure_delete", |row| row.get::<_, i32>(0))?;
+    tx.pragma_update(None, "secure_delete", true)?;
+    let migrated = tx.execute_batch(
+        "DROP TABLE vault_fields;
+         ALTER TABLE vault_fields_encrypted RENAME TO vault_fields;",
+    );
+    let restored = tx.pragma_update(None, "secure_delete", secure_delete);
+    migrated.and(restored).map_err(anyhow::Error::from)
+}

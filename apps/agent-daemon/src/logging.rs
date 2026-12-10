@@ -315,8 +315,12 @@ pub(super) fn startup_failure(error: &anyhow::Error) {
                 cause,
             } => {
                 let (sqlite_code, io_kind) = cause_codes(cause);
+                let vault_code = cause
+                    .downcast_ref::<crate::store::vault::ProtectionError>()
+                    .map(|cause| cause.diagnostic().0);
                 tracing::error!(
                     error_code,
+                    vault_code,
                     from,
                     to,
                     backup_path = backup_path

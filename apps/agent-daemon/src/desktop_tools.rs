@@ -37,7 +37,7 @@ use crate::ephemeral_credentials::{CredentialScope, ephemeral_handles_current};
 use crate::host_tools::{NAMES, WorkspaceRoot};
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
 use crate::store::recovery::{EffectScope, ReceiptOwner};
-use crate::store::vault::VaultStore;
+use crate::store::vault::{ProtectionError, VaultStore};
 use crate::store::{Device, Store};
 
 pub(crate) const DESKTOP_SHELL: &str = "desktop_shell";
@@ -194,6 +194,7 @@ enum Consent {
 pub(crate) enum AuthorizeError {
     Unavailable,
     CredentialsChanged,
+    VaultProtection(ProtectionError),
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,6 +213,7 @@ enum DispatchFailure {
     Interrupted,
     OutcomeUnknown,
     NativeConsentRequired,
+    VaultProtection(ProtectionError),
     Guard(DispatchError),
 }
 
@@ -323,7 +325,16 @@ impl Desktops {
             Consent::Ordinary => None,
             Consent::Credentials(proposal) => match proposal.deliver(&self.store.vault()).await {
                 Ok(delivery) => Some(delivery),
-                Err(message) => {
+                Err(credentials::CredentialFailure::Protection(error)) => {
+                    self.fail_dispatch(
+                        device,
+                        session,
+                        id,
+                        DispatchFailure::VaultProtection(error),
+                    );
+                    return Err(AuthorizeError::VaultProtection(error));
+                }
+                Err(credentials::CredentialFailure::Refused(message)) => {
                     self.result(
                         device,
                         session,
@@ -400,20 +411,24 @@ impl Desktops {
             Ok(payload) => Ok(payload),
             Err(failure) => {
                 let credential_error = matches!(failure, DispatchFailure::Guard(_));
-                let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
-                if let Some(pending) = sessions
-                    .get_mut(&device)
-                    .filter(|peer| peer.id == session)
-                    .and_then(|peer| peer.pending.remove(&id))
-                {
-                    pending.finish(Err(failure));
-                }
+                self.fail_dispatch(device, session, id, failure);
                 Err(if credential_error {
                     AuthorizeError::CredentialsChanged
                 } else {
                     AuthorizeError::Unavailable
                 })
             }
+        }
+    }
+
+    fn fail_dispatch(&self, device: Uuid, session: Uuid, id: Uuid, failure: DispatchFailure) {
+        let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
+        if let Some(pending) = sessions
+            .get_mut(&device)
+            .filter(|peer| peer.id == session)
+            .and_then(|peer| peer.pending.remove(&id))
+        {
+            pending.finish(Err(failure));
         }
     }
 
@@ -1465,14 +1480,11 @@ impl Serve for DesktopCall {
                 {
                     Ok(Ok(proposal)) => Some(proposal),
                     resolved => {
-                        let message = resolved
-                            .ok()
-                            .and_then(Result::err)
-                            .unwrap_or(credentials::UNAVAILABLE);
+                        let failure = resolved.ok().and_then(Result::err).unwrap_or(
+                            credentials::CredentialFailure::Refused(credentials::UNAVAILABLE),
+                        );
                         return Reply::Outcome(Ok(Answered::ToolResult {
-                            result: ToolResult::failed(
-                                ToolExecutionError::refused(message).with_model_feedback(message),
-                            ),
+                            result: ToolResult::failed(failure.tool_error()),
                         }));
                     }
                 }
@@ -1533,6 +1545,7 @@ impl Serve for DesktopCall {
             Err(DispatchFailure::OutcomeUnknown) => {
                 ToolResult::failed(DispatchError::OutcomeUnknown.tool_error())
             }
+            Err(DispatchFailure::VaultProtection(error)) => ToolResult::failed(error.tool_error()),
             Err(DispatchFailure::Guard(error)) => ToolResult::failed(error.tool_error()),
         };
         Reply::Outcome(Ok(Answered::ToolResult { result }))

@@ -116,6 +116,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   // credentials and identity (#175)
   vault_credential_not_found: "reload",
   vault_revision_conflict: "reload",
+  vault_encryption_failed: "retry",
   credential_request_selection_hosts_invalid: "openCredentialVault",
   // Card Responses (#176)
   card_not_found: "reload",

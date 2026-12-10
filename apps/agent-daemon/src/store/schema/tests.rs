@@ -1,4 +1,5 @@
 mod v4;
+mod vault;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,11 +9,12 @@ use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
 use super::{
-    BUSY_TIMEOUT, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize, open,
+    BUSY_TIMEOUT, KeySource, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize,
+    open,
 };
 
 const ADD_SETTINGS: Migration = Migration {
-    apply: |tx| {
+    apply: |tx, _| {
         tx.execute_batch(
             "CREATE TABLE migration_settings (
                 bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id),
@@ -31,7 +33,7 @@ const ADD_SETTINGS: Migration = Migration {
 };
 
 const ENCODE_SETTINGS: Migration = Migration {
-    apply: |tx| {
+    apply: |tx, _| {
         let mut statement = tx.prepare("SELECT bot_id, value FROM migration_settings")?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
@@ -49,7 +51,7 @@ const ENCODE_SETTINGS: Migration = Migration {
 };
 
 const REBUILD_SETTINGS: Migration = Migration {
-    apply: |tx| {
+    apply: |tx, _| {
         tx.execute_batch(
             "CREATE TABLE migration_settings_new (
                 bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id),
@@ -299,7 +301,7 @@ fn failed_rebuild(migration: Migration) -> anyhow::Error {
 #[test]
 fn foreign_key_violation_rolls_back_and_restores_enforcement() {
     let cause = failed_rebuild(Migration {
-        apply: |tx| {
+        apply: |tx, _| {
             tx.execute_batch(
                 "UPDATE bots SET name = 'changed';
                 CREATE TABLE migration_child (bot_id BLOB REFERENCES bots(id));
@@ -318,7 +320,7 @@ fn foreign_key_violation_rolls_back_and_restores_enforcement() {
 #[test]
 fn foreign_key_check_query_error_rolls_back_and_restores_enforcement() {
     let cause = failed_rebuild(Migration {
-        apply: |tx| {
+        apply: |tx, _| {
             tx.execute_batch(
                 "UPDATE bots SET name = 'changed';
                 CREATE TABLE migration_child (bot_name TEXT REFERENCES bots(name));
@@ -354,7 +356,7 @@ fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
         fs::write(backups.join(filename), b"older snapshot").unwrap();
     }
     let failing_step = Migration {
-        apply: |tx| {
+        apply: |tx, _| {
             tx.execute_batch(
                 "UPDATE migration_settings SET value = 'discard';
                 CREATE TABLE migration_uncommitted (id INTEGER);
@@ -635,8 +637,8 @@ fn pruning_io_failure_warns_after_committing_the_upgrade() {
     fs::File::create(&database).unwrap();
     let mut db = open_v1(&database);
     let migration = Migration {
-        apply: |tx| {
-            (ADD_SETTINGS.apply)(tx)?;
+        apply: |tx, source| {
+            (ADD_SETTINGS.apply)(tx, source)?;
             // Simulate the backup directory becoming unavailable during the migration.
             let parent = Path::new(tx.path().unwrap()).parent().unwrap();
             let backups = parent.join("backups");
@@ -666,7 +668,7 @@ fn failed_baseline_commit_rolls_back_schema_and_both_header_pragmas() {
     let file = NamedTempFile::new().unwrap();
     let mut db = Connection::open(file.path()).unwrap();
     let failing_baseline = Migration {
-        apply: |tx| {
+        apply: |tx, _| {
             tx.execute_batch(
                 "CREATE TABLE parent (id INTEGER PRIMARY KEY);
                 CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);

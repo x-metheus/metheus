@@ -48,7 +48,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::shutdown::Drain;
-use crate::store::{Store, schema};
+use crate::store::{Store, schema, vault::KeySource};
 
 /// Build version shared by the daemon's diagnostics and release tooling.
 const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
@@ -196,8 +196,9 @@ fn serve(
 ) -> Result<AppExit> {
     let started_at = Instant::now();
     let instance = home.initialize(random_secret::<32>)?;
+    let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
-    let connection = schema::open(&home.database())?;
+    let connection = schema::open_with_key(&home.database(), &key_source)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -206,7 +207,8 @@ fn serve(
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
-    let store = Store::recover_on_startup(connection).map_err(schema::OpenError::OpenFailed)?;
+    let store =
+        Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;

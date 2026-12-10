@@ -46,6 +46,6 @@ pub(crate) fn credential_problem_code(error: &ToolExecutionError) -> Option<Prob
             Problem::ToolShellCredentialApprovalRequired
         }
         CREDENTIAL_REQUEST_UNATTENDED => Problem::ToolCredentialRequestNeedsConversation,
-        _ => return None,
+        code => return crate::store::vault::ProtectionError::problem_for_code(code),
     })
 }

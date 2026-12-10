@@ -234,6 +234,61 @@ async fn sync_event(stream: &mut ReplyStream, expected: &str) -> Value {
 }
 
 #[tokio::test]
+async fn restarted_daemon_dispatches_saved_vault_credentials_with_the_original_key() {
+    let upstream = Server::start(0).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let saved = save(
+        &client,
+        &daemon,
+        api_token("Restart token", &upstream.url("")),
+    )
+    .await;
+    let handle = saved["handle"].as_str().unwrap();
+    daemon.stop().await;
+
+    let key = directory.path().join("metheus-vault-test.key");
+    std::fs::remove_file(&key).unwrap();
+    for (contents, expected_error) in [
+        (None, Some("vault_key_unavailable")),
+        (Some(&[0; 32][..]), Some("vault_ciphertext_unreadable")),
+        (Some(super::VAULT_FIXTURE_KEY.as_slice()), None),
+    ] {
+        if let Some(contents) = contents {
+            std::fs::write(&key, contents).unwrap();
+        }
+        let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
+        let mut stream =
+            ReplyStream::new(daemon.send(&client, bot, "Check the bound fixture.").await);
+        let call = provider.next().await;
+        let (call, output) = call_tool(
+            &mut provider,
+            call,
+            1,
+            HTTP,
+            auth(upstream.url("/status"), "GET", handle),
+        )
+        .await;
+        let hits = upstream.take();
+        if let Some(code) = expected_error {
+            assert_eq!(output["code"], code);
+            assert!(hits.is_empty());
+        } else {
+            assert_eq!(output["status"], 200);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].headers["x-private-token"], TOKEN);
+        }
+        chat_reply(call, &mut stream, "Fixture finished.").await;
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     let rejected = Server::start(0).await;
     let upstream = Server::start(rejected.port).await;

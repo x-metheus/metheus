@@ -281,6 +281,7 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
+    vault_key: vault::KeySource,
     settings: Settings,
     active_executions: Arc<AtomicUsize>,
     pending_approvals: HashMap<Uuid, approvals::Pending>,
@@ -336,14 +337,19 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
-        Self::recover_on_startup(schema::open(path)?).map_err(schema::OpenError::OpenFailed)
+        let key = vault::KeySource::Fixture;
+        Self::recover_on_startup(schema::open_with_key(path, &key)?, key)
+            .map_err(schema::OpenError::OpenFailed)
     }
 
     /// Recovers persisted runtime state from a schema-checked connection.
     ///
     /// # Errors
     /// Returns an error if recovery or loading the Store's runtime state fails.
-    pub(crate) fn recover_on_startup(mut connection: Connection) -> Result<Self> {
+    pub(crate) fn recover_on_startup(
+        mut connection: Connection,
+        vault_key: vault::KeySource,
+    ) -> Result<Self> {
         Self::recover_pending_requests_and_effects(&mut connection)?;
         let settings = Settings::load(&connection)?;
         work::restart(&mut connection, settings.connection().is_some())
@@ -355,6 +361,7 @@ impl Store {
         Ok(Self {
             db: Arc::new(Mutex::new(Database {
                 connection,
+                vault_key,
                 settings,
                 active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),

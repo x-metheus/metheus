@@ -113,6 +113,16 @@ pub enum Problem {
     VaultFieldRequired,
     /// The credential's model-visible metadata exceeds the supported size.
     VaultMetadataTooLarge,
+    /// The configured Vault key file path is invalid or inside Daemon Home.
+    VaultKeyPathInvalid,
+    /// The Agent Daemon could not access the configured Vault key.
+    VaultKeyUnavailable,
+    /// The configured Vault key has an invalid length or representation.
+    VaultKeyInvalid,
+    /// A stored Vault field failed authenticated decryption.
+    VaultCiphertextUnreadable,
+    /// The Agent Daemon could not encrypt a Vault field.
+    VaultEncryptionFailed,
     /// The Credential Request is no longer pending.
     CredentialRequestStale,
     /// The submission contains fields the Bot did not request.

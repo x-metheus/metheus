@@ -227,8 +227,14 @@ impl Store {
                     allowed_hosts,
                     fields,
                 } => {
-                    let (fulfilled, name) =
-                        VaultStore::save_capture(&tx, &request, name, allowed_hosts, fields)?;
+                    let (fulfilled, name) = VaultStore::save_capture(
+                        &tx,
+                        &db.vault_key,
+                        &request,
+                        name,
+                        allowed_hosts,
+                        fields,
+                    )?;
                     (
                         Answer::Fulfilled(fulfilled),
                         Some(FulfillmentMetadata::Vault { name }),

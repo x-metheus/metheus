@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 
-use crate::store::vault::{Credential, Input, WriteError};
+use crate::store::vault::{Credential, Input, ProtectionError, WriteError};
 
 use super::request::{RequestJson, RequestPath};
 use super::{ApiError, Daemon, DaemonProblem, store_error};
@@ -83,9 +83,19 @@ async fn remove(
 }
 
 pub(super) fn vault_error(error: anyhow::Error) -> ApiError {
+    if let Some(protection) = error.downcast_ref::<ProtectionError>() {
+        return (*protection).into();
+    }
     match error.downcast::<WriteError>() {
         Ok(error) => error.into(),
         Err(error) => store_error(error),
+    }
+}
+
+impl From<ProtectionError> for ApiError {
+    fn from(error: ProtectionError) -> Self {
+        let (_, code, message) = error.diagnostic();
+        Self::coded(StatusCode::SERVICE_UNAVAILABLE, code, message)
     }
 }
 

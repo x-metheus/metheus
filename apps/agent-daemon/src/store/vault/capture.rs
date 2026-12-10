@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use rig_core::wire::Secret;
 use rusqlite::Transaction;
 
-use super::{Credential, FieldInput, Input, VaultStore, WriteError, normalize_allowed_hosts, read};
+use super::{
+    Credential, FieldInput, Input, KeySource, VaultStore, WriteError, normalize_allowed_hosts, read,
+};
 use crate::credential_requests::{
     CAPTURE_NAME_LIMIT, CaptureError, Fulfillment, Persistence, Request,
 };
@@ -15,6 +16,7 @@ use crate::ephemeral_credentials::SecretValue;
 impl VaultStore {
     pub(in crate::store) fn save_capture(
         tx: &Transaction<'_>,
+        key: &KeySource,
         request: &Request,
         name: String,
         allowed_hosts: Vec<String>,
@@ -30,13 +32,12 @@ impl VaultStore {
             .map(|field| FieldInput {
                 name: field.name.clone(),
                 label: Some(field.label.clone()),
-                value: values
-                    .remove(&field.name)
-                    .map(|value| Some(Secret::from(value.expose()))),
+                value: values.remove(&field.name).map(Some),
             })
             .collect();
         let saved = Self::create_in(
             tx,
+            key,
             Input {
                 kind: Some(request.kind),
                 name: Some(name),
