@@ -11,7 +11,20 @@ use super::{
     ConversationTimelinePage, Item, Message, ReplyFragment, Work,
 };
 use crate::attachments::Metadata;
-use crate::store::{Role, recovery::ScheduledRunFailure};
+use crate::store::{
+    Role,
+    events::{ActivityStatusUpdate, ReplySegment},
+    notifications::Notification,
+    recovery::ScheduledRunFailure,
+};
+
+const SHARED_TYPES: &[&str] = &[
+    "NotificationDestination",
+    "Problem",
+    "ProblemBody",
+    "ProblemKind",
+    "ShellProblem",
+];
 
 // The frontend receives response JSON, so keep only the serialization phase.
 struct DaemonResponses;
@@ -33,6 +46,10 @@ impl Format for DaemonResponses {
             } else if ty.name.ends_with("_Deserialize") || split.contains(ty.name.as_ref()) {
                 ty.ty = None;
             }
+            // A named type without a body still resolves references in the exporter.
+            if ty.module_path == "metheus_protocol" && SHARED_TYPES.contains(&ty.name.as_ref()) {
+                ty.ty = None;
+            }
             if ty.name == "Value" && ty.module_path == "serde_json" {
                 // JSON.parse gives arbitrary card JSON a JavaScript number for every JSON number.
                 ty.ty = ty.ty.take().map(|dt| json_numbers.remap_dt(dt));
@@ -51,12 +68,25 @@ const UPDATE_COMMAND: &str =
 
 #[test]
 fn daemon_api_matches_the_checked_in_typescript() {
-    let types = Types::default()
+    let types = crate::api::register_response_types(Types::default())
         .register::<ConversationSnapshot>()
         .register::<ConversationTimelinePage>()
-        .register::<ScheduledRunFailure>();
+        .register::<ScheduledRunFailure>()
+        .register::<crate::store::scheduled_tasks::ScheduledTasksList>()
+        .register::<crate::approvals::Settings>()
+        .register::<crate::mcp::AppDetail>()
+        .register::<crate::mcp::AuthorizationStart>()
+        .register::<crate::mcp::AuthorizationStatus>()
+        .register::<crate::settings::SettingsStatus>()
+        .register::<crate::settings::providers::Status>()
+        .register::<crate::store::vault::Credential>()
+        .register::<crate::updates::Status>()
+        .register::<Notification>()
+        .register::<ActivityStatusUpdate>()
+        .register::<ReplySegment>();
     let exported = Typescript::default()
         .header(format!("// Regenerate with {UPDATE_COMMAND}"))
+        .with_raw("import type { NotificationDestination, ProblemBody } from \"./bindings.ts\";")
         .export(&types, DaemonResponses)
         .expect("export Agent Daemon wire types");
     let generated: String = exported

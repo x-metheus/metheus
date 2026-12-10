@@ -13,7 +13,7 @@ const bodyKeys = {
 
 export function composeDeviceNotification(notification: DeviceNotification, locale: Locale): { title: string; body: string; target: NotificationTarget | null } {
   const { bot, botName, kind, destination } = notification;
-  const requestId = kind === "credential_request_required" ? notification.requestId : null;
+  const requestId = kind === "credential_request_required" ? notification.requestId ?? null : null;
   const summary = kind === "background_result" ? notification.summary : undefined;
   return {
     title: translate(locale, "native.notification.title", { botName }),

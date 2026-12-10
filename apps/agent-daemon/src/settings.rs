@@ -36,6 +36,8 @@ impl Provider {
 }
 
 #[derive(Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ActiveProvider")]
 struct Selection {
     provider: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,20 +47,23 @@ struct Selection {
 }
 
 #[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ProviderSource", rename_all = "lowercase")]
 pub(crate) enum Source {
     Saved,
     Environment,
 }
 
 #[derive(Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 struct StoredCredentials {
     openai: bool,
     anthropic: bool,
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "AgentSettings", rename_all = "camelCase")]
 pub(crate) struct SettingsStatus {
     active: Option<Selection>,
     stored_credentials: StoredCredentials,

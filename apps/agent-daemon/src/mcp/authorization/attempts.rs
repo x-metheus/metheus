@@ -23,14 +23,16 @@ pub(super) struct AuthorizationTarget {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpAuthorizationStart", rename_all = "camelCase")]
 pub(crate) struct AuthorizationStart {
     pub(super) id: Uuid,
     pub(super) authorization_url: String,
 }
 
 #[derive(Clone, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpAuthorization", tag = "status", rename_all = "snake_case")]
 pub(crate) enum AuthorizationStatus {
     Pending,
     Connected,

@@ -14,11 +14,11 @@ import { waitForText } from "./helpers/waitForText.ts";
 const custom: McpApp = {
   id: "custom-fixture", name: "Editorial MCP", description: "Brings together our team notes.",
   endpoint: "https://example.test/mcp", account: null, authentication: "none", hasCredential: false,
-  permission: "automatic_review", status: "connected", tools: [],
+  permission: "automatic_review", status: "connected", tools: [], connectionCount: 1,
 };
 const official: McpApp = {
   ...custom, id: "official-fixture", name: "Asana", description: "Asana tasks from the daemon’s older catalog.",
-  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable",
+  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable", connectionCount: 0,
   official: {
     serviceId: "asana", category: "Project management",
     documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
@@ -147,7 +147,7 @@ test("a rejected bearer-token save shows the endpoint error without retaining mu
 });
 
 test("a missing Bearer token is explained beside the credential field", async () => {
-  const disconnected: McpApp = { ...custom, authentication: "bearer", status: "authorization_required" };
+  const disconnected: McpApp = { ...custom, authentication: "bearer", status: "authorization_required", connectionCount: 0 };
   await withStore([Response.json([disconnected]), Response.json(disconnected)], async browser => {
     await waitForText(() => browser.document.body.textContent, custom.name);
     await click(browser, `button[aria-label="Details for ${custom.name}"]`);
@@ -176,7 +176,7 @@ test("the MCP App Store renders denied authorization and can start a new attempt
   };
   const start = () => Response.json({ id: "attempt", authorizationUrl: "https://mcp.example/authorize" });
   const denied = Response.json({ status: "denied", problem: { code: "mcp_authorization_denied", message: diagnostic } });
-  const connected: McpApp = { ...app, status: "connected" };
+  const connected: McpApp = { ...app, status: "connected", connectionCount: 1 };
   const requests = await withStore([
     Response.json([app]), Response.json(app), start(), denied, new Response(null, { status: 204 }),
     start(), Response.json({ status: "connected" }), Response.json([connected]), Response.json(connected),

@@ -51,6 +51,13 @@ use crate::updates::Updates;
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
 
+#[cfg(test)]
+pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
+    types
+        .register::<providers::Models>()
+        .register::<webhooks::Setup>()
+}
+
 #[derive(Clone)]
 struct Daemon {
     store: Store,

@@ -27,7 +27,8 @@ use crate::cards::CardResponse;
 use crate::store::Store;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "BotPermissionMode", rename_all = "snake_case")]
 pub(crate) enum Mode {
     #[default]
     AutomaticReview,
@@ -35,7 +36,12 @@ pub(crate) enum Mode {
 }
 
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(
+    rename = "BotPermissionSettings",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 pub(crate) struct Settings {
     pub(crate) mode: Mode,
     always_ask: Vec<String>,

@@ -61,7 +61,8 @@ pub(super) struct CatalogEntry {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpCatalogInfo", rename_all = "camelCase")]
 pub(super) struct CatalogInfo {
     service_id: String,
     category: String,
@@ -132,7 +133,8 @@ impl CatalogEntry {
 
 /// Provider-issued account and workspace identifiers, independent of display labels.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpIdentity", rename_all = "camelCase")]
 pub(crate) struct Identity {
     account_id: String,
     account_name: String,

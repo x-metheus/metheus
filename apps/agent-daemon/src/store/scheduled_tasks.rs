@@ -58,6 +58,7 @@ pub(crate) enum Action {
 
 /// Controls when a successful Action publishes a report in the Conversation.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReportingMode {
     /// Publish a report after every completed Action.
@@ -105,7 +106,8 @@ pub(crate) struct Arguments {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ScheduledTask", rename_all = "camelCase")]
 pub(crate) struct Plan {
     pub(crate) id: Uuid,
     #[serde(skip)]
@@ -125,6 +127,7 @@ pub(crate) struct Plan {
     #[serde(skip)]
     autonomous: bool,
     #[serde(serialize_with = "serialize_occurrence")]
+    #[cfg_attr(test, specta(type = Option<specta_typescript::Number>))]
     pub(crate) next_occurrence: Option<DateTime<Utc>>,
     recurrence: Option<Recurrence>,
     enabled: bool,
@@ -136,6 +139,7 @@ pub(crate) struct Plan {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 struct EventSchedule {
     trigger: EventTrigger,
     #[serde(skip)]
@@ -222,6 +226,7 @@ pub(crate) struct ActionRun {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 pub(crate) struct ScheduledTasksList {
     plans: Vec<Plan>,
     failures: Vec<ScheduledRunFailure>,

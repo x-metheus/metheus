@@ -8,6 +8,7 @@ import { agentDaemon, DaemonError, type ScheduledRunFailure, type ScheduledTask,
 import { openSettings } from "../lib/appUiStore.ts";
 import { daemonQueries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
+import type { EventTrigger } from "../lib/generated/daemonApi.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
@@ -72,12 +73,13 @@ export function ScheduledTasks({ scope, botId, close }: {
       </section>}
       {!!plans?.length && <ul className="flex flex-col gap-3">
         {plans.map(plan => {
-          const ongoing = Boolean(plan.recurrence || plan.trigger);
+          const trigger = "trigger" in plan ? plan.trigger : undefined;
+          const ongoing = Boolean(plan.recurrence || trigger);
           const removeAction = ongoing ? "delete" : "cancel";
           return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
             <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
-            <TriggerDetails plan={plan} locale={locale} />
-            {plan.trigger?.kind === "webhook" && <WebhookDetails scope={scope} botId={botId} taskId={plan.id} locale={locale}
+            <TriggerDetails plan={plan} trigger={trigger} locale={locale} />
+            {trigger?.kind === "webhook" && <WebhookDetails scope={scope} botId={botId} taskId={plan.id} locale={locale}
               reload={() => void tasks.refetch()} />}
             {plan.running && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.running")}</p>}
             {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
@@ -130,18 +132,18 @@ function FailureRow({ failure, locale, dismiss, busy }: {
   </li>;
 }
 
-function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale }) {
-  if (plan.trigger?.kind === "file_change") {
+function TriggerDetails({ plan, trigger, locale }: { plan: ScheduledTask; trigger: EventTrigger | undefined; locale: Locale }) {
+  if (trigger?.kind === "file_change") {
     return <p className="w-full wrap-break-word text-xs text-muted-foreground">
-      {translate(locale, "scheduledTasks.fileChange")}<br /><span className="font-mono">{plan.trigger.path}</span>
+      {translate(locale, "scheduledTasks.fileChange")}<br /><span className="font-mono">{trigger.path}</span>
     </p>;
   }
-  if (plan.trigger?.kind === "webhook") {
+  if (trigger?.kind === "webhook") {
     return <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.webhook")}</p>;
   }
-  if (plan.trigger?.kind === "mcp_resource") {
+  if (trigger?.kind === "mcp_resource") {
     return <p className="w-full wrap-break-word text-xs text-muted-foreground">
-      {translate(locale, "scheduledTasks.mcpResource")}<br /><span className="font-mono">{plan.trigger.uri}</span>
+      {translate(locale, "scheduledTasks.mcpResource")}<br /><span className="font-mono">{trigger.uri}</span>
     </p>;
   }
   return <>

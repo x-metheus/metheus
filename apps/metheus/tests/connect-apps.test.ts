@@ -9,7 +9,7 @@ const draft: McpAppDraft = {
   authentication: "bearer", credential: "", permission: "requires_approval",
 };
 const app: McpApp = {
-  ...mcpAppUpdate(draft), id: "docs/fixture", status: "connected", hasCredential: true,
+  ...mcpAppUpdate(draft), id: "docs/fixture", status: "connected", hasCredential: true, connectionCount: 1,
   tools: [{ name: "search_docs", readOnly: false }],
 };
 const official: McpApp = {
@@ -20,7 +20,7 @@ const official: McpApp = {
     category: "Project management",
     setupProblem: { code: "mcp_oauth_unconfigured", message: "OAuth is unconfigured." },
   },
-  connections: [{ id: "account/fixture", account: "Design", status: "unavailable", tools: [] }],
+  connections: [{ id: "account/fixture", account: "Design", identity: null, status: "unavailable", tools: [] }],
 };
 
 test("Connect Apps searches app metadata and filters by connection status", () => {

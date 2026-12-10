@@ -12,7 +12,8 @@ pub(super) const EVENT: &str = "device_notification";
 const MAX_SUMMARY_CHARS: usize = 160;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "DeviceNotificationKind", rename_all = "snake_case")]
 pub(crate) enum Kind {
     BackgroundResult,
     ActionableFailure,
@@ -36,13 +37,20 @@ enum StoredNotification {
     Kind(Kind),
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "DeviceNotification", rename_all = "camelCase")]
 pub(crate) struct Notification {
+    #[serde(serialize_with = "super::timeline::serialize_position")]
+    #[cfg_attr(test, specta(type = String))]
     pub(crate) sequence: i64,
     pub(crate) bot: Uuid,
     pub(crate) bot_name: String,
     pub(crate) kind: Kind,
     pub(crate) destination: NotificationDestination,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) request_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) summary: Option<String>,
 }
 

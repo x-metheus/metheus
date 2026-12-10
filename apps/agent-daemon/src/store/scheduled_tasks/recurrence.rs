@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -13,18 +14,21 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Recurrence {
     Daily {
         #[schemars(with = "String")]
+        #[cfg_attr(test, specta(type = String))]
         time: NaiveTime,
     },
     Weekdays {
         /// ISO weekdays, Monday = 1 through Sunday = 7.
         days: Vec<u8>,
         #[schemars(with = "String")]
+        #[cfg_attr(test, specta(type = String))]
         time: NaiveTime,
     },
     Monthly {
         /// Day of the month (1–31). Months without that date are skipped.
         day: u8,
         #[schemars(with = "String")]
+        #[cfg_attr(test, specta(type = String))]
         time: NaiveTime,
     },
     Interval {
