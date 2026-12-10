@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use reqwest::{Method, StatusCode};
 use serde_json::json;
@@ -100,16 +100,16 @@ async fn native_vault_survives_replacement_and_restores_from_export() {
 
     #[cfg(target_os = "macos")]
     {
-        security(&source, &keychain, "lock-keychain", &[]).await;
+        security(&source, "lock-keychain", &[], Some(&keychain)).await;
         assert_eq!(
             update(&source, SECRETS[2], StatusCode::SERVICE_UNAVAILABLE).await["code"],
             "vault_key_unavailable"
         );
         security(
             &source,
-            &keychain,
             "unlock-keychain",
             &["-p", KEYCHAIN_PASSWORD],
+            Some(&keychain),
         )
         .await;
     }
@@ -138,7 +138,7 @@ async fn native_vault_survives_replacement_and_restores_from_export() {
     fs::rename(unmounted, &exported).unwrap();
 
     #[cfg(target_os = "macos")]
-    security(&source, &keychain, "lock-keychain", &[]).await;
+    security(&source, "lock-keychain", &[], Some(&keychain)).await;
 
     // Secret writes must authenticate existing ciphertext before committing the update.
     let restored = update(&restore, SECRETS[2], StatusCode::OK).await;
@@ -146,7 +146,7 @@ async fn native_vault_survives_replacement_and_restores_from_export() {
     assert_eq!(field(&restored, "token")["hasValue"], true);
 
     #[cfg(target_os = "macos")]
-    security(&source, &keychain, "delete-keychain", &[]).await;
+    security(&source, "delete-keychain", &[], Some(&keychain)).await;
 }
 
 fn daemon_command(executable: &Path, profile: &Path, protected: &Path) -> Command {
@@ -160,7 +160,7 @@ fn daemon_command(executable: &Path, profile: &Path, protected: &Path) -> Comman
     command
 }
 
-async fn checked_command(command: Command, action: &str) {
+async fn checked_command(command: Command, action: &str) -> Output {
     let output = timeout(
         DEADLINE,
         tokio::process::Command::from(command)
@@ -177,6 +177,7 @@ async fn checked_command(command: Command, action: &str) {
         "{action}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    output
 }
 
 #[cfg(target_os = "macos")]
@@ -187,40 +188,49 @@ async fn prepare_keychain(root: &Path, profile: &Path, protected: &Path) -> std:
     use std::os::unix::fs::PermissionsExt;
 
     fs::set_permissions(protected, fs::Permissions::from_mode(0o700)).unwrap();
+    // Security.framework can report success setting the user default even when it
+    // cannot persist the preference because the temporary HOME lacks this directory.
+    fs::create_dir_all(profile.join("Library/Preferences")).unwrap();
     let keychain = root.join("test.keychain-db");
     security(
         profile,
-        &keychain,
         "create-keychain",
         &["-p", KEYCHAIN_PASSWORD],
+        Some(&keychain),
     )
     .await;
     security(
         profile,
-        &keychain,
         "default-keychain",
         &["-d", "user", "-s"],
+        Some(&keychain),
     )
     .await;
+    let selected = security(profile, "default-keychain", &["-d", "user"], None).await;
+    let expected = format!("\"{}\"", keychain.canonicalize().unwrap().display());
+    assert!(
+        String::from_utf8_lossy(&selected.stdout).trim() == expected,
+        "the user-domain default must be the temporary Keychain"
+    );
     security(
         profile,
-        &keychain,
         "unlock-keychain",
         &["-p", KEYCHAIN_PASSWORD],
+        Some(&keychain),
     )
     .await;
     keychain
 }
 
 #[cfg(target_os = "macos")]
-async fn security(profile: &Path, keychain: &Path, action: &str, args: &[&str]) {
+async fn security(profile: &Path, action: &str, args: &[&str], keychain: Option<&Path>) -> Output {
     let mut command = Command::new("security");
     command
         .env("HOME", profile)
         .arg(action)
         .args(args)
-        .arg(keychain);
-    checked_command(command, action).await;
+        .args(keychain);
+    checked_command(command, action).await
 }
 
 #[cfg(target_os = "macos")]
