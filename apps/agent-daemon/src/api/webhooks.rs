@@ -245,8 +245,8 @@ mod tests {
     #[tokio::test]
     async fn only_a_scoped_webhook_bearer_routes_bounded_json_to_the_writer() {
         let directory = tempfile::tempdir().unwrap();
-        let home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
-        let instance = Instance::initialize(&home).unwrap();
+        let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
+        let instance = Instance::initialize(&mut home).unwrap();
         let operator = instance.token.as_str();
         let store = Store::open(&instance.database).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;

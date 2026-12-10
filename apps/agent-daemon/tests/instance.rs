@@ -830,7 +830,10 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
     );
     let active: metheus_daemon_instance::ManagedProcess = serde_json::from_value(active).unwrap();
     assert_eq!(active.identity, record.identity);
-    assert_eq!(active.pid, daemon.0.id());
+    assert_eq!(
+        active.pid.expect("managed process reports its PID").get(),
+        daemon.0.id()
+    );
     assert_eq!(record.identity.boot_id.get_version_num(), 4);
     let boot_id = record.identity.boot_id;
     assert_eq!(

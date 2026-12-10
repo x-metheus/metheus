@@ -1,10 +1,11 @@
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -61,14 +62,8 @@ pub struct ManagedProcess {
     /// Daemon Home and boot serving the request.
     #[serde(flatten)]
     pub identity: ManagedSessionIdentity,
-    /// OS process ID, or zero when unavailable.
-    #[serde(default, deserialize_with = "deserialize_pid")]
-    pub pid: u32,
-}
-
-fn deserialize_pid<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    // Older responses may omit the PID or send null.
-    Ok(Option::<u32>::deserialize(deserializer)?.unwrap_or_default())
+    /// OS process ID. Older responses may omit the PID or send null.
+    pub pid: Option<NonZeroU32>,
 }
 
 const TOKEN_BYTES: usize = 32;

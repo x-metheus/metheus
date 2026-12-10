@@ -530,7 +530,7 @@ impl ManagedStopFixture {
         self.profile.path().join(MANAGED_SESSION_FILE)
     }
 
-    async fn report_process(&self, listener: &AsyncTcpListener, pid: u32) {
+    async fn report_process(&self, listener: &AsyncTcpListener, pid: &serde_json::Value) {
         report_health(listener, SERVICE, self.instance).await;
         let mut stream = accept_authenticated_request(
             listener,
@@ -538,15 +538,12 @@ impl ManagedStopFixture {
             &self.token,
         )
         .await;
-        let body = serde_json::to_string(&ManagedProcess {
-            identity: ManagedSessionIdentity {
-                instance_id: self.instance,
-                boot_id: self.boot,
-            },
-            pid,
-        })
-        .unwrap();
-        write_health(&mut stream, &body).await;
+        let body = serde_json::json!({
+            "instanceId": self.instance,
+            "bootId": self.boot,
+            "pid": pid,
+        });
+        write_health(&mut stream, &body.to_string()).await;
     }
 
     async fn accept_shutdown(&self, listener: &AsyncTcpListener) -> tokio::net::TcpStream {
@@ -582,7 +579,8 @@ async fn stopping_the_confirmed_daemon_waits_for_process_exit_after_session_clea
         })
     });
     let result = tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
-        let (target, ()) = tokio::join!(prepare, fixture.report_process(&listener, MANAGED_PID));
+        let pid = MANAGED_PID.into();
+        let (target, ()) = tokio::join!(prepare, fixture.report_process(&listener, &pid));
         let target = target
             .unwrap()
             .expect("authenticate the running daemon before confirmation");
@@ -616,6 +614,48 @@ async fn stopping_the_confirmed_daemon_waits_for_process_exit_after_session_clea
     .expect("the stop should finish after the process exits");
     assert_eq!(result.unwrap(), ManagedStopOutcome::Stopped);
     assert!(daemon.home.get().is_none());
+}
+
+#[tokio::test]
+async fn app_bound_exit_leaves_the_daemon_running_when_it_reports_a_zero_pid() {
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = ManagedStopFixture::new(Some(address));
+    let home = fixture.profile.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("instance-id"), fixture.instance.to_string()).unwrap();
+    configure(&home, address.port());
+    let daemon = LocalDaemon::new(
+        fixture.profile.path().into(),
+        None,
+        DaemonHome::at(&home),
+        Some((fixture.instance, local_origin(address))),
+    );
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::AppBound, &TestRegistrar::default())
+        .unwrap();
+
+    let (finished, wait_for_exit) = tokio::sync::oneshot::channel();
+    let (result, ()) = tokio::join!(
+        async {
+            let result = daemon.shutdown_on_exit().await;
+            finished.send(()).unwrap();
+            result
+        },
+        async {
+            fixture.report_process(&listener, &0.into()).await;
+            tokio::select! {
+                _ = fixture.accept_shutdown(&listener) => {
+                    panic!("app-bound exit sent shutdown for a daemon reporting pid 0");
+                }
+                result = wait_for_exit => result.unwrap(),
+            }
+        },
+    );
+    result.unwrap();
+    assert!(fixture.session().exists());
 }
 
 #[tokio::test]
@@ -787,7 +827,7 @@ async fn a_failed_shutdown_of_a_daemon_with_a_legacy_record_returns_a_coded_erro
     let (result, ()) = tokio::join!(
         daemon.stop_managed_daemon_with(ManagedStopScope::Update, |_| Ok(|| Ok(false))),
         async {
-            fixture.report_process(&listener, MANAGED_PID).await;
+            fixture.report_process(&listener, &MANAGED_PID.into()).await;
             let mut stream = fixture.accept_shutdown(&listener).await;
             stream
                 .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -801,7 +841,7 @@ async fn a_failed_shutdown_of_a_daemon_with_a_legacy_record_returns_a_coded_erro
 }
 
 #[tokio::test]
-async fn an_update_cannot_stop_an_authenticated_legacy_daemon_without_a_pid() {
+async fn an_update_cannot_stop_an_authenticated_daemon_without_a_valid_pid() {
     let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -814,7 +854,15 @@ async fn an_update_cannot_stop_an_authenticated_legacy_daemon_without_a_pid() {
             local_origin(listener.local_addr().unwrap()),
         )),
     );
-    for pid in [None, Some(0)] {
+    let missing_pid = "The Agent Daemon did not report a process ID";
+    for (pid, output) in [
+        (None, missing_pid),
+        (Some(serde_json::Value::Null), missing_pid),
+        (
+            Some(0.into()),
+            "Could not read the local Agent Daemon's managed session",
+        ),
+    ] {
         let (result, ()) = tokio::join!(
             daemon.stop_managed_daemon_with(
                 ManagedStopScope::Update,
@@ -823,7 +871,7 @@ async fn an_update_cannot_stop_an_authenticated_legacy_daemon_without_a_pid() {
                 }
             ),
             async {
-                if let Some(pid) = pid {
+                if let Some(pid) = &pid {
                     fixture.report_process(&listener, pid).await;
                 } else {
                     report_health(&listener, SERVICE, fixture.instance).await;
@@ -841,10 +889,7 @@ async fn an_update_cannot_stop_an_authenticated_legacy_daemon_without_a_pid() {
             error["code"], "shell_update_daemon_stop_failed",
             "pid {pid:?}"
         );
-        assert_eq!(
-            error["output"],
-            "The Agent Daemon did not report a process ID"
-        );
+        assert_eq!(error["output"], output, "pid {pid:?}");
     }
     assert!(matches!(
         listener.into_std().unwrap().accept(),
@@ -1099,7 +1144,7 @@ fn readiness_attaches_when_a_standalone_daemon_wins_the_lock() {
     }
     let home = tempfile::tempdir().unwrap();
     let daemon = launcher(home.path(), home.path());
-    let standalone = DaemonHome::at(home.path()).unwrap().lock().unwrap();
+    let mut standalone = DaemonHome::at(home.path()).unwrap().lock().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",

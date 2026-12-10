@@ -12,5 +12,5 @@ Keep each contract in the crate shared by its readers and writers. The desktop c
 - `metheus-daemon-instance` owns the **Daemon Home** and **Managed Agent Daemon** session contracts. The same types describe the files the daemon writes and the desktop reads, and the authenticated managed-session response.
 - `metheus-egress` will own public egress checks and bounded response reads. [#311](https://github.com/x-metheus/metheus/issues/311)
 - `metheus-private-fs`, planned as a rename of `metheus-credential-files`, will own private filesystem primitives. [#310](https://github.com/x-metheus/metheus/issues/310)
-- `metheus-credential-redaction` owns secret scrubbing.
+- `metheus-credential-redaction` owns secret scrubbing and will own `PROVIDER_CREDENTIAL_ENV`. [#311](https://github.com/x-metheus/metheus/issues/311)
 - `metheus-logging` owns logging, diagnostics, and OS version lookup.

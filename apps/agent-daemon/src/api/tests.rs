@@ -41,8 +41,8 @@ impl Fixture {
 
     async fn start_with_updates(startup: Startup<'_>) -> (Self, Option<Checker>) {
         let directory = tempfile::tempdir().unwrap();
-        let home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
-        let instance = Instance::initialize(&home).unwrap();
+        let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
+        let instance = Instance::initialize(&mut home).unwrap();
         let (updates, checker) = Updates::prepare(startup);
         let store = Store::open(&instance.database).unwrap();
         let (outgoing, commands) = conversation_writer::channel();

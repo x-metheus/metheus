@@ -23,8 +23,8 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
-        let instance = Instance::initialize(&home).unwrap();
+        let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
+        let instance = Instance::initialize(&mut home).unwrap();
         let store = Store::open(&instance.database).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         Self {
@@ -117,7 +117,7 @@ impl Fixture {
     }
 
     fn restart(&mut self) {
-        let instance = Instance::initialize(&self.home).unwrap();
+        let instance = Instance::initialize(&mut self.home).unwrap();
         self.store = Store::open(&instance.database).unwrap();
     }
 }

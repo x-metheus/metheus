@@ -34,7 +34,7 @@ impl fmt::Debug for Instance {
 }
 
 impl Instance {
-    pub(crate) fn initialize(home: &LockedDaemonHome) -> Result<Self> {
+    pub(crate) fn initialize(home: &mut LockedDaemonHome) -> Result<Self> {
         let config: Config = home.read_config()?;
         let workspace = workspace(home.path(), &config.workspace)?;
         let DaemonIdentity { id, token } = home.initialize(generate_token)?;
@@ -253,8 +253,8 @@ mod tests {
         }
         std::os::unix::fs::symlink(path.join("backups/operator"), path.join("backups/link"))
             .unwrap();
-        let home = DaemonHome::at(&path).unwrap().lock().unwrap();
-        Instance::initialize(&home).unwrap();
+        let mut home = DaemonHome::at(&path).unwrap().lock().unwrap();
+        Instance::initialize(&mut home).unwrap();
         let unix_mode = |name| fs::metadata(path.join(name)).unwrap().permissions().mode() & 0o777;
         for name in [".", "workspace", "cache", "logs"] {
             assert_eq!(unix_mode(name), 0o700, "{name}");

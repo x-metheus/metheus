@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -91,6 +92,7 @@ impl Shutdown {
             .route("/internal/shutdown", post(request_shutdown))
             .with_state(self.clone());
         if let Some(identity) = session {
+            let pid = NonZeroU32::new(std::process::id()).expect("the daemon has a nonzero PID");
             internal = internal.route(
                 "/internal/managed-session",
                 get(move || async move {
@@ -98,7 +100,7 @@ impl Shutdown {
                         [(header::CACHE_CONTROL, "no-store")],
                         Json(ManagedProcess {
                             identity,
-                            pid: std::process::id(),
+                            pid: Some(pid),
                         }),
                     )
                 }),

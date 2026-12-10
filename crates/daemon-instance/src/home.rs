@@ -267,7 +267,7 @@ impl LockedDaemonHome {
     ///
     /// Returns a coded error if credentials or directory permissions cannot be prepared.
     pub fn initialize(
-        &self,
+        &mut self,
         generate_token: impl FnOnce() -> io::Result<String>,
     ) -> Result<DaemonIdentity, DaemonHomeError> {
         #[cfg(unix)]
@@ -506,7 +506,7 @@ mod tests {
             "resolving the log path must not create Daemon Home"
         );
         assert_eq!(home.listen_port().unwrap(), DEFAULT_LISTEN_PORT);
-        let home = home.lock().unwrap();
+        let mut home = home.lock().unwrap();
         let instance = home
             .initialize(|| Ok(URL_SAFE_NO_PAD.encode([0; 32])))
             .unwrap();
@@ -519,7 +519,7 @@ mod tests {
         assert!(!path.join("config.toml").exists());
         drop(home);
 
-        let home = DaemonHome::at(&path).unwrap().lock().unwrap();
+        let mut home = DaemonHome::at(&path).unwrap().lock().unwrap();
         let restarted = home
             .initialize(|| panic!("a valid token must persist"))
             .unwrap();

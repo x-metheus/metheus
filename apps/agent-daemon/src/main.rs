@@ -189,12 +189,12 @@ fn run(
 }
 
 fn serve(
-    home: LockedDaemonHome,
+    mut home: LockedDaemonHome,
     diagnostics: metheus_logging::Diagnostics,
     launch: &Launch,
 ) -> Result<AppExit> {
     let started_at = Instant::now();
-    let instance = Instance::initialize(&home)?;
+    let instance = Instance::initialize(&mut home)?;
     let home = Arc::new(home);
     let connection = schema::open(&instance.database)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;

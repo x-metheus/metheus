@@ -737,7 +737,9 @@ impl LocalDaemon {
             return Ok(None);
         };
         let mode = self.effective_lifecycle_mode()?;
-        let watch = NonZeroU32::new(active.process.pid)
+        let watch = active
+            .process
+            .pid
             .map(|pid| watch(pid).map(|check| Box::new(check) as ProcessExitCheck))
             .transpose();
         Ok(Some(ManagedUpdateStop {
@@ -826,7 +828,9 @@ impl LocalDaemon {
             ManagedDaemonProbe::NotManaged => return Ok(ManagedStopOutcome::NotManaged),
         };
         // Attach before sending shutdown, while the PID still belongs to this boot.
-        let exited = NonZeroU32::new(active.process.pid)
+        let exited = active
+            .process
+            .pid
             .map(watch)
             .transpose()
             .map_err(|error| scope.failed(error))?;
