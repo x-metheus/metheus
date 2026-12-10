@@ -113,6 +113,7 @@ pub(crate) fn router(
     let router = pairing
         .protect(conversations_router, Access::Conversation)
         .merge(pairing.protect(settings_router, Access::Settings))
+        .merge(pairing.protect(vault::recovery_routes(), Access::Operator))
         .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
         .merge(pairing.protect(diagnostics::routes(status.diagnostics), Access::Device))

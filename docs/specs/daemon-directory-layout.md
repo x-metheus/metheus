@@ -33,7 +33,7 @@ Single files live flat at the root of `~/.metheus/`. Subdirectories exist only f
 
 | Path | Owner and contents |
 | --- | --- |
-| `config.toml` | Optional operator-owned startup settings (`listen_port`, `workspace`, `host_tools_enabled`, `http_request_enabled`, `mcp_read_tools`, `mcp_oauth`). Read once at startup; defaults apply when the file is absent or omits fields. |
+| `config.toml` | Optional operator-owned startup settings (`listen_port`, `workspace`, `host_tools_enabled`, `http_request_enabled`, `mcp_read_tools`, `mcp_oauth`, `vault_key_file`). Read once at startup; defaults apply when the file is absent or omits fields. |
 | `metheus.sqlite3` | Durable state for **Bots**, **Conversations**, attachments, work, **Scheduled Tasks**, pairing records, **Provider Configurations**, **MCP Connections**, **Bot Approval Rules**, Web Search, and **Vault Credentials**. The daemon pre-creates the database and sets it and any existing SQLite sidecars to `0600` on Unix. New sidecars inherit the database permissions. |
 | `backups/` | Automatic SQLite snapshots created on demand before schema upgrades. The directory uses `0700` and its regular files use `0600` on Unix. Windows uses the user-profile ACL. |
 | `settings-token` | Persistent operator Bearer token stored as text (`0600` on Unix). The token consists of 32 random bytes encoded as 43 unpadded base64url characters. Readers ignore trailing line endings. The token authorizes operator HTTP routes and derives **Scheduled Task** webhook signing keys. |
@@ -69,7 +69,7 @@ A backup failure stops the upgrade with `database_backup_failed` before any migr
 ## Security and credentials
 
 - The daemon enforces directory mode `0700` and sensitive file mode `0600` on Unix on each startup. On Windows it relies on the user-profile ACL.
-- Provider, MCP, Web Search, and **Vault Credentials** are stored directly in `metheus.sqlite3` without application-level encryption. Access is protected by OS file permissions.
+- Provider, MCP, and Web Search credentials are stored in `metheus.sqlite3` under OS file permissions. **Vault Credential** secret fields use authenticated encryption. To recover them, keep a separate protected backup of the original Vault key outside Daemon Home. Vault metadata and public fields remain readable. [Credential Vault encryption at rest](credential-vault-at-rest-encryption.md)
 - The desktop launcher uses `~/.metheus` and starts the daemon when needed. For local attachment it uses the configured loopback address and checks `GET /health` for `service` equal to `metheus-agent-daemon` and `instanceId` equal to the local `instance-id` before sending `Authorization: Bearer <settings-token>`.
 - `GET /settings/web-search` returns effective provider status and `PUT /settings/web-search` saves the default and keys in SQLite. Tool calls use live settings. When there are no saved search keys, the daemon uses `BRAVE_API_KEY` and `TAVILY_API_KEY` from its environment. [Web Search Settings API](../../apps/agent-daemon/README.md#public-web-search)
 - **Vault Credentials** use dedicated tables in `metheus.sqlite3`. Paired clients manage them in **Settings → Credential Vault** through the write-only Settings API, which returns metadata, public field values, and secret presence indicators. [Credential Vault Settings API](../../apps/agent-daemon/README.md#credential-vault)

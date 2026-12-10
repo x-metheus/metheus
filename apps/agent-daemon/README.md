@@ -52,7 +52,7 @@ vault_key_file = "/path/outside/daemon-home/vault.key"
 
 A systemd service can use `vault_key_file = '$CREDENTIALS_DIRECTORY/vault.key'` with a credential named `vault.key` supplied by `LoadCredential=` or `LoadCredentialEncrypted=`. For Docker or Podman, set `vault_key_file` to the absolute path of the read-only secret mount. Supply the same 32 bytes across service restarts and container replacements. An explicit source takes precedence over the platform default, and the daemon opens it read-only. Keep all copies and aliases of the key outside Daemon Home. Keep a separately protected copy of the original bytes for recovery.
 
-If Vault use reports an unavailable or invalid key, restore access to the original file and restart the Agent Daemon. If decryption fails, verify that the file contains the original key and that the database copy is intact. Vault metadata and unrelated daemon operations remain available with the current schema.
+If Vault use reports an unavailable or invalid key, restore access to the original file and restart the Agent Daemon. If decryption fails, verify that the file contains the original key and that the database copy is intact. Vault metadata and unrelated daemon operations remain available with the current schema. If the original key is lost, follow [Clear stored secret values after key loss](#clear-stored-secret-values-after-key-loss) to refill the existing entries.
 
 ### Standalone updates
 
@@ -66,7 +66,9 @@ Set `self_update = false` in `config.toml` and restart the Agent Daemon to turn 
 
 1. Stop the Agent Daemon and disable automatic restarts. Confirm that the process has exited and its listener is down. Move the current executable to a spare path and rename the executable ending in `.old` back to its original name. If `recall-model.old` exists, move any current `recall-model` directory aside and rename `recall-model.old` to `recall-model`.
 2. If the new build migrated the database, restore the pre-migration `metheus.sqlite3.v<schema>-*.bak` snapshot from `backups/` in the Daemon Home. Choose the snapshot for the previous build's schema from immediately before that migration. Keep the stopped instance's existing `metheus.sqlite3` and any `-wal`, `-shm`, and `-journal` files together at a protected recovery path. Restore the snapshot as `metheus.sqlite3` with access limited to the daemon account, following [Offline backup and restore](#offline-backup-and-restore). This discards writes made after the migration. Keep the other Daemon Home files in place to preserve the instance identity and configuration.
-3. Check the restored executable with `--version`, start the Agent Daemon, and check that `/health` reports the previous instance ID. Re-enable your launcher after confirming the restored instance works.
+3. For a rollback to a build that reads encrypted Vault values, retain the original Vault key and verify the restored configuration can access it. Check the restored executable with `--version`, start the Agent Daemon, and check that `/health` reports the previous instance ID. Re-enable your launcher after confirming the restored instance works.
+
+An older executable opening a database with a newer schema exits before listening with `database_schema_too_new`. Restore the matching snapshot before starting the older executable.
 
 If the process stopped during the file swap, keep automatic restarts disabled while inspecting the install directory. The executable or model may be missing at its original path. Restore each `.old` file or directory that exists, moving any newly installed copy aside first. If you cannot identify a complete set of files from the previous release, reinstall that release's verified archive before restarting. Check whether the database was migrated and restore the snapshot if needed.
 
@@ -110,6 +112,8 @@ SQLite's `.backup` incorporates committed data still in the WAL. Leave SQLite re
 
 The Workspace copy preserves symlinks. Back up any data they reference outside the Workspace if you depend on it. Keep `instance-id` with the snapshot to preserve daemon identity. Preserve `settings-token` to keep the operator credential and webhook tokens valid. You can omit it from a recovery copy to have startup generate a replacement. Reinstall package assets with the daemon. The lock file, cache, logs, and temporary files are outside the recovery set.
 
+To restore saved Vault secret values, retain a separate protected file containing the original 32 key bytes. For a file source, copy the exact file to separately controlled storage. For a native credential store, run `metheus-agent-daemon export-vault-key <destination>` on the stopped source as the daemon account, with a new absolute destination outside Daemon Home and the snapshot directory. Keep access to the key and snapshot separate. The snapshot still contains other sensitive data, including provider credentials and the operator token.
+
 ### Stage the restore
 
 Stop the destination daemon and disable its launchers. As the destination account, set `restore_home="$HOME/.metheus"` on Unix or use the destination account's corresponding Daemon Home on Windows. If that path already exists, move it to a protected sibling path while stopped. If restoring onto the source host under the same account, this also moves the old source out of its launch path. Keep automatic launch disabled throughout staging.
@@ -135,6 +139,8 @@ Stop the destination daemon and disable its launchers. As the destination accoun
 
 If the source used an external Workspace, set `workspace = "workspace"` in the restored `config.toml` to use the restored copy under the Daemon Home. To keep it external, copy the Workspace to a directory disjoint from the destination Daemon Home and configure its absolute path. Review the listener port, host-tool setting, and file ownership. Supply any provider endpoint overrides or environment-only credentials on the destination separately.
 
+While the destination is stopped, provision the separately retained Vault key file at a protected absolute path outside the destination Daemon Home. Give the destination daemon account read access. Set `vault_key_file` in the restored `config.toml` to that path, replacing any source-host path or service mount reference. This procedure works with a key from any source platform. If the key is temporarily unavailable, the restored daemon can still serve Conversations and Vault metadata. Encrypted fields remain present and Vault use reports an actionable key or decryption error. Supply the original key and restart to resume use.
+
 #### Rotate the operator token
 
 The operator token consists of 32 random bytes encoded as 43 unpadded base64url characters. To rotate it, stop the daemon, set `restore_home` to the target Daemon Home, and run the following.
@@ -158,7 +164,7 @@ The operator token consists of 32 random bytes encoded as 43 unpadded base64url 
 
 For a cutover, keep the source stopped from snapshot through activation. If you resumed it after the snapshot, account for later writes and stop it and disable its launchers again before activating the restore. Keep automatic startup disabled on any host retaining a copy of the old deployment. Moving a retired source Daemon Home to a protected sibling path keeps a later manual start from using that copy.
 
-On the destination, run `metheus-agent-daemon` directly as the destination account. Startup recreates the lock file. Confirm `GET /health` reports the recorded `instanceId`. Open the known Conversation and check its Conversation Snapshot. Check `GET /settings` using `settings-token` from the destination Daemon Home after startup. Send a new Conversation message to verify that the saved Provider Configuration works.
+On the destination, run `metheus-agent-daemon` directly as the destination account. Startup recreates the lock file. Confirm `GET /health` reports the recorded `instanceId`. Open the known Conversation and check its Conversation Snapshot. Check `GET /settings` using `settings-token` from the destination Daemon Home after startup. Send a new Conversation message to verify that the saved Provider Configuration works. Before retiring the source, verify that an authorized Bot call to a bound host can use an existing Vault Credential from the restored snapshot without re-entering its value.
 
 If startup generated a new operator token or you rotated it before startup, update operator clients and replace affected Scheduled Task webhook credentials. Paired devices use their own credentials.
 
@@ -268,6 +274,23 @@ Open **Settings → Credential Vault** on a paired desktop to add, edit, rotate,
 API Token and Login credentials require at least one host binding. Use an exact host such as `api.example.com` or a wildcard for one immediate subdomain such as `*.internal.example`. Wildcards use HTTPS on the default port. Exact bindings can include a port. An explicit `http://` binding is for a loopback or private destination. Custom Key-Value credentials may be saved without hosts. Per-use approval and query substitution are both off by default.
 
 Paired clients and operators can list and create credentials with `GET` and `POST /settings/credential-vault`. Use `GET`, `PATCH`, or `DELETE /settings/credential-vault/{handle}` for an individual credential. Creates take `kind` (`api_token`, `login`, or `custom`), `name`, `allowedHosts`, and `fields` with `name`, an optional `label`, and `value`. Responses contain the opaque handle, revision, metadata, values for public fields, and `hasValue` for secret fields. To rotate one field, send only that field with its new value. Send `null` as a field value to clear it. Pass the current `revision` with a patch to reject stale edits. [Credential Vault specification](../../docs/specs/credential-vault.md)
+
+#### Clear stored secret values after key loss
+
+Use `POST /api/credential-vault/clear-secret-values` only after confirming loss of the original key and its backups. The endpoint requires the daemon operator's `settings-token` as a Bearer credential and the JSON body `{"confirm":"key_lost"}`. It returns an empty `204 No Content` on success. The operation permanently clears all saved Vault secret values in the active database and preserves entries, field labels, public values, host bindings, approval settings, and unrelated data. It advances the revisions of affected entries and expires pending approvals that reference their prior revisions. Existing backups still require the original key to recover their stored values.
+
+Run this from the daemon host. Set `base` to the loopback URL printed at startup and `token_file` to the absolute path of that Daemon Home's `settings-token`.
+
+```sh
+: "${base:?Set the Daemon loopback URL}" "${token_file:?Set the operator token file path}"
+printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
+  curl -fsS "$base/api/credential-vault/clear-secret-values" -H @- \
+    -H 'Content-Type: application/json' --data '{"confirm":"key_lost"}'
+```
+
+After clearing, a writable default source can create a key on the next secret write if its key is missing. With an explicit file, provision a new external key and restart the daemon if the original file is lost. If the selected source is inaccessible, restore its access or configure a valid external key file and restart. The clear operation leaves any surviving key in place.
+
+On a paired desktop, reopen **Settings → Credential Vault** to load the current revisions. Edit the existing entries to supply replacement values and request fresh approval for any new use that requires it.
 
 ### Bound HTTP tools
 
