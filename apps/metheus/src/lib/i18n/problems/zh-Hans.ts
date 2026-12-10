@@ -96,6 +96,7 @@ export const zhHansProblems = problemMessages({
   vault_metadata_too_large: "请缩短凭据名称、描述、主机绑定或对 Bot 可见的字段。",
   vault_key_path_invalid: "请将凭据库密钥文件配置在 Daemon Home 之外，然后重启 Agent Daemon。",
   vault_key_unavailable: "请确保运行 Agent Daemon 的账户能够从默认密钥存储或已配置的密钥文件中读取凭据库的原始密钥。如果在无界面的 macOS 上无法访问钥匙串，请在 config.toml 中将 vault_key_file 指向 Daemon Home 之外受保护的文件。已有的加密值需要原始的 32 字节密钥。完成后请重启 Agent Daemon。",
+  vault_key_cleanup_failed: "凭据库的私有密钥暂存文件可能仍然存在。请在 Agent Daemon 日志或输出中查找文件名，从 Linux 凭据库密钥目录中直接删除该文件，无需打开，然后重试。",
   vault_key_invalid: "请恢复凭据库原始的 32 字节密钥，然后重启 Agent Daemon。",
   vault_ciphertext_unreadable: "无法解密已存凭据中的值。请检查原始密钥和凭据库备份。",
   vault_encryption_failed: "Agent Daemon 无法加密此凭据值。请重试。",

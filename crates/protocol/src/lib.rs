@@ -117,6 +117,8 @@ pub enum Problem {
     VaultKeyPathInvalid,
     /// The Agent Daemon could not access the configured Vault key.
     VaultKeyUnavailable,
+    /// A failed Vault key publication could not remove its private staging file.
+    VaultKeyCleanupFailed,
     /// The configured Vault key has an invalid length or representation.
     VaultKeyInvalid,
     /// A stored Vault field failed authenticated decryption.

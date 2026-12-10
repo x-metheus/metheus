@@ -6,14 +6,13 @@ use metheus_daemon_instance::LockedDaemonHome;
 use rusqlite::{Connection, OpenFlags};
 
 use super::super::{cipher::FieldCipher, visit_secret_values};
+use super::publication::StagingCleanupError;
+#[cfg(target_os = "macos")]
+use super::unix_file::write_private;
 use super::{ExternalKeyFile, KeySource, KeyUse, MasterKey, ProtectionError};
 
-#[cfg(target_os = "macos")]
-mod unix;
 #[cfg(windows)]
 mod windows;
-#[cfg(target_os = "macos")]
-use unix::write_private;
 #[cfg(windows)]
 use windows::write_private;
 
@@ -52,7 +51,18 @@ fn export_from(
     }
     let key = load()?;
     authenticate_saved_values(&home.database(), &key)?;
-    write_private(&directory, &destination, &key).context("vault_export_write_failed")
+    let result = write_private(&directory, &destination, &key);
+    if let Err(error) = &result
+        && let Some(cleanup) = StagingCleanupError::from_io_error(error)
+    {
+        const CODE: &str = "vault_export_cleanup_failed";
+        cleanup.log(
+            CODE,
+            "In the original destination directory, remove only the named staging file without opening it, then retry.",
+        );
+        return result.context(CODE);
+    }
+    result.context("vault_export_write_failed")
 }
 
 fn authenticate_saved_values(database: &Path, key: &MasterKey) -> Result<()> {

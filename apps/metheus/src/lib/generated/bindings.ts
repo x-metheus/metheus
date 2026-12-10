@@ -423,6 +423,8 @@ export type Problem =
 { code: "vault_key_path_invalid" } |
 /**  The Agent Daemon could not access the configured Vault key. */
 { code: "vault_key_unavailable" } |
+/**  A failed Vault key publication could not remove its private staging file. */
+{ code: "vault_key_cleanup_failed" } |
 /**  The configured Vault key has an invalid length or representation. */
 { code: "vault_key_invalid" } |
 /**  A stored Vault field failed authenticated decryption. */

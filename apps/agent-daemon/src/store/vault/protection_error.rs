@@ -8,6 +8,7 @@ use rig_core::tool::ToolExecutionError;
 pub(crate) enum ProtectionError {
     KeyPathInvalid,
     KeyUnavailable,
+    KeyCleanupFailed,
     KeyInvalid,
     CiphertextUnreadable,
     EncryptionFailed,
@@ -25,6 +26,11 @@ impl ProtectionError {
                 "vault_key_unavailable",
                 Problem::VaultKeyUnavailable,
                 "Restore the daemon account's access to the original Credential Vault key in the default key store or configured key file. If Keychain is unavailable on headless macOS, set vault_key_file in config.toml to a protected file outside Daemon Home. Use the original 32-byte key for existing encrypted values. Restart the Agent Daemon.",
+            ),
+            Self::KeyCleanupFailed => (
+                "vault_key_cleanup_failed",
+                Problem::VaultKeyCleanupFailed,
+                "A private Vault key staging file may remain. Find its name in the Agent Daemon logs or output. Remove only that file from the Linux Vault key directory without opening it, then retry.",
             ),
             Self::KeyInvalid => (
                 "vault_key_invalid",
@@ -48,6 +54,7 @@ impl ProtectionError {
         [
             Self::KeyPathInvalid,
             Self::KeyUnavailable,
+            Self::KeyCleanupFailed,
             Self::KeyInvalid,
             Self::CiphertextUnreadable,
             Self::EncryptionFailed,

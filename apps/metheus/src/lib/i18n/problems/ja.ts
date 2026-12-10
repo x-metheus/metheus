@@ -96,6 +96,7 @@ export const jaProblems = problemMessages({
   vault_metadata_too_large: "認証情報の名前、説明、対象ホスト、または Bot に表示される項目の内容を短くしてください。",
   vault_key_path_invalid: "認証情報保管庫の鍵ファイルを Daemon Home の外に指定し、Agent Daemon を再起動してください。",
   vault_key_unavailable: "Agent Daemon を実行するアカウントが、既定の鍵ストアまたは設定済みの鍵ファイルから認証情報保管庫の元の鍵を読み取れるようにしてください。ヘッドレスの macOS でキーチェーンを利用できない場合は、config.toml の vault_key_file に Daemon Home の外にある保護されたファイルを指定してください。保存済みの暗号化データには、元の 32 バイトの鍵が必要です。対応後、Agent Daemon を再起動してください。",
+  vault_key_cleanup_failed: "認証情報保管庫の鍵を格納した一時ファイルが残っている可能性があります。Agent Daemon のログや出力でファイル名を確認してください。Linux の鍵の保存先で、そのファイルだけを開かずに削除してから、もう一度お試しください。",
   vault_key_invalid: "認証情報保管庫の元の 32 バイトの鍵を復元し、Agent Daemon を再起動してください。",
   vault_ciphertext_unreadable: "保存済みの認証情報を復号できませんでした。元の鍵と保管庫のバックアップを確認してください。",
   vault_encryption_failed: "Agent Daemon はこの認証情報を暗号化できませんでした。もう一度お試しください。",

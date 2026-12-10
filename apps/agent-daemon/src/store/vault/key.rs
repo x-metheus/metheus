@@ -7,6 +7,10 @@ mod external_file;
 mod linux_file;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod publication;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_file;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

@@ -1,6 +1,7 @@
 use std::fs;
 use std::process::Command;
 
+use cap_std::ambient_authority;
 use metheus_daemon_instance::DaemonHome;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Security::Authorization::{
@@ -12,6 +13,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
+use super::super::super::publication::StagingCleanupError;
 use super::super::super::windows_security::{LocalAllocation, wide_string};
 use super::super::{ExternalKeyFile, ProtectionError, export_from};
 use super::*;
@@ -62,6 +64,49 @@ fn export_keeps_a_file_created_at_the_destination_during_transfer() {
         fs::read_dir(profile.path()).expect("list profile").count(),
         2
     );
+}
+
+#[test]
+fn export_reports_file_left_behind_when_delete_disposition_fails() {
+    let profile = tempfile::tempdir().expect("temporary profile");
+    let directory =
+        Dir::open_ambient_dir(profile.path(), ambient_authority()).expect("open profile");
+    let destination = profile.path().join("vault.key");
+    fs::write(&destination, b"existing fixture").expect("create competing file");
+    let staging_name = ".vault-key-cleanup-test.tmp";
+    let staging = profile.path().join(staging_name);
+    let security = OwnerSecurity::for_sid(&account_sid().expect("current account SID"))
+        .expect("owner-only permissions");
+    let marker = b"credential vault cleanup fixture";
+    let mut file =
+        create_private(&directory, staging_name, &security).expect("create staging file");
+    file.write_all(marker).expect("write synthetic key");
+    let published = RenameInformation::new(OsStr::new("vault.key"))
+        .unwrap()
+        .publish(&file);
+    assert_eq!(
+        published.as_ref().unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    drop(file);
+
+    // A handle opened without DELETE access makes the real disposition call fail.
+    let read_only = File::open(&staging).expect("open staging file without DELETE access");
+    let error = finish_publication(published, staging_name.to_owned(), |_| {
+        delete_on_close(&read_only)
+    })
+    .expect_err("failed cleanup must override the publication result");
+    drop(read_only);
+    let cleanup = StagingCleanupError::from_io_error(&error).expect("distinct cleanup failure");
+    assert!(cleanup.to_string().contains(staging_name));
+    assert!(
+        !cleanup
+            .to_string()
+            .contains(std::str::from_utf8(marker).unwrap())
+    );
+    assert!(fs::read(&staging).unwrap() == marker);
+    assert_owner_only(&staging);
+    assert_eq!(fs::read(&destination).unwrap(), b"existing fixture");
 }
 
 #[test]

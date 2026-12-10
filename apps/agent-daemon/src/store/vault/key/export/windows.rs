@@ -28,6 +28,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
+use super::super::publication::finish_publication;
 use super::super::windows_security::{OwnerSecurity, account_sid};
 use super::MasterKey;
 
@@ -57,10 +58,7 @@ pub(super) fn write_private(
         ensure_dir_identity(directory, parent)?;
         rename.publish(&file)
     })();
-    if published.is_err() {
-        delete_on_close(&file);
-    }
-    published
+    finish_publication(published, temporary, |_| delete_on_close(&file))
 }
 
 fn require_persistent_acls(directory: &Dir) -> io::Result<()> {
@@ -189,17 +187,21 @@ impl RenameInformation {
     }
 }
 
-fn delete_on_close(file: &File) {
+fn delete_on_close(file: &File) -> io::Result<()> {
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: The file is open with DELETE access and the disposition buffer is valid.
-    unsafe {
+    // SAFETY: The file handle is open and the disposition buffer is valid.
+    let success = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
             FileDispositionInfo,
             ptr::from_ref(&disposition).cast(),
             mem::size_of_val(&disposition) as u32,
-        );
+        )
+    };
+    if success == 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
 }
 
 fn status_result(status: NTSTATUS) -> io::Result<()> {

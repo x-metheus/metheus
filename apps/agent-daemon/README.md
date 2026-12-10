@@ -74,11 +74,15 @@ If Vault use reports `vault_key_unavailable`, restore the daemon account's acces
 
    Follow [Offline backup and restore](#offline-backup-and-restore) for the database and verify an authorized Vault use as the receiving account before retiring the source.
 
+If an export reports `vault_export_cleanup_failed`, check the directory originally opened for the destination. Treat the exact `staging_file` named in the command output as key material. As the source daemon account, remove that file without opening it before retrying. If the directory moved, check its new location.
+
 ### Linux Credential Vault key
 
 With `vault_key_file` unset, the daemon uses `$XDG_CONFIG_HOME/metheus/vault.key`. If `XDG_CONFIG_HOME` is empty, unset, or relative, it uses `~/.config/metheus/vault.key` under the daemon account. The first secret write creates a `0700` Metheus directory and a `0600` key file when absent. Restart under the same account and with the same `XDG_CONFIG_HOME` setting, including when launching with `nohup`. If you restore a key at the default path, make sure the daemon account owns both the directory and file and their modes are `0700` and `0600`.
 
 Keep a protected copy of the key separately from Daemon Home backups. If a Vault already contains encrypted values and the key is missing, restore the original key before using those values.
+
+If a write reports `vault_key_cleanup_failed`, find the exact `staging_file` in the Agent Daemon logs or output. As the daemon account, remove only that file from the default Vault key directory without opening it, then retry. If the directory moved, check its new location.
 
 ### External Credential Vault key
 
