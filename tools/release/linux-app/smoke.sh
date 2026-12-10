@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-artifact=${1:?Usage: bash tools/release/smoke-linux-app.sh path/to/metheus.AppImage}
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+artifact=${1:?Usage: bash tools/release/linux-app/smoke.sh path/to/metheus.AppImage}
 artifact=$(realpath -- "$artifact")
 [[ -f $artifact ]] || { echo "Missing AppImage: $artifact" >&2; exit 1; }
 docker build --progress=plain --build-arg "linux_app_uid=$(id -u)" -t metheus-linux-app -f "$root/tools/release/linux-app/Dockerfile" "$root/tools/release/linux-app"

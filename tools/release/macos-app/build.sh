@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 cd "$root"
 mode=${1:---unsigned}
-[[ $# -le 1 && ( $mode == --unsigned || $mode == --signed ) ]] || { echo 'Usage: bash tools/release/build-macos-app.sh [--unsigned|--signed]' >&2; exit 1; }
+[[ $# -le 1 && ( $mode == --unsigned || $mode == --signed ) ]] || { echo 'Usage: bash tools/release/macos-app/build.sh [--unsigned|--signed]' >&2; exit 1; }
 # Empty GitHub secrets must not enable Tauri signing or notarization accidentally.
 for variable in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
   [[ -n ${!variable:-} ]] || unset "$variable"
@@ -17,7 +17,7 @@ if [[ $mode == --signed ]]; then
     [[ -n ${APPLE_CERTIFICATE:-} && -n ${APPLE_CERTIFICATE_PASSWORD:-} ]] || { echo 'Signed CI requires APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD' >&2; exit 1; }
   fi
   if [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} ]]; then
-    [[ -n ${TAURI_SIGNING_PUBLIC_KEY:-} && -n ${APP_VERSION:-} ]] || { echo 'Updater artifacts require APP_VERSION and TAURI_SIGNING_PUBLIC_KEY' >&2; exit 1; }
+    [[ -n ${TAURI_UPDATER_PUBKEY:-} && -n ${APP_VERSION:-} ]] || { echo 'Updater artifacts require APP_VERSION and TAURI_UPDATER_PUBKEY' >&2; exit 1; }
   fi
 else
   for variable in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
@@ -33,8 +33,7 @@ case $(uname -m) in
   *) echo 'Only arm64 and x64 macOS are supported' >&2; exit 1 ;;
 esac
 export APP_VERSION=${APP_VERSION:-$(bun -e 'console.log(JSON.parse(await Bun.file("apps/metheus/src-tauri/tauri.conf.json").text()).version)')}
-export TAURI_UPDATER_PUBKEY=${TAURI_SIGNING_PUBLIC_KEY:-}
-build_config=$(bun tools/release/linux-app/build-config.ts)
+build_config=$(bun tools/release/build-config.ts)
 version=$APP_VERSION
 export CARGO_TARGET_DIR="$root/.lane/macos-app/target"
 export CARGO_HOME="$root/.lane/macos-app/cargo"
@@ -74,7 +73,7 @@ if [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} ]]; then
   archive="$root/.lane/dist/metheus_${version}_${architecture}.app.tar.gz"
   cp "$updater" "$archive"
   cp "$updater.sig" "$archive.sig"
-  bun tools/release/linux-app/check-signature.ts "$archive.sig" "$version"
+  bun tools/release/check-signature.ts "$archive.sig" "$version"
   (cd "$root/.lane/dist" && shasum -a 256 "$(basename "$archive")") | tee "$archive.sha256"
 fi
 printf 'mode=%s\narchitecture=%s\nversion=%s\nWKWebView=not-run\n' "$mode" "$architecture" "$version" | tee "$root/.lane/macos-app/evidence/build-$architecture.txt"

@@ -38,7 +38,7 @@ for (const name of assets) {
   assert.equal(checksum, `${hash}  ${name}`, `Checksum mismatch: ${name}`);
 }
 const platforms: Record<string, { url: string; signature: string }> = {};
-const signatureCheck = path.join(import.meta.dirname, "linux-app/check-signature.ts");
+const signatureCheck = path.join(import.meta.dirname, "check-signature.ts");
 for (const [platform, name] of Object.entries(payloads)) {
   const signatureFile = path.join(directory, `${name}.sig`);
   const check = Bun.spawn([process.execPath, signatureCheck, signatureFile, version!], { stdout: "inherit", stderr: "inherit" });
