@@ -12,9 +12,10 @@ use uuid::Uuid;
 use super::tools::{Failure, INTERNAL, answer};
 use super::{Authentication, Registry, SaveInput, SettingsError};
 use crate::activity_problems;
-use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource};
+use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageOrigin};
 use crate::approvals::{self, Event, Status};
 use crate::store::Role;
+use crate::store::work::UserMessageSource;
 
 const REGISTER: &str = "mcp_register";
 
@@ -48,7 +49,7 @@ fn called(
     called: On<ToolCalled<Args>>,
     registry: Res<Registry>,
     roots: Query<&BotAgent>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
     mut commands: Commands,
@@ -57,7 +58,7 @@ fn called(
     let Some(source) = sources
         .get(called.call)
         .ok()
-        .copied()
+        .map(|source| source.0)
         .filter(|source| roots.get(called.agent).is_ok_and(|bot| bot.0 == source.bot))
     else {
         call.insert(Outcome::refused(

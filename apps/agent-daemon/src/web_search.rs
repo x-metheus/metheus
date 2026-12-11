@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
+use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::agent::spawn_tool_answer;
@@ -80,7 +80,7 @@ fn called(
     called: On<ToolCalled<Args>>,
     search: Res<SearchTool>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     scopes: ExecutionScopes,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,

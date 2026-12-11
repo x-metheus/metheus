@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use self::credentials::{AttachmentRequest, Proposal};
 use crate::agent::AbortOnDrop;
-use crate::agent::conversation::{ModelUserInput, UserMessageSource};
+use crate::agent::conversation::{ModelUserInput, UserMessageOrigin};
 use crate::agent::credential_scopes::CredentialScopes;
 use crate::agent::effect_owners::EffectOwners;
 use crate::agent::execution_permissions::ExecutionScopes;
@@ -48,11 +48,6 @@ const DESKTOP_TOOLS: [(&str, &str); 4] = [
     ("desktop_write", Write::NAME),
     (DESKTOP_SHELL, Shell::NAME),
 ];
-
-/// Names of the desktop file and shell tools.
-pub(crate) fn names() -> impl Iterator<Item = &'static str> {
-    DESKTOP_TOOLS.into_iter().map(|(name, _)| name)
-}
 
 const GUIDANCE: &str = "Route each file or shell operation using the request and Conversation. \
     For a named desktop use desktop_read, desktop_edit, desktop_write or desktop_shell. Set device \
@@ -1258,7 +1253,7 @@ type AdmittedToolCalls<'world, 'state> = Query<
         &'static ForAgent,
         Option<&'static DesktopSource>,
         Option<&'static ModelUserInput>,
-        Option<&'static UserMessageSource>,
+        Option<&'static UserMessageOrigin>,
         Option<&'static Target>,
         Option<&'static CallHandler>,
     ),
@@ -1346,7 +1341,7 @@ fn route(
                     continue;
                 }
                 let device = devices.swap_remove(index);
-                let Some(origin) = origin else {
+                let Some(&UserMessageOrigin(origin)) = origin else {
                     call.insert(Outcome::refused(
                         "A paired user message is required for a desktop operation.",
                     ));

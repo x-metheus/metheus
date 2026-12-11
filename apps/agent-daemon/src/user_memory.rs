@@ -11,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::conversation::{ConversationTools, ModelUserInput, UserMessageSource};
+use crate::agent::conversation::{ConversationTools, ModelUserInput, UserMessageOrigin};
+use crate::store::work::UserMessageSource;
 use crate::store::{Role, Store as DaemonStore};
 
 pub(crate) use management::{forget, inspect};
@@ -385,14 +386,14 @@ fn prepare(
 
 fn write_tool(
     called: On<ToolCalled<Proposal>>,
-    inputs: Query<&UserMessageSource>,
+    inputs: Query<&UserMessageOrigin>,
     mut decisions: Query<&mut Decision>,
     store: Res<MemoryStore>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
     mut commands: Commands,
 ) {
-    let Ok(&source) = inputs.get(called.call) else {
+    let Ok(&UserMessageOrigin(source)) = inputs.get(called.call) else {
         if let Ok(mut decision) = decisions.get_mut(called.call) {
             decision.decide(
                 Decider::plugin(REMEMBER_TOOL),

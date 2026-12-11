@@ -7,7 +7,6 @@ use std::sync::mpsc as sync;
 
 use axum::response::sse::Event;
 use futures::future::BoxFuture;
-use rig_core::conversation::MessageId;
 use rig_harness::prelude::{Resource, Wake};
 use serde::Serialize;
 use tokio::sync::{SemaphorePermit, mpsc, oneshot};
@@ -15,7 +14,6 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::agent::autonomous_tasks;
-use crate::agent::conversation::UserMessageSource;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::desktop_tools::DesktopSource;
 use crate::duties;
@@ -23,13 +21,14 @@ use crate::file_changes::{InitialSnapshot, Watches};
 use crate::logging::agent_wait;
 use crate::precheck::Observation;
 use crate::recall::Recall;
+use crate::reply_entry_id::ReplyEntryId;
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{
     Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
     WebhookPendingFull, events::Event as TriggerEvent,
 };
-use crate::store::work::{Report, Retry, Settlement, TurnFailure};
+use crate::store::work::{Report, Retry, Settlement, TurnFailure, UserMessageSource};
 use crate::store::{
     ActiveExecution, Admission, CardRejection, ConversationEvent, History, Message, MessageInput,
     Reply, ReplySegment, Store, TurnEvent,
@@ -66,7 +65,7 @@ pub(crate) struct SettledTurn {
     pub(crate) bot: Uuid,
     pub(crate) turn_id: Uuid,
     pub(crate) answer: Result<Option<Reply>, TurnFailure>,
-    pub(crate) reply: Option<MessageId>,
+    pub(crate) reply: Option<ReplyEntryId>,
     pub(crate) duties: Option<duties::Update>,
     pub(crate) work: Settlement,
     pub(crate) streams: Vec<ReplySink>,
@@ -525,7 +524,7 @@ impl ConversationWriter {
         &self,
         bot: Uuid,
         position: ReplySegment,
-        entry: MessageId,
+        entry: ReplyEntryId,
         text: String,
     ) -> Result<(ConversationEvent, i64), WriterError> {
         self.request_blocking("commit_interim_reply", |reply| {

@@ -5,19 +5,25 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
 use metheus_protocol::{Problem, ProblemBody, ProblemKind};
-use rig_core::error::{ErrorKind, ErrorReport};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::recovery::{self, ReceiptOwner};
 use super::{Admission, ConversationEvent, Store, events, notifications, restore_conversation};
-use crate::agent::conversation::UserMessageSource;
+use crate::activity_problems::INCOMPLETE_CONTEXT;
 use crate::attachments;
 use crate::desktop_tools::DesktopSource;
 
 #[cfg(test)]
 mod tests;
+
+/// The authored input that started the work.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UserMessageSource {
+    pub(crate) bot: Uuid,
+    pub(crate) message_id: i64,
+}
 
 #[derive(Default)]
 pub(crate) struct Settlement {
@@ -46,42 +52,14 @@ pub(crate) enum TurnFailure {
     InterimReplyUnsaved,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum StreamProgress {
-    BeforeOutput,
-    AfterOutput,
-}
-
 impl TurnFailure {
-    pub(crate) fn from_model_error(error: &ErrorReport, progress: StreamProgress) -> Self {
-        let provider_unavailable = matches!(error.kind, ErrorKind::Http | ErrorKind::Timeout)
-            || (error.kind == ErrorKind::ProviderResponse && error.retryable)
-            // Rig 0.47.1 represents a stream ending early as a retryable Response.
-            || error == &rig_core::serve::stream_truncated();
-        match error.http_status {
-            Some(401 | 403) => Self::ProviderAuthentication,
-            Some(429) => Self::ProviderRateLimit,
-            Some(500..=599) => Self::ProviderUnavailable,
-            _ if error.refusal => Self::EmptyModelReply,
-            Some(_) => Self::BotFailed,
-            _ if provider_unavailable && matches!(progress, StreamProgress::AfterOutput) => {
-                Self::StreamTruncated
-            }
-            _ if provider_unavailable => Self::ProviderUnavailable,
-            _ => Self::BotFailed,
-        }
-    }
-
     pub(crate) fn is_retryable_infrastructure(self) -> bool {
         self.diagnostic().0.is_retryable_infrastructure()
     }
 
     fn diagnostic(self) -> (Problem, &'static str) {
         match self {
-            Self::ContextRetryable => (
-                Problem::TurnContextRetryable,
-                crate::agent::memory::INCOMPLETE_CONTEXT,
-            ),
+            Self::ContextRetryable => (Problem::TurnContextRetryable, INCOMPLETE_CONTEXT),
             Self::ContextAfterTools => (
                 Problem::TurnContextAfterTools,
                 "The Turn exceeded the model context after tool execution",

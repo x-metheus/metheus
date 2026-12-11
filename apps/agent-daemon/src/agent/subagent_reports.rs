@@ -9,10 +9,11 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
-use super::conversation::{BotAgent, owning_bot};
-use super::execution_permissions::ExecutionScope;
+use super::conversation::{BotAgent, owning_bot, reply_entry_id};
+use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
+use super::model_failure::{StreamProgress, classify_model_error};
 use super::recovery::Journal;
 use super::scheduled_tasks::{self, ScheduledRun};
 use super::staged_reply::{self, StagedReply};
@@ -20,7 +21,7 @@ use crate::conversation_writer::ConversationWriter;
 use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::store::scheduled_tasks::Report as ScheduledReport;
-use crate::store::work::{StreamProgress, TurnFailure};
+use crate::store::work::TurnFailure;
 use crate::store::{ActiveExecution, ReplyParts, SubagentFailure};
 
 #[derive(Component)]
@@ -223,7 +224,7 @@ fn on_credential_failure(
     settled: On<Add<Settled>>,
     calls: Query<(&ForAgent, &ToolRequest, &Outcome), With<CallOf>>,
     parents: Query<&SpawnedBy>,
-    mut runs: Query<(&mut Work, &ScheduledRun), With<ExecutionScope>>,
+    mut runs: Query<(&mut Work, &ScheduledRun), With<RunScope>>,
     writer: Res<ConversationWriter>,
     mut commands: Commands,
 ) {
@@ -283,7 +284,7 @@ fn on_model_failure(
 impl ModelFailure {
     fn classify(turn_index: u64, error: &ErrorReport) -> Self {
         let (action_problem, transient) =
-            match TurnFailure::from_model_error(error, StreamProgress::BeforeOutput) {
+            match classify_model_error(error, StreamProgress::BeforeOutput) {
                 TurnFailure::ProviderAuthentication => {
                     (Problem::ScheduledActionProviderSetupRequired, false)
                 }
@@ -471,7 +472,7 @@ fn record_delivery(
     if let Ok((report, entry, agent)) = reports.get(delivered.entity)
         && let Ok(mut history) = histories.get_mut(agent.0)
     {
-        history.committed(entry.0, report.0);
+        history.committed(reply_entry_id(entry.0), report.0);
     }
 }
 

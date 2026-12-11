@@ -24,6 +24,7 @@ pub(crate) fn problem(code: Problem, message: &'static str) -> ProblemBody {
     ProblemBody::new(code, Cow::Borrowed(message))
 }
 
+pub(crate) const INCOMPLETE_CONTEXT: &str = "The Conversation and current Turn do not fit the model context. Choose a model with a larger context window, shorten the input, or retry after observation finishes.";
 pub(crate) const MISSING_CREDENTIAL: &str = "vault_credential_missing";
 pub(crate) const APPROVAL_REQUIRED: &str = "vault_approval_required";
 pub(crate) const APPROVAL_DENIED: &str = "vault_approval_denied_or_stale";

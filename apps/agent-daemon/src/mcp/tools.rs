@@ -16,13 +16,12 @@ use uuid::Uuid;
 use crate::agent::AbortOnDrop;
 
 use crate::activity_problems::{self, Diagnostic};
-use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
+use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use crate::agent::effect_owners::EffectOwners;
-use crate::agent::execution_permissions::{
-    ExecutionScope, ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL,
-};
+use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::read_retry::ReadRetry;
 use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
+use crate::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Settlement};
@@ -703,7 +702,7 @@ fn list_called(
     called: On<ToolCalled<ListArgs>>,
     registry: Res<Registry>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     scopes: ExecutionScopes,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -727,7 +726,7 @@ fn call_called(
     called: On<ToolCalled<CallArgs>>,
     registry: Res<Registry>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     (scopes, owners): (ExecutionScopes, EffectOwners),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,

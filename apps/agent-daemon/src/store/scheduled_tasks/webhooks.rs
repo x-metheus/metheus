@@ -70,7 +70,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::agent::execution_permissions::PermissionMode;
+    use crate::execution_scope::PermissionMode;
     use crate::store::History;
     use crate::store::scheduled_tasks::events::{Event, EventData, FileChange};
     use crate::store::scheduled_tasks::tests::manage;

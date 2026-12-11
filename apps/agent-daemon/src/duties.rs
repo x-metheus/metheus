@@ -5,7 +5,8 @@ use rig_harness::prelude::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::conversation::{ConversationTools, ModelUserInput, UserMessageSource};
+use crate::agent::conversation::{ConversationTools, ModelUserInput, UserMessageOrigin};
+use crate::store::work::UserMessageSource;
 
 pub(crate) const SET_DUTIES: &str = "set_bot_duties";
 const MAX_DUTIES_BYTES: usize = 8192;
@@ -60,7 +61,7 @@ pub(crate) struct Update {
 fn stage_update(
     called: On<ToolCalled<DutyArgs>>,
     mut decisions: Query<&mut Decision>,
-    inputs: Query<(&CallOf, &ModelUserInput, &UserMessageSource)>,
+    inputs: Query<(&CallOf, &ModelUserInput, &UserMessageOrigin)>,
     conversations: Query<&Conversation>,
     mut turns: Query<&mut DutyTurn>,
 ) {
@@ -73,16 +74,15 @@ fn stage_update(
 
     let duties = called.args.duties.trim();
     let evidence = called.args.evidence.trim();
-    let input = inputs
-        .get(called.call)
-        .ok()
-        .and_then(|(&CallOf(turn), &input, &source)| {
+    let input = inputs.get(called.call).ok().and_then(
+        |(&CallOf(turn), &input, &UserMessageOrigin(source))| {
             Some((
                 turns.get_mut(turn).ok()?,
                 input.text(conversations.get(called.agent).ok()?)?,
                 source,
             ))
-        });
+        },
+    );
     let result = match input {
         Some((mut turn, text, source))
             if turn.replacement.is_none()

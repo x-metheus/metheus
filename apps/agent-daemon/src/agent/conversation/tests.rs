@@ -245,10 +245,10 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
                 entry,
                 authored: true,
             },
-            UserMessageSource {
+            UserMessageOrigin(UserMessageSource {
                 bot: first,
                 message_id: message.message_id,
-            },
+            }),
         ))
         .id();
     let arguments = json!({

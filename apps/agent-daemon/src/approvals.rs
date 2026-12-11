@@ -22,9 +22,9 @@ use uuid::Uuid;
 
 use crate::activity_problems;
 use crate::agent::autonomous_tasks;
-use crate::agent::conversation::UserMessageSource;
 use crate::cards::CardResponse;
 use crate::store::Store;
+use crate::store::work::UserMessageSource;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(test, derive(specta::Type))]

@@ -7,12 +7,15 @@ use rig_harness::AppExit;
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, UserMessageSource};
+use super::conversation::BotAgent;
 use super::effect_owners::InheritedTurn;
 use super::redirect::REDIRECT_WORK;
 use crate::conversation_writer::ConversationWriter;
 use crate::logging::agent_wait;
-use crate::store::{Store, work::Report};
+use crate::store::{
+    Store,
+    work::{Report, UserMessageSource},
+};
 
 #[derive(Resource)]
 pub(super) struct Journal {

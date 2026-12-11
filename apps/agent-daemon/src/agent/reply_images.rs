@@ -14,13 +14,14 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
-use super::execution_permissions::{ExecutionScope, ExecutionScopes};
+use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
+use super::execution_permissions::ExecutionScopes;
 use super::host_approval::Host;
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::attachments::{MAX_IMAGE_BYTES, Stored};
+use crate::execution_scope::ExecutionScope;
 use crate::host_tools::{READ, WorkspaceRoot};
 use crate::store::Store;
 use crate::workspace_path;
@@ -80,7 +81,7 @@ fn restrict_image_tool(
 }
 
 type ImageCalls<'w, 's> = (
-    Query<'w, 's, (&'static CallOf, Option<&'static UserMessageSource>)>,
+    Query<'w, 's, (&'static CallOf, Option<&'static UserMessageOrigin>)>,
     Query<'w, 's, &'static Turn>,
     Query<'w, 's, &'static StagedReply>,
 );

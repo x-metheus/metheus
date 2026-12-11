@@ -14,14 +14,15 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
-use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageSource};
+use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageOrigin};
 use super::credential_scopes::CredentialScopeOwner;
-use super::execution_permissions::ExecutionScope;
+use super::execution_permissions::RunScope;
 use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
 use super::work_control::authored_evidence;
 use crate::conversation_writer::{ConversationWriter, WriterError};
+use crate::execution_scope::ExecutionScope;
 use crate::file_changes::{self, InitialSnapshot};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus, agent_wait};
@@ -124,7 +125,7 @@ impl ActionAttempt {
             ForAgent(root),
             ScheduledSpawn(run),
             self,
-            scope,
+            RunScope(scope),
             model,
         )
     }
@@ -263,7 +264,7 @@ fn hide_until_discovered(
 fn manage(
     called: On<ToolCalled<Arguments>>,
     bots: Query<(&BotAgent, &Conversation)>,
-    inputs: Query<(&ModelUserInput, &UserMessageSource)>,
+    inputs: Query<(&ModelUserInput, &UserMessageOrigin)>,
     mut decisions: Query<&mut Decision>,
     (writer, registry, workspace): (
         Res<ConversationWriter>,
@@ -286,9 +287,9 @@ fn manage(
         .ok()
         .zip(called.args.evidence.as_deref())
         .filter(|((input, source), evidence)| {
-            source.bot == bot.0 && authored_evidence(**input, history, evidence)
+            source.0.bot == bot.0 && authored_evidence(**input, history, evidence)
         })
-        .map(|((_, source), _)| *source);
+        .map(|((_, source), _)| source.0);
     if !matches!(called.args.action, Action::List) && source.is_none() {
         decision.decide(
             Decider::plugin(TOOL),
@@ -619,7 +620,7 @@ fn connect_spawned_run(
         &SpawnedAgent,
         &Connection,
         &ScheduledSpawn,
-        &ExecutionScope,
+        &RunScope,
         &ActionAttempt,
     )>,
     mut commands: Commands,
@@ -633,7 +634,7 @@ fn connect_spawned_run(
             attempt.clone(),
             CredentialScopeOwner::default(),
         ));
-        if scope.reports_new_findings() {
+        if scope.0.reports_new_findings() {
             // Keep result formatting out of the work brief saved for a confirmed retry.
             commands.spawn((
                 PromptSection::new(
@@ -695,7 +696,7 @@ type ScheduledReports<'w, 's> = Query<
         &'static Conversation,
         Option<&'static Work>,
         &'static mut ScheduledRun,
-        &'static ExecutionScope,
+        &'static RunScope,
         &'static CredentialScopeOwner,
         Option<&'static mut StagedReply>,
         &'static ActionAttempt,
@@ -737,7 +738,7 @@ fn on_report(
             });
             let report = if let Some(failure) = failure {
                 ScheduledReport::Failed(Box::new(failure))
-            } else if scope.reports_new_findings()
+            } else if scope.0.reports_new_findings()
                 && !matches!(incoming.author.kind, AuthorKind::Plugin(_))
             {
                 ScheduledReport::findings(reply).unwrap_or(ScheduledReport::InvalidFindings)
@@ -757,7 +758,7 @@ fn on_report(
                         commands.spawn(retry.spawn_bundle(
                             root,
                             active,
-                            *scope,
+                            scope.0,
                             model.clone(),
                             Some(prompt),
                             &completed_effects,

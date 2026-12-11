@@ -562,7 +562,7 @@ mod tests {
                 let tx = db.connection.transaction()?;
                 let message_id =
                     super::super::insert_message(&tx, bot, Role::User, "Original work")?;
-                let source = crate::agent::conversation::UserMessageSource { bot, message_id };
+                let source = crate::store::work::UserMessageSource { bot, message_id };
                 super::insert_message(&tx, bot, message_id, false)?;
                 super::super::work::admit(&tx, source)?;
                 super::save_approval(

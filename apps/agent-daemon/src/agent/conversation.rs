@@ -11,8 +11,10 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::activity_status::SET_STATUS;
+use super::attachments::inbox_part;
 use super::execution_permissions::ExecutionScopes;
 use super::memory::{ContextRefusal, LiveSources};
+use super::model_failure::{StreamProgress, classify_model_error};
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
@@ -23,12 +25,13 @@ use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
+use crate::reply_entry_id::ReplyEntryId;
 use crate::shutdown::Shutdown;
 use crate::store::{
     ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
     ReplySegment, RestoredConversation,
     scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
-    work::{Continuation, Settlement, StreamProgress, TurnFailure},
+    work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
 
 #[cfg(test)]
@@ -63,7 +66,7 @@ pub(crate) enum AgentCommand {
     RunScheduled(Box<Run>),
     ReplyCommitted {
         bot: Uuid,
-        source: Option<(MessageId, i64)>,
+        source: Option<(ReplyEntryId, i64)>,
         prompt: Option<SystemPrompt>,
     },
 }
@@ -150,12 +153,13 @@ pub(crate) fn owning_bot(
     }
 }
 
-/// Durable provenance on an HTTP Inbox delivery and the model and tool calls it informs.
-#[derive(Component, Clone, Copy, Debug)]
-pub(crate) struct UserMessageSource {
-    pub(crate) bot: Uuid,
-    pub(crate) message_id: i64,
+pub(super) fn reply_entry_id(entry: MessageId) -> ReplyEntryId {
+    ReplyEntryId(entry.get())
 }
+
+/// Durable provenance attached to an Inbox delivery and the calls it informs.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct UserMessageOrigin(pub(crate) UserMessageSource);
 
 /// The latest input's Rig Conversation entry and whether it contains user-authored text.
 #[derive(Component, Clone, Copy)]
@@ -552,7 +556,7 @@ fn deliver(world: &mut World) {
                 .get::<Connection>(agent)
                 .expect("a Bot has its admitted connection");
             for attachment in attachments {
-                match attachment.into_part(&connection.spec) {
+                match inbox_part(attachment, &connection.spec) {
                     Ok(part) => incoming.parts.push(MessagePart::Attachment(part)),
                     Err(warning) => {
                         world.resource::<ConversationWriter>().record_event(
@@ -567,7 +571,7 @@ fn deliver(world: &mut World) {
             let mut delivery = world.spawn((
                 incoming,
                 ForAgent(agent),
-                UserMessageSource { bot, message_id },
+                UserMessageOrigin(UserMessageSource { bot, message_id }),
                 execution,
             ));
             if response_input {
@@ -832,10 +836,10 @@ fn limit_subagent_tools(
 
 fn on_delivery(
     delivered: On<Add<DeliveredIn>>,
-    incoming: Query<(&DeliveredIn, &DeliveredAs, &UserMessageSource, &ForAgent)>,
+    incoming: Query<(&DeliveredIn, &DeliveredAs, &UserMessageOrigin, &ForAgent)>,
     mut commands: Commands,
 ) {
-    let Ok((&DeliveredIn(turn), &DeliveredAs(entry), &source, &ForAgent(agent))) =
+    let Ok((&DeliveredIn(turn), &DeliveredAs(entry), &UserMessageOrigin(source), &ForAgent(agent))) =
         incoming.get(delivered.entity)
     else {
         return;
@@ -850,7 +854,7 @@ fn on_delivery(
         if continuation.is_none()
             && let Some(mut observation) = world.get_mut::<LiveSources>(agent)
         {
-            observation.committed(entry, source.message_id);
+            observation.committed(reply_entry_id(entry), source.message_id);
         }
         let conversation = world
             .get::<Conversation>(agent)
@@ -994,7 +998,7 @@ fn on_model_request(
     let mut call = commands.entity(built.entity);
     delivery.source = source;
     if let Some((_, source, input, desktop)) = delivery.source {
-        call.insert((source, input));
+        call.insert((UserMessageOrigin(source), input));
         if let Some(desktop) = desktop {
             call.insert(desktop);
         }
@@ -1020,7 +1024,7 @@ fn on_tool_request(
         .filter(|(id, ..)| effect.parent == Some(*id));
     let mut call = commands.entity(added.entity);
     if let Some((_, source, input, desktop)) = input {
-        call.insert((source, input));
+        call.insert((UserMessageOrigin(source), input));
         if let Some(desktop) = desktop {
             call.insert(desktop);
         }
@@ -1064,7 +1068,7 @@ fn on_model_call_settled(
         StreamProgress::BeforeOutput
     };
     let failure = match &outcome.0 {
-        Err(error) => Some(TurnFailure::from_model_error(error, progress)),
+        Err(error) => Some(classify_model_error(error, progress)),
         Ok(Answered::Completion(response)) if turn_delivered_no_answer(&response.choice) => {
             Some(TurnFailure::EmptyModelReply)
         }
@@ -1078,7 +1082,7 @@ fn on_model_call_settled(
     }
 }
 
-type ReplySettlement = Or<(With<Turn>, (With<Incoming>, With<UserMessageSource>))>;
+type ReplySettlement = Or<(With<Turn>, (With<Incoming>, With<UserMessageOrigin>))>;
 
 fn on_settled(
     added: On<Add<Settled>>,
@@ -1223,9 +1227,10 @@ fn commit_interim_replies(
             discard_segment(&journal, bot, step.position, streams);
             continue;
         };
-        match writer.commit_interim_reply(bot, step.position, at.reply, text) {
+        let entry = reply_entry_id(at.reply);
+        match writer.commit_interim_reply(bot, step.position, entry, text) {
             Ok((record, id)) => {
-                sources.committed(at.reply, id);
+                sources.committed(entry, id);
                 turn.last_interim = Some(at.reply);
                 let frame = record.sse();
                 for stream in streams {
@@ -1319,8 +1324,8 @@ fn finish_turns(world: &mut World) {
             });
             let undelivered = if world.get::<DeliveredIn>(settled).is_none() {
                 world
-                    .get::<UserMessageSource>(settled)
-                    .map(|source| source.message_id)
+                    .get::<UserMessageOrigin>(settled)
+                    .map(|source| source.0.message_id)
             } else {
                 None
             };
@@ -1387,7 +1392,7 @@ fn finish_turns(world: &mut World) {
                     bot,
                     turn_id: turn.map_or_else(Uuid::new_v4, |turn| turn.id),
                     answer,
-                    reply,
+                    reply: reply.map(reply_entry_id),
                     duties,
                     work: Settlement {
                         started,
