@@ -37,7 +37,6 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use rig_core::conversation::MessageId;
-use rig_core::providers::openai::OpenAI;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -49,8 +48,8 @@ use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{self, Metadata, Stored, Submission};
 use crate::cards::{CardPart, CardResponse};
 use crate::settings::providers::{
-    self, DiscoveryInput, Error as ProviderError, Mutation, PreparedSave, SaveInput,
-    Status as ProviderStatus,
+    self, DiscoveryInput, DiscoveryTarget, Error as ProviderError, Mutation, PreparedSave,
+    SaveInput, Status as ProviderStatus,
 };
 use crate::settings::{Settings, SettingsStatus, SettingsUpdate, Update};
 use crate::shutdown::Shutdown;
@@ -435,7 +434,7 @@ impl Store {
     pub(crate) async fn prepare_provider_discovery(
         &self,
         input: DiscoveryInput,
-    ) -> Result<OpenAI, ProviderError> {
+    ) -> Result<DiscoveryTarget, ProviderError> {
         self.run(move |db| Ok(providers::prepare_discovery(&db.connection, input)))
             .await?
     }

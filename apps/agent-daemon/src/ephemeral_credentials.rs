@@ -36,6 +36,12 @@ impl fmt::Debug for SecretValue {
     }
 }
 
+impl From<String> for SecretValue {
+    fn from(value: String) -> Self {
+        Self::from_zeroizing(Zeroizing::new(value))
+    }
+}
+
 impl SecretValue {
     pub(crate) fn from_zeroizing(value: Zeroizing<String>) -> Self {
         Self(value)

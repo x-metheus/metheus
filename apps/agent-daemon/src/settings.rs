@@ -3,31 +3,28 @@ pub(crate) mod providers;
 use std::env;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use rig_core::catalog::{Catalog, ModelSpec};
-use rig_core::completion::{Accepts, ReplayTarget};
-use rig_core::driver::{DynModel, Model};
-use rig_core::operation::Completion;
-use rig_core::providers::anthropic::AnthropicConfig;
-use rig_core::providers::openai::OpenAIConfig;
-use rig_core::providers::registry::ProviderId;
-use rig_core::serve::{ErasedHandler, Serve, adapters::ModelAdapter};
-use rig_core::wire::Secret;
-use rig_ecs::{effects::Handler, model::Connection as RigConnection};
+#[cfg(test)]
+use rig_core::{completion::Accepts, serve::Serve};
+use rig_ecs::model::Connection as RigConnection;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
+use crate::agent::providers::connect_builtin;
+#[cfg(test)]
+use crate::agent::providers::model_connection;
 use crate::env_or;
+use crate::ephemeral_credentials::SecretValue;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Provider {
+pub(crate) enum Provider {
     OpenAi,
     Anthropic,
 }
 
 impl Provider {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
@@ -76,13 +73,13 @@ pub(crate) struct SettingsUpdate {
     provider: Provider,
     model: String,
     #[serde(default, deserialize_with = "deserialize_optional_secret")]
-    api_key: Option<Secret>,
+    api_key: Option<SecretValue>,
 }
 
-pub(crate) fn deserialize_optional_secret<'de, D: Deserializer<'de>>(
+pub(crate) fn deserialize_optional_secret<'de, D: Deserializer<'de>, S: From<String>>(
     deserializer: D,
-) -> Result<Option<Secret>, D::Error> {
-    String::deserialize(deserializer).map(|key| Some(Secret::from(key)))
+) -> Result<Option<S>, D::Error> {
+    String::deserialize(deserializer).map(|key| Some(S::from(key)))
 }
 
 pub(crate) enum Update {
@@ -142,38 +139,14 @@ impl Endpoints {
         provider: Provider,
         model_id: String,
         source: Source,
-        key: Secret,
+        key: SecretValue,
     ) -> ConfiguredModel {
-        let (model, accepts): (DynModel<Completion>, Accepts) = match provider {
-            Provider::OpenAi => {
-                let mut config = OpenAIConfig::new(key);
-                if let Some(url) = &self.openai {
-                    config = config.with_base_url(url);
-                }
-                let model = config.client().chat(&model_id);
-                let accepts = model.wire.accepts(&model_id);
-                (model.into(), accepts)
-            }
-            Provider::Anthropic => {
-                let mut config = AnthropicConfig::new(key);
-                if let Some(url) = &self.anthropic {
-                    config = config.with_base_url(url);
-                }
-                let mut wire = config.completion(&model_id);
-                // Rig supplies catalog limits. Messages requires a limit for gateway aliases too.
-                wire.default_max_tokens.get_or_insert(1024);
-                let accepts = wire.accepts(&model_id);
-                (Model::new(wire, rig_reqwest::shared()).into(), accepts)
-            }
+        let endpoint = match provider {
+            Provider::OpenAi => self.openai.as_deref(),
+            Provider::Anthropic => self.anthropic.as_deref(),
         };
         ConfiguredModel {
-            connection: model_connection(
-                provider,
-                &model_id,
-                accepts,
-                ModelTokenLimits::default(),
-                |label| ModelAdapter::<Completion>::new(label, model),
-            ),
+            connection: connect_builtin(provider, &model_id, endpoint, &key),
             selection: Selection {
                 provider: provider.name(),
                 name: None,
@@ -185,43 +158,10 @@ impl Endpoints {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ModelTokenLimits {
-    context_window: Option<u32>,
-    max_input_tokens: Option<u32>,
-    max_output_tokens: Option<u32>,
-}
-
-fn model_connection<H: Serve + 'static>(
-    provider: Provider,
-    model_id: &str,
-    accepts: Accepts,
-    limits: ModelTokenLimits,
-    handler: impl FnOnce(String) -> H,
-) -> RigConnection {
-    let provider = ProviderId::catalog(provider.name()).expect("built-in Rig provider");
-    let known = Catalog::builtin().get(provider, model_id);
-    // Rig's bare spec disables tools. Use the provider wire capabilities for gateway aliases.
-    let mut spec = ModelSpec::new(provider, model_id)
-        .with_tools(accepts.tools && known.as_ref().is_none_or(|known| known.spec.tools));
-    spec.input.image = known
-        .as_ref()
-        .map_or(accepts.user_images, |known| known.spec.input.image);
-    if let Some(known) = known {
-        spec.context_window = known.spec.context_window;
-        spec.max_input_tokens = known.spec.max_input_tokens;
-        spec.max_output_tokens = known.spec.max_output_tokens;
-    }
-    // An advertised input capacity describes this connection, even if an alias matches the catalog.
-    if limits.context_window.is_some() || limits.max_input_tokens.is_some() {
-        spec.context_window = limits.context_window;
-        spec.max_input_tokens = limits.max_input_tokens;
-    }
-    spec.max_output_tokens = limits.max_output_tokens.or(spec.max_output_tokens);
-    let handler = handler(spec.reference());
-    RigConnection {
-        spec: spec.into(),
-        handler: Handler(ErasedHandler::new(handler)),
-    }
+pub(crate) struct ModelTokenLimits {
+    pub(crate) context_window: Option<u32>,
+    pub(crate) max_input_tokens: Option<u32>,
+    pub(crate) max_output_tokens: Option<u32>,
 }
 
 pub(crate) struct Settings {
@@ -366,12 +306,12 @@ impl Settings {
 }
 
 fn bootstrap(endpoints: &Endpoints) -> Result<Option<ConfiguredModel>> {
-    let key = env_or("OPENAI_API_KEY", "")?;
-    if key.trim().is_empty() {
+    let key = SecretValue::from(env_or("OPENAI_API_KEY", "")?);
+    if key.expose().trim().is_empty() {
         return Ok(None);
     }
     ensure!(
-        valid_header_token(&key),
+        valid_header_token(key.expose()),
         "OPENAI_API_KEY must be a nonempty HTTP token"
     );
     let model = env_or("METHEUS_AGENT_MODEL", "gpt-4.1-mini")?;
@@ -383,7 +323,7 @@ fn bootstrap(endpoints: &Endpoints) -> Result<Option<ConfiguredModel>> {
         Provider::OpenAi,
         model,
         Source::Environment,
-        Secret::from(key),
+        key,
     )))
 }
 
@@ -412,7 +352,7 @@ fn base_url(name: &str, value: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn valid_model(model: &str) -> bool {
+pub(crate) fn valid_model(model: &str) -> bool {
     !model.is_empty() && model.trim() == model && !model.chars().any(char::is_control)
 }
 
@@ -420,17 +360,19 @@ pub(crate) fn valid_header_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn read_key(db: &Connection, provider: Provider) -> Result<Option<Secret>> {
-    let key: Option<String> = db
+fn read_key(db: &Connection, provider: Provider) -> Result<Option<SecretValue>> {
+    let key = db
         .query_row(
             "SELECT api_key FROM provider_credentials WHERE provider = ?1",
             [provider.name()],
-            |row| row.get(0),
+            |row| row.get::<_, String>(0).map(SecretValue::from),
         )
         .optional()?;
-    key.map(|key| {
-        ensure!(valid_header_token(&key), "invalid saved provider API key");
-        Ok(Secret::from(key))
-    })
-    .transpose()
+    if let Some(key) = &key {
+        ensure!(
+            valid_header_token(key.expose()),
+            "invalid saved provider API key"
+        );
+    }
+    Ok(key)
 }
