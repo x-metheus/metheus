@@ -1,198 +1,17 @@
-//! Saved OpenAI-compatible Responses connections and model discovery.
-
-mod responses;
-
-use std::fmt;
-use std::sync::{Arc, LazyLock, OnceLock};
-use std::time::{Duration, Instant};
+//! Saved OpenAI-compatible Responses configurations and discovery inputs.
 
 use anyhow::{Context, ensure};
-use futures::StreamExt;
-use reqwest::StatusCode;
-use rig_core::completion::ReplayTarget;
-use rig_core::error::ProviderError;
-use rig_core::http_client::{
-    self, Bytes, HttpClientExt, LazyBody, Method, MultipartForm, Request, Response,
-    StreamingResponse,
-};
-use rig_core::model::ModelList;
-use rig_core::providers::openai::{OpenAI, OpenAIConfig, wire::Auth};
-use rig_core::serve::adapters::ModelAdapter;
-use rig_core::wire::Secret;
-use rig_reqwest::ReqwestClient;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use self::responses::ResponsesHandler;
-use crate::network;
+use crate::agent::providers::connect_responses;
+use crate::ephemeral_credentials::SecretValue;
 
 use super::{
-    ConfiguredModel, ModelTokenLimits, Provider, Selection, Settings, Source, base_url,
-    deserialize_optional_secret, model_connection, valid_header_token, valid_model,
+    ConfiguredModel, ModelTokenLimits, Selection, Settings, Source, base_url,
+    deserialize_optional_secret, valid_header_token, valid_model,
 };
-
-const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
-
-// Match Rig's limit for ChatGPT account model discovery.
-pub(crate) const MODEL_LIST_LIMIT_MIB: u32 = 8;
-const MODEL_LIST_LIMIT: usize = MODEL_LIST_LIMIT_MIB as usize * 1024 * 1024;
-
-static HTTP: LazyLock<Result<ProviderHttp, reqwest::Error>> = LazyLock::new(|| {
-    let client = network::public_service_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(DISCOVERY_TIMEOUT)
-        .build()?;
-    Ok(ProviderHttp {
-        client: ReqwestClient::from(client),
-        discovery: None,
-    })
-});
-
-#[derive(Clone)]
-struct ProviderHttp {
-    client: ReqwestClient,
-    discovery: Option<Arc<ModelLimitDiscovery>>,
-}
-
-struct ModelLimitDiscovery {
-    model: String,
-    limits: OnceLock<ModelTokenLimits>,
-}
-
-impl HttpClientExt for ProviderHttp {
-    fn send(
-        &self,
-        request: Request<Bytes>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + Send + 'static {
-        let Self { client, discovery } = self.clone();
-        async move {
-            if request.method() != Method::GET {
-                return client.send(request).await;
-            }
-            let (parts, mut stream) = client.send_streaming(request).await?.into_parts();
-            let success = parts.status.is_success();
-            let body: LazyBody = Box::pin(async move {
-                let mut body = Vec::new();
-                while let Some(chunk) = stream.next().await {
-                    let chunk = chunk?;
-                    if chunk.len() > MODEL_LIST_LIMIT - body.len() {
-                        return Err(http_client::Error::permanent(ModelListTooLarge));
-                    }
-                    body.extend_from_slice(&chunk);
-                }
-                if success
-                    && let Some(normalized) = normalize_model_list(&body, discovery.as_deref())
-                {
-                    return Ok(Bytes::from(normalized));
-                }
-                Ok(Bytes::from(body))
-            });
-            Ok(Response::from_parts(parts, body))
-        }
-    }
-
-    fn send_multipart(
-        &self,
-        request: Request<MultipartForm>,
-    ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + Send + 'static {
-        self.client.send_multipart(request)
-    }
-
-    async fn send_streaming(
-        &self,
-        request: Request<Bytes>,
-    ) -> http_client::Result<StreamingResponse> {
-        self.client.send_streaming(request).await
-    }
-}
-
-// Remove the ProviderHttp model-list normalization once Rig ignores malformed token
-// fields per entry and selects the first positive u32 in each precedence list.
-// For context, use context_window, context_length, max_context_length, then
-// max_model_len. For input, use max_input_tokens. For output, use max_output_tokens,
-// max_completion_tokens, then top_provider.max_completion_tokens.
-// Keep the MODEL_LIST_LIMIT byte cap enforced when removing the workaround.
-fn normalize_model_list(body: &[u8], discovery: Option<&ModelLimitDiscovery>) -> Option<Vec<u8>> {
-    let mut reply: Value = serde_json::from_slice(body).ok()?;
-    let entries = reply.get_mut("data")?.as_array_mut()?;
-    if let Some(discovery) = discovery
-        && let Some(entry) = entries
-            .iter()
-            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(discovery.model.as_str()))
-    {
-        let read = |field| entry.get(field).and_then(positive_tokens);
-        let limits = ModelTokenLimits {
-            context_window: read("context_window")
-                .or_else(|| read("context_length"))
-                .or_else(|| read("max_context_length"))
-                .or_else(|| read("max_model_len")),
-            max_input_tokens: read("max_input_tokens"),
-            max_output_tokens: read("max_output_tokens")
-                .or_else(|| read("max_completion_tokens"))
-                .or_else(|| {
-                    entry
-                        .pointer("/top_provider/max_completion_tokens")
-                        .and_then(positive_tokens)
-                }),
-        };
-        let _ = discovery.limits.set(limits);
-    }
-
-    let mut changed = false;
-    for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
-        changed |= remove_invalid_counts(
-            entry,
-            &[
-                "context_window",
-                "context_length",
-                "max_context_length",
-                "max_completion_tokens",
-            ],
-        );
-        if let Some(provider) = entry.get_mut("top_provider") {
-            if let Some(provider) = provider.as_object_mut() {
-                changed |= remove_invalid_counts(provider, &["max_completion_tokens"]);
-            } else if !provider.is_null() {
-                entry.remove("top_provider");
-                changed = true;
-            }
-        }
-    }
-    changed.then(|| serde_json::to_vec(&reply).ok()).flatten()
-}
-
-fn positive_tokens(value: &Value) -> Option<u32> {
-    u32::try_from(value.as_u64()?)
-        .ok()
-        .filter(|&tokens| tokens > 0)
-}
-
-fn remove_invalid_counts(entry: &mut Map<String, Value>, fields: &[&str]) -> bool {
-    let mut changed = false;
-    for field in fields {
-        if entry
-            .get(*field)
-            .is_some_and(|value| !value.is_null() && positive_tokens(value).is_none())
-        {
-            entry.remove(*field);
-            changed = true;
-        }
-    }
-    changed
-}
-
-#[derive(Debug)]
-struct ModelListTooLarge;
-
-impl fmt::Display for ModelListTooLarge {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "model list exceeds the {MODEL_LIST_LIMIT}-byte limit")
-    }
-}
-
-impl std::error::Error for ModelListTooLarge {}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[cfg_attr(test, derive(specta::Type))]
@@ -208,7 +27,7 @@ pub(crate) struct DiscoveryInput {
     base_url: String,
     authentication: Authentication,
     #[serde(default, deserialize_with = "deserialize_optional_secret")]
-    api_key: Option<Secret>,
+    api_key: Option<SecretValue>,
     id: Option<Uuid>,
 }
 
@@ -220,7 +39,7 @@ pub(crate) struct SaveInput {
     base_url: String,
     authentication: Authentication,
     #[serde(default, deserialize_with = "deserialize_optional_secret")]
-    api_key: Option<Secret>,
+    api_key: Option<SecretValue>,
     revision: Option<i64>,
 }
 
@@ -279,11 +98,57 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
+/// Normalized provider endpoint and the credential selected for it.
+#[derive(Debug)]
+pub(crate) struct DiscoveryTarget {
+    base_url: String,
+    api_key: Option<SecretValue>,
+}
+
+impl DiscoveryTarget {
+    fn new(base_url: String, api_key: Option<SecretValue>) -> anyhow::Result<Self> {
+        if let Some(key) = &api_key {
+            ensure!(
+                valid_header_token(key.expose()),
+                "invalid saved provider API key"
+            );
+        }
+        Ok(Self { base_url, api_key })
+    }
+
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub(crate) fn api_key(&self) -> Option<&SecretValue> {
+        self.api_key.as_ref()
+    }
+}
+
+/// Candidate configuration and expected revision captured before network validation.
+#[derive(Debug)]
 pub(crate) struct PreparedSave {
     edit: Option<(Uuid, i64)>,
     name: String,
     model: String,
-    client: OpenAI,
+    target: DiscoveryTarget,
+}
+
+impl PreparedSave {
+    pub(crate) fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub(crate) fn target(&self) -> &DiscoveryTarget {
+        &self.target
+    }
+
+    pub(crate) fn validated(self, limits: ModelTokenLimits) -> ValidatedSave {
+        ValidatedSave {
+            prepared: self,
+            limits,
+        }
+    }
 }
 
 pub(crate) enum Mutation {
@@ -291,41 +156,18 @@ pub(crate) enum Mutation {
     Activate(Uuid),
 }
 
+/// Candidate configuration with the selected model's discovered token limits.
+#[derive(Debug)]
 pub(crate) struct ValidatedSave {
     prepared: PreparedSave,
     limits: ModelTokenLimits,
-}
-
-impl PreparedSave {
-    pub(crate) async fn validate(self) -> Result<Mutation, Error> {
-        let discovery = Arc::new(ModelLimitDiscovery {
-            model: self.model.clone(),
-            limits: OnceLock::new(),
-        });
-        let http = ProviderHttp {
-            discovery: Some(Arc::clone(&discovery)),
-            ..provider_http()?
-        };
-        let client = self.client.config().clone().connect(http);
-        if !list_models(&client)
-            .await?
-            .iter()
-            .any(|model| model.id == self.model)
-        {
-            return Err(Error::ModelUnavailable);
-        }
-        Ok(Mutation::Save(Box::new(ValidatedSave {
-            prepared: self,
-            limits: discovery.limits.get().copied().unwrap_or_default(),
-        })))
-    }
 }
 
 struct Saved {
     name: String,
     base_url: String,
     model: String,
-    api_key: Option<Secret>,
+    api_key: Option<SecretValue>,
     revision: i64,
     limits: ModelTokenLimits,
 }
@@ -342,7 +184,7 @@ impl Saved {
                     name: row.get(0)?,
                     base_url: row.get(1)?,
                     model: row.get(2)?,
-                    api_key: row.get::<_, Option<String>>(3)?.map(Secret::from),
+                    api_key: row.get::<_, Option<String>>(3)?.map(SecretValue::from),
                     revision: row.get(4)?,
                     limits: ModelTokenLimits {
                         context_window: row.get(5)?,
@@ -356,14 +198,15 @@ impl Saved {
     }
 
     fn connect(self, id: Uuid) -> anyhow::Result<ConfiguredModel> {
-        Ok(responses_connection(
-            client(self.base_url, self.api_key)?,
+        let target = DiscoveryTarget::new(self.base_url, self.api_key)?;
+        responses_connection(
+            &target,
             self.name,
             self.model,
             id,
             self.revision,
             self.limits,
-        ))
+        )
     }
 }
 
@@ -415,8 +258,11 @@ pub(crate) fn status(db: &Connection) -> rusqlite::Result<Status> {
     })
 }
 
-pub(crate) fn prepare_discovery(db: &Connection, input: DiscoveryInput) -> Result<OpenAI, Error> {
-    prepare_client(
+pub(crate) fn prepare_discovery(
+    db: &Connection,
+    input: DiscoveryInput,
+) -> Result<DiscoveryTarget, Error> {
+    prepare_target(
         db,
         input.id,
         &input.base_url,
@@ -443,7 +289,7 @@ pub(crate) fn prepare_save(
     if !valid_model(&input.model) {
         return Err(Error::InvalidModel);
     }
-    let client = prepare_client(
+    let target = prepare_target(
         db,
         id,
         &input.base_url,
@@ -455,18 +301,18 @@ pub(crate) fn prepare_save(
         edit: id.zip(input.revision),
         name: name.to_owned(),
         model: input.model,
-        client,
+        target,
     })
 }
 
-fn prepare_client(
+fn prepare_target(
     db: &Connection,
     id: Option<Uuid>,
     url: &str,
     authentication: Authentication,
-    key: Option<Secret>,
+    key: Option<SecretValue>,
     expected_revision: Option<i64>,
-) -> Result<OpenAI, Error> {
+) -> Result<DiscoveryTarget, Error> {
     let base_url = base_url("baseUrl", url).map_err(|_| Error::InvalidBaseUrl)?;
     let saved = id
         .map(|id| Saved::read(db, id)?.ok_or(Error::NotFound))
@@ -490,7 +336,7 @@ fn prepare_client(
                 .ok_or(Error::CredentialRequired)?,
         ),
     };
-    Ok(client(base_url, key)?)
+    Ok(DiscoveryTarget::new(base_url, key)?)
 }
 
 impl Settings {
@@ -511,13 +357,12 @@ impl Settings {
                             edit,
                             name,
                             model,
-                            client,
+                            target,
                         },
                     limits,
                 } = *save;
                 let id = edit.map_or_else(Uuid::new_v4, |(id, _)| id);
-                let config = client.config();
-                let api_key = (!config.api_key.is_empty()).then_some(config.api_key.expose());
+                let api_key = target.api_key().map(SecretValue::expose);
                 let revision = if let Some((_, revision)) = edit {
                     let next_revision = revision
                         .checked_add(1)
@@ -531,7 +376,7 @@ impl Settings {
                         params![
                             id.as_bytes(),
                             name,
-                            config.base_url,
+                            target.base_url(),
                             model,
                             api_key,
                             revision,
@@ -551,7 +396,7 @@ impl Settings {
                          (id, name, base_url, model, api_key, context_window, max_input_tokens, max_output_tokens)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
-                            id.as_bytes(), name, config.base_url, model, api_key,
+                            id.as_bytes(), name, target.base_url(), model, api_key,
                             limits.context_window, limits.max_input_tokens, limits.max_output_tokens,
                         ],
                     )?;
@@ -560,8 +405,13 @@ impl Settings {
                     }
                     0
                 };
-                (current_id(&transaction)? == Some(id))
-                    .then(|| responses_connection(client, name, model, id, revision, limits))
+                if current_id(&transaction)? == Some(id) {
+                    Some(responses_connection(
+                        &target, name, model, id, revision, limits,
+                    )?)
+                } else {
+                    None
+                }
             }
             Mutation::Activate(id) => {
                 let saved = Saved::read(&transaction, id)?.ok_or(Error::NotFound)?;
@@ -600,122 +450,29 @@ fn select(db: &Connection, id: Uuid) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn provider_http() -> anyhow::Result<ProviderHttp> {
-    HTTP.as_ref()
-        .cloned()
-        .map_err(|_| anyhow::anyhow!("could not initialize custom provider transport"))
-}
-
-fn client(base_url: String, key: Option<Secret>) -> anyhow::Result<OpenAI> {
-    let config = match key {
-        Some(key) => {
-            ensure!(
-                valid_header_token(key.expose()),
-                "invalid saved provider API key"
-            );
-            OpenAIConfig::new(key)
-        }
-        None => OpenAIConfig::new("").with_auth(Auth::OptionalBearer),
-    };
-    Ok(config.with_base_url(base_url).connect(provider_http()?))
-}
-
-async fn list_models(client: &OpenAI) -> Result<ModelList, Error> {
-    let started = Instant::now();
-    let result = tokio::time::timeout(DISCOVERY_TIMEOUT, client.list_models()).await;
-    let duration_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-    match result {
-        Ok(Ok(models)) => {
-            tracing::info!(
-                duration_ms,
-                model_count = models.len(),
-                "Provider models listed"
-            );
-            Ok(models)
-        }
-        Ok(Err(error)) => Err(discovery_error(
-            &error,
-            !client.config().api_key.is_empty(),
-            duration_ms,
-        )),
-        Err(_) => {
-            tracing::warn!(
-                duration_ms,
-                code = "provider_discovery_timeout",
-                "Provider model discovery timed out"
-            );
-            Err(Error::DiscoveryTimeout)
-        }
-    }
-}
-
-pub(crate) async fn discover(client: &OpenAI) -> Result<Vec<String>, Error> {
-    let mut models: Vec<_> = list_models(client)
-        .await?
-        .into_iter()
-        .map(|model| model.id)
-        .filter(|id| valid_model(id))
-        .collect();
-    models.sort_unstable();
-    models.dedup();
-    Ok(models)
-}
-
-fn discovery_error(error: &ProviderError, supplied_key: bool, duration_ms: u64) -> Error {
-    let status = error.provider_response_status();
-    let (failure, code) = if matches!(error, ProviderError::InvalidAuthentication(_))
-        || matches!(
-            status,
-            Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-        ) {
-        let failure = if supplied_key {
-            Error::AuthenticationFailed
-        } else {
-            Error::AuthenticationRequired
-        };
-        (failure, "provider_authentication_failed")
-    } else if matches!(error, ProviderError::Http(error)
-        if matches!(&**error, http_client::Error::Permanent(cause) if cause.is::<ModelListTooLarge>()))
-    {
-        (Error::ModelListTooLarge, "provider_model_list_too_large")
-    } else {
-        (Error::DiscoveryFailed, "provider_discovery_failed")
-    };
-    tracing::warn!(
-        duration_ms,
-        upstream_status = ?status.map(|status| status.as_u16()),
-        code,
-        "Provider model discovery failed"
-    );
-    failure
-}
-
 fn responses_connection(
-    client: OpenAI,
+    target: &DiscoveryTarget,
     name: String,
-    model_id: String,
+    model: String,
     id: Uuid,
     revision: i64,
     limits: ModelTokenLimits,
-) -> ConfiguredModel {
-    let model = client.responses(&model_id);
-    let accepts = model.wire.accepts(&model_id);
-    ConfiguredModel {
-        connection: model_connection(Provider::OpenAi, &model_id, accepts, limits, |label| {
-            ResponsesHandler::new(ModelAdapter::new(label, model), id, revision)
-        }),
+) -> anyhow::Result<ConfiguredModel> {
+    Ok(ConfiguredModel {
+        connection: connect_responses(target, &model, id, revision, limits)?,
         selection: Selection {
             provider: "custom",
             name: Some(name),
-            model: model_id,
+            model,
             source: Source::Saved,
         },
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Authentication, Error, ModelTokenLimits, Mutation, SaveInput};
+    use crate::agent::providers::validate_save;
     use crate::settings::Settings;
     use crate::store::schema;
     use axum::{Json, Router, extract::Path, http::HeaderMap, routing::get};
@@ -786,10 +543,11 @@ mod tests {
             revision: Some(0),
         };
         let edit = super::prepare_save(&db, Some(saved_id), saved_edit).unwrap();
+        let edit = validate_save(edit).await.unwrap();
         settings
             .mutate_provider(
                 &mut db,
-                edit.validate().await.unwrap(),
+                Mutation::Save(Box::new(edit)),
                 Default::default(),
                 0,
             )
@@ -810,10 +568,11 @@ mod tests {
             revision: None,
         };
         let create = super::prepare_save(&db, None, fresh).unwrap();
+        let create = validate_save(create).await.unwrap();
         let saved = settings
             .mutate_provider(
                 &mut db,
-                create.validate().await.unwrap(),
+                Mutation::Save(Box::new(create)),
                 Default::default(),
                 0,
             )
@@ -858,10 +617,11 @@ mod tests {
             revision: Some(1),
         };
         let edit = super::prepare_save(&db, Some(saved_id), vllm_edit).unwrap();
+        let edit = validate_save(edit).await.unwrap();
         restored
             .mutate_provider(
                 &mut db,
-                edit.validate().await.unwrap(),
+                Mutation::Save(Box::new(edit)),
                 Default::default(),
                 0,
             )

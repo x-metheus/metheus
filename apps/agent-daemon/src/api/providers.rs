@@ -7,10 +7,9 @@ use axum::{Json, Router};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::agent::providers::{MODEL_LIST_LIMIT_MIB, discover, validate_save};
 use crate::settings::SwitchConfirmation;
-use crate::settings::providers::{
-    DiscoveryInput, Error, MODEL_LIST_LIMIT_MIB, Mutation, SaveInput, Status, discover,
-};
+use crate::settings::providers::{DiscoveryInput, Error, Mutation, SaveInput, Status};
 
 use super::request::{RequestJson, RequestPath, RequestQuery};
 use super::{ApiError, Daemon, DaemonProblem, SWITCH_CONFIRMATION_REQUIRED, store_error};
@@ -51,8 +50,8 @@ async fn save(
     input: SaveInput,
 ) -> Result<Json<Status>, ApiError> {
     let prepared = daemon.store.prepare_provider_save(id, input).await?;
-    let mutation = prepared.validate().await?;
-    mutate(&daemon, mutation, confirmation).await
+    let validated = validate_save(prepared).await?;
+    mutate(&daemon, Mutation::Save(Box::new(validated)), confirmation).await
 }
 
 async fn activate(
@@ -87,9 +86,9 @@ async fn models(
     State(daemon): State<Daemon>,
     RequestJson(input): RequestJson<DiscoveryInput>,
 ) -> Result<Json<Models>, ApiError> {
-    let client = daemon.store.prepare_provider_discovery(input).await?;
+    let target = daemon.store.prepare_provider_discovery(input).await?;
     Ok(Json(Models {
-        models: discover(&client).await?,
+        models: discover(&target).await?,
     }))
 }
 
