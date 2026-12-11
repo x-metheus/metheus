@@ -264,8 +264,7 @@ fn serve(
     if instance.config.http_request_enabled {
         agent::http_request::register(&mut app);
     }
-    app.insert_resource(recall.clone());
-    recall::register(&mut app);
+    agent::recall::register(&mut app, recall.clone());
     agent::mcp::register(&mut app, mcp.clone());
     web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());

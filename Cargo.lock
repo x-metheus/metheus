@@ -4076,7 +4076,6 @@ dependencies = [
  "rig-basics",
  "rig-core",
  "rig-ecs",
- "rig-fastembed",
  "rig-harness",
  "rig-reqwest",
  "ring",
@@ -6015,17 +6014,6 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "web-time",
-]
-
-[[package]]
-name = "rig-fastembed"
-version = "0.47.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5843da4eedc8234fca4aac9c2341ab0121c0318cdcc0303061488378ebc18c2"
-dependencies = [
- "fastembed",
- "futures",
- "rig-core",
 ]
 
 [[package]]

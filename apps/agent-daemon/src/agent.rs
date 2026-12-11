@@ -14,6 +14,7 @@ pub(crate) mod mcp;
 pub(crate) mod memory;
 mod model_failure;
 pub(crate) mod providers;
+pub(crate) mod recall;
 mod recovery;
 mod redirect;
 pub(crate) mod reply_images;
