@@ -1,0 +1,22 @@
+[package]
+name = "metheus-local-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+cap-fs-ext.workspace = true
+cap-std.workspace = true
+metheus-credential-redaction.workspace = true
+metheus-private-fs.workspace = true
+sha2 = "0.11"
+thiserror = "2"
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
