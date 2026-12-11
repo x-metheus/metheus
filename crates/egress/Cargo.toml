@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 reqwest.workspace = true
 thiserror = "2"
-tokio = { workspace = true, features = ["net", "time"] }
+tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

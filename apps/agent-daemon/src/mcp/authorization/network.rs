@@ -14,8 +14,8 @@ use url::{Host, Origin, form_urlencoded};
 
 use super::Error;
 use crate::network::{
-    CONNECT_TIMEOUT, PinError, REQUEST_TIMEOUT, URL_LIMIT, egress_client_builder, pinned_client,
-    public_ip, system_lookup, trusted_local_ip,
+    CONNECT_TIMEOUT, PinError, REQUEST_TIMEOUT, egress_client_builder, pinned_client, public_ip,
+    system_lookup, trusted_local_ip,
 };
 
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -126,7 +126,6 @@ impl Network {
 
 pub(super) fn web_url(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http")
-        && url.as_str().len() <= URL_LIMIT
         && url.host().is_some()
         && url.username().is_empty()
         && url.password().is_none()
@@ -284,6 +283,18 @@ struct OAuthErrorResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_oauth_endpoint_with_a_long_query() {
+        let url = Url::parse(&format!(
+            "https://auth.example.org/token?resource={}",
+            "a".repeat(9 * 1024),
+        ))
+        .expect("valid fixture URL");
+        Network::default()
+            .validate_url(&url)
+            .expect("accept a valid token endpoint with a long query");
+    }
 
     #[tokio::test]
     async fn keeps_public_dns_addresses_for_untrusted_https_origins() {

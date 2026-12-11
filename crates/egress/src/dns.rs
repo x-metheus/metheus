@@ -1,14 +1,10 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use tokio::net::lookup_host;
-use tokio::time::timeout;
 
 use crate::public_ip;
-
-const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Chooses how to handle a DNS answer containing addresses outside the allowed network class.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,7 +50,7 @@ pub fn public_name(host: &str) -> bool {
 
 /// Resolves absolute DNS names and supplies only checked public addresses to reqwest.
 ///
-/// Callers must validate IP literals separately because the connector skips DNS for them.
+/// Callers set request deadlines and validate IP literals, which bypass DNS.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PublicDns;
 
@@ -65,7 +61,7 @@ pub enum PublicDnsError {
     /// The name is ineligible, or its DNS answer is empty or includes a nonpublic address.
     #[error("destination is outside the public Web")]
     OutsidePublicWeb,
-    /// The DNS lookup failed or timed out.
+    /// The system resolver returned a lookup error.
     #[error("could not resolve the destination")]
     Lookup(#[from] io::Error),
 }
@@ -79,9 +75,9 @@ impl Resolve for PublicDns {
             }
             // Avoid the DNS search path. The connector uses this answer directly.
             let absolute = format!("{}.", host.trim_end_matches('.'));
-            let addresses = timeout(DNS_TIMEOUT, lookup_host((absolute.as_str(), 0)))
+            let addresses = lookup_host((absolute.as_str(), 0))
                 .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS lookup timed out"))??;
+                .map_err(PublicDnsError::Lookup)?;
             let checked = AddressSelection::RequireAll
                 .select(addresses, public_ip)
                 .ok_or(PublicDnsError::OutsidePublicWeb)?;
@@ -93,6 +89,24 @@ impl Resolve for PublicDns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn preserves_lookup_errors_for_callers() {
+        // A NUL byte makes the system lookup fail before sending a DNS query.
+        let name = "invalid\0host.example.org"
+            .parse()
+            .expect("resolver name accepts the fixture");
+        let Err(error) = PublicDns.resolve(name).await else {
+            panic!("system lookup accepted a host containing a NUL byte");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<PublicDnsError>(),
+                Some(PublicDnsError::Lookup(_))
+            ),
+            "expected a typed DNS lookup error, got {error:?}"
+        );
+    }
 
     #[test]
     fn checks_public_dns_answers_before_returning_addresses() {

@@ -94,7 +94,7 @@ impl Destination {
         }
     }
 
-    pub(super) fn allows_ip(&self, ip: IpAddr) -> bool {
+    fn allows_ip(&self, ip: IpAddr) -> bool {
         let policy = if self.0.scheme() == "http" {
             AddressPolicy::PrivateHttp
         } else {
@@ -282,6 +282,43 @@ mod tests {
                 })
                 .await;
             assert!(matches!(result, Err(Failure::NetworkClass)));
+        }
+    }
+
+    #[tokio::test]
+    async fn private_http_rejects_any_disallowed_dns_address() {
+        let destination = destination("http://local.internal/v1").expect("valid fixture URL");
+        let addr = |address: &str| {
+            address
+                .parse::<SocketAddr>()
+                .expect("valid fixture address")
+        };
+        let loopback = addr("127.0.0.1:80");
+        destination
+            .client_with_lookup(async |host, port| {
+                assert_eq!((host, port), ("local.internal", 80));
+                Ok(vec![loopback, addr("10.0.0.1:80"), addr("[fd00::1]:80")])
+            })
+            .await
+            .expect("pin a client using private and loopback addresses");
+        for denied in [
+            "8.8.8.8:80",
+            "169.254.169.254:80",
+            "100.64.0.1:80",
+            "0.0.0.0:80",
+            "224.0.0.1:80",
+            "[fe80::1]:80",
+            "[ff00::1]:80",
+            "[::]:80",
+            "[::ffff:169.254.1.2]:80",
+        ] {
+            let result = destination
+                .client_with_lookup(async |_, _| Ok(vec![loopback, addr(denied)]))
+                .await;
+            assert!(
+                matches!(result, Err(Failure::NetworkClass)),
+                "expected a network class failure for a DNS answer containing {denied}"
+            );
         }
     }
 }
