@@ -35,10 +35,9 @@ export { BotQuestionCard } from "./BotQuestionCard.tsx";
 
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
+export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
   bot: AgentBot;
-  baseUrl: string;
-  scope?: ConnectionScope;
+  scope: ConnectionScope;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
   unconfiguredSettings?: AgentSettings | undefined;
@@ -86,7 +85,7 @@ export function AgentConversationView({ bot, baseUrl, scope, feed, cache, unconf
         const { request } = part;
         const id = `credential-request-${request.id}`;
         return <MessageScrollerItem key={id} messageId={id} id={id} tabIndex={-1}>
-          <CredentialRequestCard request={request} scope={scope ?? { expectedOrigin: baseUrl, connectionGeneration: "0" }} disabled={connection !== "connected"} />
+          <CredentialRequestCard request={request} scope={scope} disabled={connection !== "connected"} />
         </MessageScrollerItem>;
       }
       case "response-work": {

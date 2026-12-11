@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { maxAttachments, type DraftAttachment } from "./agentAttachments.ts";
 import {
   agentDaemon,
@@ -28,7 +28,7 @@ import {
 } from "./agentDaemon.ts";
 import { isInteractiveCard } from "./botCardGraph.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
-import { waitFor } from "./daemonIpc.ts";
+import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
@@ -493,8 +493,7 @@ export async function submitCardResponse(
     reconcileCardSubmission(feed, message);
   } catch (error) {
     if (feed.cardSubmission !== attempt) return;
-    const daemonError = error instanceof DaemonError ? error : undefined;
-    if (error instanceof ProtocolMismatch || daemonError?.status === 401) {
+    if (isTerminalDaemonError(error)) {
       delete feed.cardSubmission;
     } else if (error instanceof DaemonError && (error.code === "provider_unconfigured" ||
       error.code === "shell_daemon_certificate_untrusted" || error.code === "desktop_connection_changed" ||
@@ -526,7 +525,7 @@ function appendDraftAttachments(
   return { next: [...current, ...incoming] };
 }
 
-function createDaemonConversationTransport(scope?: ConnectionScope): ConversationTransport {
+function createDaemonConversationTransport(scope: ConnectionScope): ConversationTransport {
   return {
     verifyConnection: signal => probePairedDaemonProtocol(signal, scope),
     conversation: (botId, signal) => agentDaemon.conversation(botId, signal, scope),
@@ -542,31 +541,21 @@ function createDaemonConversationTransport(scope?: ConnectionScope): Conversatio
 export function useConversationSession(
   botId: string,
   feed: ConversationFeed,
-  {
-    onMissing,
-    onScheduledTasksChanged,
-    onBotChanged,
-    transport,
-    scope,
-    cache,
-    target,
-    reconnectDelayMs = 1000,
-  }: {
+  options: {
     onMissing: (botId: string, problem?: DisplayProblem) => void;
     onScheduledTasksChanged?: (botId: string) => void;
     onBotChanged?: ((bot: AgentBot) => void) | undefined;
-    transport?: ConversationTransport;
-    scope?: ConnectionScope | undefined;
     cache?: CachedConversationTimeline | undefined;
     target?: { messageId: string } | undefined;
     reconnectDelayMs?: number;
-  },
+  } & ({ transport: ConversationTransport; scope?: ConnectionScope } | { transport?: undefined; scope: ConnectionScope }),
 ) {
+  const { onMissing, onScheduledTasksChanged, onBotChanged, cache, target, reconnectDelayMs } = options;
   const [connection, setConnection] = useState<ConversationConnection>("connecting");
   const [reloadCount, setReloadCount] = useState(0);
   const [connectionProblem, setConnectionProblem] = useState<DisplayProblem>();
-  const [defaultTransport] = useState(() => transport ?? createDaemonConversationTransport(scope));
-  const activeTransport = transport ?? defaultTransport;
+  const { transport, scope } = options;
+  const activeTransport = useMemo(() => transport ?? createDaemonConversationTransport(scope), [scope, transport]);
 
   const subscribe = useCallback((listener: () => void) => {
     feed.listeners.add(listener);
@@ -581,60 +570,49 @@ export function useConversationSession(
     const controller = new AbortController();
     const { signal } = controller;
 
-    async function connect() {
-      while (!signal.aborted) {
-        try {
-          await activeTransport.verifyConnection?.(signal);
-          if (signal.aborted) return;
-          const result = await activeTransport.conversation(botId, signal);
-          if (signal.aborted) return;
-          reconcileConversationSnapshot(feed, result, cache);
-          onBotChanged?.(result.bot);
-          notify();
-          let latest = result.items.at(-1)?.position ?? "0";
-          const recordItem = cache && ((item: WireTimelineItem) => {
-            void cache.saveLive(latest, item);
-            if (BigInt(item.position) > BigInt(latest)) latest = item.position;
-          });
-          await activeTransport.follow(
-            botId,
-            result.cursor,
-            signal,
-            () => {
-              if (signal.aborted) return;
-              setConnectionProblem(undefined);
-              setConnection("connected");
-              onScheduledTasksChanged?.(botId);
-            },
-            frame => {
-              if (signal.aborted) return;
-              if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
-              if (applyConversationFrame(feed, frame, recordItem)) {
-                if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot);
-                notify();
-              }
-            },
-          );
-        } catch (error) {
-          if (signal.aborted) return;
-          if (error instanceof ProtocolMismatch || (error instanceof DaemonError && error.status === 401)) return;
-          if (error instanceof DaemonError && error.code === "desktop_connection_changed") {
-            setConnection("offline");
-            return;
-          }
-          if (error instanceof DaemonError && error.code === "bot_not_found") {
-            onMissing(botId, error.problem);
-            return;
-          }
-          setConnectionProblem(problemFromError(error));
-        }
+    void followWithReconnect(async () => {
+    await activeTransport.verifyConnection?.(signal);
+    if (signal.aborted) return;
+    const result = await activeTransport.conversation(botId, signal);
+    if (signal.aborted) return;
+    reconcileConversationSnapshot(feed, result, cache);
+    onBotChanged?.(result.bot);
+    notify();
+    let latest = result.items.at(-1)?.position ?? "0";
+    const recordItem = cache && ((item: WireTimelineItem) => {
+      void cache.saveLive(latest, item);
+      if (BigInt(item.position) > BigInt(latest)) latest = item.position;
+    });
+    await activeTransport.follow(
+      botId,
+      result.cursor,
+      signal,
+      () => {
         if (signal.aborted) return;
-        setConnection("offline");
-        await waitFor(reconnectDelayMs, signal);
-      }
-    }
-
-    void connect();
+        setConnectionProblem(undefined);
+        setConnection("connected");
+        onScheduledTasksChanged?.(botId);
+      },
+      frame => {
+        if (signal.aborted) return;
+        if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
+        if (applyConversationFrame(feed, frame, recordItem)) {
+          if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot);
+          notify();
+        }
+      },
+    );
+    }, signal, {
+      ...(reconnectDelayMs !== undefined && { delayMs: reconnectDelayMs }),
+      onError: error => {
+        if (error instanceof DaemonError && error.code === "bot_not_found") {
+          onMissing(botId, error.problem);
+          return "stop";
+        }
+        setConnectionProblem(problemFromError(error));
+      },
+      onOffline: () => setConnection("offline"),
+    });
     return () => {
       controller.abort();
       feed.timelineRequest?.controller.abort();

@@ -3,9 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon } from "../lib/agentDaemon.ts";
 import { appReleasesUrl, checkForAppUpdate, installAppUpdate, isAppUpdateIncompatible, readAppUpdateState, watchAppUpdates } from "../lib/appUpdates.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
+import { daemonQueries } from "../lib/daemonQueries.ts";
 import { refreshDaemonHealthProtocol, type ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { daemonUpdateManualHint, installDaemonUpdate } from "../lib/daemonUpdates.ts";
 import { commands, type ReadyUpdate } from "../lib/generated/bindings.ts";
@@ -39,10 +39,8 @@ export function ProtocolUpgrade({ mismatch, local, paired, checking, localError,
   const olderApp = mismatch.reason === "app-too-old";
   const scope = { expectedOrigin: mismatch.baseUrl, connectionGeneration: mismatch.connectionGeneration };
   const daemonUpdate = useQuery({
-    queryKey: ["daemon-update", scope],
-    queryFn: ({ signal }) => agentDaemon.updateStatus(scope, signal),
+    ...daemonQueries.update(scope),
     enabled: paired && !olderApp,
-    retry: false,
   });
   const daemonState = daemonUpdate.isError ? undefined : daemonUpdate.data?.state;
   const daemonTarget = daemonState?.kind === "ready" ? daemonState.version : undefined;

@@ -23,11 +23,12 @@ import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaem
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
-import { agentSettingsKey } from "../src/lib/providerSettings.ts";
+import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { waitForText } from "./helpers/waitForText.ts";
 
+const remoteScope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
 const daemonHealth = { service: "metheus-agent-daemon", protocolVersion: 8, instanceId: fixtureDaemonInstanceId };
 
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
@@ -62,6 +63,7 @@ async function withDesktop(
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
   let root: ReturnType<typeof createRoot> | undefined;
+  const client = new QueryClient();
   async function start(languages: string[], content?: ReactNode) {
     await act(async () => root?.unmount());
     const nextRoot = createRoot(element as unknown as HTMLElement);
@@ -69,8 +71,10 @@ async function withDesktop(
     await act(async () => nextRoot.render(
       <DisplayLanguageProvider preferredLanguages={languages}>
         <AppearanceSync />
-        {view}
-        {content}
+        <QueryClientProvider client={client}>
+          {view}
+          {content}
+        </QueryClientProvider>
       </DisplayLanguageProvider>,
     ));
   }
@@ -78,6 +82,7 @@ async function withDesktop(
     await run(browser, start);
   } finally {
     await act(async () => root?.unmount());
+    client.clear();
     Object.assign(globalThis, previous);
     await browser.close();
   }
@@ -225,9 +230,11 @@ test("General switches local lifecycle modes, explains unmanaged attachment and 
 
       await act(async () => getButton("Background service").click());
       expect(getButton("Background service").getAttribute("aria-pressed")).toBe("true");
-      expect(browser.document.querySelector('[role="alert"]')?.textContent).toContain("Could not update whether the local Agent Daemon starts when you sign in.");
+      await waitForText(() => browser.document.querySelector('[role="alert"]')?.textContent ?? "",
+        "Could not update whether the local Agent Daemon starts when you sign in.");
       expect(browser.document.body.textContent).not.toContain("raw failure");
       await act(async () => getButton("Try again").click());
+      await waitForSettingsElement(browser, '#autostart ~ * button:not([disabled])');
       await act(async () => getButton("Manual").click());
       expect(getButton("Manual").getAttribute("aria-pressed")).toBe("true");
       expect(browser.document.querySelector('[role="alert"]')).toBeNull();
@@ -245,7 +252,7 @@ test("General switches local lifecycle modes, explains unmanaged attachment and 
 test("the open Conversation and composer follow a language change", async () => {
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
-    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={createConversationFeed()} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} scope={remoteScope} feed={createConversationFeed()} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const { document } = browser;
     const composer = document.querySelector('form[aria-label="Message composer"]')!;
@@ -277,7 +284,7 @@ test("a rejected message identifies the composer field in the Display Language",
     await withDesktop(async (browser, start) => {
       const feed = createConversationFeed();
       feed.draft = "Check this file.";
-      await start(["ja"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
+      await start(["ja"], <AgentConversationView bot={bot} scope={{ expectedOrigin: serviceUrl, connectionGeneration: "0" }} feed={feed} target={undefined}
         onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
       const { document } = browser;
       const composer = document.querySelector('form[aria-label="メッセージ作成"]')!;
@@ -303,7 +310,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
     reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
       { kind: "message", position: "1", settled: true, message, work: { messageId: message.id, status: "failed", problem } },
     ] });
-    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} scope={remoteScope} feed={feed} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const timeline = browser.document.querySelector('[role="region"][aria-label="Conversation Timeline"]')!;
     const english = "The model provider is receiving too many requests. Wait a moment before trying again.";
@@ -340,7 +347,7 @@ test("Conversation translates attachment, Activity Status, and card controls whi
         { kind: "question", id: "question", questions: [{ id: "note", kind: "text", required: false, prompt: "Any notes?" }] },
       ] }, cardStates: [{ cardId: "question", outcome: "pending" }] },
     ] });
-    await start(["en"], <AgentConversationView bot={bot} baseUrl="https://daemon.example" feed={feed} target={undefined}
+    await start(["en"], <AgentConversationView bot={bot} scope={remoteScope} feed={feed} target={undefined}
       onMissing={() => {}} onScheduledTasksChanged={() => {}} />);
     const { document } = browser;
     expect(document.querySelector('button[aria-label="View draft.txt"]')).not.toBeNull();
@@ -365,9 +372,9 @@ test("Conversation navigation follows the Display Language", async () => {
   const baseUrl = "https://daemon.example";
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  client.setQueryData(["daemon-protocol", baseUrl, "0"], true);
-  client.setQueryData(["agent-bots", baseUrl], []);
-  client.setQueryData(agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }), configuredSettings);
+  client.setQueryData(daemonQueries.protocol(remoteScope).queryKey, true);
+  client.setQueryData(daemonQueries.bots(remoteScope).queryKey, []);
+  client.setQueryData(daemonQueries.settings(remoteScope).queryKey, configuredSettings);
   const restoreNative = installNativeFixture({
     baseUrl, protocol: { version: 8, minDaemonVersion: 8 },
   });
@@ -516,15 +523,15 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
     await start(["en"]);
     const newBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
     responses["/settings"] = refreshedSettings.promise;
-    await act(async () => { void client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
+    await act(async () => { void client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
     expect(newBot.disabled).toBe(false);
 
     await act(async () => refreshedSettings.resolve(unconfiguredSettings));
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
 
     responses["/settings"] = new Response(null, { status: 503 });
-    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
-    expect(client.getQueryState(agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }))?.status).toBe("error");
+    await act(async () => { await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
+    expect(client.getQueryState(daemonQueries.settings(scope).queryKey)?.status).toBe("error");
     expect(newBot.disabled).toBe(true);
     expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
       .toBe("Set up a Provider Configuration before creating a Bot.");
@@ -556,7 +563,7 @@ test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after 
     expect(submit.disabled).toBe(false);
 
     responses["/settings"] = { ...unconfiguredSettings, writable };
-    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
+    await act(async () => { await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
     expect(botCreations).toBe(0);
@@ -650,7 +657,7 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
     expect(send.disabled).toBe(false);
 
     responses["/settings"] = { ...unconfiguredSettings, writable };
-    await act(async () => { await client.invalidateQueries({ queryKey: agentSettingsKey({ expectedOrigin: baseUrl, connectionGeneration: "0" }) }); });
+    await act(async () => { await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
     expect(message.disabled).toBe(true);
     expect(send.disabled).toBe(true);
@@ -1090,8 +1097,8 @@ test("a custom field error cannot hide a newer Vault revision conflict", async (
     await act(async () => addField.click());
     expectFieldProblem(browser, field as unknown as Element, "Enter a different field name");
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
-    await waitForSettingsElement(browser, '[role="alert"]');
-    expect(form.textContent).toContain("This Vault Credential has changed.");
+    // The field error is already an alert, so wait for the conflict itself.
+    await waitForText(() => form.textContent ?? "", "This Vault Credential has changed.");
     expect([...form.querySelectorAll("button")].some(button => button.textContent === "Reload")).toBe(true);
   }, <CredentialVault scope={scope} />);
 });

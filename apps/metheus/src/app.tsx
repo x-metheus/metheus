@@ -1,12 +1,11 @@
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { StrictMode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { AboutContext, AboutDialog } from "./components/About.tsx";
 import { AppUpdateBanner } from "./components/AppUpdateBanner.tsx";
+import { ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop, type DaemonReadiness } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
@@ -58,7 +57,6 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   const [openingLink, setOpeningLink] = useState(false);
   const [daemonRecoveryStarts, setDaemonRecoveryStarts] = useState(0);
   const [daemonReadiness, setDaemonReadiness] = useState<DaemonReadiness>();
-  const cancel = useRef<HTMLButtonElement>(null);
   const activeLink = link?.connectionGeneration === connection.connectionGeneration ? link : undefined;
   useSyncAppearance();
   useLayoutEffect(() => {
@@ -142,25 +140,15 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
               pairingError={connection.problem ?? pairingRequestProblem}
               pairingPending={connection.pending} menuProblem={menuProblem} notificationOpenProblem={notificationOpenProblem} />}
         </div>
-        {activeLink?.requiresConfirmation && <AlertDialog open onOpenChange={open => {
-          if (!open && !connection.pending) void decide(activeLink, "cancel");
-        }}>
-          <AlertDialogContent initialFocus={cancel}>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{translate(locale, "connection.switchTitle")}</AlertDialogTitle>
-              <AlertDialogDescription className="break-words">
-                {translate(locale, "connection.switchHint", { origin: activeLink.serviceUrl })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <Button ref={cancel} variant="outline" disabled={connection.pending}
-                onClick={() => void decide(activeLink, "cancel")}>{translate(locale, "conversation.cancel")}</Button>
-              <Button disabled={connection.pending} onClick={() => void decide(activeLink, "confirm_switch")}>
-                {translate(locale, "connection.switchConfirm")}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>}
+        {activeLink?.requiresConfirmation && <ConfirmDialog open onOpenChange={open => {
+          if (!open) void decide(activeLink, "cancel");
+        }} disabled={connection.pending} focusCancel
+          title={translate(locale, "connection.switchTitle")}
+          description={translate(locale, "connection.switchHint", { origin: activeLink.serviceUrl })}
+          descriptionProps={{ className: "break-words" }}
+          cancelLabel={translate(locale, "conversation.cancel")}
+          confirmLabel={translate(locale, "connection.switchConfirm")}
+          onConfirm={() => void decide(activeLink, "confirm_switch")} />}
         <AboutDialog />
       </div>
     </AboutContext>

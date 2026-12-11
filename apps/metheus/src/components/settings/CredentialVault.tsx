@@ -1,11 +1,7 @@
 import { useId, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlertIcon, PlusIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -19,13 +15,16 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   agentDaemon, DaemonError, type VaultCredential, type VaultCredentialKind, type VaultCredentialUpdate, type VaultField,
 } from "../../lib/agentDaemon.ts";
+import { daemonQueries } from "../../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import { problemField, problemFromError } from "../../lib/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { en } from "../../lib/i18n/en.ts";
+import { useMutationGuard } from "../../lib/useMutationGuard.ts";
 import { filterVaultCredentials, vaultCredentialUpdate, vaultKindLabelKeys } from "../../lib/vaultCredentials.ts";
+import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 type TemplateFieldLabel = Extract<keyof typeof en, `settings.vault.field.${string}`>;
@@ -48,11 +47,8 @@ const templates: Record<VaultCredentialKind, readonly TemplateField[]> = {
 export function CredentialVault({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const queryKey = ["credential-vault", scope.expectedOrigin];
-  const vault = useQuery({
-    queryKey, queryFn: ({ signal }) => agentDaemon.vaultCredentials(signal, scope),
-    refetchOnMount: "always",
-  });
+  const options = daemonQueries.vault(scope);
+  const vault = useQuery(options);
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<VaultCredential | "new">();
   const credentials = filterVaultCredentials(vault.data ?? [], search, locale);
@@ -104,7 +100,7 @@ export function CredentialVault({ scope }: { scope: ConnectionScope }) {
       </EmptyDescription></EmptyHeader></Empty>}
     </>}
     {selection && <VaultEditor scope={scope} credential={selection === "new" ? undefined : selection}
-      close={() => setSelection(undefined)} refresh={() => queryClient.invalidateQueries({ queryKey })} />}
+      close={() => setSelection(undefined)} refresh={() => queryClient.invalidateQueries({ queryKey: options.queryKey })} />}
   </section>;
 }
 
@@ -115,47 +111,52 @@ function VaultEditor({ scope, credential, close, refresh }: {
   refresh: () => Promise<void>;
 }) {
   const { locale } = useDisplayLanguage();
-  const [pending, setPending] = useState<"save" | "delete">();
-  const [error, setError] = useState<DisplayProblem>();
   const [deleting, setDeleting] = useState(false);
-
-  async function save(update: VaultCredentialUpdate) {
-    if (pending) return;
-    setPending("save");
-    setError(undefined);
-    try {
-      await agentDaemon.saveVaultCredential(update, credential?.handle, scope);
+  const submission = useRef<VaultCredentialUpdate>(null);
+  const guard = useMutationGuard();
+  const write = useMutation({
+    gcTime: 0,
+    networkMode: "always",
+    mutationFn: async (kind: "save" | "delete") => {
+      if (kind === "delete") {
+        if (credential) await agentDaemon.removeVaultCredential(credential.handle, scope);
+        return;
+      }
+      // Password replacements must not become mutation cache variables.
+      const update = submission.current;
+      submission.current = null;
+      if (update) await agentDaemon.saveVaultCredential(update, credential?.handle, scope);
+    },
+    onSuccess: async () => {
       close();
       await refresh();
-    } catch (error) {
-      setError(problemFromError(error));
-      if (error instanceof DaemonError && error.status === 409) void refresh();
-    } finally {
-      setPending(undefined);
-    }
+    },
+    onError: (error, kind) => {
+      if (kind === "save" && error instanceof DaemonError && error.status === 409) void refresh();
+    },
+  });
+  const pending = write.isPending ? write.variables : undefined;
+  const error = write.isError ? problemFromError(write.error) : undefined;
+
+  function save(update: VaultCredentialUpdate) {
+    void guard.run(() => {
+      submission.current = update;
+      return write.mutateAsync("save");
+    });
   }
 
-  async function remove() {
-    if (!credential || pending) return;
-    setPending("delete");
-    setError(undefined);
-    try {
-      await agentDaemon.removeVaultCredential(credential.handle, scope);
-      close();
-      await refresh();
-    } catch (error) {
-      setError(problemFromError(error));
-    } finally {
-      setPending(undefined);
-    }
+  function remove() {
+    if (credential) void guard.run(() => write.mutateAsync("delete"));
   }
+
+  const cancel = () => { if (!pending && !guard.isRunning()) close(); };
 
   function reload() {
     close();
     void refresh();
   }
 
-  return <Dialog open onOpenChange={open => { if (!open && !pending) close(); }}>
+  return <Dialog open onOpenChange={open => { if (!open) cancel(); }}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg" showCloseButton={!pending}
       closeLabel={translate(locale, "settings.common.close")}>
       <DialogHeader className="pr-7">
@@ -163,43 +164,34 @@ function VaultEditor({ scope, credential, close, refresh }: {
           ? translate(locale, "settings.common.editNamed", { name: credential.name })
           : translate(locale, "settings.vault.add")}</DialogTitle>
       </DialogHeader>
-      <VaultForm credential={credential} disabled={!!pending} saving={pending === "save"} close={close}
-        problem={deleting ? undefined : error} reload={reload} save={update => void save(update)} />
-      {credential && <AlertDialog open={deleting} onOpenChange={open => {
-        if (pending) return;
-        setError(undefined);
+      <VaultForm credential={credential} disabled={!!pending} saving={pending === "save"} close={cancel}
+        problem={deleting ? undefined : error} reload={reload} save={save} isWriteInFlight={guard.isRunning} />
+      {credential && <ConfirmDialog open={deleting} onOpenChange={open => {
+        if (guard.isRunning()) return;
+        write.reset();
         setDeleting(open);
-      }}>
-        <AlertDialogTrigger render={<Button variant="ghost" size="sm" className="justify-self-start" disabled={!!pending} />}>
+      }} disabled={!!pending}
+        trigger={<Button variant="ghost" size="sm" className="justify-self-start" disabled={!!pending}>
           {translate(locale, "settings.vault.delete")}
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="wrap-anywhere">
-              {translate(locale, "settings.vault.deleteNamed", { name: credential.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>{translate(locale, "settings.vault.deleteWarning")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          {error && <ProblemDisplay problem={error}
-            actions={{ reload, retry: () => void remove() }} busy={!!pending} />}
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={!!pending}>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove()}>
-              {pending === "delete" && <Spinner data-icon="inline-start" />} {translate(locale, "settings.vault.delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>}
+        </Button>}
+        title={translate(locale, "settings.vault.deleteNamed", { name: credential.name })} titleClassName="wrap-anywhere"
+        description={translate(locale, "settings.vault.deleteWarning")}
+        cancelLabel={translate(locale, "settings.common.cancel")} confirmVariant="destructive"
+        confirmLabel={<>{pending === "delete" && <Spinner data-icon="inline-start" />} {translate(locale, "settings.vault.delete")}</>}
+        onConfirm={remove}>
+        {error && <ProblemDisplay problem={error} actions={{ reload, retry: remove }} busy={!!pending} />}
+      </ConfirmDialog>}
     </DialogContent>
   </Dialog>;
 }
 
-function VaultForm({ credential, disabled, saving, close, save, problem, reload }: {
+function VaultForm({ credential, disabled, saving, close, save, isWriteInFlight, problem, reload }: {
   credential: VaultCredential | undefined;
   disabled: boolean;
   saving: boolean;
   close: () => void;
   save: (update: VaultCredentialUpdate) => void;
+  isWriteInFlight: () => boolean;
   problem: DisplayProblem | undefined;
   reload: () => void;
 }) {
@@ -260,7 +252,7 @@ function VaultForm({ credential, disabled, saving, close, save, problem, reload 
 
   return <form autoComplete="off" noValidate onSubmit={event => {
     event.preventDefault();
-    if (disabled) return;
+    if (disabled || isWriteInFlight()) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     const missing = Array.from(form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[required], textarea[required]"))

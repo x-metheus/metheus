@@ -14,7 +14,7 @@ import { commands, events, type BootstrapState, type CancellationHandle, type Co
 import { subscribeNativeEvent } from "../src/lib/nativeEvents.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { connectionState, initializeConnection, pairService, subscribePairingRequests } from "../src/lib/pairing.ts";
-import { agentSettingsOptions } from "../src/lib/providerSettings.ts";
+import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import { emitNativeEvent, installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 
@@ -204,8 +204,9 @@ test("Agent Settings requests use the paired origin and generation and cancel th
     },
   } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const options = agentSettingsOptions({ expectedOrigin: baseUrl, connectionGeneration: "13" });
-  client.setQueryData(agentSettingsOptions({ expectedOrigin: baseUrl, connectionGeneration: "12" }).queryKey, {
+  const options = daemonQueries.settings({ expectedOrigin: baseUrl, connectionGeneration: "13" });
+  const previousClient = new QueryClient();
+  previousClient.setQueryData(daemonQueries.settings({ expectedOrigin: baseUrl, connectionGeneration: "12" }).queryKey, {
     active: null, storedCredentials: { openai: false, anthropic: false }, writable: true,
   });
   const fetchSettings = client.fetchQuery(options);
@@ -222,6 +223,7 @@ test("Agent Settings requests use the paired origin and generation and cancel th
     expect(await fetchOutcome).toMatchObject({ message: "CancelledError" });
   } finally {
     client.clear();
+    previousClient.clear();
   }
 });
 
@@ -584,8 +586,9 @@ test.each(["HTTP request", "native attachment download"])("a paired 409 from the
     await withNativeDesktop(bootstrap, { paired: true, baseUrl }, async browser => {
       expect(browser.document.body.textContent).not.toContain("On the computer running the Agent Daemon");
       await act(async () => {
-        const request = path === "HTTP request" ? agentDaemon.bots() : agentDaemon.saveAttachment(
-          "ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt",
+        const scope = { expectedOrigin: baseUrl, connectionGeneration: bootstrap.connectionGeneration };
+        const request = path === "HTTP request" ? agentDaemon.bots(undefined, scope) : agentDaemon.saveAttachment(
+          "ab193370-7814-45b9-9f33-6af3cf97818b", "e30e61e5-aaea-4840-a622-ebe5167d4df5", "report.txt", undefined, scope,
         );
         await expect(request).rejects.toBeInstanceOf(ProtocolMismatch);
       });

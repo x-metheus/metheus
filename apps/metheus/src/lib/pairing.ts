@@ -81,12 +81,6 @@ export function watchConnection(onError: (error: unknown) => void): () => void {
   return () => { connectionWatchers--; syncWatchedConnection(); active = false; stop(); };
 }
 
-export function visibleConnectionScope(): ConnectionScope | null | undefined {
-  if (!connectionWatchers) return undefined;
-  if (!state?.paired) return null;
-  return { expectedOrigin: state.serviceUrl, connectionGeneration: state.connectionGeneration };
-}
-
 export function connectionState(): ConnectionState {
   if (!state) throw new Error("Desktop connection bootstrap has not completed.");
   return state;

@@ -31,7 +31,7 @@ interface ResolvedProviderConnection {
 type ProviderModelFetcher = (
   connection: ProviderConnection & { id?: string },
   signal: AbortSignal,
-  scope?: ConnectionScope,
+  scope: ConnectionScope,
 ) => Promise<{ models: string[] }>;
 
 function apiRoot(value: string): string | undefined {
@@ -71,8 +71,8 @@ export function useProviderModelDiscovery(
   options: {
     delayMs?: number;
     fetchModels?: ProviderModelFetcher;
-    scope?: ConnectionScope;
-  } = {},
+    scope: ConnectionScope;
+  },
 ) {
   const { delayMs = defaultDiscoveryDelayMs, fetchModels = agentDaemon.providerModels, scope } = options;
   const [discovery, setDiscovery] = useState<ModelDiscoveryOutcome>();

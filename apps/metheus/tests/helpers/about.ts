@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window, type Element as DomElement, type HTMLElement as DomHTMLElement } from "happy-dom";
-import { act, createElement } from "react";
+import { act } from "react";
 import type { BootstrapState, ConnectionScope, DaemonHealthObservation, JsonRequest, UpdateState } from "../../src/lib/generated/bindings.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 import updateReady from "../../../agent-daemon/tests/fixtures/update-ready.json";
@@ -353,33 +353,20 @@ async function exercise(entry: Entry) {
     throw new Error(`Missing ${description}. Visible text: ${document.body.textContent}`);
   }
 
+  const { startApp } = await import("../../src/app.tsx");
+  await act(async () => startApp());
+  assert.deepEqual(automaticPreferences, [savedOff ? "disabled" : "enabled"]);
+
   if (entry === "readiness-generation") {
-    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-    const { createRoot } = await import("react-dom/client");
-    const { DisplayLanguageProvider } = await import("../../src/lib/i18n/displayLanguage.tsx");
-    const { AgentDesktop } = await import("../../src/components/AgentDesktop.tsx");
-    const client = new QueryClient();
-    const view = createRoot(root as unknown as HTMLElement);
-    const render = () => act(async () => view.render(createElement(QueryClientProvider, { client },
-      createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children: createElement(AgentDesktop, {
-        baseUrl: baseUrl!, paired: true, daemon: bootstrap.localDaemon, cacheAvailable: false,
-        connectionGeneration: bootstrap.connectionGeneration,
-      }) }))));
-    await render();
     await until(() => toolsEnabledGenerations.includes("0") || undefined, "first pairing readiness");
     bootstrap.connectionGeneration = "1";
-    await render();
+    await act(async () => emit("connection-changed", { ...bootstrap }));
     await until(() => newHealthStarted || undefined, "new pairing health probe");
     assert.ok(!toolsEnabledGenerations.includes("1"), "the new pairing is unready while its health probe is pending");
     await act(async () => newHealth.resolve(health("1")));
     await until(() => toolsEnabledGenerations.includes("1") || undefined, "new pairing readiness");
-    await act(async () => view.unmount());
     return;
   }
-
-  const { startApp } = await import("../../src/app.tsx");
-  await act(async () => startApp());
-  assert.deepEqual(automaticPreferences, [savedOff ? "disabled" : "enabled"]);
 
   async function click(label: string, container: DomElement = document.body) {
     const button = await until(() => [...container.querySelectorAll("button")]
