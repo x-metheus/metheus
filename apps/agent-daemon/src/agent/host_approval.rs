@@ -1,8 +1,8 @@
 //! Enforce Bot approval immediately before a Daemon-host tool starts.
 
-mod read_workspace;
+pub(super) mod read_workspace;
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ToolAdapter};
@@ -15,20 +15,21 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use self::read_workspace::{Grant, ReadGrant, ReadWorkspace};
+use self::read_workspace::{FileGrant, Grant, ReadApproval};
 use super::AbortOnDrop;
 
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
+use super::host_tools::{
+    CredentialShell, FileCall, HostCredentialFiles, HostSeen, WorkspaceRoot, resolve,
+};
 use super::recovery::Journal;
 use super::tool_errors::dispatch_reply;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
-use crate::host_tools::{
-    CredentialFiles, CredentialShell, NAMES, READ, WorkspaceRoot, credential_attempt,
-};
+use crate::host_tools::{NAMES, READ, SHELL, credential_attempt};
 use crate::store::Store;
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
 use crate::store::recovery::{EffectScope, ReceiptOwner};
@@ -62,9 +63,9 @@ fn guard(
     (host, workspace, files): (
         Res<Host>,
         Option<Res<WorkspaceRoot>>,
-        Option<Res<CredentialFiles>>,
+        Option<Res<HostCredentialFiles>>,
     ),
-    (processes, output, per_call): (Res<Processes>, Res<ShellOutput>, PerCallTools),
+    seen: Query<&HostSeen>,
     (journal, runtime): (Res<Journal>, Res<TokioRuntime>),
     mut commands: Commands,
 ) {
@@ -102,9 +103,7 @@ fn guard(
                 unattended: execution.is_some(),
                 owner,
                 arguments: Value::Object(function.arguments.clone()),
-                files: files.as_deref().cloned(),
-                processes: processes.as_ref().clone(),
-                output: output.as_ref().clone(),
+                files: files.as_ref().map(|files| files.0.clone()),
             };
             commands
                 .entity(entity)
@@ -113,31 +112,38 @@ fn guard(
                 )))));
             continue;
         }
-        let read_grant = (function.name.as_str() == READ).then(ReadGrant::default);
-        let mut handler = read_grant
-            .as_ref()
-            .and_then(|grant| {
-                let place = ReadWorkspace::place(
-                    place,
-                    grant.clone(),
-                    journal.store.clone(),
-                    runtime.0.clone(),
-                );
-                per_call.build(READ, place)
-            })
-            .unwrap_or_else(|| handler.clone());
-        handler.0.0 = ErasedHandler::new(HostCall {
-            inner: handler.0.0,
+        let grant = FileGrant::default();
+        let inner = if function.name.as_str() == SHELL {
+            handler.0.0.clone()
+        } else {
+            let Ok(seen) = seen.get(agent) else {
+                commands.entity(entity).insert(Outcome::refused(
+                    "Daemon-host files require an Agent observation scope.",
+                ));
+                continue;
+            };
+            FileCall::handler(
+                runtime.0.clone(),
+                place.clone(),
+                &seen.0,
+                grant.clone(),
+                function.name.as_str(),
+            )
+        };
+        let handler = HostCall {
+            inner,
             store: journal.store.clone(),
             runtime: runtime.0.clone(),
             host: host.0,
             bot,
             source: scopes.approval_source(entity, agent, bot, source),
             place: place.clone(),
-            read_grant,
+            grant,
             owner,
-        });
-        commands.entity(entity).insert(handler);
+        };
+        commands
+            .entity(entity)
+            .insert(CallHandler(Handler(ErasedHandler::new(handler))));
     }
 }
 
@@ -150,18 +156,8 @@ struct HostCall {
     bot: Uuid,
     source: Option<Source>,
     place: CallPlace,
-    read_grant: Option<ReadGrant>,
+    grant: FileGrant,
     owner: Option<ReceiptOwner>,
-}
-
-pub(crate) fn resolve(place: &CallPlace, path: &str) -> Result<PathBuf, ToolExecutionError> {
-    if !place.base.is_dir() || place.workspace.canonical(&place.base) != place.base {
-        return Err(ToolExecutionError::refused(
-            "The configured Agent Workspace is unavailable or has moved.",
-        ));
-    }
-    let resolved = place.workspace.place(Some(&place.base), true, path)?;
-    Ok(place.workspace.canonical(&resolved))
 }
 
 impl Serve for HostCall {
@@ -201,7 +197,7 @@ impl HostCall {
         match self.authorize(kind).await {
             Ok((kind, None)) => self.inner.serve(kind, dispatch).await,
             Ok((kind, Some(reservation))) => {
-                let shell = matches!(&kind, EffectKind::ToolCall { name, .. } if name == "shell");
+                let shell = matches!(&kind, EffectKind::ToolCall { name, .. } if name == SHELL);
                 let published = dispatch.scope::<PublishedContext>();
                 let result = self.inner.serve(kind, dispatch).await.into_outcome().await;
                 let exit = published
@@ -248,8 +244,8 @@ impl HostCall {
         };
         let mut arguments: Value = serde_json::from_str(&args)
             .map_err(|_| ToolExecutionError::invalid_args("Invalid Daemon-host tool arguments."))?;
-        let shell = name == "shell";
-        let mutating = self.read_grant.is_none();
+        let shell = name == SHELL;
+        let mutating = name != READ;
         if shell
             && arguments
                 .get("credentials")
@@ -269,7 +265,7 @@ impl HostCall {
             })?
         }
         .to_owned();
-        let canonical = resolve(&self.place, &path)?;
+        let canonical = resolve(&self.place, Path::new(&path))?;
         let operation = if shell {
             let command = arguments["command"].as_str().ok_or_else(|| {
                 ToolExecutionError::invalid_args("The shell operation needs a command.")
@@ -304,7 +300,8 @@ impl HostCall {
         let (checked_place, checked_path, checked_target) =
             (self.place.clone(), path.clone(), canonical.clone());
         let check = approvals::Check::database(|_| Ok(true)).with_filesystem(move || {
-            resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target)
+            resolve(&checked_place, Path::new(&checked_path))
+                .is_ok_and(|current| current == checked_target)
         });
         let approval = if effect
             .as_ref()
@@ -333,7 +330,7 @@ impl HostCall {
             None
         };
         // The path may have changed while another operation held the SQLite mutex.
-        if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
+        if !resolve(&self.place, Path::new(&path)).is_ok_and(|current| current == canonical) {
             if let Some(reservation) = reservation {
                 reservation.settle(Settlement::Rejected).await?;
             }
@@ -341,13 +338,18 @@ impl HostCall {
                 "The Workspace path changed while waiting for approval.",
             ));
         }
-        if let (Some(grant), approvals::Authorization::Automatic(revision)) =
-            (&self.read_grant, authorization)
-        {
-            let _ = grant.set(Grant {
+        if !shell {
+            let retry = match authorization {
+                approvals::Authorization::Automatic(revision) if !mutating => Some(ReadApproval {
+                    revision,
+                    check,
+                    store: self.store.clone(),
+                }),
+                _ => None,
+            };
+            let _ = self.grant.set(Grant {
                 target: canonical,
-                revision,
-                check,
+                retry,
             });
         }
         Ok((EffectKind::ToolCall { name, args }, reservation))

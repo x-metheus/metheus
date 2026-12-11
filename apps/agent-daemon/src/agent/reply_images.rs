@@ -17,12 +17,13 @@ use super::AbortOnDrop;
 use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::host_approval::Host;
+use super::host_tools::WorkspaceRoot;
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::attachments::{MAX_IMAGE_BYTES, Stored};
 use crate::execution_scope::ExecutionScope;
-use crate::host_tools::{READ, WorkspaceRoot};
+use crate::host_tools::READ;
 use crate::store::Store;
 use crate::workspace_path;
 

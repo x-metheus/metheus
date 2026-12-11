@@ -15,6 +15,26 @@ use super::{
 };
 
 const TOOLS: [&str; 4] = ["read", "edit", "write", "shell"];
+const INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
+
+fn require_filtered_environment(command: &str) -> String {
+    let mut script = String::new();
+    for name in metheus_credential_redaction::PROVIDER_CREDENTIAL_ENV
+        .into_iter()
+        .chain([
+            INGRESS_ENV,
+            metheus_daemon_instance::MANAGED_SHUTDOWN_TOKEN_ENV,
+            metheus_daemon_instance::MANAGED_SESSION_PATH_ENV,
+        ])
+    {
+        #[cfg(unix)]
+        script.push_str(&format!("test -z \"${{{name}+x}}\" || exit 29\n"));
+        #[cfg(windows)]
+        script.push_str(&format!("if (Test-Path Env:{name}) {{ exit 29 }}\n"));
+    }
+    script.push_str(command);
+    script
+}
 
 fn workspace(directory: &Path) -> PathBuf {
     let work = directory.join("workspace");
@@ -59,8 +79,18 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
     command
         .env("METHEUS_AGENT_MODEL", model)
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
+        .env("ANTHROPIC_API_KEY", "fixture-anthropic-key")
         .env("BRAVE_API_KEY", "fixture-brave-key")
-        .env("TAVILY_API_KEY", "fixture-tavily-key");
+        .env("TAVILY_API_KEY", "fixture-tavily-key")
+        .env(INGRESS_ENV, "a".repeat(64))
+        .env(
+            metheus_daemon_instance::MANAGED_SHUTDOWN_TOKEN_ENV,
+            "fixture-shutdown-token",
+        )
+        .env(
+            metheus_daemon_instance::MANAGED_SESSION_PATH_ENV,
+            directory.join("managed-session.json"),
+        );
     (Daemon::launch(command).await, work)
 }
 
@@ -888,9 +918,9 @@ pub(super) fn latest_result(call: &ProviderCall) -> &str {
 }
 
 #[cfg(unix)]
-const SHELL_COMMAND: &str = r#"test -z "${OPENAI_API_KEY+x}${BRAVE_API_KEY+x}${TAVILY_API_KEY+x}" || exit 29; cat result.txt; printf 'stderr-marker\n' >&2; exit 7"#;
+const SHELL_COMMAND: &str = "cat result.txt; printf 'stderr-marker\\n' >&2; exit 7";
 #[cfg(windows)]
-const SHELL_COMMAND: &str = "if ((Test-Path Env:OPENAI_API_KEY) -or (Test-Path Env:BRAVE_API_KEY) -or (Test-Path Env:TAVILY_API_KEY)) { exit 29 }; Get-Content -Raw -LiteralPath 'result.txt'; [Console]::Error.WriteLine('stderr-marker'); exit 7";
+const SHELL_COMMAND: &str = "Get-Content -Raw -LiteralPath 'result.txt'; [Console]::Error.WriteLine('stderr-marker'); exit 7";
 #[cfg(unix)]
 const TIMEOUT_COMMAND: &str = "printf 'before-timeout\\n'; sleep 10";
 #[cfg(windows)]
@@ -1137,12 +1167,13 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         outside_edit,
         7,
         "shell",
-        json!({"command": SHELL_COMMAND, "cwd": "sub", "credentials": []}),
+        json!({"command": require_filtered_environment(SHELL_COMMAND), "cwd": "sub", "credentials": []}),
     )
     .await;
     let ran = provider.next().await;
     let output = latest_result(&ran);
-    for expected in ["command fixture", "stderr-marker", "[exit code 7]"] {
+    assert_eq!(output.lines().last(), Some("[exit code 7]"));
+    for expected in ["command fixture", "stderr-marker"] {
         assert!(
             output.contains(expected),
             "Missing {expected:?} in {output:?}"

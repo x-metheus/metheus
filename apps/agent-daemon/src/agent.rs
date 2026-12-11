@@ -9,6 +9,7 @@ pub(crate) mod credential_scopes;
 pub(crate) mod effect_owners;
 pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
+pub(crate) mod host_tools;
 pub(crate) mod http_request;
 pub(crate) mod mcp;
 pub(crate) mod memory;

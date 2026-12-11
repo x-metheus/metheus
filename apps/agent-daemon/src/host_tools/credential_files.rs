@@ -9,7 +9,6 @@ use metheus_daemon_instance::LockedDaemonHome;
 use metheus_private_fs::{
     Cleanup, FileLease, create_private_dir_at, ensure_dir_identity, open_dir, sweep,
 };
-use rig_harness::prelude::Resource;
 
 const EXECUTION_PREFIX: &str = "execution-";
 const FIELD_PREFIX: &str = "field-";
@@ -19,7 +18,7 @@ const CLEANUP: Cleanup = Cleanup::OverwriteFields {
     max_bytes: 2 * 1024 * 1024,
 };
 
-#[derive(Clone, Resource)]
+#[derive(Clone)]
 pub(crate) struct CredentialFiles {
     path: PathBuf,
     root: Arc<Dir>,
@@ -84,12 +83,12 @@ impl CredentialFiles {
         }))
     }
 
-    pub(super) fn lease(&self) -> io::Result<FileLease> {
+    pub(crate) fn lease(&self) -> io::Result<FileLease> {
         ensure_dir_identity(&self.root, &self.path)?;
         FileLease::new(&self.root, &self.path, EXECUTION_PREFIX, CLEANUP)
     }
 
-    pub(super) fn write(lease: &mut FileLease, index: usize, value: &str) -> io::Result<PathBuf> {
+    pub(crate) fn write(lease: &mut FileLease, index: usize, value: &str) -> io::Result<PathBuf> {
         lease.write(&format!("{FIELD_PREFIX}{index}"), value)
     }
 }
