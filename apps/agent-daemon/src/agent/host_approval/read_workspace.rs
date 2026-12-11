@@ -11,8 +11,8 @@ use rig_harness::rig_tools::process::{Launcher, Process, Spawn};
 use rig_harness::rig_tools::workspace::{Contents, Excerpt, Listed, Listing, Stat, Workspace};
 use tokio::runtime::Handle;
 
-use crate::agent::read_retry::{ReadRetry, transient_io};
 use crate::approvals::Check;
+use crate::read_retry::{ReadRetry, transient_io};
 use crate::store::Store;
 
 pub(super) type ReadGrant = Arc<OnceLock<Grant>>;

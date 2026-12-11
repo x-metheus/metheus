@@ -75,7 +75,7 @@ async fn save_connection(
     endpoint: &str,
     token: &str,
 ) -> Authorization {
-    let credential = Secret::from(token);
+    let credential = SecretValue::from(token.to_owned());
     let config = Configuration {
         name: "Release provider".to_owned(),
         description: String::new(),

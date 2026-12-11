@@ -48,7 +48,11 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
             permission: Permission::AlwaysAllow,
         };
         let (entry, _) = store
-            .save_mcp(None, config(), Some(Secret::from("fixture-token")))
+            .save_mcp(
+                None,
+                config(),
+                Some(SecretValue::from("fixture-token".to_owned())),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -74,7 +78,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
         let call = Call {
             bot,
             source: None,
-            execution: None,
+            mode: PermissionMode::Normal,
             args: serde_json::from_value(arguments.clone()).unwrap(),
             owner: None,
         };
@@ -138,7 +142,7 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
                         .save_mcp(
                             Some(connection),
                             config(),
-                            Some(Secret::from("rotated-token")),
+                            Some(SecretValue::from("rotated-token".to_owned())),
                         )
                         .await
                         .unwrap()

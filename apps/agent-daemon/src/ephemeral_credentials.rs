@@ -19,8 +19,8 @@ use crate::store::vault::{
 const TTL: Duration = Duration::from_secs(10 * 60);
 const PREFIX: &str = "ephemeral:";
 
-/// Redacts like Rig's Secret and wipes the owned buffer on drop.
-#[derive(Clone, Deserialize)]
+/// Redacts its debug representation and wipes the owned buffer on drop.
+#[derive(Clone, Deserialize, Eq, PartialEq)]
 #[serde(transparent)]
 pub(crate) struct SecretValue(#[serde(deserialize_with = "deserialize_value")] Zeroizing<String>);
 

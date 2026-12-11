@@ -21,9 +21,9 @@ use uuid::Uuid;
 
 use crate::agent::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use crate::agent::execution_permissions::ExecutionScopes;
-use crate::agent::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::agent::spawn_tool_answer;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
+use crate::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::store::Store;
 use crate::store::web_search::Provider as WebSearchProvider;
 

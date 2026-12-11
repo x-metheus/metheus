@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use url::{Host, Url};
 
 use super::Failure;
-use crate::agent::read_retry::{transient_io, transient_status};
 use crate::network::{self, PinError, URL_LIMIT};
+use crate::read_retry::{transient_io, transient_status};
 use crate::store::vault::{AddressPolicy, normalize_host_binding};
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);

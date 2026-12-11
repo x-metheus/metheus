@@ -1,12 +1,12 @@
 //! Join OAuth, the connection registry, and the SQLite Store protected by OS permissions.
 
 use metheus_protocol::{Problem, ProblemBody};
-use rig_core::wire::Secret;
 use serde_json::{Map, Value};
 use url::Url;
 use uuid::Uuid;
 
 use crate::config::{McpOAuthApp, McpOAuthRegistration};
+use crate::ephemeral_credentials::SecretValue;
 use crate::mcp::{Binding, Entry, Registry, SettingsError, Status};
 use crate::store::mcp::GrantSave;
 
@@ -225,7 +225,7 @@ impl Registry {
         &self,
         target: &Target,
         grant: Grant,
-    ) -> Result<(Entry, Secret), AuthorizationStatus> {
+    ) -> Result<(Entry, SecretValue), AuthorizationStatus> {
         let catalog = self.official_app(target.app).ok_or_else(|| {
             AuthorizationStatus::failed(Problem::McpAppNotFound, "This MCP app is unavailable.")
         })?;
@@ -254,7 +254,7 @@ impl Registry {
                 )
             })?;
         let credential = serde_json::to_string(&grant)
-            .map(Secret::from)
+            .map(SecretValue::from)
             .map_err(|error| {
                 storage_failure(&error.into(), "Could not protect the MCP authorization.")
             })?;
@@ -281,7 +281,7 @@ impl Registry {
         existing: Option<(Binding, i64)>,
         device: Uuid,
         entry: Entry,
-        credential: Secret,
+        credential: SecretValue,
     ) -> AuthorizationStatus {
         match self
             .store()

@@ -9,7 +9,6 @@ use std::time::Duration;
 use futures::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode};
-use rig_core::http_client::framing::SseFramer;
 use rmcp::model::{
     ClientJsonRpcMessage, ClientNotification, ClientRequest, CustomResult, DiscoverRequestMethod,
     ErrorCode, ErrorData, GetExtensions, Implementation, InitializeResult, JsonRpcRequest,
@@ -26,9 +25,10 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
+use super::sse::Framer;
 use super::{Error, LEGACY_VERSIONS};
-use crate::agent::read_retry::{transient_http, transient_status};
 use crate::network;
+use crate::read_retry::{transient_http, transient_status};
 
 pub(super) const SESSION_ID: &str = "mcp-session-id";
 pub(super) const PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -394,10 +394,7 @@ async fn read_reply(
     }
     let mut remaining = BODY_LIMIT;
     let mut body = Vec::new();
-    // The response budget counts wire bytes before the framer decodes UTF-8.
-    // The framer also counts the copies of the last SSE id it attaches to each
-    // event of one chunk; capping it at the same budget keeps memory within it.
-    let mut sse = SseFramer::with_limit(BODY_LIMIT);
+    let mut sse = Framer::default();
     let id = serde_json::to_value(&request.id).map_err(|_| Error::ResponseLost)?;
     let rejections = matches!(request.request, ClientRequest::DiscoverRequest(_))
         && response.status().is_client_error();
@@ -410,13 +407,14 @@ async fn read_reply(
         .await
         .map_err(|error| lost_response(&error))?
     {
+        // Count all response bytes before decoding, including ignored events.
         remaining = remaining
             .checked_sub(chunk.len())
             .ok_or(Error::ResponseLost)?;
         if streaming {
-            for event in sse.push(&chunk) {
-                let event = event.map_err(|_| Error::ResponseLost)?;
-                let data = event.data.as_bytes();
+            for event in sse.push(&chunk, BODY_LIMIT) {
+                let event = event?;
+                let data = event.as_bytes();
                 if !data.iter().all(u8::is_ascii_whitespace)
                     && let Some(reply) = decode(data)?
                 {
@@ -443,7 +441,7 @@ fn decode_reply(
     let Some(fields) = message.as_object_mut() else {
         return Ok(None);
     };
-    if fields.contains_key("method") || (!rejections && fields.get("id") != Some(id)) {
+    if fields.contains_key("method") || fields.get("id") != Some(id) {
         return Ok(None);
     }
     if fields.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {

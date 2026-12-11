@@ -2,6 +2,7 @@
 
 mod http;
 mod resources;
+mod sse;
 #[cfg(test)]
 pub(in crate::mcp) mod tests;
 

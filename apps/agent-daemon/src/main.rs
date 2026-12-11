@@ -19,6 +19,7 @@ mod managed_session;
 mod mcp;
 mod network;
 mod precheck;
+mod read_retry;
 mod recall;
 mod recall_assets;
 mod settings;
@@ -262,7 +263,7 @@ fn serve(
     }
     app.insert_resource(recall.clone());
     recall::register(&mut app);
-    mcp::register(&mut app, mcp.clone());
+    agent::mcp::register(&mut app, mcp.clone());
     web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());
     match host_tools::CredentialFiles::prepare(

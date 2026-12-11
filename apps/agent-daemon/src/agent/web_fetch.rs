@@ -20,10 +20,10 @@ use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
 use super::execution_permissions::ExecutionScopes;
-use super::read_retry::{ReadRetry, transient_http, transient_status};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
 use crate::approvals::{self, Check, Proposal, ReviewArguments};
+use crate::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::store::Store;
 
 pub(super) const NAME: &str = "web_fetch";

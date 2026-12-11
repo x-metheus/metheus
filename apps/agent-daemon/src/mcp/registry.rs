@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use bevy_ecs::resource::Resource;
 use metheus_protocol::Problem;
-use rig_core::wire::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,6 +12,7 @@ use uuid::Uuid;
 
 use crate::approvals::Source;
 use crate::config::{McpOAuthConfig, McpReadTool};
+use crate::ephemeral_credentials::SecretValue;
 use crate::store::Store;
 
 use super::Definition;
@@ -66,7 +65,7 @@ pub(crate) struct SaveInput {
         default,
         deserialize_with = "crate::settings::deserialize_optional_secret"
     )]
-    pub(super) credential: Option<Secret>,
+    pub(super) credential: Option<SecretValue>,
     #[serde(default)]
     pub(super) permission: Permission,
 }
@@ -249,7 +248,7 @@ impl From<anyhow::Error> for SettingsError {
 }
 
 impl SaveInput {
-    pub(super) fn validate(self) -> Result<(Configuration, Option<Secret>), SettingsError> {
+    pub(super) fn validate(self) -> Result<(Configuration, Option<SecretValue>), SettingsError> {
         const MAX_NAME_BYTES: u32 = 120;
         const MAX_DESCRIPTION_BYTES: u32 = 2048;
         const MAX_ENDPOINT_BYTES: u32 = 4096;
@@ -349,7 +348,7 @@ impl SaveInput {
     }
 }
 
-#[derive(Clone, Resource)]
+#[derive(Clone)]
 pub(crate) struct Registry(Arc<Connections>);
 
 struct Connections {
@@ -446,7 +445,7 @@ impl Registry {
         &self,
         id: Option<Uuid>,
         configuration: Configuration,
-        credential: Option<Secret>,
+        credential: Option<SecretValue>,
     ) -> Result<AppDetail, SettingsError> {
         let (entry, old) = self
             .0
@@ -629,7 +628,7 @@ impl Registry {
     pub(super) async fn discover(
         &self,
         entry: &Entry,
-    ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
+    ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<SecretValue>)>> {
         let binding = entry.binding;
         if entry.configuration.authentication == Authentication::OAuth {
             let registry = self.clone();
@@ -647,7 +646,7 @@ impl Registry {
     async fn discover_current(
         &self,
         expected: Binding,
-    ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<Secret>)>> {
+    ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<SecretValue>)>> {
         let Some((entry, stored_credential)) =
             self.0.store.mcp_snapshot(expected.connection).await?
         else {
@@ -669,7 +668,7 @@ impl Registry {
         };
         let (discovered, credential) = match credential {
             Ok(credential) => (
-                self.fetch_tools(&entry, credential.as_ref().map(Secret::expose))
+                self.fetch_tools(&entry, credential.as_ref().map(SecretValue::expose))
                     .await,
                 credential,
             ),
@@ -832,7 +831,7 @@ impl Registry {
         Ok(entry)
     }
 
-    pub(super) fn store(&self) -> &Store {
+    pub(crate) fn store(&self) -> &Store {
         &self.0.store
     }
 

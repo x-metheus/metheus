@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
-use rig_core::wire::Secret;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use url::Url;
 use uuid::Uuid;
 
+use crate::ephemeral_credentials::SecretValue;
 use crate::mcp::client::Error;
 use crate::mcp::{Entry, Registry, Status};
 
@@ -35,7 +35,7 @@ impl Refreshes {
 }
 
 impl Registry {
-    pub(in crate::mcp) async fn oauth_access(&self, entry: &Entry) -> Result<Secret, Error> {
+    pub(in crate::mcp) async fn oauth_access(&self, entry: &Entry) -> Result<SecretValue, Error> {
         let app = entry
             .official_app()
             .and_then(|id| self.official_app(id))
@@ -78,7 +78,7 @@ impl Registry {
                     _ => Error::Unavailable,
                 })?;
             let rotated = serde_json::to_string(&grant)
-                .map(Secret::from)
+                .map(SecretValue::from)
                 .map_err(|_| Error::Unavailable)?;
             let current = self
                 .store()
@@ -90,6 +90,6 @@ impl Registry {
             }
             self.discard_transport(binding);
         }
-        Ok(Secret::from(grant.access_token().to_owned()))
+        Ok(SecretValue::from(grant.access_token().to_owned()))
     }
 }
