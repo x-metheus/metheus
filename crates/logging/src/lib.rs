@@ -1,10 +1,11 @@
 //! Shared synchronous log output for the App and Agent Daemon.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
+use metheus_private_fs::create_private_dir_all;
 use rolling_file::{BasicRollingFileAppender, RollingConditionBasic};
 use tracing_subscriber::filter::{self, EnvFilter, FilterExt};
 use tracing_subscriber::fmt::MakeWriter;
@@ -161,7 +162,7 @@ struct RollingLog {
 impl RollingLog {
     fn open(path: &Path, threshold: u64) -> io::Result<Self> {
         let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        private_directory(directory)?;
+        prepare_log_directory(directory)?;
         let lock_path = path.with_extension("log.lock");
         existing_file_size(&lock_path)?;
         let lock = OpenOptions::new()
@@ -215,19 +216,8 @@ fn existing_file_size(path: &Path) -> io::Result<u64> {
     }
 }
 
-fn create_private_directory(path: &Path) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)
-}
-
-fn private_directory(path: &Path) -> io::Result<()> {
-    create_private_directory(path)?;
+fn prepare_log_directory(path: &Path) -> io::Result<()> {
+    create_private_dir_all(path)?;
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
         return Err(io::ErrorKind::InvalidInput.into());

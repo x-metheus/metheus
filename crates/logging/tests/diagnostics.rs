@@ -74,6 +74,10 @@ fn panic_file_accepts_only_workspace_source_locations() {
             "crates/logging/src/lib.rs:25",
         ),
         (
+            "crates/credential-files/src/lib.rs:159",
+            "crates/credential-files/src/lib.rs:159",
+        ),
+        (
             "/Users/private/workspace/apps/agent-daemon/src/main.rs:12",
             "redacted",
         ),
