@@ -1,29 +1,24 @@
 name: checks
 on:
   pull_request:
-    paths:
-      - 'apps/agent-daemon/**'
-      - 'apps/metheus/**'
-      - 'crates/agent/**'
-      - 'crates/credential-redaction/**'
-      - 'crates/daemon-core/**'
-      - 'crates/logging/**'
-      - 'crates/daemon-instance/**'
-      - 'crates/egress/**'
-      - 'crates/local-tools/**'
-      - 'crates/private-fs/**'
-      - 'crates/protocol/**'
-      - 'tools/release/**'
-      - 'tools/memory-eval/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'mise.toml'
-      - '.github/workflows/checks.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  rig-acl:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Keep this toolchain in sync with the rustdoc JSON format in check.py.
+      - run: rustup toolchain install nightly-2026-07-03 --profile minimal
+      - run: mise run test-rig-acl
   desktop:
     runs-on: ubuntu-24.04
     steps:

@@ -19,6 +19,11 @@ run = "cargo test --locked -p metheus-daemon-core --all-features && cargo test -
 description = "Run Agent Daemon unit and integration tests without the local Recall ML engine"
 run = "cargo test --locked -p metheus-agent -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
 
+[tasks.test-rig-acl]
+description = "Check the Rig/Bevy dependency graphs and the metheus-agent public API"
+run = "python3 tools/rig-acl/check.py"
+run_windows = "python tools/rig-acl/check.py"
+
 [tasks.check-rust]
 description = "Check Rust formatting and workspace Clippy lints across default and daemon all-feature targets"
 run = "cargo fmt --all -- --check && cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings"

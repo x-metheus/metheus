@@ -45,6 +45,7 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `mise run test-daemon-unit` | Run Agent Daemon unit tests only |
 | `mise run test-daemon-fast` | Run Agent Daemon tests without compiling the local Recall ML stack |
 | `mise run check-rust` | Check `cargo fmt --all -- --check` and workspace Clippy lints across default, all-feature, and no-default-feature targets |
+| `mise run test-rig-acl` | Check the locked Rig/Bevy dependency boundaries and the reachable `metheus-agent` public API for the host platform |
 | `mise run gen-types` | Regenerate the checked-in `bindings.ts` and `daemonApi.ts` snapshots |
 | `mise run clean-build-cache` | Prune stale per-worktree Cargo `build-dir` caches older than `DAYS=7` (`DAYS=0` removes all) |
 | `bun --cwd=apps/metheus install --frozen-lockfile` | Install the desktop's locked dependencies |
@@ -53,6 +54,8 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `bun --cwd=apps/metheus run typecheck` | Check desktop TypeScript types (covers both `src/` and `tests/` per `apps/metheus/tsconfig.json`) |
 | `bun --cwd=apps/metheus run test` | Run the desktop's Bun tests |
 | `bun --cwd=tools/release run typecheck` | Check standalone release-tool TypeScript types |
+
+The Rig/Bevy boundary tests use Python 3 and the pinned rustdoc JSON toolchain from the [checks workflow](../.github/workflows/checks.yml). Install that toolchain with `rustup toolchain install nightly-2026-07-03 --profile minimal`. The gates resolve Linux, macOS, and Windows dependency graphs on every host. CI runs the public API check natively on each of those platforms.
 
 The Cargo tests behind `mise run gen-types` also refresh the `conversation-snapshot-wire.ts` fixture. The desktop typecheck includes `tests/`, so keep test fixtures aligned with wire changes.
 
