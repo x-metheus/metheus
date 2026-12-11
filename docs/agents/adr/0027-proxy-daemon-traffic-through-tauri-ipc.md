@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md). Follows [ADR 0023](0023-render-error-text-from-generated-codes.md), [ADR 0024](0024-typed-translation-catalogs.md), and [ADR 0025](0025-exact-protocol-version-before-1-0.md).
+Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md). Follows [ADR 0023](0023-render-error-text-from-generated-codes.md), [ADR 0024](0024-typed-translation-catalogs.md), and [ADR 0029](0029-minimum-protocol-version.md).
 
 ## Decision
 
@@ -26,5 +26,5 @@ Route all desktop WebView communication with the **Agent Daemon**—JSON HTTP re
 - **Seamless onboarding and switching**: First-launch Step 1 (Pair) transitions directly into Step 2 (**Provider Configuration**) inside the same window and process with zero restart flicker; disconnecting or switching daemons via deep link likewise swaps connections cleanly in-process.
 - **Single cross-language type and command contract**: Rust remains the single source of truth for IPC command names, signatures, SSE channel frames, native events, and coded errors via `tauri-specta` snapshot tests, eliminating drift between `src-tauri` and `apps/metheus`. Pin `tauri-specta`, `specta`, and `specta-typescript` to exact matching versions and upgrade them together.
 - **Stronger credential & concurrency isolation**: The paired device token stays exclusively in the OS Keychain and Rust native memory, Tauri capability and Rust command guards enforce the exact allowed API surface, and `connection_generation` prevents cross-re-pair races on the same origin.
-- **Implementation specification requirements**: The implementation spec must preserve structured coded HTTP error semantics (distinguishing pairing `401` from device revocation and gating upgrade flow strictly on `409 protocol_version_mismatch` per [ADR 0025](0025-exact-protocol-version-before-1-0.md)), native TLS untrusted-certificate diagnostics, SSE `Last-Event-ID` + backpressure bounds + immediate cancel of `POST /messages` SSE responses after success status, and size-bounded binary attachment preview/chunked download verified against `connection_generation` before writing to disk.
+- **Implementation specification requirements**: The implementation spec must preserve structured coded HTTP error semantics (distinguishing pairing `401` from device revocation and gating upgrade flow strictly on `409 protocol_version_mismatch` per [ADR 0029](0029-minimum-protocol-version.md)), native TLS untrusted-certificate diagnostics, SSE `Last-Event-ID` + backpressure bounds + immediate cancel of `POST /messages` SSE responses after success status, and size-bounded binary attachment preview/chunked download verified against `connection_generation` before writing to disk.
 - **Shared transport boundary**: Frontend unit tests test `agentDaemon`, onboarding, and pairing logic by mocking the generated `tauri-specta` bindings boundary, while native Rust integration tests verify origin/generation pinning, TLS diagnostics, channel cancellation, and async `DesktopTools` hot-swap atomicity.

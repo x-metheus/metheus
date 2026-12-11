@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes [ADR 0019](0019-use-one-root-per-daemon-instance.md). [ADR 0031](0031-shared-crate-responsibilities.md) refines the responsibilities of `metheus-daemon-instance`.
+Accepted. Supersedes ADR 0019. [ADR 0032](0032-shared-crate-responsibilities.md) refines the responsibilities of `metheus-daemon-instance`.
 
 ## Decision
 
@@ -19,4 +19,4 @@ Remove the co-located `master.key` static encryption layer and SQLite `instance`
 - **Local loopback trust trade-off**: Without the `/health?challenge=` HMAC handshake and single-socket pinning, the desktop launcher verifies that `GET /health` on loopback returns the expected `service` and an `instanceId` matching the local `0600` `instance-id` file before sending `Authorization: Bearer <settings-token>` and refuses non-loopback origins. This targets single-user personal hosts; on a shared multi-user host, another local OS user who observes `instanceId` from `/health` while the daemon runs and later squats the loopback port after the daemon exits could still intercept `settings-token`.
 - **Service-account deployments out of scope**: Headless multi-instance or system-service provisioning without a usable per-account home directory (such as `/var/lib/metheus/<name>` under ADR 0019) is no longer supported by this personal-host layout.
 - Automated spawned-process tests isolate their **Daemon Home** cross-platform via absolute `HOME` / `USERPROFILE` values, while in-process unit and HTTP/launcher tests construct the home directly with a temporary directory path without mutating process-global environment variables.
-- This is a clean break from [ADR 0019](0019-use-one-root-per-daemon-instance.md) with no automatic migration from the previous nested layout or encrypted SQLite credentials; [daemon-directory-layout.md](../../specs/daemon-directory-layout.md), operator/developer docs, and the implementation should be updated to match.
+- This is a clean break from ADR 0019 with no automatic migration from the previous nested layout or encrypted SQLite credentials.

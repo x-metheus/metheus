@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md) and [ADR 0021](0021-simplify-daemon-home-and-startup.md). Follows [ADR 0023](0023-render-error-text-from-generated-codes.md), [ADR 0024](0024-typed-translation-catalogs.md), and [ADR 0025](0025-exact-protocol-version-before-1-0.md).
+Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md) and [ADR 0021](0021-simplify-daemon-home-and-startup.md). Follows [ADR 0023](0023-render-error-text-from-generated-codes.md), [ADR 0024](0024-typed-translation-catalogs.md), and [ADR 0029](0029-minimum-protocol-version.md).
 
 ## Decision
 

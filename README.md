@@ -38,7 +38,7 @@ mise exec -- bun --cwd=apps/metheus install --frozen-lockfile
 mise run dev
 ```
 
-`mise run dev` runs `bun run tauri dev` in the desktop project. Tauri starts Vite and compiles the Rust debug target as needed. Connect to a running Agent Daemon, or set `METHEUS_AGENT_DAEMON_BIN` to an executable to check desktop-managed startup. See the [development guide](docs/development.md#desktop-project-layout) and [code map](docs/README.md#code-map).
+`mise run dev` runs `bun run tauri dev` in the desktop project. Tauri starts Vite and compiles the Rust debug target as needed. Connect to a running Agent Daemon, or set `METHEUS_AGENT_DAEMON_BIN` to an executable to check desktop-managed startup. See [mise.toml](mise.toml) and the [code map](docs/README.md).
 
 Run `cargo test --workspace --locked` from the repository root for the native workspace. Run frontend type checks and tests inside `apps/metheus`.
 
@@ -62,11 +62,11 @@ The tag-triggered [release workflow](.github/workflows/app-release.yml) builds d
 
 | Start here | What it defines |
 | :--- | :--- |
-| [Project documentation](docs/README.md) | Documentation entry point and code and test routing |
-| [Development workflow](docs/development.md) | Skill selection, project records, and verification commands |
+| [Project documentation](docs/README.md) | Code and test routing |
+| [Verification tasks](mise.toml) | Build, check, and test commands |
 | [Agent instructions](AGENTS.md) | Starting instructions for coding agents |
 | [Issue tracker](docs/agents/issue-tracker.md) | Publishing specifications and tickets in GitHub Issues |
-| [Domain documentation](docs/agents/domain.md) | Project terminology and architecture decisions |
+| [Glossary](GLOSSARY.md) | Project terminology |
 
 ## License
 
