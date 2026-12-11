@@ -10,6 +10,7 @@ on:
       - 'tools/rig-acl/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'clippy.toml'
       - 'rust-toolchain.toml'
       - 'mise.toml'
       - '.github/workflows/checks.yml'

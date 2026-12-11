@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::sync::PoisonError::into_inner", reason = "Use .expect(...) on poisoned internal locks per CODING_STANDARDS.md" },
+]

@@ -25,8 +25,34 @@ run = "python3 tools/rig-acl/check.py"
 run_windows = "python tools/rig-acl/check.py"
 
 [tasks.check-rust]
-description = "Check Rust formatting and workspace Clippy lints across default and daemon all-feature targets"
-run = "cargo fmt --all -- --check && cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings"
+description = "Check Rust formatting, workspace Clippy lints, and workspace documentation"
+env = { RUSTDOCFLAGS = "-D warnings" }
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --locked --all-targets -- -D warnings",
+  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings",
+  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings",
+  "cargo doc --workspace --no-deps --locked",
+]
+
+[tasks.verify-pr]
+description = "Verify generated contracts, Rust, and the desktop and release Bun packages"
+shell = "bash -ec"
+run = '''
+for package in apps/metheus tools/release; do
+  if [ ! -d "$package/node_modules" ]; then
+    (cd "$package" && bun install --frozen-lockfile)
+  fi
+done
+mise run test-rig-acl
+mise run gen-types
+git diff --exit-code HEAD -- apps/metheus/src/lib/generated apps/metheus/tests/helpers/conversation-snapshot-wire.ts
+mise run check-rust
+cargo test --workspace --locked
+for package in apps/metheus tools/release; do
+  (cd "$package" && bun run typecheck && bun test)
+done
+'''
 
 [tasks.clean-build-cache]
 description = "Prune stale per-worktree Cargo build-dir caches (override age with DAYS=7, or DAYS=0 for all)"
@@ -46,7 +72,8 @@ fi
 
 [tasks.gen-types]
 description = "Regenerate the checked-in Tauri bindings.ts and daemonApi.ts snapshots"
-run = """
-UPDATE_TAURI_BINDINGS=1 cargo test --locked -p metheus tauri_bindings_match_the_checked_in_typescript &&
-UPDATE_DAEMON_API=1 cargo test --locked -p metheus-agent-daemon daemon_api
-"""
+env = { UPDATE_TAURI_BINDINGS = "1", UPDATE_DAEMON_API = "1" }
+run = [
+  "cargo test --locked -p metheus tauri_bindings_match_the_checked_in_typescript",
+  "cargo test --locked -p metheus-agent-daemon daemon_api",
+]

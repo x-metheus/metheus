@@ -44,7 +44,8 @@ Run these commands from the repository root. With mise activated in your shell, 
 | `cargo test -p metheus-agent-daemon --locked --test conversation` | Run the daemon protocol suite |
 | `mise run test-daemon-unit` | Run Agent Daemon unit tests only |
 | `mise run test-daemon-fast` | Run Agent Daemon tests without compiling the local Recall ML stack |
-| `mise run check-rust` | Check `cargo fmt --all -- --check` and workspace Clippy lints across default, all-feature, and no-default-feature targets |
+| `mise run check-rust` | Check formatting, Clippy across default, all-feature, and no-default-feature targets, and workspace rustdoc with warnings denied |
+| `mise run verify-pr` | Install missing Bun dependencies, check Rig/Bevy boundaries and generated contracts, then run Rust checks, workspace tests, and desktop and release typechecks and tests |
 | `mise run test-rig-acl` | Check the locked Rig/Bevy dependency boundaries and the reachable `metheus-agent` public API for the host platform |
 | `mise run gen-types` | Regenerate the checked-in `bindings.ts` and `daemonApi.ts` snapshots |
 | `mise run clean-build-cache` | Prune stale per-worktree Cargo `build-dir` caches older than `DAYS=7` (`DAYS=0` removes all) |
@@ -61,7 +62,7 @@ The Cargo tests behind `mise run gen-types` also refresh the `conversation-snaps
 
 ### Protocol compatibility
 
-An additive change raises only the shared protocol version. Bump it at most once per release. A breaking change also raises the applicable minimum peer version. To remove a value, first stop writing it and keep reading it. Drop the reader in a later release that raises the applicable minimum. Keep `/health` and the `protocol_version_mismatch` response body frozen. [ADR 0029](agents/adr/0029-minimum-protocol-version.md)
+An additive change raises only the shared protocol version. Bump it at most once per release. A breaking change also raises the applicable minimum peer version. To remove a value, first stop writing it and keep reading it. Drop the reader in a later release that raises the applicable minimum. An approved pre-1.0 direct protocol cut skips the dual-format compatibility shim. Keep `/health` and the `protocol_version_mismatch` response body frozen. [ADR 0029](agents/adr/0029-minimum-protocol-version.md)
 
 
 ### Standalone daemon
@@ -85,7 +86,8 @@ When running `/to-tickets` and `/implement-spec` for a multi-ticket specificatio
   - **Tier 1 (Pure frontend / TS, no regenerated bindings needed)**: run focused `bun --cwd=apps/metheus test <file>` and `bun --cwd=apps/metheus run typecheck` inside the ticket.
   - **Tier 2 (Isolated Rust unit logic, no wire or binding changes)**: run `CARGO_INCREMENTAL=0 mise run test-daemon-unit -- <filter>` as needed without compiling integration or Tauri binaries.
   - **Tier 3 (Cross-protocol, schema migration, or binding-dependent changes)**: update code and deterministic test source by inspection only; defer compilation, binding regeneration, and test execution to the pre-PR gate.
-  - **Pre-PR Verification Gate (final ticket)** runs `mise run gen-types`, checks generated files for drift, and runs `mise run check-rust`, the full Rust and desktop Bun suites, and one `mise run dev` live verification before merge.
+- After intermediate merges, run `CARGO_INCREMENTAL=0 cargo check --locked --bins --tests --no-default-features` to catch integration errors before the full suite. When extracting binary modules into libraries, audit `#[cfg(target_os = ...)]` public signatures and enum payloads on each supported OS for visibility mismatches.
+- The final ticket runs `mise run verify-pr` before opening the PR and `mise run dev` once on the integrated branch before merge.
 - Before `/code-review` or opening the integration PR, run `git fetch origin main` and use `origin/main` for the diff and merge. After the PR merges, archive child workspaces and subagents and remove `ready-for-agent` from closed tickets.
 
 ### Desktop releases
