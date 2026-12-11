@@ -8,6 +8,7 @@ use rig_core::tool::{ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
+use super::Writer;
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, owning_bot, reply_entry_id};
 use super::execution_permissions::RunScope;
@@ -17,7 +18,6 @@ use super::model_failure::{StreamProgress, classify_model_error};
 use super::recovery::Journal;
 use super::scheduled_tasks::{self, ScheduledRun};
 use super::staged_reply::{self, StagedReply};
-use crate::conversation_writer::ConversationWriter;
 use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::store::scheduled_tasks::Report as ScheduledReport;
@@ -225,7 +225,7 @@ fn on_credential_failure(
     calls: Query<(&ForAgent, &ToolRequest, &Outcome), With<CallOf>>,
     parents: Query<&SpawnedBy>,
     mut runs: Query<(&mut Work, &ScheduledRun), With<RunScope>>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok((&ForAgent(mut agent), request, outcome)) = calls.get(settled.entity) else {
@@ -251,7 +251,9 @@ fn on_credential_failure(
                     .unwrap_or(Problem::ToolVaultCredentialMissing),
             );
             let id = run.id;
-            let finished = writer.finish_scheduled(id, ScheduledReport::Failed(Box::new(failure)));
+            let finished = writer
+                .0
+                .finish_scheduled(id, ScheduledReport::Failed(Box::new(failure)));
             commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
             work.recovery_settled = true;
             if finished.is_err() {
@@ -396,7 +398,7 @@ fn on_report(
         Option<&mut StagedReply>,
     )>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok((mut incoming, &ForAgent(recipient))) = reports.get_mut(added.entity) else {
@@ -451,7 +453,7 @@ fn on_report(
         agent: sender,
         request: request.0.clone(),
     };
-    match writer.commit_subagent_report(bot.0, reply, source) {
+    match writer.0.commit_subagent_report(bot.0, reply, source) {
         Ok(published) => {
             *incoming.text_mut() = published.text;
             commands

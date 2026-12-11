@@ -20,8 +20,8 @@ use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-use super::{ReplySink, headless_app, providers};
-use crate::conversation_writer::{self, ConversationWriter, MessageOutcome};
+use super::{headless_app, providers};
+use crate::conversation_writer::{self, ConversationWriter, MessageOutcome, ReplySink};
 use crate::recall::Recall;
 use crate::store::{MessageInput, Store};
 
@@ -204,8 +204,8 @@ async fn with_agent(store: Store, scenario: impl AsyncFnOnce(ConversationWriter)
             app.insert_resource(wake.clone());
             let worker = runtime.spawn(conversation_writer::run(
                 store.clone(),
-                turns,
-                wake,
+                super::runtime::control(&app, turns),
+                super::runtime::Planner(store.clone()),
                 commands,
                 Recall::start(&runtime, None, store.clone()),
                 Default::default(),

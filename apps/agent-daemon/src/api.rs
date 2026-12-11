@@ -33,9 +33,10 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-use crate::agent::ReplySink;
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
-use crate::conversation_writer::{ConversationWriter, MessageOutcome, WriterError, event};
+use crate::conversation_writer::{
+    ConversationWriter, MessageOutcome, ReplySink, WriterError, event,
+};
 use crate::desktop_tools::{DesktopSource, Desktops};
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::Error as ProviderError;

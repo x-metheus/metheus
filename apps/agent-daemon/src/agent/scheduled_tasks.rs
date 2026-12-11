@@ -14,6 +14,7 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
+use super::Writer;
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageOrigin};
 use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::RunScope;
@@ -22,7 +23,7 @@ use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
 use super::work_control::authored_evidence;
-use crate::conversation_writer::{ConversationWriter, WriterError};
+use crate::conversation_writer::WriterError;
 use crate::execution_scope::ExecutionScope;
 use crate::file_changes::{self, InitialSnapshot};
 use crate::host_tools::WorkspaceRoot;
@@ -268,7 +269,7 @@ fn manage(
     inputs: Query<(&ModelUserInput, &UserMessageOrigin)>,
     mut decisions: Query<&mut Decision>,
     (writer, registry, workspace): (
-        Res<ConversationWriter>,
+        Res<Writer>,
         Option<Res<Connections>>,
         Option<Res<WorkspaceRoot>>,
     ),
@@ -334,7 +335,7 @@ fn manage(
         None
     };
     if let Some(job) = preparation {
-        let writer = writer.clone();
+        let writer = writer.0.clone();
         let bot = bot.0;
         let guard = AbortOnDrop(job.abort_handle());
         commands.entity(called.call).insert(Running::answering(
@@ -353,7 +354,7 @@ fn manage(
         ));
         return;
     }
-    let writer = writer.clone();
+    let writer = writer.0.clone();
     let bot = bot.0;
     let args = called.args.clone();
     commands.entity(called.call).insert(Running::answering(
@@ -658,7 +659,8 @@ pub(super) fn model_unconfigured(world: &mut World, run: Uuid) {
         SubagentFailure::new("No model provider is configured on the Agent Daemon.".to_owned())
             .with_problem(Problem::ScheduledActionProviderSetupRequired);
     if world
-        .resource::<ConversationWriter>()
+        .resource::<Writer>()
+        .0
         .finish_scheduled(run, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
     {
@@ -669,7 +671,7 @@ pub(super) fn model_unconfigured(world: &mut World, run: Uuid) {
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
     spawns: Query<&ScheduledSpawn, Without<SpawnedAgent>>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok(scheduled) = spawns.get(settled.entity) else {
@@ -677,6 +679,7 @@ fn on_spawn_settled(
     };
     let failure = super::subagent_reports::action_spawn_failure();
     if writer
+        .0
         .finish_scheduled(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
         .is_err()
     {
@@ -711,7 +714,7 @@ fn on_report(
     roots: Query<&BotAgent>,
     mut work: ScheduledReports,
     journal: Res<Journal>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok((mut incoming, &ForAgent(root))) = reports.get_mut(added.entity) else {
@@ -778,7 +781,7 @@ fn on_report(
         };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.
-    let committed = writer.finish_scheduled(id, report);
+    let committed = writer.0.finish_scheduled(id, report);
     if let Ok(Some(published)) = committed {
         *incoming.text_mut() = published.text;
         incoming.mode = DeliveryMode::Inform;
@@ -791,7 +794,7 @@ fn on_report(
         }
         // Quiet completions and ineligible Reports also skip model delivery.
         if let (Some(agent), Some(request)) = (&incoming.author.from, &incoming.author.request) {
-            writer.consumed_report(
+            writer.0.consumed_report(
                 bot,
                 crate::store::work::Report {
                     request: request.0.clone(),

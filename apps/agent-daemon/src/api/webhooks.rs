@@ -395,8 +395,8 @@ mod tests {
             let (turns, _agent) = mpsc::unbounded_channel();
             crate::conversation_writer::run(
                 store.clone(),
-                turns,
-                rig_harness::prelude::Wake::default(),
+                std::sync::Arc::new(turns),
+                crate::runtime_port::test_support::NoPlanning,
                 writer_commands,
                 Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
                 Default::default(),

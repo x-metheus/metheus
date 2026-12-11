@@ -1,20 +1,17 @@
-//! Ordered write coordinator bridging HTTP requests, SQLite storage, and the Rig runtime.
+//! Ordered write coordinator bridging HTTP requests, SQLite storage, and the Agent runtime.
 
 use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::PathBuf;
-use std::sync::mpsc as sync;
+use std::sync::{Arc, Mutex, mpsc as sync};
 
 use axum::response::sse::Event;
 use futures::future::BoxFuture;
-use rig_harness::prelude::{Resource, Wake};
 use serde::Serialize;
 use tokio::sync::{SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::agent::autonomous_tasks;
-use crate::agent::{AgentCommand, ReplySink, TurnRequest};
 use crate::desktop_tools::DesktopSource;
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
@@ -22,6 +19,9 @@ use crate::logging::agent_wait;
 use crate::precheck::Observation;
 use crate::recall::Recall;
 use crate::reply_entry_id::ReplyEntryId;
+use crate::runtime_port::{
+    PlanningProposal, RuntimeCommand, RuntimePlanning, RuntimeSubmit, TurnRequest,
+};
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::scheduled_tasks::{
@@ -72,8 +72,34 @@ pub(crate) struct SettledTurn {
     pub(crate) executions: Vec<ActiveExecution>,
 }
 
+/// A subscriber may fall behind or disconnect without holding up execution or persistence.
+#[derive(Clone)]
+pub(crate) struct ReplySink(Arc<Mutex<Option<mpsc::Sender<Event>>>>);
+
+impl ReplySink {
+    pub(crate) fn new(stream: mpsc::Sender<Event>) -> Self {
+        Self(Arc::new(Mutex::new(Some(stream))))
+    }
+
+    pub(crate) fn send(&self, event: Event) {
+        let mut stream = self.0.lock().expect("reply sink lock poisoned");
+        if stream
+            .as_ref()
+            .is_some_and(|sender| sender.try_send(event).is_err())
+        {
+            *stream = None;
+        }
+    }
+
+    pub(crate) fn finish(&self, event: Event) {
+        if let Some(sender) = self.0.lock().expect("reply sink lock poisoned").take() {
+            let _ = sender.try_send(event);
+        }
+    }
+}
+
 /// Shared handle for submitting ordered writes to the Conversation coordinator.
-#[derive(Clone, Resource)]
+#[derive(Clone)]
 pub(crate) struct ConversationWriter(mpsc::UnboundedSender<ConversationCommand>);
 
 /// Creates a connected writer handle and command receiver.
@@ -190,14 +216,13 @@ impl ConversationWriter {
                             if trigger.next.is_some() {
                                 // Hand off in writer order so a pending edit cannot replace this alarm
                                 // with the occurrence we just consumed.
-                                ctx.turns
-                                    .send(AgentCommand::ArmScheduled {
+                                ctx.runtime
+                                    .submit(RuntimeCommand::ArmScheduled {
                                         task: id,
                                         bot,
                                         deadline: trigger.next,
                                     })
                                     .map_err(|_| WriterError::RuntimeUnavailable)?;
-                                ctx.wake.wake();
                             }
                             Ok(trigger.run)
                         });
@@ -379,7 +404,7 @@ impl ConversationWriter {
                 Box::pin(async move {
                     let update = ctx.store.update_settings(input, confirmation).await;
                     if matches!(update, Ok(Update::Saved(_))) {
-                        ctx.wake.wake();
+                        let _ = ctx.runtime.submit(RuntimeCommand::RecheckWork);
                     }
                     let _ = reply.send(update);
                 })
@@ -398,7 +423,7 @@ impl ConversationWriter {
                 Box::pin(async move {
                     let update = ctx.store.mutate_provider(mutation, confirmation).await;
                     if update.is_ok() {
-                        ctx.wake.wake();
+                        let _ = ctx.runtime.submit(RuntimeCommand::RecheckWork);
                     }
                     let _ = reply.send(update);
                 })
@@ -413,12 +438,11 @@ impl ConversationWriter {
                 Box::pin(async move {
                     let result = match ctx.store.retry(source).await {
                         Ok(Retry::Queued) => ctx
-                            .turns
-                            .send(AgentCommand::Recover(source))
+                            .runtime
+                            .submit(RuntimeCommand::Recover(source))
                             .map_err(|_| WriterError::RuntimeUnavailable)
                             .map(|()| {
                                 ctx.live.insert(source.bot);
-                                ctx.wake.wake();
                                 Retry::Queued
                             }),
                         Ok(other) => Ok(other),
@@ -631,8 +655,7 @@ impl ConversationCommand {
 /// Holds the state shared by ordered writes and their runtime handoffs.
 pub(crate) struct WriterCtx<'store> {
     store: &'store Store,
-    turns: mpsc::UnboundedSender<AgentCommand>,
-    wake: Wake,
+    runtime: Arc<dyn RuntimeSubmit>,
     live: HashSet<Uuid>,
     watches: Watches,
     recall: Recall,
@@ -647,26 +670,24 @@ impl WriterCtx<'_> {
         let command = match change {
             Change::Arm(plan) => {
                 self.watches.set(plan.id, plan.registration(), initial);
-                AgentCommand::arm_scheduled(*plan)
+                RuntimeCommand::arm_scheduled(*plan)
             }
             Change::Disarm { task, run } => {
                 self.watches.set(task, None, None);
-                AgentCommand::DisarmScheduled { task, run }
+                RuntimeCommand::DisarmScheduled { task, run }
             }
         };
-        self.turns
-            .send(command)
+        self.runtime
+            .submit(command)
             .map_err(|_| WriterError::RuntimeUnavailable)?;
-        self.wake.wake();
         Ok(())
     }
 
     fn dispatch_scheduled(&mut self, run: Run) -> Result<(), WriterError> {
         track_scheduled_root(&mut self.live, Some(&run));
-        self.turns
-            .send(AgentCommand::RunScheduled(Box::new(run)))
+        self.runtime
+            .submit(RuntimeCommand::RunScheduled(Box::new(run)))
             .map_err(|_| WriterError::RuntimeUnavailable)?;
-        self.wake.wake();
         Ok(())
     }
 
@@ -690,17 +711,16 @@ pub(crate) struct ConversationStartup {
 
 pub(crate) async fn run(
     store: Store,
-    turns: mpsc::UnboundedSender<AgentCommand>,
-    wake: Wake,
+    runtime: Arc<dyn RuntimeSubmit>,
+    planner: impl RuntimePlanning,
     mut commands: mpsc::UnboundedReceiver<ConversationCommand>,
     recall: Recall,
     startup: ConversationStartup,
 ) {
-    let watches = Watches::new(startup.workspace, turns.clone(), wake.clone());
+    let watches = Watches::new(startup.workspace, runtime.clone());
     let mut ctx = WriterCtx {
         store: &store,
-        turns,
-        wake,
+        runtime,
         live: HashSet::new(),
         watches,
         recall,
@@ -715,7 +735,7 @@ pub(crate) async fn run(
     };
     for source in queued {
         ctx.live.insert(source.bot);
-        if ctx.turns.send(AgentCommand::Recover(source)).is_err() {
+        if ctx.runtime.submit(RuntimeCommand::Recover(source)).is_err() {
             return;
         }
     }
@@ -723,7 +743,11 @@ pub(crate) async fn run(
         Ok(plans) => {
             for plan in plans {
                 ctx.watches.set(plan.id, plan.registration(), None);
-                if ctx.turns.send(AgentCommand::arm_scheduled(plan)).is_err() {
+                if ctx
+                    .runtime
+                    .submit(RuntimeCommand::arm_scheduled(plan))
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -738,8 +762,7 @@ pub(crate) async fn run(
             return;
         }
     }
-    ctx.wake.wake();
-    let mut proposals = JoinSet::<Option<(Uuid, i64, Arguments)>>::new();
+    let mut proposals = JoinSet::new();
     let shutdown = store.shutdown();
     let mut stopping = false;
     // Keep SQLite admission and reply commits in order with their runtime handoff.
@@ -752,10 +775,11 @@ pub(crate) async fn run(
                 continue;
             }
             proposal = proposals.join_next(), if !proposals.is_empty() => {
-                if let Some(Ok(Some((bot, revision, args)))) = proposal
+                if let Some(Ok(Some(PlanningProposal { bot, revision, arguments }))) = proposal
+                    && !stopping
                     && !shutdown.requested()
                 {
-                    match ctx.store.create_autonomous_task(bot, revision, args).await {
+                    match ctx.store.create_autonomous_task(bot, revision, arguments).await {
                         Ok(Some(change)) => { let _ = ctx.send_schedule_change(change, None); }
                         Ok(None) => {}
                         Err(error) => { log_storage_error(error); }
@@ -769,17 +793,12 @@ pub(crate) async fn run(
             ConversationCommand::Run(operation) => operation(&mut ctx).await,
             ConversationCommand::Drain => {
                 commands.close();
-                proposals.abort_all();
+                stopping = true;
+                proposals.shutdown().await;
             }
             ConversationCommand::DeleteBot { bot, reply } => {
-                // Rig owns the reply and calls back into this actor to delete the Bot data.
-                match ctx.turns.send(AgentCommand::DeleteBot { bot, reply }) {
-                    Ok(()) => ctx.wake.wake(),
-                    Err(mpsc::error::SendError(AgentCommand::DeleteBot { reply, .. })) => {
-                        let _ = reply.send(Err(WriterError::RuntimeUnavailable));
-                    }
-                    Err(_) => unreachable!("only a DeleteBot command was sent"),
-                }
+                // The runtime owns the reply and calls back here to delete the Bot data.
+                let _ = ctx.runtime.submit(RuntimeCommand::DeleteBot { bot, reply });
             }
             ConversationCommand::Message {
                 bot,
@@ -808,8 +827,8 @@ pub(crate) async fn run(
                         let receipt = card_response.as_ref().map(|response| {
                             Message::from_card_response(message_id, response.clone())
                         });
-                        ctx.turns
-                            .send(AgentCommand::Message(TurnRequest {
+                        ctx.runtime
+                            .submit(RuntimeCommand::Message(TurnRequest {
                                 bot,
                                 history: history.map(|history| *history),
                                 message_id,
@@ -825,7 +844,6 @@ pub(crate) async fn run(
                             .map_err(|_| WriterError::RuntimeUnavailable)
                             .map(|()| {
                                 ctx.live.insert(bot);
-                                ctx.wake.wake();
                                 MessageOutcome::Accepted(receipt)
                             })
                     }
@@ -868,11 +886,10 @@ pub(crate) async fn run(
                 streams,
                 executions,
             }) => {
+                let mut command = RuntimeCommand::RecheckWork;
                 let terminal = match answer {
                     Ok(answer) => {
-                        let prompt = duties
-                            .as_ref()
-                            .map(|update| duties::system_prompt(Some(&update.duties)));
+                        let committed_duties = duties.as_ref().map(|update| update.duties.clone());
                         let authored_turn = !work.started.is_empty();
                         let saved = match answer {
                             Some(answer) => ctx
@@ -889,32 +906,22 @@ pub(crate) async fn run(
                         match saved {
                             Ok((record, message_id)) => {
                                 let source = reply.zip(message_id);
-                                if source.is_some() || prompt.is_some() {
-                                    let _ = ctx.turns.send(AgentCommand::ReplyCommitted {
+                                if source.is_some() || committed_duties.is_some() {
+                                    command = RuntimeCommand::ReplyCommitted {
                                         bot,
                                         source,
-                                        prompt,
-                                    });
+                                        duties: committed_duties,
+                                    };
                                 }
                                 if message_id.is_some() {
                                     ctx.recall.history_changed();
                                 }
-                                if authored_turn && !shutdown.requested() {
+                                if authored_turn && !stopping && !shutdown.requested() {
                                     match ctx.store.claim_autonomous_planning(bot).await {
-                                        Ok(Some(planning)) => {
-                                            let revision = planning.revision;
-                                            let store = store.clone();
-                                            proposals.spawn(async move {
-                                                match autonomous_tasks::propose(&store, planning).await {
-                                                    Ok(proposal) => proposal.map(|args| (bot, revision, args)),
-                                                    Err(_) => {
-                                                        tracing::warn!(%bot, "Could not propose a Scheduled Task from saved duties");
-                                                        None
-                                                    }
-                                                }
-                                            });
+                                        Ok(Some(planning)) if !shutdown.requested() => {
+                                            proposals.spawn(planner.dispatch(planning));
                                         }
-                                        Ok(None) => {}
+                                        Ok(_) => {}
                                         Err(error) => {
                                             log_storage_error(error);
                                         }
@@ -937,7 +944,7 @@ pub(crate) async fn run(
                 for stream in streams {
                     stream.finish(terminal.clone());
                 }
-                ctx.wake.wake();
+                let _ = ctx.runtime.submit(command);
             }
         }
     }

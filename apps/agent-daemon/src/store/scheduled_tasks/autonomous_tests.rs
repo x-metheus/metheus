@@ -74,6 +74,26 @@ async fn set_allowed(store: &Store, bot: Uuid, allowed: bool) {
 }
 
 #[tokio::test]
+async fn a_claimed_duty_cannot_create_a_task_after_shutdown_begins() {
+    let (_file, store, bot) = setup().await;
+    let instruction = "Check the release feed each day.";
+    save_duties(&store, bot, instruction, instruction)
+        .await
+        .unwrap();
+    let planning = store.claim_autonomous_planning(bot).await.unwrap().unwrap();
+
+    store.shutdown().request();
+
+    assert!(
+        store
+            .create_autonomous_task(bot, planning.revision, proposal("Releases"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn creation_requires_a_claimed_current_authored_duty_and_an_enabled_bot() {
     let (file, store, bot) = setup().await;
     let db = Connection::open(file.path()).unwrap();

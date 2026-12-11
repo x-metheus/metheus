@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use axum::response::sse::Event;
 use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
 use serde_json::json;
 use tokio::runtime::Handle;
@@ -9,6 +10,7 @@ use super::*;
 use crate::conversation_writer::{self, ConversationStartup, MessageOutcome};
 use crate::file_changes::test_support::pause_validation;
 use crate::recall::Recall;
+use crate::runtime_port::test_support::NoPlanning;
 use crate::store::{MessageInput, Store, scheduled_tasks::Arguments};
 
 #[tokio::test]
@@ -32,7 +34,7 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
     let (turns, pending) = mpsc::unbounded_channel();
     let (writer, commands) = conversation_writer::channel();
     let mut app = App::new();
-    app.insert_resource(writer);
+    app.insert_resource(Writer(writer));
     crate::agent::recovery::register(&mut app, &store);
     add(&mut app, pending);
 
@@ -82,8 +84,8 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
         Duration::from_secs(5),
         conversation_writer::run(
             store.clone(),
-            turns,
-            Wake::default(),
+            Arc::new(turns),
+            NoPlanning,
             commands,
             Recall::start(&runtime, None, store.clone()),
             ConversationStartup::default(),
@@ -105,6 +107,66 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
         serde_json::to_value(snapshot).unwrap()["provisional"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn settlement_holds_the_execution_lease_until_the_writer_persists_it() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Lease Bot".into()).await.unwrap().id;
+    let provider = |model: &str| {
+        serde_json::from_value(json!({"provider":"openai", "model":model, "apiKey":"test-key"}))
+            .unwrap()
+    };
+    store
+        .update_settings(provider("gpt-4o"), Default::default())
+        .await
+        .unwrap();
+    let (turns, pending) = mpsc::unbounded_channel();
+    let (writer, commands) = conversation_writer::channel();
+    let mut app = App::new();
+    app.insert_resource(Writer(writer));
+    crate::agent::recovery::register(&mut app, &store);
+    add(&mut app, pending);
+    let world = app.world_mut();
+    let root = world
+        .spawn((
+            BotAgent(bot),
+            Conversation::default(),
+            LiveSources::default(),
+        ))
+        .id();
+    let (stream, mut events) = mpsc::channel(1);
+    world
+        .spawn((TurnOf(root), ReplySubscriber(ReplySink::new(stream))))
+        .insert(Settled);
+    finish_turns(world);
+    drop(app);
+
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4.1-mini"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::ConfirmationRequired
+    ));
+    conversation_writer::run(
+        store.clone(),
+        Arc::new(turns),
+        NoPlanning,
+        commands,
+        Recall::start(&Handle::current(), None, store.clone()),
+        Default::default(),
+    )
+    .await;
+    assert!(events.try_recv().is_ok());
+    assert!(matches!(
+        store
+            .update_settings(provider("gpt-4.1-mini"), Default::default())
+            .await
+            .unwrap(),
+        crate::settings::Update::Saved(_)
+    ));
 }
 
 #[test]
@@ -189,8 +251,8 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
     app.insert_resource(WorkspaceRoot(workspace.clone()));
     let writer_task = tokio::spawn(conversation_writer::run(
         store.clone(),
-        turns,
-        app.world().resource::<Wake>().clone(),
+        crate::agent::runtime::control(&app, turns),
+        NoPlanning,
         commands,
         Recall::start(&runtime, None, store.clone()),
         ConversationStartup {
@@ -222,7 +284,7 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         timeout(deadline, send_message(first, request)).await,
         Ok(Ok(MessageOutcome::Accepted(_)))
     ));
-    let Ok(Some(AgentCommand::Message(message))) = timeout(deadline, dispatched.recv()).await
+    let Ok(Some(RuntimeCommand::Message(message))) = timeout(deadline, dispatched.recv()).await
     else {
         panic!("the first Bot should receive its message");
     };
@@ -276,10 +338,10 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         "the other Bot's message should be admitted while validation is paused"
     );
     assert!(
-        matches!(dispatched.try_recv(), Ok(AgentCommand::Message(message)) if message.bot == second)
+        matches!(dispatched.try_recv(), Ok(RuntimeCommand::Message(message)) if message.bot == second)
     );
     assert!(
-        matches!(timeout(deadline, dispatched.recv()).await, Ok(Some(AgentCommand::ArmScheduled { bot, .. })) if bot == first)
+        matches!(timeout(deadline, dispatched.recv()).await, Ok(Some(RuntimeCommand::ArmScheduled { bot, .. })) if bot == first)
     );
     writer_task.abort();
 }

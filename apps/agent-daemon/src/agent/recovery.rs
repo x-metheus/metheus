@@ -7,10 +7,10 @@ use rig_harness::AppExit;
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
+use super::Writer;
 use super::conversation::BotAgent;
 use super::effect_owners::InheritedTurn;
 use super::redirect::REDIRECT_WORK;
-use crate::conversation_writer::ConversationWriter;
 use crate::logging::agent_wait;
 use crate::store::{
     Store,
@@ -93,7 +93,7 @@ fn on_spawned(
     spawns: Query<(&ChildOf, &SpawnedAgent)>,
     origins: Query<&Delegation>,
     agents: Query<&AgentId>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok((parent, &SpawnedAgent(child))) = spawns.get(added.entity) else {
@@ -102,7 +102,7 @@ fn on_spawned(
     let (Ok(origin), Ok(agent)) = (origins.get(parent.parent()), agents.get(child)) else {
         return;
     };
-    if !writer.delegated(
+    if !writer.0.delegated(
         origin.source,
         origin.turn,
         Report {
@@ -119,7 +119,7 @@ fn on_message(
     incoming: Query<(&Incoming, &ForAgent)>,
     agents: Query<&AgentId, Without<BotAgent>>,
     mut journal: ResMut<Journal>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok((message, &ForAgent(target))) = incoming.get(added.entity) else {
@@ -131,7 +131,7 @@ fn on_message(
     let Some((source, turn)) = journal.messages.remove(&request.0) else {
         return;
     };
-    if writer.delegated(
+    if writer.0.delegated(
         source,
         turn,
         Report {
@@ -162,7 +162,7 @@ fn on_report(
     delivered: On<Add<DeliveredAs>>,
     reports: Query<(&Incoming, &ForAgent, Option<&DeliveredIn>), With<RigReport>>,
     roots: Query<&BotAgent>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok((incoming, &ForAgent(root), turn)) = reports.get(delivered.entity) else {
@@ -186,6 +186,6 @@ fn on_report(
             .or_default()
             .and_modify(|mut reports| reports.0.push(report));
     } else {
-        writer.consumed_report(bot, report);
+        writer.0.consumed_report(bot, report);
     }
 }

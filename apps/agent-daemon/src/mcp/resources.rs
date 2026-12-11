@@ -7,17 +7,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use rig_harness::prelude::Wake;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::authorization::Grant;
 use super::client::{Error, Resource, ResourceSession, valid_resource_uri};
 use super::{Authentication, Binding, Entry, Permission, Registry, Status};
-use crate::agent::AgentCommand;
 use crate::ephemeral_credentials::SecretValue;
+use crate::runtime_port::{RuntimeCommand, RuntimeSubmit};
 use crate::store::scheduled_tasks::events::{Event, EventData, EventTrigger, Registration};
 
 // Reconcile task controls and long-lived credential expiry even when the stream is idle.
@@ -312,11 +311,7 @@ struct Worker {
 
 /// Start the subscription supervisor. Each distinct selected resource has one live subscription.
 /// SQLite rechecks registration and authorization in the Run admission transaction.
-pub(crate) async fn watch(
-    registry: Registry,
-    turns: mpsc::UnboundedSender<AgentCommand>,
-    wake: Wake,
-) {
+pub(crate) async fn watch(registry: Registry, runtime: Arc<dyn RuntimeSubmit>) {
     let mut active = HashMap::<Selection, Worker>::new();
     let mut workers = JoinSet::new();
     let mut poll = tokio::time::interval(SAMPLE_INTERVAL);
@@ -324,7 +319,7 @@ pub(crate) async fn watch(
         tokio::select! {
             _ = poll.tick() => {},
             _ = workers.join_next(), if !workers.is_empty() => continue,
-            _ = turns.closed() => break,
+            _ = runtime.closed() => break,
         }
         let Ok(plans) = registry.store().scheduled_plans(None).await else {
             // Admission also fails closed if the database cannot verify an update.
@@ -348,8 +343,7 @@ pub(crate) async fn watch(
                 let (stop, stopped) = oneshot::channel();
                 let source = Source {
                     registry: registry.clone(),
-                    turns: turns.clone(),
-                    wake: wake.clone(),
+                    runtime: runtime.clone(),
                     selection,
                     registrations: registrations.clone(),
                 };
@@ -367,8 +361,7 @@ pub(crate) async fn watch(
 
 struct Source {
     registry: Registry,
-    turns: mpsc::UnboundedSender<AgentCommand>,
-    wake: Wake,
+    runtime: Arc<dyn RuntimeSubmit>,
     selection: Selection,
     registrations: Vec<Registration>,
 }
@@ -453,11 +446,10 @@ impl Source {
         }
         let (observed, done) = oneshot::channel();
         if self
-            .turns
-            .send(AgentCommand::ScheduledEvents { events, observed })
+            .runtime
+            .submit(RuntimeCommand::ScheduledEvents { events, observed })
             .is_ok()
         {
-            self.wake.wake();
             let _ = done.await;
         }
     }
