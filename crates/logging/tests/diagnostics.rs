@@ -70,6 +70,10 @@ fn panic_file_accepts_only_workspace_source_locations() {
             "apps/agent-daemon/src/main.rs:12",
         ),
         (
+            "crates/daemon-core/src/store.rs:12",
+            "crates/daemon-core/src/store.rs:12",
+        ),
+        (
             r"crates\logging\src\lib.rs:25",
             "crates/logging/src/lib.rs:25",
         ),

@@ -6,7 +6,7 @@ One official MCP App Store entry can represent several independently authorized 
 
 ## Daemon catalog
 
-- The Agent Daemon loads the official MCP directory from its [bundled catalog](../../apps/agent-daemon/src/mcp/mcpCatalog.json).
+- The Agent Daemon loads the official MCP directory from its [bundled catalog](../../crates/daemon-core/src/mcp/mcpCatalog.json).
 
 ## MCP authorization and transport
 

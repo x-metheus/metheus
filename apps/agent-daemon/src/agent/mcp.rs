@@ -152,7 +152,7 @@ fn answer(result: Option<Result<Value, Failure>>) -> ToolResult {
     match result.unwrap_or(Err(INTERNAL)) {
         Ok(value) => ToolResult::success(value.to_string().into()),
         Err(failure) => ToolResult::failed(match &failure.guard {
-            Some(error) => ToolExecutionError::from(error).with_source(failure),
+            Some(error) => super::tool_errors::dispatch_error(error).with_source(failure),
             None => ToolExecutionError::other(failure.diagnostic.message).with_source(failure),
         }),
     }

@@ -1,9 +1,9 @@
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::response::{IntoResponse, Sse};
 use futures::StreamExt;
+use metheus_daemon_core::stream_event::StreamEvent;
 use rig_core::completion::{
     AssistantContent, CompletionRequest, CompletionResponse, FinishReason, Usage,
 };
@@ -70,7 +70,7 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
         let other_reply = send(&writer, independent, INDEPENDENT).await;
         let (request, respond) = timeout(DEADLINE, requests.recv()).await.unwrap().unwrap();
         respond.notify_one();
-        let mut sse = Sse::new(ReceiverStream::new(other_reply).map(Ok::<_, Infallible>))
+        let mut sse = Sse::new(ReceiverStream::new(other_reply).map(crate::api::sse_event))
             .into_response()
             .into_body()
             .into_data_stream();
@@ -156,7 +156,7 @@ async fn a_stuck_observer_cannot_extend_the_deadline_for_a_later_batch() {
         ));
 
         tokio::time::advance(tick).await;
-        let mut sse = Sse::new(ReceiverStream::new(reply).map(Ok::<_, Infallible>))
+        let mut sse = Sse::new(ReceiverStream::new(reply).map(crate::api::sse_event))
             .into_response()
             .into_body()
             .into_data_stream();
@@ -237,11 +237,7 @@ fn user_text(message: &Message) -> Option<&str> {
     content.first().and_then(UserContent::as_text)
 }
 
-async fn send(
-    writer: &ConversationWriter,
-    bot: Uuid,
-    text: &str,
-) -> mpsc::Receiver<axum::response::sse::Event> {
+async fn send(writer: &ConversationWriter, bot: Uuid, text: &str) -> mpsc::Receiver<StreamEvent> {
     let (stream, reply) = mpsc::channel(16);
     assert!(matches!(
         timeout(

@@ -23,6 +23,7 @@ use super::resolve;
 use super::shell::{publish, shell_error};
 use crate::activity_problems::{self, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL};
 use crate::agent::AbortOnDrop;
+use crate::agent::tool_errors::{dispatch_error, protection_error, reference_error};
 use crate::approvals::{self, CredentialDetail};
 use crate::credential_attachments::{Attachment, references};
 use crate::ephemeral_credentials::{
@@ -118,7 +119,7 @@ impl Tool for CredentialShell {
                 "timeout_secs must be at least 1; leave it out to wait until the command ends",
             ));
         }
-        let references = references(&credentials)?;
+        let references = references(&credentials).map_err(reference_error)?;
         let path = PathBuf::from(cwd.as_deref().unwrap_or("."));
         let canonical = resolve(&self.place, &path)?;
         let operation = format!("{canonical:?}\n{command}");
@@ -136,7 +137,8 @@ impl Tool for CredentialShell {
                     SHELL.into(),
                     approved.arguments.clone(),
                 )
-                .await?;
+                .await
+                .map_err(|error| dispatch_error(&error))?;
             approved
                 .authorize(
                     references,
@@ -203,7 +205,10 @@ impl Tool for CredentialShell {
                 .await
         });
         let _abort = AbortOnDrop(record.abort_handle());
-        let reservation = record.await.map_err(|_| approval_unavailable())??;
+        let reservation = record
+            .await
+            .map_err(|_| approval_unavailable())?
+            .map_err(|error| dispatch_error(&error))?;
         let place = self.place.clone();
         let execution = self.runtime.spawn(async move {
             // The process future owns the lease through cancellation and output capture.
@@ -220,12 +225,18 @@ impl Tool for CredentialShell {
                 .await)
         });
         let _abort = AbortOnDrop(execution.abort_handle());
-        let run = match execution.await.map_err(|_| DispatchError::OutcomeUnknown)? {
+        let run = match execution
+            .await
+            .map_err(|_| dispatch_error(&DispatchError::OutcomeUnknown))?
+        {
             Ok(run) => run,
             Err(error) => {
                 let settle = self.runtime.spawn(reservation.settle(Settlement::Rejected));
-                settle.await.map_err(|_| DispatchError::OutcomeUnknown)??;
-                return Err(error.into());
+                settle
+                    .await
+                    .unwrap_or(Err(DispatchError::OutcomeUnknown))
+                    .map_err(|error| dispatch_error(&error))?;
+                return Err(dispatch_error(&error));
             }
         };
         let output = run
@@ -251,7 +262,10 @@ impl Tool for CredentialShell {
             _ => Settlement::Unknown,
         };
         let settle = self.runtime.spawn(reservation.settle(settlement));
-        settle.await.map_err(|_| DispatchError::OutcomeUnknown)??;
+        settle
+            .await
+            .unwrap_or(Err(DispatchError::OutcomeUnknown))
+            .map_err(|error| dispatch_error(&error))?;
         output.map_err(|_| {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
         })
@@ -362,7 +376,7 @@ fn resolution_error(error: ResolutionError) -> ToolExecutionError {
         ResolutionError::SavedMissing => ToolExecutionError::refused(
             "A saved Vault Credential or field is unavailable. Ask the user to review the Credential Vault in Desktop Settings.",
         ).with_code(MISSING_CREDENTIAL),
-        ResolutionError::Protection(error) => error.into(),
+        ResolutionError::Protection(error) => protection_error(error),
         ResolutionError::Vault => approval_unavailable(),
     }
 }

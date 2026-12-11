@@ -26,7 +26,7 @@ use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
 use super::reply_images::NAME as ATTACH_IMAGES;
-use super::tool_errors::dispatch_reply;
+use super::tool_errors::{dispatch_error, dispatch_reply, protection_error, reference_error};
 use crate::credential_attachments::{Attachment, MAX_ATTACHMENTS};
 use crate::desktop_tools::credentials::{AttachmentRequest, CredentialFailure, UNAVAILABLE};
 use crate::desktop_tools::{DesktopApproval, Destination, DispatchFailure, TargetDevices};
@@ -982,7 +982,7 @@ impl Serve for DesktopCall {
                     };
                     match AttachmentRequest::new(entries, self.scope.clone()) {
                         Ok(request) => Some(request),
-                        Err(error) => return tool_failure(error.into()),
+                        Err(error) => return tool_failure(reference_error(error)),
                     }
                 }
                 None => None,
@@ -1053,7 +1053,9 @@ impl Serve for DesktopCall {
                 .await
             {
                 Ok(Ok(proposal)) => Some(proposal),
-                Ok(Err(CredentialFailure::Protection(error))) => return tool_failure(error.into()),
+                Ok(Err(CredentialFailure::Protection(error))) => {
+                    return tool_failure(protection_error(error));
+                }
                 resolved => {
                     let message = match resolved {
                         Ok(Err(CredentialFailure::Refused(message))) => message,
@@ -1105,10 +1107,12 @@ impl Serve for DesktopCall {
                 )))
             }
             Err(DispatchFailure::OutcomeUnknown) => {
-                ToolResult::failed(DispatchError::OutcomeUnknown.into())
+                ToolResult::failed(dispatch_error(&DispatchError::OutcomeUnknown))
             }
-            Err(DispatchFailure::VaultProtection(error)) => ToolResult::failed(error.into()),
-            Err(DispatchFailure::Guard(error)) => ToolResult::failed(error.into()),
+            Err(DispatchFailure::VaultProtection(error)) => {
+                ToolResult::failed(protection_error(error))
+            }
+            Err(DispatchFailure::Guard(error)) => ToolResult::failed(dispatch_error(&error)),
         };
         Reply::Outcome(Ok(Answered::ToolResult { result }))
     }

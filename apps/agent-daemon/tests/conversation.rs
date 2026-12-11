@@ -813,7 +813,7 @@ async fn recall_retries_preparation_after_restart_and_reuses_verified_cache_offl
                 if corrupted.load(Ordering::Relaxed) {
                     return Ok(b"invalid model configuration".to_vec());
                 }
-                if !include_str!("../recall-model.sha256")
+                if !include_str!("../../../crates/daemon-core/recall-model.sha256")
                     .lines()
                     .any(|line| line.split_once("  ").is_some_and(|(_, file)| file == asset))
                 {
@@ -1613,8 +1613,10 @@ async fn conversation_history_preserves_text_written_by_the_previous_schema() {
     let problem = json!({"code": "turn_failed", "message": "Original failure explanation", "turnId": uuid::Uuid::new_v4()});
     {
         let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(include_str!("../src/store/schema/v1.sql"))
-            .unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/daemon-core/src/store/schema/v1.sql"
+        ))
+        .unwrap();
         db.pragma_update(None, "application_id", 0x4D54_4853i32)
             .unwrap();
         db.pragma_update(None, "user_version", 1).unwrap();

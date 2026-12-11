@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use axum::response::sse::Event;
+use crate::conversation_writer::event;
 use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
 use serde_json::json;
 use tokio::runtime::Handle;
@@ -188,7 +188,7 @@ fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let (steered_tx, mut steered) = mpsc::channel(4);
     delivery.streams.push(ReplySink::new(steered_tx));
     for sink in delivery.admitted_streams(original_step) {
-        sink.send(Event::default().event("committed"));
+        sink.send(event("committed", ()));
     }
     assert!(first.try_recv().is_ok());
     assert!(matches!(
@@ -204,11 +204,11 @@ fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     );
     let retained_sink = delivery.streams[0].clone();
     for sink in delivery.admitted_streams(next_step) {
-        sink.finish(Event::default().event("settled"));
+        sink.finish(event("settled", ()));
     }
     assert!(first.try_recv().is_ok());
     assert!(steered.try_recv().is_ok());
-    retained_sink.send(Event::default().event("fragment"));
+    retained_sink.send(event("fragment", ()));
     assert!(matches!(
         first.try_recv(),
         Err(mpsc::error::TryRecvError::Disconnected)

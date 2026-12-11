@@ -1,10 +1,14 @@
 //! Paired desktop transport. A connection ID is only valid for its own device.
 
+use std::time::Duration;
+
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
+use futures::StreamExt;
 use metheus_protocol::target_device::{
     AuthorizationResponse, CHANNEL_PATH, Execution, MAX_RESULT_PAYLOAD_BYTES,
     NATIVE_CONFIRMATION_HEADER, NATIVE_CREDENTIAL_HEADER, Presence, TRUSTED_HTTPS_INGRESS_HEADER,
@@ -81,9 +85,11 @@ async fn connect(
 ) -> impl IntoResponse {
     let credentials =
         presence.credentials && native_consent(&daemon, device, &headers, ingress).await;
-    daemon
+    let events = daemon
         .desktops
-        .connect(device, presence.platform, credentials)
+        .connect(device, presence.platform, credentials);
+    Sse::new(events.map(super::sse_event))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(5)))
 }
 
 async fn disconnect(

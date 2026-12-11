@@ -27,7 +27,7 @@ use super::host_tools::{
     CredentialShell, FileCall, HostCredentialFiles, HostSeen, WorkspaceRoot, resolve,
 };
 use super::recovery::Journal;
-use super::tool_errors::dispatch_reply;
+use super::tool_errors::{dispatch_error, dispatch_reply};
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::host_tools::{NAMES, READ, SHELL, credential_attempt};
 use crate::store::Store;
@@ -285,7 +285,8 @@ impl HostCall {
                         name.to_string(),
                         arguments.clone(),
                     )
-                    .await?,
+                    .await
+                    .map_err(|error| dispatch_error(&error))?,
             );
         }
         let args = if shell { arguments.to_string() } else { args };
@@ -324,7 +325,8 @@ impl HostCall {
             Some(
                 effect
                     .reserve_approved(&self.store, Some(authorization.revision()), check.clone())
-                    .await?,
+                    .await
+                    .map_err(|error| dispatch_error(&error))?,
             )
         } else {
             None
@@ -332,7 +334,10 @@ impl HostCall {
         // The path may have changed while another operation held the SQLite mutex.
         if !resolve(&self.place, Path::new(&path)).is_ok_and(|current| current == canonical) {
             if let Some(reservation) = reservation {
-                reservation.settle(Settlement::Rejected).await?;
+                reservation
+                    .settle(Settlement::Rejected)
+                    .await
+                    .map_err(|error| dispatch_error(&error))?;
             }
             return Err(ToolExecutionError::refused(
                 "The Workspace path changed while waiting for approval.",

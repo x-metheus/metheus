@@ -9,43 +9,31 @@ use crate::credential_attachments::ReferenceError;
 use crate::store::recovery::dispatch::DispatchError;
 use crate::store::vault::ProtectionError;
 
-impl From<&DispatchError> for ToolExecutionError {
-    fn from(error: &DispatchError) -> Self {
-        let code = error.code();
-        let message = error.to_string();
-        Self::refused(message.clone())
-            .with_code(code)
-            .with_model_feedback(
-                json!({"status": "refused", "code": code, "message": message}).to_string(),
-            )
-    }
-}
-
-impl From<DispatchError> for ToolExecutionError {
-    fn from(error: DispatchError) -> Self {
-        Self::from(&error)
-    }
+pub(super) fn dispatch_error(error: &DispatchError) -> ToolExecutionError {
+    let code = error.code();
+    let message = error.to_string();
+    ToolExecutionError::refused(message.clone())
+        .with_code(code)
+        .with_model_feedback(
+            json!({"status": "refused", "code": code, "message": message}).to_string(),
+        )
 }
 
 pub(crate) fn dispatch_reply(error: DispatchError) -> Reply {
     Reply::Outcome(Ok(Answered::ToolResult {
-        result: ToolResult::failed(error.into()),
+        result: ToolResult::failed(dispatch_error(&error)),
     }))
 }
 
-impl From<ProtectionError> for ToolExecutionError {
-    fn from(error: ProtectionError) -> Self {
-        let (code, _, message) = error.diagnostic();
-        Self::other(message)
-            .with_code(code)
-            .with_model_feedback(message)
-    }
+pub(super) fn protection_error(error: ProtectionError) -> ToolExecutionError {
+    let (code, _, message) = error.diagnostic();
+    ToolExecutionError::other(message)
+        .with_code(code)
+        .with_model_feedback(message)
 }
 
-impl From<ReferenceError> for ToolExecutionError {
-    fn from(error: ReferenceError) -> Self {
-        Self::invalid_args(error.to_string())
-    }
+pub(super) fn reference_error(error: ReferenceError) -> ToolExecutionError {
+    ToolExecutionError::invalid_args(error.to_string())
 }
 
 #[cfg(test)]
@@ -54,7 +42,8 @@ mod tests {
     use rig_core::tool::ToolErrorKind;
 
     use super::{
-        Answered, DispatchError, ProtectionError, Reply, ToolExecutionError, dispatch_reply,
+        Answered, DispatchError, ProtectionError, Reply, dispatch_reply, protection_error,
+        reference_error,
     };
     use crate::activity_problems::credential_problem_code;
     use crate::credential_attachments::references;
@@ -121,7 +110,7 @@ mod tests {
                 Problem::VaultEncryptionFailed,
             ),
         ] {
-            let tool_error = ToolExecutionError::from(error);
+            let tool_error = protection_error(error);
             assert_eq!(tool_error.kind(), ToolErrorKind::Other);
             assert!(!tool_error.is_refusal());
             assert_eq!(tool_error.code(), Some(code));
@@ -132,7 +121,7 @@ mod tests {
 
     #[test]
     fn invalid_credential_references_keep_tool_argument_feedback() {
-        let error = ToolExecutionError::from(references(&[]).unwrap_err());
+        let error = reference_error(references(&[]).unwrap_err());
         assert_eq!(error.kind(), ToolErrorKind::InvalidArgs);
         assert_eq!(
             error.model_feedback(),

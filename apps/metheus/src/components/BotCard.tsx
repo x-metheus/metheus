@@ -11,7 +11,7 @@ import { FieldError } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
+import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { buildCardGraph, forbiddenSegment, instanceKey, supportsBotCardCatalog, validPointer } from "../lib/botCardGraph.ts";

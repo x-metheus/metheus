@@ -1,0 +1,89 @@
+[package]
+name = "metheus-daemon-core"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+recall = ["dep:fastembed", "dep:ort", "dep:rayon", "fastembed/ort-download-binaries"]
+specta = ["dep:specta", "dep:specta-typescript"]
+test-util = []
+
+[dependencies]
+anyhow = "1"
+base64.workspace = true
+cap-fs-ext.workspace = true
+cap-std.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+chrono-tz = "0.10"
+encoding_rs = "0.8"
+fastembed = { version = "=4.9.1", default-features = false, optional = true }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+metheus-daemon-instance.workspace = true
+metheus-egress.workspace = true
+metheus-local-tools.workspace = true
+metheus-logging.workspace = true
+metheus-private-fs.workspace = true
+metheus-protocol.workspace = true
+mime = "0.3"
+oauth2 = { version = "5", default-features = false }
+ort = { version = "=2.0.0-rc.9", default-features = false, optional = true }
+rayon = { version = "1", optional = true }
+regex = "1"
+reqwest = { workspace = true, features = ["json", "rustls"] }
+ring = "0.17"
+rmcp = { version = "=3.12.0", default-features = false, features = ["auth", "client", "transport-streamable-http-client-reqwest"] }
+rusqlite = { version = "0.32.1", features = ["backup", "bundled"] }
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+specta = { workspace = true, features = ["serde_json", "uuid"], optional = true }
+specta-typescript = { workspace = true, optional = true }
+subtle = { version = "2", default-features = false }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+keyring = { version = "=3.6.3", features = ["apple-native"] }
+security-framework = "2.11"
+security-framework-sys = "2"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "=3.6.3", features = ["windows-native"] }
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+metheus-daemon-instance = { workspace = true, features = ["test-util"] }
+rusqlite = { version = "0.32.1", features = ["hooks"] }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-stream = { version = "0.1", default-features = false }
+toml = "1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[lints]
+workspace = true

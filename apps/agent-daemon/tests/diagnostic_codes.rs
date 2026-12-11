@@ -4,9 +4,11 @@ use proc_macro2::{TokenStream, TokenTree};
 
 #[test]
 fn daemon_error_calls_declare_an_error_code() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut uncoded = Vec::new();
-    check_directory(&source, &mut uncoded);
+    for source in ["src", "../../crates/daemon-core/src"] {
+        check_directory(&crate_dir.join(source), &mut uncoded);
+    }
     uncoded.sort();
     assert!(
         uncoded.is_empty(),

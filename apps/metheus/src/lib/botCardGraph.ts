@@ -1,4 +1,4 @@
-import definition from "../../../agent-daemon/src/agent/bot-card-v1.json";
+import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, ReplyCard } from "./agentDaemon.ts";
 import { isResponseButton, record, resolveA2uiPointer } from "./botCardActions.ts";
 

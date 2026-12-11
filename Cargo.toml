@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/agent-daemon", "apps/metheus/src-tauri", "crates/credential-redaction", "crates/daemon-instance", "crates/egress", "crates/local-tools", "crates/logging", "crates/private-fs", "crates/protocol"]
+members = ["apps/agent-daemon", "apps/metheus/src-tauri", "crates/credential-redaction", "crates/daemon-core", "crates/daemon-instance", "crates/egress", "crates/local-tools", "crates/logging", "crates/private-fs", "crates/protocol"]
 resolver = "3"
 
 [workspace.package]
@@ -10,6 +10,7 @@ base64 = "0.23"
 cap-fs-ext = "4"
 cap-std = "4"
 metheus-credential-redaction = { path = "crates/credential-redaction" }
+metheus-daemon-core = { path = "crates/daemon-core", default-features = false }
 metheus-daemon-instance = { path = "crates/daemon-instance" }
 metheus-egress = { path = "crates/egress" }
 metheus-local-tools = { path = "crates/local-tools" }

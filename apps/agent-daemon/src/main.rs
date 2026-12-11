@@ -1,38 +1,9 @@
-mod activity_problems;
 mod agent;
 mod api;
-mod approvals;
-mod attachments;
-mod cards;
-mod config;
-mod conversation_writer;
-mod credential_attachments;
-mod credential_requests;
-mod desktop_tools;
-mod duties;
-mod ephemeral_credentials;
-mod execution_scope;
-mod file_changes;
-mod host_tools;
-mod instance;
-mod logging;
+#[cfg(test)]
+mod bindings_tests;
 mod managed_session;
-mod mcp;
-mod network;
-mod precheck;
-mod read_retry;
-mod recall;
-mod recall_assets;
-mod reply_entry_id;
-mod runtime_port;
-mod settings;
-mod shutdown;
-mod store;
-mod tool_names;
 mod updates;
-mod user_memory;
-mod web_search;
-mod workspace_path;
 
 use std::env;
 use std::ffi::OsString;
@@ -43,12 +14,20 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use metheus_daemon_core::{
+    activity_problems, approvals, attachments, cards, config, conversation_writer,
+    credential_attachments, credential_requests, desktop_tools, duties, ephemeral_credentials,
+    execution_scope, file_changes, host_tools, instance, logging, mcp, network, precheck,
+    read_retry, recall, recall_assets, reply_entry_id, runtime_port, settings, shutdown, store,
+    user_memory, web_search, workspace_path,
+};
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use ring::digest;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
+use crate::config::DESKTOP_INGRESS_ENV;
 use crate::instance::Instance;
 use crate::runtime_port::ExitOutcome;
 use crate::shutdown::Drain;
@@ -59,7 +38,6 @@ const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
-const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().collect();
@@ -310,7 +288,8 @@ fn serve(
     let managed_session = if let Some(token) = managed_token {
         let session =
             managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
-        router = router.merge(shutdown.managed_routes(
+        router = router.merge(api::shutdown::managed_routes(
+            shutdown.clone(),
             token_digest(&token),
             session.as_ref().map(|session| session.identity),
         ));
@@ -344,15 +323,19 @@ fn serve(
     });
     let http_abort = http.abort_handle();
     let writer_abort = conversation_loop.abort_handle();
-    let drain = runtime.spawn(shutdown.clone().drain(Drain {
-        runtime: agent.shutdown,
-        subscriptions: subscriptions.abort_handle(),
-        conversations,
-        writer: conversation_loop,
-        store,
-        close_http,
-        http,
-    }));
+    let drain = runtime.spawn(shutdown.clone().drain(
+        Drain {
+            runtime: agent.shutdown,
+            subscriptions: subscriptions.abort_handle(),
+            conversations,
+            writer: conversation_loop,
+            store,
+        },
+        async move {
+            let _ = close_http.send(());
+            let _ = http.await;
+        },
+    ));
     println!("LISTENING http://{address}");
     let exit = (agent.run)();
     drain.abort();
@@ -388,12 +371,4 @@ fn serve(
 
 fn token_digest(token: &str) -> digest::Digest {
     digest::digest(&digest::SHA256, token.as_bytes())
-}
-
-fn env_or(name: &str, default: &str) -> Result<String> {
-    match env::var(name) {
-        Ok(value) => Ok(value),
-        Err(env::VarError::NotPresent) => Ok(default.to_owned()),
-        Err(env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid UTF-8"),
-    }
 }

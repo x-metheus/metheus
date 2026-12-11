@@ -9,19 +9,19 @@ run = "cargo run --locked -p metheus-agent-daemon --"
 
 [tasks.dev]
 description = "Build the local Agent Daemon and open the Tauri development window"
-run = "cargo build --locked -p metheus-agent-daemon && bun --cwd=apps/metheus run tauri dev"
+run = "cargo build --locked -p metheus-agent-daemon -p metheus-daemon-core && bun --cwd=apps/metheus run tauri dev"
 
 [tasks.test-daemon-unit]
 description = "Run Agent Daemon unit tests without compiling integration test binaries"
-run = "cargo test --locked -p metheus-agent-daemon --bins"
+run = "cargo test --locked -p metheus-daemon-core --all-features && cargo test --locked -p metheus-agent-daemon --bins"
 
 [tasks.test-daemon-fast]
 description = "Run Agent Daemon unit and integration tests without the local Recall ML engine"
-run = "cargo test --locked -p metheus-agent-daemon --no-default-features"
+run = "cargo test --locked -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
 
 [tasks.check-rust]
 description = "Check Rust formatting and workspace Clippy lints across default and daemon all-feature targets"
-run = "cargo fmt --all -- --check && cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent-daemon -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent-daemon --all-targets --no-default-features -- -D warnings"
+run = "cargo fmt --all -- --check && cargo clippy --workspace --locked --all-targets -- -D warnings && cargo clippy --locked -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings && cargo clippy --locked -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings"
 
 [tasks.clean-build-cache]
 description = "Prune stale per-worktree Cargo build-dir caches (override age with DAYS=7, or DAYS=0 for all)"

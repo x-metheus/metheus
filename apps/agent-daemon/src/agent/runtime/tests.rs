@@ -106,15 +106,19 @@ async fn graceful_exit_and_restart_use_the_same_five_second_drain() {
             }
         });
         let http_abort = http.abort_handle();
-        let drain = tokio::spawn(shutdown.clone().drain(Drain {
-            runtime,
-            subscriptions: subscriptions.abort_handle(),
-            conversations: writer,
-            writer: writer_task,
-            store,
-            close_http,
-            http,
-        }));
+        let drain = tokio::spawn(shutdown.clone().drain(
+            Drain {
+                runtime,
+                subscriptions: subscriptions.abort_handle(),
+                conversations: writer,
+                writer: writer_task,
+                store,
+            },
+            async move {
+                close_http.send(()).unwrap();
+                http.await.unwrap();
+            },
+        ));
 
         let requested_at = Instant::now();
         if restart {
@@ -231,15 +235,19 @@ async fn work_cancellation_and_writer_drain_drop_an_in_flight_model_call() {
             let subscriptions = tokio::spawn(pending::<()>());
             let (close_http, http_closed) = oneshot::channel();
             let http = tokio::spawn(async { http_closed.await.unwrap() });
-            let drain = tokio::spawn(shutdown.clone().drain(Drain {
-                runtime,
-                subscriptions: subscriptions.abort_handle(),
-                conversations: writer,
-                writer: writer_task,
-                store,
-                close_http,
-                http,
-            }));
+            let drain = tokio::spawn(shutdown.clone().drain(
+                Drain {
+                    runtime,
+                    subscriptions: subscriptions.abort_handle(),
+                    conversations: writer,
+                    writer: writer_task,
+                    store,
+                },
+                async move {
+                    close_http.send(()).unwrap();
+                    http.await.unwrap();
+                },
+            ));
             shutdown.request();
             timeout(Duration::from_secs(2), cancellations.recv())
                 .await

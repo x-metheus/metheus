@@ -5,6 +5,7 @@ on:
       - 'apps/agent-daemon/**'
       - 'apps/metheus/**'
       - 'crates/credential-redaction/**'
+      - 'crates/daemon-core/**'
       - 'crates/logging/**'
       - 'crates/daemon-instance/**'
       - 'crates/egress/**'
@@ -42,6 +43,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v3
       - run: cargo test --locked -p metheus-protocol -p metheus-daemon-instance -p metheus-egress -p metheus-local-tools -p metheus-private-fs
+      - run: cargo build --locked -p metheus-daemon-core
+      - run: cargo test --locked -p metheus-daemon-core --all-features
+      - run: cargo test --locked -p metheus-daemon-core --no-default-features
       - run: cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging
   windows-check:
     runs-on: windows-latest
@@ -53,7 +57,9 @@ jobs:
       - name: Exercise Vault storage and native key transfer on Windows
         env:
           METHEUS_TEST_NATIVE_VAULT: '1'
-        run: cargo test --locked -p metheus-agent-daemon --no-default-features --bins --test conversation vault -- --include-ignored
+        run: |
+          cargo test --locked -p metheus-daemon-core --no-default-features vault -- --include-ignored
+          cargo test --locked -p metheus-agent-daemon --no-default-features --bins --test conversation vault -- --include-ignored
   macos-native-vault:
     runs-on: macos-15
     steps:

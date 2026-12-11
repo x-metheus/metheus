@@ -60,13 +60,17 @@ fn set_panic_hook(persist: impl Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync
 
 /// Install the process subscriber and return a callback that closes its file writer.
 ///
-/// `target` is the application crate's tracing target prefix. Dependency events
-/// are excluded even when the log level is raised.
+/// `targets` lists the application crates' tracing target prefixes. The filter
+/// accepts those prefixes and this logging crate when the log level is raised.
 ///
 /// # Panics
 ///
 /// Panics if the process already has a global tracing subscriber.
-pub fn init(target: &'static str, destination: Destination<'_>, diagnostics: &Diagnostics) -> fn() {
+pub fn init(
+    targets: &'static [&str],
+    destination: Destination<'_>,
+    diagnostics: &Diagnostics,
+) -> fn() {
     static FILE: Mutex<Option<RollingLog>> = Mutex::new(None);
 
     let file = destination
@@ -89,10 +93,12 @@ pub fn init(target: &'static str, destination: Destination<'_>, diagnostics: &Di
     let first_party = filter::filter_fn(move |metadata| {
         let name = metadata.target();
         name == module_path!()
-            || name == target
-            || name
-                .strip_prefix(target)
-                .is_some_and(|suffix| suffix.starts_with("::"))
+            || targets.iter().any(|target| {
+                name == *target
+                    || name
+                        .strip_prefix(target)
+                        .is_some_and(|suffix| suffix.starts_with("::"))
+            })
     });
     let subscriber = tracing_subscriber::registry()
         .with(diagnostics.error_layer())
@@ -297,7 +303,7 @@ mod tests {
         if let Some(file) = std::env::var_os(CHILD_LOG) {
             install_panic_hook();
             init(
-                env!("CARGO_CRATE_NAME"),
+                &[env!("CARGO_CRATE_NAME")],
                 Destination {
                     file: Some(Path::new(&file)),
                     always_stderr: true,

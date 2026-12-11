@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import mcpCatalog from "../../agent-daemon/src/mcp/mcpCatalog.json";
+import mcpCatalog from "../../../crates/daemon-core/src/mcp/mcpCatalog.json";
 import { catalogs, placeholderPattern, translate } from "../src/lib/i18n/catalogs.ts";
 import { languageNames, type Locale } from "../src/lib/i18n/locale.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";

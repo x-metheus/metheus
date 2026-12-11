@@ -22,7 +22,7 @@ use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
 use super::{ShutdownState, Writer};
-use crate::conversation_writer::{ReplySink, SettledTurn, WriterError};
+use crate::conversation_writer::{ReplySink, SettledTurn, WriterError, event};
 use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use crate::reply_entry_id::ReplyEntryId;
 use crate::runtime_port::{RuntimeCommand, TurnRequest};
@@ -34,6 +34,7 @@ use crate::store::{
     scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
+use metheus_daemon_core::stream_event::StreamEvent as ReplyFrame;
 
 #[cfg(test)]
 mod tests;
@@ -82,7 +83,7 @@ pub(crate) fn owning_bot(
 }
 
 pub(super) fn reply_entry_id(entry: MessageId) -> ReplyEntryId {
-    ReplyEntryId(entry.get())
+    ReplyEntryId::new(entry.get())
 }
 
 /// Durable provenance attached to an Inbox delivery and the calls it informs.
@@ -1115,7 +1116,7 @@ fn stream_deltas(
             text: text.clone(),
         };
         let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
-        let frame = (!streams.is_empty()).then(|| fragment.sse());
+        let frame = (!streams.is_empty()).then(|| event("fragment", &fragment));
         journal.store.publish_fragment(bot, fragment);
         if let Some(frame) = frame {
             for stream in streams {
@@ -1189,7 +1190,7 @@ fn commit_interim_replies(
             Ok((record, id)) => {
                 sources.committed(entry, id);
                 turn.last_interim = Some(at.reply);
-                let frame = record.sse();
+                let frame = ReplyFrame::from(record);
                 for stream in streams {
                     stream.send(frame.clone());
                 }

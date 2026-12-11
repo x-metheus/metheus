@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use super::pairing::PairedDevice;
 use super::request::RequestPath;
-use super::{ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, event, store_error};
-use crate::store::{ConversationEvent, LiveEvent, LiveReply, ReplyFragment, Store};
+use super::{ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, event, sse_frame, store_error};
+use crate::store::{ConversationEvent, LiveEvent, LiveReply, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
 // Send a comment in a separate write after the burst, then resume the idle heartbeat.
@@ -50,7 +50,7 @@ pub(super) async fn read(
                 if let Some(event) = page.next() {
                     after = event.id;
                     return Ok(Some((
-                        event.sse(),
+                        sse_frame(event.into()),
                         (store, changes, deletions, after, page),
                     )));
                 }
@@ -93,7 +93,7 @@ pub(super) async fn read(
                 tokio::select! {
                     event = durable.next() => event,
                     reply = replies.recv() => match reply {
-                        Ok(LiveReply::Fragment(fragment)) => Some(Ok(fragment.sse())),
+                        Ok(LiveReply::Fragment(fragment)) => Some(Ok(event("fragment", fragment))),
                         Ok(LiveReply::SegmentDiscarded(position)) => {
                             Some(Ok(event("fragment_discarded", position)))
                         }
@@ -249,24 +249,6 @@ async fn wait_for_events(
         None => changes.changed().await.ok()?,
     }
     Some(WakeUp::Change)
-}
-
-impl ReplyFragment {
-    pub(crate) fn sse(&self) -> Event {
-        Event::default()
-            .event("fragment")
-            .json_data(self)
-            .expect("serialize reply fragment")
-    }
-}
-
-impl ConversationEvent {
-    pub(crate) fn sse(self) -> Event {
-        Event::default()
-            .id(self.id.to_string())
-            .event(self.name)
-            .data(self.data)
-    }
 }
 
 #[cfg(test)]

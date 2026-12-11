@@ -94,7 +94,7 @@ fn set_status(
                             "The Agent Daemon could not scrub the Activity Status phrase.",
                         )
                     },
-                    |error| (*error).into(),
+                    |error| super::tool_errors::protection_error(*error),
                 )
             })?;
             if let Some(scope) = scope {
