@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::autonomous_tasks::BUDGET_EXHAUSTED;
 use super::conversation::{BotAgent, owning_bot, reply_entry_id};
+use super::desktop_tools::DESKTOP_SHELL;
 use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
@@ -18,7 +19,6 @@ use super::recovery::Journal;
 use super::scheduled_tasks::{self, ScheduledRun};
 use super::staged_reply::{self, StagedReply};
 use crate::conversation_writer::ConversationWriter;
-use crate::desktop_tools::DESKTOP_SHELL;
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::store::scheduled_tasks::Report as ScheduledReport;
 use crate::store::work::TurnFailure;
@@ -207,7 +207,7 @@ fn on_instructions(
 fn credential_failure<'a>(name: &str, result: &'a ToolResult) -> Option<&'a str> {
     match name {
         http_request::REQUEST => scheduled_credential_failure(result),
-        DESKTOP_SHELL => crate::desktop_tools::scheduled_credential_failure(name, result),
+        DESKTOP_SHELL => super::desktop_tools::scheduled_credential_failure(name, result),
         "shell" | super::credential_requests::NAME => {
             let refusal = result.refusal()?;
             matches!(

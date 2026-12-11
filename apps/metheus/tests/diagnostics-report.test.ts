@@ -4,8 +4,8 @@ import { buildDiagnosticsReport, type DiagnosticsReportInput } from "../src/lib/
 const error = { errorCode: "shell_daemon_unreachable", target: "metheus::daemon_proxy", timestamp: "2026-06-01T12:00:00Z" };
 const panic = { version: "1.2.3", timestamp: error.timestamp, location: "apps/metheus/src-tauri/src/main.rs:42" };
 const input = {
-  desktop: { appVersion: "1.2.3", protocolVersion: 7, os: "macos", osVersion: "15.3", arch: "aarch64", recentErrors: [error], lastPanic: panic },
-  daemon: { kind: "available", diagnostics: { buildVersion: "2.3.4", protocolVersion: 7, os: "linux", osVersion: "6.12.1", arch: "x86_64", uptimeSeconds: 120, recentErrors: [], lastPanic: null } },
+  desktop: { appVersion: "1.2.3", protocolVersion: 9, os: "macos", osVersion: "15.3", arch: "aarch64", recentErrors: [error], lastPanic: panic },
+  daemon: { kind: "available", diagnostics: { buildVersion: "2.3.4", protocolVersion: 9, os: "linux", osVersion: "6.12.1", arch: "x86_64", uptimeSeconds: 120, recentErrors: [], lastPanic: null } },
   locale: "ja", connectionKind: "local", lifecycleMode: "manual", automaticUpdateChecks: false,
 } satisfies DiagnosticsReportInput;
 
@@ -35,7 +35,7 @@ test("the English report includes only allowlisted fields and validates wire val
     expect(report).not.toContain(forbidden);
   }
   for (const expected of [
-    "App version: 1.2.3", "Protocol version: 7", "OS: macos 15.3", "Architecture: aarch64",
+    "App version: 1.2.3", "Protocol version: 9", "OS: macos 15.3", "Architecture: aarch64",
     "Display Language: ja", "Connection: local", "Local lifecycle mode: manual", "Automatic update checks: off",
     "Build version: 2.3.4", "Uptime: 120 seconds", "invalid invalid (invalid)",
     "provider_unconfigured metheus_agent_daemon::api (2026-06-01T12:00:00Z)",

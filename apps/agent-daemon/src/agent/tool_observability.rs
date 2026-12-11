@@ -10,8 +10,9 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, owning_bot};
+use super::desktop_tools::{Target, is_desktop_tool};
 use crate::activity_problems;
-use crate::desktop_tools::{DesktopApproval, Target, is_desktop_tool};
+use crate::desktop_tools::DesktopApproval;
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 
 struct Execution {
@@ -75,7 +76,7 @@ fn started(
             bot,
             name: name.to_owned(),
             activity: Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, name, destination),
-            desktop_approval: target.map(|target| target.approval.clone()),
+            desktop_approval: target.map(|target| target.destination.approval.clone()),
         });
 }
 

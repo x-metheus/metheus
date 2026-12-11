@@ -1,3 +1,7 @@
+use serde_json::json;
+
+use crate::store::recovery::EffectScope;
+
 use super::*;
 
 #[tokio::test]
@@ -16,7 +20,7 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
         })
         .await
         .unwrap();
-    let desktops = Desktops::new(store.clone());
+    let desktops = TargetDevices::new(store.clone());
 
     for guarded in [false, true] {
         let arguments = json!({"path":"test.txt", "content":"marker"});

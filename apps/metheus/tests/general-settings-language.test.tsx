@@ -29,7 +29,7 @@ import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { waitForText } from "./helpers/waitForText.ts";
 
 const remoteScope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
-const daemonHealth = { service: "metheus-agent-daemon", protocolVersion: 8, instanceId: fixtureDaemonInstanceId };
+const daemonHealth = { service: "metheus-agent-daemon", protocolVersion: 9, instanceId: fixtureDaemonInstanceId };
 
 const unexpectedDaemonCall = async () => { throw new Error("Unexpected Agent Daemon call"); };
 const local: LocalDaemonController = {
@@ -204,7 +204,7 @@ test("General switches local lifecycle modes, explains unmanaged attachment and 
   const restore = installNativeFixture({
     baseUrl, bootstrap,
     handlers: {
-      ensure_local_daemon: () => ({ attached: true, managed: false, protocolVersion: 8 }),
+      ensure_local_daemon: () => ({ attached: true, managed: false, protocolVersion: 9 }),
       set_local_daemon_mode: args => {
         writes.push(args);
         bootstrap.localDaemon.mode = args.mode as LocalDaemonInfo["mode"];
@@ -270,7 +270,7 @@ test("the open Conversation and composer follow a language change", async () => 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     baseUrl: serviceUrl,
   });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
@@ -376,7 +376,7 @@ test("Conversation navigation follows the Display Language", async () => {
   client.setQueryData(daemonQueries.bots(remoteScope).queryKey, []);
   client.setQueryData(daemonQueries.settings(remoteScope).queryKey, configuredSettings);
   const restoreNative = installNativeFixture({
-    baseUrl, protocol: { version: 8, minDaemonVersion: 8 },
+    baseUrl, protocol: { version: 9, minDaemonVersion: 9 },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
@@ -715,7 +715,7 @@ async function withSettingsResponses(
   view: ReactNode,
 ) {
   const restoreNative = installNativeFixture({
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     baseUrl,
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {

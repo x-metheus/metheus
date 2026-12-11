@@ -2,62 +2,29 @@
 
 use std::sync::Arc;
 
-use rig_core::tool::{ToolExecutionError, ToolResult};
-use serde_json::{Value, json};
+use metheus_protocol::target_device::{
+    CredentialDetail, CredentialPayload, MAX_CREDENTIAL_PAYLOAD_BYTES,
+};
+use zeroize::Zeroizing;
 
-use crate::approvals::CredentialDetail;
-use crate::credential_attachments::{Attachment, MAX_ATTACHMENTS, references};
+use crate::credential_attachments::{Attachment, ReferenceError, references};
 use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
 use crate::store::vault::{ProtectionError, References, SavedRevisions, VaultStore};
 
-pub(super) const ARGUMENT: &str = "credentials";
-pub(super) const UNAVAILABLE: &str = "The Agent Daemon could not access the Credential Vault.";
+pub(crate) const UNAVAILABLE: &str = "The Agent Daemon could not access the Credential Vault.";
 const STALE: &str = "An attached credential changed. Review the Credential Vault in Desktop Settings, then request the operation again for fresh approval.";
-const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
-pub(super) use crate::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED as UNATTENDED_CODE;
-const UNATTENDED: &str = "Credentialed desktop shell commands require approval on the Target Device. Review the Credential Vault in Desktop Settings. Use interactive Chat for a command that needs a desktop credential attachment.";
 
-pub(super) fn nonempty(value: &Value) -> bool {
-    value.as_array().is_none_or(|entries| !entries.is_empty())
-}
-
-pub(super) fn unattended_result() -> ToolResult {
-    ToolResult::failed(
-        ToolExecutionError::refused(UNATTENDED)
-            .with_code(UNATTENDED_CODE)
-            .with_model_feedback(
-                json!({"status": "refused", "code": UNATTENDED_CODE, "message": UNATTENDED})
-                    .to_string(),
-            ),
-    )
-}
-
-pub(super) fn schema() -> Value {
-    json!({
-        "type": "array", "maxItems": MAX_ATTACHMENTS,
-        "description": "Optional Vault or one-time credential fields. The approved command reads the raw contents from the paths in METHEUS_CREDENTIAL_FILE_1, METHEUS_CREDENTIAL_FILE_2, and so on, in the listed order. Each use requires approval on the Target Device over HTTPS. Never put credential values in the command or arguments.",
-        "items": {"type": "object", "additionalProperties": false, "required": ["handle", "field"], "properties": {
-            "handle": {"type": "string"}, "field": {"type": "string"}
-        }}
-    })
-}
-
-pub(super) struct AttachmentRequest {
+pub(crate) struct AttachmentRequest {
     references: References,
     entries: Vec<Attachment>,
     scope: Option<CredentialScope>,
 }
 
 impl AttachmentRequest {
-    pub(super) fn parse(
-        value: Value,
+    pub(crate) fn new(
+        entries: Vec<Attachment>,
         scope: Option<CredentialScope>,
-    ) -> Result<Self, ToolExecutionError> {
-        let entries: Vec<Attachment> = serde_json::from_value(value).map_err(|_| {
-            ToolExecutionError::invalid_args(
-                "Select one or more credential handles and fields for the attachment.",
-            )
-        })?;
+    ) -> Result<Self, ReferenceError> {
         let references = references(&entries)?;
         Ok(Self {
             references,
@@ -66,7 +33,11 @@ impl AttachmentRequest {
         })
     }
 
-    pub(super) async fn propose(self, vault: &VaultStore) -> Result<Proposal, CredentialFailure> {
+    pub(crate) fn entries(&self) -> &[Attachment] {
+        &self.entries
+    }
+
+    pub(crate) async fn propose(self, vault: &VaultStore) -> Result<Proposal, CredentialFailure> {
         let resolved = resolve_credentials(vault, self.scope.as_ref(), self.references.clone())
             .await
             .map_err(refusal)?;
@@ -89,22 +60,20 @@ impl AttachmentRequest {
             detail: CredentialDetail {
                 credential_labels: labels,
                 field_names: fields,
-                method: None,
-                target_host: None,
                 plaintext_command_access: true,
             },
         })
     }
 }
 
-pub(super) struct Proposal {
+pub(crate) struct Proposal {
     request: AttachmentRequest,
     revisions: Arc<SavedRevisions>,
     pub(super) detail: CredentialDetail,
 }
 
 pub(super) struct Delivery {
-    pub(super) payload: Vec<u8>,
+    pub(super) payload: CredentialPayload,
     pub(super) checks: DispatchCredentials,
 }
 
@@ -142,19 +111,27 @@ impl Proposal {
             .await
             .map_err(refusal)?;
         resolved.extend(ephemeral);
-        let values: Vec<_> = entries
+        let values = entries
             .iter()
-            .map(|entry| resolved[&entry.handle].fields[&entry.field].value())
+            .map(|entry| {
+                Zeroizing::new(
+                    resolved[&entry.handle].fields[&entry.field]
+                        .value()
+                        .to_owned(),
+                )
+            })
             .collect();
-        let bytes =
-            serde_json::to_vec(&values).map_err(|_| CredentialFailure::Refused(UNAVAILABLE))?;
-        if bytes.len() > MAX_PAYLOAD_BYTES {
+        let payload = CredentialPayload::new(values);
+        let bytes = Zeroizing::new(
+            serde_json::to_vec(&payload).map_err(|_| CredentialFailure::Refused(UNAVAILABLE))?,
+        );
+        if bytes.len() > MAX_CREDENTIAL_PAYLOAD_BYTES {
             return Err(CredentialFailure::Refused(
                 "The credential attachment is too large. Select fewer fields and confirm a fresh operation.",
             ));
         }
         Ok(Delivery {
-            payload: bytes,
+            payload,
             checks: DispatchCredentials {
                 revisions: self.revisions,
                 handles,
@@ -165,20 +142,9 @@ impl Proposal {
 }
 
 #[derive(Debug)]
-pub(super) enum CredentialFailure {
+pub(crate) enum CredentialFailure {
     Refused(&'static str),
     Protection(ProtectionError),
-}
-
-impl CredentialFailure {
-    pub(super) fn tool_error(self) -> ToolExecutionError {
-        match self {
-            Self::Refused(message) => {
-                ToolExecutionError::refused(message).with_model_feedback(message)
-            }
-            Self::Protection(error) => error.into(),
-        }
-    }
 }
 
 fn refusal(error: ResolutionError) -> CredentialFailure {
@@ -198,6 +164,7 @@ fn refusal(error: ResolutionError) -> CredentialFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::BTreeMap;
     use tokio::time::{self, Duration, Instant};
 
@@ -229,8 +196,11 @@ mod tests {
             .unwrap();
             scope.publish(capture, || Ok(())).unwrap();
             let fulfillment = serde_json::to_value(fulfillment).unwrap();
-            let proposal = AttachmentRequest::parse(
-                json!([{"handle":fulfillment["handle"], "field":"token"}]),
+            let proposal = AttachmentRequest::new(
+                vec![Attachment {
+                    handle: fulfillment["handle"].as_str().unwrap().into(),
+                    field: "token".into(),
+                }],
                 Some(scope.clone()),
             )
             .unwrap()

@@ -51,7 +51,7 @@ async function withStore(responses: Response[], run: (browser: Window, client: Q
   Object.assign(globalThis, globals);
   const restoreNative = installNativeFixture({
     baseUrl: daemon,
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     handlers: { open_browser: () => null },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Agent Daemon request"));

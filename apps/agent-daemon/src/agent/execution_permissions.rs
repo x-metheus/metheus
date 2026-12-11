@@ -191,7 +191,7 @@ fn guard(
         // Shell adapters refuse attachments for any Run and supply their own recovery guidance.
         if !allows_tool(scope.mode, name)
             && !crate::host_tools::credential_attempt(name, &function.arguments)
-            && !crate::desktop_tools::credential_attempt(function)
+            && !super::desktop_tools::credential_attempt(function)
         {
             decision.decide(
                 Decider::plugin("scheduled_tasks"),
