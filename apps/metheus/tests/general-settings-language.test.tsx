@@ -26,6 +26,7 @@ import { initializeConnection } from "../src/lib/pairing.ts";
 import { agentSettingsKey } from "../src/lib/providerSettings.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
+import { waitForText } from "./helpers/waitForText.ts";
 
 const daemonHealth = { service: "metheus-agent-daemon", protocolVersion: 8, instanceId: fixtureDaemonInstanceId };
 
@@ -212,14 +213,14 @@ test("General switches local lifecycle modes, explains unmanaged attachment and 
     return <GeneralSettings local={local} />;
   }
   try {
-    await daemonBootstrap();
+    initializeConnection(await daemonBootstrap());
     await withDesktop(async (browser, start) => {
       await start(["en"]);
       const getButton = (text: string) => [...browser.document.querySelectorAll("button")]
         .find(button => button.textContent?.includes(text))!;
       expect(getButton("Run with app").getAttribute("aria-pressed")).toBe("true");
       expect(browser.document.body.textContent).toContain("stops local Scheduled Tasks and interrupts active work");
-      expect(browser.document.body.textContent).toContain("will stay running when you exit Metheus");
+      await waitForText(() => browser.document.body.textContent, "will stay running when you exit Metheus");
       expect(getButton("Background service").textContent).toContain("after you sign in");
 
       await act(async () => getButton("Background service").click());
