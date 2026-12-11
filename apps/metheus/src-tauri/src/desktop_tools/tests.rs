@@ -1,6 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
-use metheus_daemon_instance::{DaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
+use metheus_daemon_instance::DaemonHome;
+use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 

@@ -87,6 +87,7 @@ specta-serde = "=0.0.15"
 specta-typescript.workspace = true
 specta-util = "=0.0.15"
 tokio = { workspace = true, features = ["test-util"] }
+toml = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [lints]

@@ -11,7 +11,7 @@ use rig_core::message::{Message, Origin, UserContent};
 use rig_core::serve::{Dispatch, Reply, Serve};
 use serde_json::{Value, json};
 
-use crate::random_secret;
+use crate::instance::Instance;
 use crate::store::web_search::{
     Provider::{Brave, Tavily},
     Update,
@@ -138,9 +138,8 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         .expect("absolute Daemon Home")
         .lock()
         .expect("lock Daemon Home");
-    home.initialize(random_secret::<32>)
-        .expect("initialize Daemon Home");
-    let store = Store::open(&home.database()).expect("open store");
+    let instance = Instance::initialize(&mut home).expect("initialize Daemon Home");
+    let store = Store::open(&instance.database).expect("open store");
     let bot = store
         .create_bot("Search Bot".into())
         .await

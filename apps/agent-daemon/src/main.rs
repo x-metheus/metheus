@@ -4,6 +4,7 @@ mod api;
 mod approvals;
 mod attachments;
 mod cards;
+mod config;
 mod conversation_writer;
 mod credential_attachments;
 mod credential_requests;
@@ -12,6 +13,7 @@ mod duties;
 mod ephemeral_credentials;
 mod file_changes;
 mod host_tools;
+mod instance;
 mod logging;
 mod managed_session;
 mod mcp;
@@ -27,26 +29,23 @@ mod user_memory;
 mod web_search;
 mod workspace_path;
 
+use std::env;
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use std::{env, io};
 
 use anyhow::{Context, Result};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use rig_harness::AppExit;
 use rig_harness::prelude::Wake;
-use ring::{
-    digest,
-    rand::{SecureRandom, SystemRandom},
-};
+use ring::digest;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::instance::Instance;
 use crate::shutdown::Drain;
 use crate::store::{Store, schema};
 
@@ -195,9 +194,9 @@ fn serve(
     launch: &Launch,
 ) -> Result<AppExit> {
     let started_at = Instant::now();
-    let instance = home.initialize(random_secret::<32>)?;
+    let instance = Instance::initialize(&mut home)?;
     let home = Arc::new(home);
-    let connection = schema::open(&home.database())?;
+    let connection = schema::open(&instance.database)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -371,14 +370,6 @@ fn serve(
 
 fn token_digest(token: &str) -> digest::Digest {
     digest::digest(&digest::SHA256, token.as_bytes())
-}
-
-fn random_secret<const BYTES: usize>() -> io::Result<String> {
-    let mut bytes = zeroize::Zeroizing::new([0; BYTES]);
-    SystemRandom::new()
-        .fill(bytes.as_mut())
-        .map_err(|_| io::Error::other("system_random_unavailable"))?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes.as_ref()))
 }
 
 fn env_or(name: &str, default: &str) -> Result<String> {

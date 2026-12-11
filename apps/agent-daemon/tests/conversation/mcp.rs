@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::response::Response;
-use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::Method;
 
 use super::host_tools::{approval, latest_result, pair, review, set_permissions, tool};

@@ -1,12 +1,8 @@
 //! Platform version lookup for diagnostics.
 
-/// Returns the OS version on macOS and Windows, and the kernel release number on other Unix hosts.
-pub fn os_version() -> Option<String> {
-    platform_version()
-}
-
+/// Returns the macOS product version when available.
 #[cfg(target_os = "macos")]
-fn platform_version() -> Option<String> {
+pub fn os_version() -> Option<String> {
     use nix::libc;
     use std::{ffi::CStr, ptr};
 
@@ -29,8 +25,9 @@ fn platform_version() -> Option<String> {
     Some(version.to_str().ok()?.to_owned())
 }
 
+/// Returns the numeric kernel release when available.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn platform_version() -> Option<String> {
+pub fn os_version() -> Option<String> {
     let name = nix::sys::utsname::uname().ok()?;
     // Kernel release suffixes may be supplied by local builders. Keep the version number.
     let version = name
@@ -41,8 +38,9 @@ fn platform_version() -> Option<String> {
     (!version.is_empty()).then(|| version.to_owned())
 }
 
+/// Returns the Windows version and build number when available.
 #[cfg(windows)]
-fn platform_version() -> Option<String> {
+pub fn os_version() -> Option<String> {
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
     use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 
@@ -60,7 +58,8 @@ fn platform_version() -> Option<String> {
     ))
 }
 
+/// Returns no version on this platform.
 #[cfg(not(any(unix, windows)))]
-fn platform_version() -> Option<String> {
+pub fn os_version() -> Option<String> {
     None
 }

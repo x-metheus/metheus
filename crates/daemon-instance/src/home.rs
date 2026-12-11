@@ -2,64 +2,54 @@ use std::error::Error;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata};
+use serde::{Deserialize, de::DeserializeOwned};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{Config, Instance, WORKSPACE};
+use crate::valid_token;
 
 const INSTANCE_ID: &str = "instance-id";
 const SETTINGS_TOKEN: &str = "settings-token";
-const BACKUPS: &str = "backups";
 const DAEMON_LOCK: &str = "daemon.lock";
 #[cfg(unix)]
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
-/// Prepares the private backup directory beside a database, creating it on demand.
-///
-/// # Errors
-/// Returns an I/O error if the directory cannot be created or made private.
-pub fn prepare_database_backups(database_parent: &Path) -> io::Result<PathBuf> {
-    let directory = database_parent.join(BACKUPS);
-    private_directory(&directory)?;
-    #[cfg(unix)]
-    tighten_backup_files(&directory)?;
-    Ok(directory)
+/// The port used when `config.toml` does not set `listen_port`.
+pub const DEFAULT_LISTEN_PORT: u16 = 8765;
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct ListenConfig {
+    listen_port: u16,
 }
 
-/// Tightens an existing backup directory and its regular files on Unix.
-///
-/// Call after validating the database schema, before serving requests.
-///
-/// # Errors
-/// Returns an I/O error if existing backup permissions cannot be tightened.
-pub fn tighten_database_backup_permissions(database_parent: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        let directory = database_parent.join(BACKUPS);
-        if directory.is_dir() {
-            set_mode(&directory, PRIVATE_DIRECTORY_MODE)?;
-            tighten_backup_files(&directory)?;
+impl Default for ListenConfig {
+    fn default() -> Self {
+        Self {
+            listen_port: DEFAULT_LISTEN_PORT,
         }
     }
-    #[cfg(not(unix))]
-    let _ = database_parent;
-    Ok(())
 }
 
-#[cfg(unix)]
-fn tighten_backup_files(directory: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            set_mode(&entry.path(), 0o600)?;
-        }
+/// The persisted Daemon Home identity and operator credential.
+pub struct DaemonIdentity {
+    /// Stable identity for the lifetime of this Daemon Home.
+    pub id: Uuid,
+    /// Token used by a verified local client for operator authentication.
+    pub token: Zeroizing<String>,
+}
+
+impl fmt::Debug for DaemonIdentity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DaemonIdentity")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
     }
-    Ok(())
 }
 
 /// The flat directory containing the Agent Daemon's configuration and state.
@@ -147,15 +137,20 @@ impl DaemonHome {
         self.path.join("logs")
     }
 
-    /// Loads optional daemon configuration for startup or desktop attachment.
+    /// Reads the configured listen port for desktop attachment, ignoring other settings.
     ///
     /// # Errors
     ///
-    /// Returns an error if the configuration cannot be read or parsed.
-    pub fn config(&self) -> Result<Config, DaemonHomeError> {
+    /// Returns a coded error if `config.toml` cannot be read or the port cannot be parsed.
+    pub fn listen_port(&self) -> Result<u16, DaemonHomeError> {
+        self.read_config::<ListenConfig>()
+            .map(|config| config.listen_port)
+    }
+
+    fn read_config<T: DeserializeOwned + Default>(&self) -> Result<T, DaemonHomeError> {
         let config = match read_regular_file(&self.path.join("config.toml")) {
             Ok(config) => config,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                 return Err(DaemonHomeError::caused_by(
                     "daemon_config_invalid_toml",
@@ -199,11 +194,7 @@ impl DaemonHome {
 
     fn settings_token(&self) -> Result<Zeroizing<String>, DaemonHomeError> {
         let token = self.read_bootstrap_file(SETTINGS_TOKEN, "settings_token_invalid")?;
-        let mut decoded = Zeroizing::new([0; 32]);
-        if !matches!(
-            URL_SAFE_NO_PAD.decode_slice(token.as_bytes(), decoded.as_mut()),
-            Ok(32)
-        ) {
+        if !valid_token(&token) {
             return Err(DaemonHomeError::new("settings_token_invalid"));
         }
         Ok(token)
@@ -259,20 +250,26 @@ impl DaemonHome {
 }
 
 impl LockedDaemonHome {
-    /// Bootstraps missing files and loads startup settings, identity, and operator credentials.
-    ///
-    /// The generator supplies 32 random bytes encoded as unpadded base64url when `settings-token` is missing.
-    /// Keep the guard alive while serving requests and using the database.
+    /// Reads `config.toml` with the daemon's schema and defaults.
     ///
     /// # Errors
     ///
-    /// Returns an error if config, paths, or credentials are invalid or cannot be prepared.
+    /// Returns a coded error if the file cannot be read or fails to parse as `T`.
+    pub fn read_config<T: DeserializeOwned + Default>(&self) -> Result<T, DaemonHomeError> {
+        self.home.read_config()
+    }
+
+    /// Bootstraps the persisted identity and operator credential while the home is locked.
+    ///
+    /// The generator supplies 32 random bytes encoded as unpadded base64url when `settings-token` is missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a coded error if credentials or directory permissions cannot be prepared.
     pub fn initialize(
         &mut self,
         generate_token: impl FnOnce() -> io::Result<String>,
-    ) -> Result<Instance, DaemonHomeError> {
-        let config = self.home.config()?;
-        let workspace = self.workspace(&config.workspace)?;
+    ) -> Result<DaemonIdentity, DaemonHomeError> {
         #[cfg(unix)]
         for name in ["cache", "logs"] {
             // The consumers handle unavailable optional directories when they need them.
@@ -290,14 +287,7 @@ impl LockedDaemonHome {
             Ok(Uuid::new_v4().to_string())
         })?;
         let id = self.home.instance_id()?;
-        self.prepare_database()
-            .map_err(|error| DaemonHomeError::caused_by("daemon_database_unavailable", error))?;
-        Ok(Instance {
-            config,
-            workspace,
-            id,
-            token,
-        })
+        Ok(DaemonIdentity { id, token })
     }
 
     /// Returns the path of the locked Daemon Home.
@@ -308,11 +298,6 @@ impl LockedDaemonHome {
     /// Returns the directory handle used to acquire the Daemon Home lock.
     pub fn directory(&self) -> &Dir {
         &self.directory
-    }
-
-    /// Returns the path of the SQLite database inside the locked home.
-    pub fn database(&self) -> PathBuf {
-        self.home.path.join("metheus.sqlite3")
     }
 
     /// Creates the private cache directory on demand.
@@ -335,82 +320,6 @@ impl LockedDaemonHome {
         let path = self.home.logs_path();
         private_directory(&path)?;
         Ok(path)
-    }
-
-    fn workspace(&self, configured: &Path) -> Result<PathBuf, DaemonHomeError> {
-        let home = self
-            .home
-            .path
-            .canonicalize()
-            .map_err(|error| DaemonHomeError::caused_by("daemon_home_unavailable", error))?;
-        let default = home.join(WORKSPACE);
-        let workspace = if configured.is_absolute() {
-            let workspace = configured.canonicalize().map_err(|error| {
-                DaemonHomeError::caused_by("external_workspace_unavailable", error)
-            })?;
-            if !workspace.is_dir() {
-                return Err(DaemonHomeError::new("workspace_must_be_a_directory"));
-            }
-            if workspace.starts_with(&home) || home.starts_with(&workspace) {
-                return Err(DaemonHomeError::new(
-                    "external_workspace_must_be_disjoint_from_daemon_home",
-                ));
-            }
-            workspace
-        } else if configured
-            .components()
-            .filter(|part| *part != Component::CurDir)
-            .eq(Path::new(WORKSPACE).components())
-        {
-            default.clone()
-        } else {
-            return Err(DaemonHomeError::new(
-                "workspace_must_be_workspace_or_an_absolute_path",
-            ));
-        };
-        match default.canonicalize() {
-            Ok(path) if path != default => {
-                return Err(DaemonHomeError::new("default_workspace_unavailable"));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(DaemonHomeError::caused_by(
-                    "default_workspace_unavailable",
-                    error,
-                ));
-            }
-        }
-        private_directory(&default)
-            .map_err(|error| DaemonHomeError::caused_by("default_workspace_unavailable", error))?;
-        Ok(workspace)
-    }
-
-    fn prepare_database(&self) -> io::Result<()> {
-        let database = self.database();
-        match private_file_options()
-            .write(true)
-            .create_new(true)
-            .open(&database)
-        {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        private_file(&database)?;
-        #[cfg(unix)]
-        for name in [
-            "metheus.sqlite3-wal",
-            "metheus.sqlite3-shm",
-            "metheus.sqlite3-journal",
-        ] {
-            match private_file(&self.home.path.join(name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
     }
 
     fn ensure_bootstrap_file(
@@ -584,6 +493,7 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
     #[test]
     fn configless_home_applies_defaults_and_creates_disposable_directories_on_demand() {
@@ -595,18 +505,12 @@ mod tests {
             !path.exists(),
             "resolving the log path must not create Daemon Home"
         );
+        assert_eq!(home.listen_port().unwrap(), DEFAULT_LISTEN_PORT);
         let mut home = home.lock().unwrap();
         let instance = home
             .initialize(|| Ok(URL_SAFE_NO_PAD.encode([0; 32])))
             .unwrap();
-        assert_eq!(instance.config.listen_port, 8765);
-        assert!(!instance.config.host_tools_enabled);
-        assert_eq!(
-            instance.workspace,
-            path.join("workspace").canonicalize().unwrap()
-        );
-        assert_eq!(fs::metadata(home.database()).unwrap().len(), 0);
-        for name in ["backups", "cache", "logs", "config.toml"] {
+        for name in ["cache", "logs", "config.toml"] {
             assert!(!path.join(name).exists(), "unexpected {name}");
         }
         assert_eq!(home.cache_dir().unwrap(), path.join("cache"));
@@ -690,63 +594,5 @@ mod tests {
             home.settings_token_for(verified).unwrap_err().code(),
             "instance_id_changed"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn startup_tightens_existing_permissions_before_sqlite_opens_any_files() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let profile = tempfile::tempdir().unwrap();
-        let path = profile.path().join(".metheus");
-        fs::create_dir(&path).unwrap();
-        set_mode(&path, 0o755).unwrap();
-        let directories = ["workspace", "cache", "logs", "backups", "backups/operator"];
-        for name in directories {
-            fs::create_dir(path.join(name)).unwrap();
-            set_mode(&path.join(name), 0o755).unwrap();
-        }
-        let files = [
-            (
-                "settings-token",
-                "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
-            ),
-            ("instance-id", "00000000-0000-4000-8000-000000000000"),
-            ("metheus.sqlite3", ""),
-            ("metheus.sqlite3-wal", ""),
-            ("metheus.sqlite3-shm", ""),
-            ("metheus.sqlite3-journal", ""),
-            ("backups/automatic.bak", "snapshot"),
-            ("backups/manual.sqlite3", "operator snapshot"),
-        ];
-        for (name, contents) in files {
-            fs::write(path.join(name), contents).unwrap();
-            set_mode(&path.join(name), 0o644).unwrap();
-        }
-        std::os::unix::fs::symlink(path.join("backups/operator"), path.join("backups/link"))
-            .unwrap();
-        let mut home = DaemonHome::at(&path).unwrap().lock().unwrap();
-        home.initialize(|| panic!("the fixture already has a token"))
-            .unwrap();
-        let unix_mode = |name| fs::metadata(path.join(name)).unwrap().permissions().mode() & 0o777;
-        for name in [".", "workspace", "cache", "logs"] {
-            assert_eq!(unix_mode(name), 0o700, "{name}");
-        }
-        assert_eq!(unix_mode("backups"), 0o755);
-        for (name, _) in files {
-            let expected = if name.starts_with("backups/") {
-                0o644
-            } else {
-                0o600
-            };
-            assert_eq!(unix_mode(name), expected, "{name}");
-        }
-
-        tighten_database_backup_permissions(&path).unwrap();
-        assert_eq!(unix_mode("backups"), 0o700);
-        assert_eq!(unix_mode("backups/operator"), 0o755);
-        for name in ["backups/automatic.bak", "backups/manual.sqlite3"] {
-            assert_eq!(unix_mode(name), 0o600, "{name}");
-        }
     }
 }

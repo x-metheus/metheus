@@ -3,9 +3,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use metheus_protocol::ShellProblem::*;
 use metheus_protocol::{ProblemBody, ProblemKind};
+use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use specta::Type;

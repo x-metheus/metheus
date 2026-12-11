@@ -780,9 +780,12 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
     #[cfg(unix)]
     let old_file = fs::File::open(&path).unwrap();
 
-    let (mut daemon, endpoint) =
-        listening(managed_daemon(profile.path(), &path, "managed-token")).await;
-    let session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let token = metheus_daemon_instance::generate_token().unwrap();
+    let (mut daemon, endpoint) = listening(managed_daemon(profile.path(), &path, &token)).await;
+    let session_json = fs::read(&path).unwrap();
+    let session: Value = serde_json::from_slice(&session_json).unwrap();
+    let record: metheus_daemon_instance::SessionFile =
+        serde_json::from_slice(&session_json).unwrap();
     let client = Client::builder()
         .no_proxy()
         .timeout(DEADLINE)
@@ -803,12 +806,12 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
         json!({
             "service": "metheus-agent-daemon",
             "instanceId": session["instanceId"],
-            "protocolVersion": metheus_daemon_instance::PROTOCOL_VERSION,
+            "protocolVersion": metheus_protocol::PROTOCOL_VERSION,
         })
     );
     let active: Value = client
         .get(format!("{endpoint}/internal/managed-session"))
-        .header("X-Metheus-Shutdown-Token", "managed-token")
+        .header("X-Metheus-Shutdown-Token", &token)
         .send()
         .await
         .unwrap()
@@ -825,14 +828,20 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
             "pid": daemon.0.id(),
         })
     );
-    let boot_id = session["bootId"].as_str().expect("session bootId");
-    assert_eq!(uuid::Uuid::parse_str(boot_id).unwrap().get_version_num(), 4);
+    let active: metheus_daemon_instance::ManagedProcess = serde_json::from_value(active).unwrap();
+    assert_eq!(active.identity, record.identity);
+    assert_eq!(
+        active.pid.expect("managed process reports its PID").get(),
+        daemon.0.id()
+    );
+    assert_eq!(record.identity.boot_id.get_version_num(), 4);
+    let boot_id = record.identity.boot_id;
     assert_eq!(
         session,
         json!({
             "instanceId": fs::read_to_string(home.join("instance-id")).unwrap(),
             "bootId": boot_id,
-            "token": "managed-token",
+            "token": token,
             "address": endpoint.strip_prefix("http://").unwrap(),
         })
     );
@@ -1453,7 +1462,7 @@ fn readers_reject_named_pipes_without_waiting_for_a_writer() {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
         send.send([
-            home.config().unwrap_err().code(),
+            home.listen_port().unwrap_err().code(),
             home.instance_id().unwrap_err().code(),
             home.settings_token_for(uuid::Uuid::nil())
                 .unwrap_err()
@@ -1532,6 +1541,14 @@ async fn rejects_unknown_and_retired_daemon_config() {
         )
         .unwrap();
         failed(daemon(profile.path()), "daemon_config_invalid_toml").await;
+        for name in [
+            "workspace",
+            "settings-token",
+            "instance-id",
+            "metheus.sqlite3",
+        ] {
+            assert!(!home.join(name).exists(), "invalid config created {name}");
+        }
     }
 }
 

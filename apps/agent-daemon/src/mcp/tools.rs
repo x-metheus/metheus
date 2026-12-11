@@ -781,7 +781,7 @@ mod retry_tests;
 
 #[cfg(test)]
 mod tests {
-    use metheus_daemon_instance::McpReadTool;
+    use crate::config::McpReadTool;
 
     use super::*;
     use crate::mcp::{Binding, Configuration, Metadata};

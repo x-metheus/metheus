@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
-use metheus_daemon_instance::McpReadTool;
 
 use super::*;
+use crate::config::McpReadTool;
 use crate::mcp::Configuration;
 use crate::mcp::client::tests::Fixture;
 use crate::store::Store;

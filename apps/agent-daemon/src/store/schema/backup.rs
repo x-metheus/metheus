@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use chrono::{NaiveDateTime, Utc};
-use metheus_daemon_instance::{prepare_database_backups, tighten_database_backup_permissions};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use tempfile::{Builder, TempPath};
 use uuid::{Uuid, Variant, Version};
+
+use crate::instance::{prepare_database_backups, tighten_database_backup_permissions};
 
 const PREFIX: &str = "metheus.sqlite3.v";
 const TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%.9fZ";

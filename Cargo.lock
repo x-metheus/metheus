@@ -4093,6 +4093,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "unicode-ident",
@@ -4131,13 +4132,14 @@ dependencies = [
  "cap-std",
  "nix 0.32.0",
  "reqwest",
+ "ring",
+ "rustls",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -4147,12 +4149,14 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "metheus-protocol",
+ "nix 0.32.0",
  "rolling-file",
  "semver",
  "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4162,6 +4166,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "uuid",
 ]
 
 [[package]]

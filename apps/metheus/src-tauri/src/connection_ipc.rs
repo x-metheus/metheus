@@ -1,7 +1,7 @@
 //! Credential-free Agent Daemon connection metadata and its Tauri IPC bindings.
 
-use metheus_daemon_instance::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use metheus_protocol::{diagnostics::DaemonDiagnostics, Problem, ProblemBody};
+use metheus_protocol::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Runtime, State, Webview};

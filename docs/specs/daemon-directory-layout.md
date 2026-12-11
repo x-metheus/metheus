@@ -78,7 +78,7 @@ A backup failure stops the upgrade with `database_backup_failed` before any migr
 
 ## Configuration and Workspace
 
-Startup parses `config.toml` strictly and applies defaults for omitted keys. Unknown keys fail with `daemon_config_invalid_toml`.
+The **Agent Daemon** parses `config.toml` strictly at startup and applies defaults for omitted keys. Unknown keys fail with `daemon_config_invalid_toml`. For local attachment, the desktop reads only `listen_port` and ignores other keys so it can attach to a newer daemon that supports additional settings.
 
 Use `workspace = "workspace"` for the default **Agent Workspace**. If the default `~/.metheus/workspace` already exists, it must canonicalize to the `workspace` directory under the canonical Daemon Home. An external **Agent Workspace** must be an existing absolute directory. Its canonical path and the canonical Daemon Home must be disjoint, including ancestry.
 

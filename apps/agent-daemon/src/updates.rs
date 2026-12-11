@@ -23,6 +23,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use url::Url;
 
 use self::install::Installer;
+use crate::config::Config;
 use crate::shutdown::Shutdown;
 use crate::{logging, network};
 
@@ -53,7 +54,7 @@ pub(crate) struct Startup<'a> {
 
 impl<'a> Startup<'a> {
     pub(crate) fn release(
-        config: &metheus_daemon_instance::Config,
+        config: &Config,
         launch: &'a crate::Launch,
         managed: Option<&str>,
     ) -> Self {

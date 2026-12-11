@@ -72,9 +72,9 @@ for (const name of daemonArchives) {
   assert.ok(verify(null, signedComment, publicKey, Buffer.from(globalSignature, "base64")), `Invalid trusted signature comment: ${name}`);
   assert.ok(trustedComment.endsWith(`\tfile:${name}\tversion:${version}`), `Daemon signature does not bind the archive name and version: ${name}`);
 }
-const daemonSource = await Bun.file(new URL("../../crates/daemon-instance/src/lib.rs", import.meta.url)).text();
+const protocolSource = await Bun.file(new URL("../../crates/protocol/src/lib.rs", import.meta.url)).text();
 function readProtocolConstant(name: string): number {
-  const declaration = new RegExp(`^pub const ${name}:\\s*u32\\s*=\\s*(\\d+);$`, "m").exec(daemonSource);
+  const declaration = new RegExp(`^pub const ${name}:\\s*u32\\s*=\\s*(\\d+);$`, "m").exec(protocolSource);
   const value = Number(declaration?.[1]);
   assert.ok(Number.isInteger(value) && value <= 0xffff_ffff, `Could not read the shared ${name}`);
   return value;

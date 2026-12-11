@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use metheus_daemon_instance::{
     LockedDaemonHome, MANAGED_SESSION_PATH_ENV, MANAGED_SHUTDOWN_TOKEN_ENV, ManagedSessionIdentity,
+    SessionFile,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -20,15 +21,7 @@ pub(crate) fn shutdown_token() -> Result<Option<Zeroizing<String>>> {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionFile<'a> {
-    #[serde(flatten)]
-    identity: ManagedSessionIdentity,
-    token: &'a str,
-    address: SocketAddr,
-}
-
+// Cleanup only needs the boot ID, even if the rest of the file is unreadable.
 #[derive(Deserialize)]
 struct SessionBoot {
     #[serde(rename = "bootId")]
@@ -68,8 +61,8 @@ impl<'home> ManagedSession<'home> {
         };
         let session = SessionFile {
             identity,
-            token,
-            address,
+            token: token.to_owned(),
+            address: Some(address),
         };
         let parent = path
             .parent()
