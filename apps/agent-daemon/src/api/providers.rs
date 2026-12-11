@@ -77,7 +77,9 @@ async fn mutate(
 }
 
 #[derive(Serialize)]
-struct Models {
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ProviderModels")]
+pub(super) struct Models {
     models: Vec<String>,
 }
 

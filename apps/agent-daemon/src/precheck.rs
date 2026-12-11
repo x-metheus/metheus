@@ -46,6 +46,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 static READS: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -63,6 +64,7 @@ pub(crate) enum Definition {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Script {
     /// One to four workspace files of up to 64 KiB each.

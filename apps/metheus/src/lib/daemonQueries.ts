@@ -1,7 +1,8 @@
 import { queryOptions, skipToken } from "@tanstack/react-query";
-import { agentDaemon, probePairedDaemonProtocol, type AgentBot, type McpApp } from "./agentDaemon.ts";
+import { agentDaemon, probePairedDaemonProtocol } from "./agentDaemon.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
+import type { Bot, McpApp } from "./generated/daemonApi.ts";
 
 const mcpAppsKey = ["mcp-apps"] as const;
 
@@ -27,7 +28,7 @@ export const daemonQueries = {
     queryFn: ({ signal }) => agentDaemon.updateStatus(scope, signal),
     retry: false,
   }),
-  bots: (scope: ConnectionScope, onLoaded?: (bots: AgentBot[]) => void) => queryOptions({
+  bots: (scope: ConnectionScope, onLoaded?: (bots: Bot[]) => void) => queryOptions({
     queryKey: ["agent-bots"] as const,
     queryFn: async ({ signal }) => {
       const bots = await agentDaemon.bots(signal, scope);

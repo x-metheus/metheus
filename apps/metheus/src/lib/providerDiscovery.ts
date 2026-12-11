@@ -5,6 +5,7 @@ import {
   type ProviderConnection,
 } from "./agentDaemon.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
+import type { ProviderModels } from "./generated/daemonApi.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { problemFromError } from "./problems.ts";
 
@@ -32,7 +33,7 @@ type ProviderModelFetcher = (
   connection: ProviderConnection & { id?: string },
   signal: AbortSignal,
   scope: ConnectionScope,
-) => Promise<{ models: string[] }>;
+) => Promise<ProviderModels>;
 
 function apiRoot(value: string): string | undefined {
   try {

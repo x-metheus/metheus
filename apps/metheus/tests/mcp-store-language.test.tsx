@@ -14,11 +14,11 @@ import { waitForText } from "./helpers/waitForText.ts";
 const custom: McpApp = {
   id: "custom-fixture", name: "Editorial MCP", description: "Brings together our team notes.",
   endpoint: "https://example.test/mcp", account: null, authentication: "none", hasCredential: false,
-  permission: "automatic_review", status: "connected", tools: [],
+  permission: "automatic_review", status: "connected", tools: [], connectionCount: 1,
 };
 const official: McpApp = {
   ...custom, id: "official-fixture", name: "Asana", description: "Asana tasks from the daemon’s older catalog.",
-  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable",
+  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable", connectionCount: 0, connections: [],
   official: {
     serviceId: "asana", category: "Project management",
     documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
@@ -147,7 +147,7 @@ test("a rejected bearer-token save shows the endpoint error without retaining mu
 });
 
 test("a missing Bearer token is explained beside the credential field", async () => {
-  const disconnected: McpApp = { ...custom, authentication: "bearer", status: "authorization_required" };
+  const disconnected: McpApp = { ...custom, authentication: "bearer", status: "authorization_required", connectionCount: 0 };
   await withStore([Response.json([disconnected]), Response.json(disconnected)], async browser => {
     await waitForText(() => browser.document.body.textContent, custom.name);
     await click(browser, `button[aria-label="Details for ${custom.name}"]`);
@@ -171,12 +171,22 @@ test("the MCP App Store renders unreadable list responses as coded problems", as
 
 test("the MCP App Store renders denied authorization and can start a new attempt", async () => {
   const app: McpApp = {
-    ...official,
+    ...official, status: "not_connected",
     official: { serviceId: "asana", category: "Project management", documentationUrl: "https://example.test/docs", authorizationMode: "direct" },
   };
   const start = () => Response.json({ id: "attempt", authorizationUrl: "https://mcp.example/authorize" });
   const denied = Response.json({ status: "denied", problem: { code: "mcp_authorization_denied", message: diagnostic } });
-  const connected: McpApp = { ...app, status: "connected" };
+  const account = "Design workspace";
+  const connected: McpApp = {
+    ...app, status: "connected", hasCredential: true, connectionCount: 1,
+    connections: [{
+      id: "asana-design", account, status: "connected", tools: [],
+      identity: {
+        accountId: "account-1", accountName: "Morgan", accountEmail: "morgan@example.com",
+        workspaceId: "workspace-1", workspaceName: account,
+      },
+    }],
+  };
   const requests = await withStore([
     Response.json([app]), Response.json(app), start(), denied, new Response(null, { status: 204 }),
     start(), Response.json({ status: "connected" }), Response.json([connected]), Response.json(connected),
@@ -190,6 +200,10 @@ test("the MCP App Store renders denied authorization and can start a new attempt
     expect(browser.document.body.textContent).not.toContain(diagnostic);
     await click(browser, '[role="dialog"] button', "Try again");
     await waitForText(() => browser.document.body.textContent, "1 connected");
+    await waitForText(() => browser.document.querySelector('[role="dialog"] li h4')?.textContent ?? "", account);
+    const controls = browser.document.querySelector(`[role="dialog"] li [role="group"][aria-label="Manage ${account}"]`);
+    expect(controls?.textContent).toContain("Reconnect");
+    expect(controls?.textContent).toContain("Disconnect");
     expect(browser.document.body.textContent).not.toContain(message);
   });
   expect(requests.filter(request => request.method === "POST" && request.url === `${daemon}/settings/mcp/${app.id}/authorization`)).toHaveLength(2);

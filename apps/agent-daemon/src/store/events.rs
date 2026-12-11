@@ -28,6 +28,7 @@ pub(crate) struct ReplyFragment {
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReplySegment {
     pub(crate) turn_id: Uuid,
@@ -54,6 +55,7 @@ pub(crate) struct ActivityStatus {
 
 /// A live phrase or a clear addressed to the turn that owned it.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActivityStatusUpdate {
     turn_id: Uuid,

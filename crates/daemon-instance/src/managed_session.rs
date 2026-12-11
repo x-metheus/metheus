@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -19,7 +20,7 @@ pub const MANAGED_SHUTDOWN_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 pub const MANAGED_SESSION_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
 /// Identifies the Daemon Home and the specific Managed Agent Daemon boot holding its lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedSessionIdentity {
     /// Persistent Daemon Home identity.
@@ -57,7 +58,7 @@ impl Drop for SessionFile {
 }
 
 /// Response from the authenticated local `/internal/managed-session` endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
 pub struct ManagedProcess {
     /// Daemon Home and boot serving the request.
     #[serde(flatten)]

@@ -79,7 +79,8 @@ test("the pending panel exposes a localized loading status", async () => {
 });
 
 const task: ScheduledTask = {
-  id: "fixture-task", name: "Review reports", instructions: "Read the reports", nextOccurrence: null, running: false,
+  id: "fixture-task", name: "Review reports", instructions: "Read the reports", nextOccurrence: null,
+  enabled: true, running: false, recurrence: null, permissionMode: "normal", reportingMode: "every_action",
 };
 
 test("a missing webhook renders a localized problem with an action to reload Scheduled Tasks", async () => {

@@ -21,6 +21,7 @@ pub(crate) const READ_ONLY_REFUSAL: &str =
 
 /// Permission selected for the plan and snapshotted when a Trigger starts a Run.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PermissionMode {
     /// Use the Daemon’s normal tool approvals and access checks.

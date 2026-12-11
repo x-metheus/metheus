@@ -10,11 +10,14 @@ use uuid::Uuid;
 use super::Store;
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "PairedDevice", rename_all = "camelCase")]
 pub(crate) struct Device {
     pub(crate) id: Uuid,
     pub(crate) name: String,
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     pub(crate) created_at: u64,
+    #[cfg_attr(test, specta(type = Option<specta_typescript::Number>))]
     pub(crate) revoked_at: Option<u64>,
 }
 

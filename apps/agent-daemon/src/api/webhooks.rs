@@ -92,7 +92,9 @@ pub(super) fn ingress_routes() -> Router<Daemon> {
 }
 
 #[derive(Serialize)]
-struct Setup {
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "WebhookSetup")]
+pub(super) struct Setup {
     path: String,
     token: String,
 }

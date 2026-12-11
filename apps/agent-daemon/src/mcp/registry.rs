@@ -22,7 +22,8 @@ use super::catalog::{AuthorizationUnavailable, CatalogEntry, CatalogInfo, Identi
 use super::client::{Error as HttpError, Session, Sessions, endpoint};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpPermission", rename_all = "snake_case")]
 pub(crate) enum Permission {
     AlwaysAllow,
     #[default]
@@ -32,7 +33,9 @@ pub(crate) enum Permission {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpAuthentication", rename_all = "snake_case")]
+#[schemars(rename = "Authentication")]
 pub(crate) enum Authentication {
     None,
     Bearer,
@@ -41,7 +44,8 @@ pub(crate) enum Authentication {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpStatus", rename_all = "snake_case")]
 pub(crate) enum Status {
     NotConnected,
     Connected,
@@ -68,7 +72,8 @@ pub(crate) struct SaveInput {
 }
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpConfiguration", rename_all = "camelCase")]
 pub(crate) struct Configuration {
     pub(super) name: String,
     pub(super) description: String,
@@ -163,7 +168,8 @@ impl Entry {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpApp", rename_all = "camelCase")]
 pub(crate) struct AppDetail {
     pub(super) id: Uuid,
     #[serde(flatten)]
@@ -171,6 +177,7 @@ pub(crate) struct AppDetail {
     has_credential: bool,
     pub(super) status: Status,
     tools: Vec<ToolInfo>,
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     connection_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     official: Option<CatalogInfo>,
@@ -179,7 +186,8 @@ pub(crate) struct AppDetail {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpConnection", rename_all = "camelCase")]
 struct ConnectionDetail {
     id: Uuid,
     account: Option<String>,
@@ -189,7 +197,8 @@ struct ConnectionDetail {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpTool", rename_all = "camelCase")]
 struct ToolInfo {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]

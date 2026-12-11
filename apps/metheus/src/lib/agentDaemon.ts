@@ -6,20 +6,24 @@ import {
   type NativeResult,
 } from "./daemonIpc.ts";
 import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
-import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type NotificationDestination, type ProblemBody, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActionSelection, ActivityStatus, Bot as AgentBot, CardLink, CardPart as ReplyCard,
-  ConversationSnapshot, ConversationTimelinePage, CredentialKind,
-  Item as ConversationItem, Message as AgentMessage, ReplyFragment,
-  ScheduledRunFailure, SingleSelection, Work as AgentWork,
+  ActionSelection, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotPermissionSettings, CardLink, CardPart as ReplyCard,
+  ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
+  DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
+  Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
+  ReplyFragment, ReplySegment, ScheduledTasksList, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
 
 export type {
-  ActivityStatus, Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
-  ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
-  Question as BotQuestionPrompt, ScheduledRunFailure, Work as AgentWork,
+  ActivityStatus, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
+  CardPart as ReplyCard, CardResponse, CardState, ConversationSnapshot, ConversationTimelinePage,
+  CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
+  McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
+  ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
+  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 // Future items still have positions and settlement state for paging and caching.
@@ -41,99 +45,14 @@ export type CardResponseInput = { card: CardLink } & (
   | { action: ActionSubmission; selection?: never; answers?: never }
 );
 export type CardResponseRequest = CardResponseInput & { requestId: string };
-export type ScheduleRecurrence =
-  | { kind: "daily"; time: string }
-  | { kind: "weekdays"; days: number[]; time: string }
-  | { kind: "monthly"; day: number; time: string }
-  | { kind: "interval"; seconds: number };
 
-export interface ScheduledTask {
-  id: string;
-  name: string;
-  instructions: string;
-  timeZone?: string;
-  nextOccurrence: number | null;
-  recurrence?: ScheduleRecurrence | null;
-  trigger?:
-    | { kind: "file_change"; path: string }
-    | { kind: "webhook" }
-    | { kind: "mcp_resource"; connection: string; uri: string };
-  enabled?: boolean;
-  running: boolean;
-}
-export interface ScheduledTasksList {
-  plans: ScheduledTask[];
-  failures: ScheduledRunFailure[];
-}
-export interface WebhookSetup { path: string; token: string }
-export interface BotPermissionSettings {
-  mode: "automatic_review" | "run_all";
-  alwaysAsk: string[];
-  allowWithoutAsking: string[];
-}
-export type McpPermission = "always_allow" | "automatic_review" | "requires_approval" | "blocked";
-type McpStatus = "not_connected" | "connected" | "unavailable" | "authorization_required";
-type McpIdentity = { accountId: string; accountName: string; accountEmail: string; workspaceId: string; workspaceName: string };
-type McpTool = { name: string; description?: string; readOnly: boolean };
-export interface McpConnection {
-  id: string;
-  account: string | null;
-  identity?: McpIdentity;
-  status: McpStatus;
-  tools: McpTool[];
-}
-export interface McpApp {
-  id: string;
-  name: string;
-  description: string;
-  endpoint: string;
-  account: string | null;
-  authentication: "none" | "bearer" | "oauth";
-  hasCredential: boolean;
-  permission: McpPermission;
-  status: McpStatus;
-  tools: McpTool[];
-  connectionCount?: number;
-  official?: {
-    serviceId: string;
-    category: string;
-    documentationUrl: string;
-    setupProblem?: ProblemBody;
-    authorizationMode?: "direct" | "loopback";
-  };
-  identity?: McpIdentity;
-  connections?: McpConnection[];
-}
-type McpAuthorization =
-  | { status: "pending" }
-  | { status: "connected" }
-  | { status: "failed" | "denied"; problem: ProblemBody };
 export type McpAppUpdate = Pick<McpApp, "name" | "description" | "endpoint" | "account" | "permission"> & {
   authentication: Exclude<McpApp["authentication"], "oauth">;
   credential?: string;
 };
 export type ApprovalDecision = "approve" | "deny";
 export type Provider = "openai" | "anthropic";
-export interface AgentSettings {
-  active: { provider: Provider | "custom"; name?: string; model: string; source: "saved" | "environment" } | null;
-  storedCredentials: Record<Provider, boolean>;
-  writable: boolean;
-}
 
-export type ProviderAuthentication = "apiKey" | "none";
-export interface ProviderConfiguration {
-  id: string;
-  name: string;
-  baseUrl: string;
-  authentication: ProviderAuthentication;
-  model: string;
-  hasApiKey: boolean;
-  revision: number;
-}
-export interface ProviderConfigurations {
-  configurations: ProviderConfiguration[];
-  currentId: string | null;
-}
 export interface ProviderConnection {
   baseUrl: string;
   authentication: ProviderAuthentication;
@@ -142,25 +61,6 @@ export interface ProviderConnection {
 
 type ProviderConfigurationUpdate = ProviderConnection & Pick<ProviderConfiguration, "name" | "model">;
 
-export type VaultCredentialKind = CredentialKind;
-export type VaultField = { name: string; label: string } & (
-  | { secret: true; hasValue: boolean }
-  | { secret: false; value?: string }
-);
-export interface VaultCredential {
-  handle: string;
-  revision: number;
-  kind: VaultCredentialKind;
-  name: string;
-  description: string | null;
-  allowedHosts: string[];
-  requireApprovalOnUse: boolean;
-  allowInQuery: boolean;
-  fields: VaultField[];
-  createdAt: string;
-  updatedAt: string;
-  lastUsedAt: string | null;
-}
 export type VaultCredentialUpdate = Pick<VaultCredential,
   "name" | "description" | "allowedHosts" | "requireApprovalOnUse" | "allowInQuery"
 > & {
@@ -187,11 +87,6 @@ const messageSendRetryDelays = [250, 500];
 type JsonRequestOptions = Pick<RequestInit, "method"> & { body?: string; signal?: AbortSignal };
 const updatePath = "/update";
 const installUpdatePath = "/update/install";
-
-export interface DaemonUpdateStatus {
-  version: string;
-  state: { kind: "idle" } | { kind: "downloading" | "ready"; version: string } | { kind: "unavailable"; reason: string };
-}
 
 type DaemonCall<T> = {
   request: (cancellationId: CancellationId | null) => Promise<NativeResult<T>>;
@@ -427,7 +322,7 @@ export const agentDaemon = {
   saveMcpPermissions: (id: string, permission: McpPermission, scope: ConnectionScope) =>
     json<McpApp>(mcpAppPath(id), { method: "PATCH", body: JSON.stringify({ permission }) }, scope),
   startMcpAuthorization: (app: string, connection: string | undefined, redirectUri: string | undefined, signal: AbortSignal, scope: ConnectionScope) =>
-    json<{ id: string; authorizationUrl: string }>(`${mcpAppPath(app)}/authorization`, {
+    json<McpAuthorizationStart>(`${mcpAppPath(app)}/authorization`, {
       method: "POST", body: JSON.stringify({ connection, redirectUri }), signal,
     }, scope),
   mcpAuthorization: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
@@ -454,7 +349,7 @@ export const agentDaemon = {
     json<AgentSettings>(switchPath("/settings", confirmed), { method: "PUT", body: JSON.stringify(settings) }, scope),
   providerConfigurations: (signal: AbortSignal, scope: ConnectionScope) => json<ProviderConfigurations>(providersPath, { signal }, scope),
   providerModels: (connection: ProviderConnection & { id?: string }, signal: AbortSignal, scope: ConnectionScope) =>
-    json<{ models: string[] }>(`${providersPath}/models`, { method: "POST", body: JSON.stringify(connection), signal }, scope),
+    json<ProviderModels>(`${providersPath}/models`, { method: "POST", body: JSON.stringify(connection), signal }, scope),
   saveProviderConfiguration: (configuration: ProviderConfigurationUpdate, edit: Pick<ProviderConfiguration, "id" | "revision"> | undefined, confirmed: boolean, scope: ConnectionScope) =>
     json<ProviderConfigurations>(switchPath(edit ? providerPath(edit.id) : providersPath, confirmed), {
       method: edit ? "PUT" : "POST",
@@ -466,18 +361,12 @@ export const agentDaemon = {
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
 type ReplyFragmentFrame = { id?: never; event: "fragment" | "fragment_snapshot"; data: ReplyFragment };
-type DiscardedFragmentFrame = { id?: never; event: "fragment_discarded"; data: Omit<ReplyFragment, "text"> };
-type ActivityStatusFrame = { id?: never; event: "activity_status"; data: (Omit<ActivityStatus, "text"> & { text: string | null }) | null };
+type DiscardedFragmentFrame = { id?: never; event: "fragment_discarded"; data: ReplySegment };
+type ActivityStatusFrame = { id?: never; event: "activity_status"; data: ActivityStatusUpdate | null };
 type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; data: boolean };
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
 export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
   | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
-export type DeviceNotification = { sequence: string; bot: string; botName: string } & (
-  | { kind: "credential_request_required"; destination: "conversation"; requestId: string }
-  | { kind: "actionable_failure"; destination: NotificationDestination }
-  | { kind: "background_result"; destination: "conversation"; summary?: string }
-  | { kind: "approval_required" | "desktop_approval_required"; destination: "conversation" }
-);
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }

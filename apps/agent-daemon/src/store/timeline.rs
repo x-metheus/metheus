@@ -71,7 +71,10 @@ struct Item {
     content: Content,
 }
 
-fn serialize_position<S: Serializer>(position: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn serialize_position<S: Serializer>(
+    position: &i64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.collect_str(position)
 }
 

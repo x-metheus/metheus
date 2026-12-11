@@ -195,7 +195,8 @@ impl fmt::Display for ModelListTooLarge {
 impl std::error::Error for ModelListTooLarge {}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ProviderAuthentication", rename_all = "camelCase")]
 enum Authentication {
     ApiKey,
     None,
@@ -224,7 +225,8 @@ pub(crate) struct SaveInput {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ProviderConfiguration", rename_all = "camelCase")]
 struct Configuration {
     id: Uuid,
     name: String,
@@ -232,11 +234,13 @@ struct Configuration {
     authentication: Authentication,
     model: String,
     has_api_key: bool,
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     revision: i64,
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "ProviderConfigurations", rename_all = "camelCase")]
 pub(crate) struct Status {
     configurations: Vec<Configuration>,
     current_id: Option<Uuid>,

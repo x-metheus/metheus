@@ -188,22 +188,7 @@ impl LiveEvents {
                 self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
                 return Some(Ok(match entry {
                     LiveEvent::Notification(notification) => {
-                        let mut data = serde_json::json!({
-                            "sequence": notification.sequence.to_string(),
-                            "bot": notification.bot,
-                            "botName": notification.bot_name,
-                            "kind": notification.kind,
-                            "destination": notification.destination,
-                        });
-                        if let Some(request_id) = notification.request_id {
-                            data["requestId"] = serde_json::json!(request_id);
-                        }
-                        if let Some(summary) = notification.summary {
-                            data["summary"] = serde_json::json!(summary);
-                        }
-                        Event::default()
-                            .event("device_notification")
-                            .data(data.to_string())
+                        event("device_notification", notification)
                     }
                     LiveEvent::CredentialRequest(event) => {
                         Event::default().event(event.name).data(event.data)
@@ -457,8 +442,22 @@ mod tests {
         }
         let expected = next_frame(&mut first).await;
         assert!(expected.starts_with("event: device_notification\n"));
-        assert!(expected.contains("\"kind\":\"approval_required\""));
-        assert!(expected.contains("\"botName\":\"Reviewer\""));
+        let data = expected
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("Device Notification frame includes data");
+        let notification: Value = serde_json::from_str(data).unwrap();
+        assert!(notification["sequence"].as_str().is_some());
+        assert_eq!(
+            notification,
+            json!({
+                "sequence": notification["sequence"],
+                "bot": bot,
+                "botName": "Reviewer",
+                "kind": "approval_required",
+                "destination": "conversation",
+            }),
+        );
         assert_eq!(next_frame(&mut second).await, expected);
         for connection in [&mut first, &mut second, &mut operator, &mut returning] {
             assert!(next_frame(connection).await.starts_with(':'));
