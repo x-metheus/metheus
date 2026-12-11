@@ -39,7 +39,7 @@ use crate::settings::{
 };
 
 #[cfg(test)]
-pub(crate) use tests::override_model;
+pub(super) use tests::override_model;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -318,7 +318,7 @@ const MAX_CACHED_CONNECTIONS: usize = 8;
 static CONNECTIONS: Mutex<VecDeque<CachedConnection>> = Mutex::new(VecDeque::new());
 
 /// Resolve using the admitted metadata and credential, including on a cache miss.
-pub(crate) fn resolve(snapshot: &ModelAdmissionSnapshot) -> anyhow::Result<RigConnection> {
+pub(super) fn resolve(snapshot: &ModelAdmissionSnapshot) -> anyhow::Result<RigConnection> {
     let model = snapshot.model();
     let identity = Arc::downgrade(model);
     #[cfg(test)]

@@ -1023,7 +1023,10 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         if text == mixed_workspace {
             tool(call, 4, "read", shared.clone()).await;
             let call = provider.next().await;
-            assert_eq!(latest_result(&call).trim_end(), "shared Workspace fixture");
+            assert_eq!(
+                latest_result(&call).trim_end(),
+                "1: shared Workspace fixture"
+            );
             chat_reply(call, &mut reply, "已处理。").await;
             continue;
         }
@@ -1101,7 +1104,11 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
         tool(provider.next().await, 4, "read", json!({"path": CONTRACT})).await;
         let call = provider.next().await;
-        assert_eq!(latest_result(&call).trim_end(), WORKSPACE_FIXTURE, "{text}");
+        assert_eq!(
+            latest_result(&call).trim_end(),
+            format!("1: {WORKSPACE_FIXTURE}"),
+            "{text}"
+        );
         chat_reply(call, &mut reply, WORKSPACE_FIXTURE).await;
     }
     daemon.stop().await;

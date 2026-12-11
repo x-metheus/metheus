@@ -161,26 +161,6 @@ fn version_script() -> Value {
     })
 }
 
-#[test]
-fn scheduling_tool_schema_exposes_script_and_legacy_prechecks() {
-    let schema = rig_core::tool::args_schema::<super::Arguments>();
-    let variants = schema["properties"]["precheck"]["oneOf"]
-        .as_array()
-        .unwrap();
-    let fields = |kind| {
-        &variants
-            .iter()
-            .find(|variant| variant["properties"]["kind"]["const"] == kind)
-            .unwrap()["properties"]
-    };
-    assert_eq!(fields("script")["expression"]["type"], "string");
-    assert_eq!(
-        fields("script")["inputs"]["items"]["properties"]["path"]["type"],
-        "string"
-    );
-    assert_eq!(fields("file_sha256")["expectedSha256"]["type"], "string");
-}
-
 #[tokio::test]
 async fn script_tracks_selected_fields_and_passes_structured_changes_to_action() {
     let fixture = Fixture::new().await;
@@ -503,7 +483,7 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
 }
 
 #[tokio::test]
-async fn cancellation_revokes_action_eligibility_before_rig_dispatch() {
+async fn cancellation_revokes_action_eligibility_before_dispatch() {
     let fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
     let run = fixture.start(&plan).await;

@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
+    extract::Path,
     http::HeaderMap,
     routing::{get, post},
 };
@@ -16,8 +17,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{CachedConnection, RigConnection, model_connection, resolve, validate_save};
-use crate::settings::providers::Mutation;
-use crate::settings::{AdmittedModel, ModelTokenLimits, Provider, Update};
+use crate::settings::providers::{Error, Mutation, prepare_save};
+use crate::settings::{AdmittedModel, ModelTokenLimits, Provider, Settings, Update};
 use crate::store::{Admission, History, MessageInput, Store, schema};
 
 static OVERRIDES: Mutex<Vec<CachedConnection>> = Mutex::new(Vec::new());
@@ -176,5 +177,152 @@ async fn an_admitted_turn_uses_its_original_key_on_a_cache_miss_after_rotation()
         );
         assert_eq!(calls.try_recv().unwrap(), key);
     }
+    server.abort();
+}
+
+fn assert_limits(settings: &Settings, model: &str, limits: ModelTokenLimits) {
+    let snapshot = settings.admission_snapshot().expect("active model");
+    assert_eq!(snapshot.model().id(), model);
+    assert_eq!(snapshot.model().limits, limits);
+}
+
+#[tokio::test]
+async fn custom_limits_follow_saved_models_across_edits_and_restart() {
+    const SAVED_MODEL: &str = "saved-alias";
+    const FRESH_MODEL: &str = "new-alias";
+    const VLLM_MODEL: &str = "local/vllm-model";
+    const KEY: &str = "test-fixture-provider-key";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let saved_base_url = format!("{base_url}/saved");
+    let app = Router::new().route(
+        "/{service}/models",
+        get(|Path(service): Path<String>, headers: HeaderMap| async move {
+            let auth = headers.get("authorization").map(|value| value.to_str().unwrap());
+            match service.as_str() {
+                "saved" => assert_eq!(auth, Some(format!("Bearer {KEY}").as_str())),
+                "fresh" => assert_eq!(auth, None),
+                _ => panic!("unexpected fixture provider: {service}"),
+            }
+            Json(json!({"data": [
+                {"id": SAVED_MODEL, "context_window": "invalid", "context_length": 114_688,
+                 "max_input_tokens": -5, "max_output_tokens": 0, "max_completion_tokens": 4_096},
+                {"id": FRESH_MODEL, "context_window": 196_608, "context_length": 300_000,
+                 "max_input_tokens": 131_072, "max_output_tokens": 32_768, "max_completion_tokens": 8_192},
+                {"id": VLLM_MODEL, "object": "model", "owned_by": "vllm", "max_model_len": 8_192}
+            ]}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut db = schema::open(file.path()).unwrap();
+    let saved_id = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO provider_configurations (id, name, base_url, model, api_key)
+         VALUES (?1, 'Saved provider', ?2, ?3, ?4)",
+        params![saved_id.as_bytes(), saved_base_url, SAVED_MODEL, KEY],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO current_provider_configuration VALUES (1, ?1)",
+        [saved_id.as_bytes()],
+    )
+    .unwrap();
+    let mut settings = Settings::load(&db).unwrap();
+    assert_limits(&settings, SAVED_MODEL, ModelTokenLimits::default());
+
+    let saved_edit = serde_json::from_value(json!({
+        "name": "Saved provider", "model": SAVED_MODEL, "baseUrl": saved_base_url,
+        "authentication": "apiKey", "revision": 0,
+    }))
+    .unwrap();
+    let edit = prepare_save(&db, Some(saved_id), saved_edit).unwrap();
+    let edit = validate_save(edit).await.unwrap();
+    settings
+        .mutate_provider(
+            &mut db,
+            Mutation::Save(Box::new(edit)),
+            Default::default(),
+            0,
+        )
+        .unwrap();
+    let saved_limits = ModelTokenLimits {
+        context_window: Some(114_688),
+        max_input_tokens: None,
+        max_output_tokens: Some(4_096),
+    };
+    assert_limits(&settings, SAVED_MODEL, saved_limits);
+
+    let fresh = serde_json::from_value(json!({
+        "name": "New provider", "model": FRESH_MODEL, "baseUrl": format!("{base_url}/fresh"),
+        "authentication": "none", "revision": null,
+    }))
+    .unwrap();
+    let create = prepare_save(&db, None, fresh).unwrap();
+    let create = validate_save(create).await.unwrap();
+    let saved = settings
+        .mutate_provider(
+            &mut db,
+            Mutation::Save(Box::new(create)),
+            Default::default(),
+            0,
+        )
+        .unwrap();
+    let saved = serde_json::to_value(saved).unwrap();
+    let fresh = saved["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|config| config["model"] == FRESH_MODEL)
+        .unwrap();
+    let fresh_id = serde_json::from_value(fresh["id"].clone()).unwrap();
+    assert_limits(&settings, SAVED_MODEL, saved_limits);
+    assert!(matches!(
+        settings.mutate_provider(&mut db, Mutation::Activate(fresh_id), Default::default(), 1),
+        Err(Error::ConfirmationRequired)
+    ));
+    settings
+        .mutate_provider(&mut db, Mutation::Activate(fresh_id), Default::default(), 0)
+        .unwrap();
+    let fresh_limits = ModelTokenLimits {
+        context_window: Some(196_608),
+        max_input_tokens: Some(131_072),
+        max_output_tokens: Some(32_768),
+    };
+    assert_limits(&settings, FRESH_MODEL, fresh_limits);
+
+    drop(settings);
+    drop(db);
+    let mut db = schema::open(file.path()).unwrap();
+    let mut restored = Settings::load(&db).unwrap();
+    assert_limits(&restored, FRESH_MODEL, fresh_limits);
+    restored
+        .mutate_provider(&mut db, Mutation::Activate(saved_id), Default::default(), 0)
+        .unwrap();
+    assert_limits(&restored, SAVED_MODEL, saved_limits);
+
+    let vllm_edit = serde_json::from_value(json!({
+        "name": "vLLM provider", "model": VLLM_MODEL, "baseUrl": format!("{base_url}/fresh"),
+        "authentication": "none", "revision": 1,
+    }))
+    .unwrap();
+    let edit = prepare_save(&db, Some(saved_id), vllm_edit).unwrap();
+    let edit = validate_save(edit).await.unwrap();
+    restored
+        .mutate_provider(
+            &mut db,
+            Mutation::Save(Box::new(edit)),
+            Default::default(),
+            0,
+        )
+        .unwrap();
+    assert_limits(
+        &restored,
+        VLLM_MODEL,
+        ModelTokenLimits {
+            context_window: Some(8_192),
+            ..Default::default()
+        },
+    );
     server.abort();
 }

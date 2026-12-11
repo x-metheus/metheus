@@ -1,13 +1,19 @@
+use std::path::Path;
 use std::time::SystemTime;
 
 use bevy_ecs::message::Messages;
 use rig_core::completion::CompletionRequest;
 use rig_core::error::{ErrorKind, ErrorReport};
 use rig_core::message::Message;
+use rig_ecs::retry::Verdict;
+use rig_harness::prelude::*;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 
+use super::headless_app;
 use super::host_tools::WorkspaceRoot;
-use super::*;
 use crate::conversation_writer;
+use crate::store::Store;
 
 fn model_call_frame_fixture(scratch: &Path, event: StreamEvent) -> (App, Entity) {
     let database = scratch.join("metheus.sqlite3");
@@ -104,4 +110,24 @@ async fn model_call_gives_up_after_a_stream_only_frame_and_expired_delta() {
         "the stream-only frame's delta should have expired before the failure"
     );
     fail_and_assert_no_retry(&mut app, effect);
+}
+
+#[test]
+fn scheduling_tool_schema_exposes_script_and_legacy_prechecks() {
+    let schema = rig_core::tool::args_schema::<crate::store::scheduled_tasks::Arguments>();
+    let variants = schema["properties"]["precheck"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let fields = |kind| {
+        &variants
+            .iter()
+            .find(|variant| variant["properties"]["kind"]["const"] == kind)
+            .unwrap()["properties"]
+    };
+    assert_eq!(fields("script")["expression"]["type"], "string");
+    assert_eq!(
+        fields("script")["inputs"]["items"]["properties"]["path"]["type"],
+        "string"
+    );
+    assert_eq!(fields("file_sha256")["expectedSha256"]["type"], "string");
 }

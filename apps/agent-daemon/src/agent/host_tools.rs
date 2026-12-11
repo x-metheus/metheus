@@ -19,7 +19,7 @@ pub(super) use credentials::CredentialShell;
 pub(super) use files::FileCall;
 
 #[derive(Debug, Resource)]
-pub(crate) struct WorkspaceRoot(pub(crate) PathBuf);
+pub(super) struct WorkspaceRoot(pub(super) PathBuf);
 
 #[derive(Resource)]
 pub(super) struct HostCredentialFiles(pub(super) CredentialFiles);
@@ -27,7 +27,7 @@ pub(super) struct HostCredentialFiles(pub(super) CredentialFiles);
 #[derive(Component, Default)]
 pub(super) struct HostSeen(pub(super) Seen);
 
-pub(crate) fn register(
+pub(super) fn register(
     app: &mut App,
     workspace: Option<WorkspaceRoot>,
     files: Option<CredentialFiles>,

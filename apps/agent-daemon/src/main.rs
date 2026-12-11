@@ -47,7 +47,7 @@ use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use ring::digest;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 use crate::instance::Instance;
 use crate::runtime_port::ExitOutcome;
@@ -253,21 +253,7 @@ fn serve(
     let model = recall_assets::location(&home);
     let recall = recall::Recall::start(runtime.handle(), model, store.clone());
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
-    let (turns, pending) = mpsc::unbounded_channel();
     let (conversations, commands) = conversation_writer::channel();
-    let mut app = agent::headless_app(
-        pending,
-        conversations.clone(),
-        runtime.handle().clone(),
-        scratch.path(),
-        &store,
-    );
-    if instance.config.http_request_enabled {
-        agent::http_request::register(&mut app);
-    }
-    agent::recall::register(&mut app, recall.clone());
-    agent::mcp::register(&mut app, mcp.clone());
-    agent::web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::TargetDevices::new(store.clone());
     let credential_files = match host_tools::CredentialFiles::prepare(
         &home,
@@ -283,11 +269,20 @@ fn serve(
     let workspace = instance
         .config
         .host_tools_enabled
-        .then_some(agent::host_tools::WorkspaceRoot(instance.workspace));
-    let watched_workspace = workspace.as_ref().map(|root| root.0.clone());
-    agent::host_tools::register(&mut app, workspace, credential_files);
-    agent::host_approval::install(&mut app, instance.id);
-    agent::desktop_tools::install(&mut app, desktops.clone(), store.clone());
+        .then_some(instance.workspace);
+    let agent = agent::runtime::build(agent::runtime::Startup {
+        store: &store,
+        scratch: scratch.path(),
+        tokio: runtime.handle().clone(),
+        conversations: conversations.clone(),
+        http_request_enabled: instance.config.http_request_enabled,
+        recall: recall.clone(),
+        mcp: mcp.clone(),
+        workspace: workspace.clone(),
+        credential_files,
+        instance_id: instance.id,
+        desktops: desktops.clone(),
+    })?;
     let mut router = api::router(
         store.clone(),
         conversations.clone(),
@@ -323,18 +318,14 @@ fn serve(
     } else {
         None
     };
-    let control = agent::runtime::control(&app, turns);
-    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, control.clone()));
+    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, agent.submit.clone()));
     let conversation_loop = runtime.spawn(conversation_writer::run(
         store.clone(),
-        control.clone(),
-        agent::runtime::Planner(store.clone()),
+        agent.submit,
+        agent.planner,
         commands,
         recall,
-        conversation_writer::ConversationStartup {
-            workspace: watched_workspace,
-            runs,
-        },
+        conversation_writer::ConversationStartup { workspace, runs },
     ));
     let updates =
         checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));
@@ -354,7 +345,7 @@ fn serve(
     let http_abort = http.abort_handle();
     let writer_abort = conversation_loop.abort_handle();
     let drain = runtime.spawn(shutdown.clone().drain(Drain {
-        runtime: control,
+        runtime: agent.shutdown,
         subscriptions: subscriptions.abort_handle(),
         conversations,
         writer: conversation_loop,
@@ -363,7 +354,7 @@ fn serve(
         http,
     }));
     println!("LISTENING http://{address}");
-    let exit = agent::runtime::run(app, &shutdown);
+    let exit = (agent.run)();
     drain.abort();
     http_abort.abort();
     subscriptions.abort();
