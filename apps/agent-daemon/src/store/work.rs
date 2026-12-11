@@ -257,7 +257,7 @@ impl Store {
         history: super::History,
     ) -> Result<Option<(Admission, Option<Continuation>)>> {
         let db = self.db.lock().expect("SQLite connection lock poisoned");
-        let Some(model) = db.settings.connection() else {
+        let Some(model) = db.settings.admission_snapshot() else {
             return Ok(None);
         };
         let history = match history {
@@ -369,7 +369,7 @@ impl Store {
                     continuation |= members.len() > 1 || has_partial_progress(&tx, source.bot, turn)?;
                 }
                 let leader = continuation.then_some(source.message_id);
-                let configured = db.settings.connection().is_some();
+                let configured = db.settings.is_configured();
                 for message_id in members {
                     // Outstanding reports can still arrive as background results. They must
                     // no longer settle the new attempt against this authored input.

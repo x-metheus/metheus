@@ -106,8 +106,9 @@ impl Store {
         retry_inputs: &[i64],
         mut activation: impl FnMut(&MemorySnapshot) -> Option<MemoryActivation>,
     ) -> Result<MemorySnapshot> {
-        #[cfg(test)]
-        snapshot_tests::wait_at_snapshot_barrier(bot);
+        if let Some(before) = &self.before_memory_snapshot {
+            before(bot);
+        }
         let mut db = self.db.lock().expect("SQLite connection lock poisoned");
         let tx = db.connection.transaction()?;
         let key = bot.as_bytes().as_slice();
@@ -326,9 +327,6 @@ fn discard_reflection(tx: &Transaction<'_>, bot: Uuid) -> Result<()> {
     )?;
     Ok(())
 }
-
-#[cfg(test)]
-mod snapshot_tests;
 
 #[cfg(test)]
 mod tests {

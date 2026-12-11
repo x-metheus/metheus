@@ -15,6 +15,7 @@ use super::attachments::inbox_part;
 use super::execution_permissions::ExecutionScopes;
 use super::memory::{ContextRefusal, LiveSources};
 use super::model_failure::{StreamProgress, classify_model_error};
+use super::providers;
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
@@ -26,6 +27,7 @@ use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use crate::reply_entry_id::ReplyEntryId;
+use crate::settings::ModelAdmissionSnapshot;
 use crate::shutdown::Shutdown;
 use crate::store::{
     ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
@@ -103,7 +105,7 @@ pub(crate) struct TurnRequest {
     pub(crate) card_response: Option<Box<CardResponse>>,
     pub(crate) attachments: Vec<StoredAttachment>,
     pub(crate) desktop: Option<DesktopSource>,
-    pub(crate) model: Connection,
+    pub(crate) model_snapshot: ModelAdmissionSnapshot,
     pub(crate) stream: Option<ReplySink>,
     pub(crate) execution: ActiveExecution,
     pub(crate) continuation: Option<Box<Continuation>>,
@@ -461,7 +463,7 @@ fn deliver(world: &mut World) {
                             card_response: card_response.map(Box::new),
                             attachments,
                             desktop,
-                            model,
+                            model_snapshot: model,
                             stream: None,
                             execution,
                             continuation: continuation.map(Box::new),
@@ -527,11 +529,14 @@ fn deliver(world: &mut World) {
                 card_response,
                 attachments,
                 desktop,
-                model,
+                model_snapshot,
                 stream,
                 execution,
                 continuation,
             } = request;
+            let Some(model) = resolve_model(world, &model_snapshot) else {
+                return;
+            };
             let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
             let mut incoming = if let Some(continuation) = &continuation {
@@ -646,6 +651,21 @@ fn deliver_during_shutdown(world: &mut World, shutdown: &Shutdown) {
     });
 }
 
+fn resolve_model(world: &mut World, snapshot: &ModelAdmissionSnapshot) -> Option<Connection> {
+    match providers::resolve(snapshot) {
+        Ok(connection) => Some(connection),
+        Err(error) => {
+            crate::logging::failure(
+                "model_connection_failed",
+                "Could not initialize the admitted model connection",
+                &error,
+            );
+            world.write_message(rig_harness::AppExit::error());
+            None
+        }
+    }
+}
+
 impl Conversations {
     fn root(
         &mut self,
@@ -721,7 +741,10 @@ impl Conversations {
         match stage {
             Stage::Precheck(definition) => scheduled_tasks::check(world, id, bot, task, definition),
             Stage::Action(action) => {
-                if let Some(model) = action.model {
+                if let Some(snapshot) = action.model {
+                    let Some(model) = resolve_model(world, &snapshot) else {
+                        return;
+                    };
                     let root = self.root(world, bot, action.history, model.clone(), first);
                     scheduled_tasks::spawn(
                         world,

@@ -817,7 +817,7 @@ pub(crate) async fn run(
                                 card_response: card_response.map(Box::new),
                                 attachments,
                                 desktop,
-                                model,
+                                model_snapshot: model,
                                 stream,
                                 execution,
                                 continuation: None,

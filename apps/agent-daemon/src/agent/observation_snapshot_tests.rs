@@ -20,30 +20,10 @@ use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-use crate::agent::{ReplySink, headless_app};
+use super::{ReplySink, headless_app, providers};
 use crate::conversation_writer::{self, ConversationWriter, MessageOutcome};
 use crate::recall::Recall;
 use crate::store::{MessageInput, Store};
-
-struct SnapshotBarrier {
-    bot: Uuid,
-    entered: oneshot::Sender<()>,
-    release: oneshot::Receiver<()>,
-}
-
-static BARRIER: Mutex<Option<SnapshotBarrier>> = Mutex::new(None);
-
-pub(super) fn wait_at_snapshot_barrier(bot: Uuid) {
-    let barrier = BARRIER
-        .lock()
-        .unwrap()
-        .take_if(|barrier| barrier.bot == bot);
-    // Pause before locking SQLite so the other Bot can pass its own admission barrier.
-    if let Some(barrier) = barrier {
-        let _ = barrier.entered.send(());
-        let _ = barrier.release.blocking_recv();
-    }
-}
 
 const DEADLINE: Duration = Duration::from_secs(5);
 const HISTORY: &str = "Earlier reply from the held Bot";
@@ -68,13 +48,21 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
         .await
         .unwrap();
     let (calls, mut requests) = mpsc::unbounded_channel();
-    store.install_test_model(Model(calls)).await.unwrap();
+    let _model = providers::override_model(&store, held, Model(calls))
+        .await
+        .unwrap();
     let (entered, reached) = oneshot::channel();
     let (release, pause) = oneshot::channel();
-    *BARRIER.lock().unwrap() = Some(SnapshotBarrier {
-        bot: held,
-        entered,
-        release: pause,
+    let barrier = Mutex::new(Some((entered, pause)));
+    let store = store.with_memory_snapshot_hook(move |bot| {
+        if bot == held {
+            let pause = barrier.lock().unwrap().take();
+            if let Some((entered, release)) = pause {
+                // Pause before locking SQLite so the other Bot can admit a Turn.
+                let _ = entered.send(());
+                let _ = release.blocking_recv();
+            }
+        }
     });
     with_agent(store, async |writer| {
         let _held_reply = send(&writer, held, HELD).await;
@@ -149,7 +137,9 @@ async fn a_stuck_observer_cannot_extend_the_deadline_for_a_later_batch() {
             .unwrap();
     }
     let (calls, mut requests) = mpsc::unbounded_channel();
-    store.install_test_model(Model(calls)).await.unwrap();
+    let _model = providers::override_model(&store, bot, Model(calls))
+        .await
+        .unwrap();
 
     with_agent(store, async |writer| {
         let mut reply = send(&writer, bot, "Read the catalog").await;

@@ -36,7 +36,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -50,7 +49,7 @@ use crate::settings::providers::{
     self, DiscoveryInput, DiscoveryTarget, Error as ProviderError, Mutation, PreparedSave,
     SaveInput, Status as ProviderStatus,
 };
-use crate::settings::{Settings, SettingsStatus, SettingsUpdate, Update};
+use crate::settings::{ModelAdmissionSnapshot, Settings, SettingsStatus, SettingsUpdate, Update};
 use crate::shutdown::Shutdown;
 use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
@@ -257,7 +256,7 @@ pub(crate) enum Admission {
         card_response: Option<CardResponse>,
         attachments: Vec<Stored>,
         desktop: Option<DesktopSource>,
-        model: RigConnection,
+        model: ModelAdmissionSnapshot,
         execution: ActiveExecution,
     },
 }
@@ -321,6 +320,7 @@ pub(crate) struct Store {
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
     effect_recovery: Arc<recovery::dispatch::EffectRecovery>,
+    before_memory_snapshot: Option<Arc<dyn Fn(Uuid) + Send + Sync>>,
     pub(crate) activities: crate::logging::Activities,
 }
 
@@ -352,7 +352,7 @@ impl Store {
     ) -> Result<Self> {
         Self::recover_pending_requests_and_effects(&mut connection)?;
         let settings = Settings::load(&connection)?;
-        work::restart(&mut connection, settings.connection().is_some())
+        work::restart(&mut connection, settings.is_configured())
             .context("recover Conversation work")?;
         timeline::skip_unsupported_catalog_cards(&mut connection)
             .context("skip unsupported Bot Cards")?;
@@ -372,6 +372,7 @@ impl Store {
             live: Arc::new(live),
             shutdown: Shutdown::new(),
             effect_recovery: Arc::default(),
+            before_memory_snapshot: None,
             activities: crate::logging::Activities::default(),
         })
     }
@@ -396,16 +397,14 @@ impl Store {
         .await;
     }
 
+    /// Calls the hook on the snapshot worker before it acquires the database lock.
     #[cfg(test)]
-    pub(crate) async fn install_test_model(
-        &self,
-        handler: impl rig_core::serve::Serve + 'static,
-    ) -> Result<()> {
-        self.run(move |db| {
-            db.settings.install_test_model(handler);
-            Ok(())
-        })
-        .await
+    pub(crate) fn with_memory_snapshot_hook(
+        mut self,
+        before: impl Fn(Uuid) + Send + Sync + 'static,
+    ) -> Self {
+        self.before_memory_snapshot = Some(Arc::new(before));
+        self
     }
 
     pub(crate) async fn settings(&self) -> Result<SettingsStatus> {
@@ -617,7 +616,7 @@ impl Store {
                     History::Live => None,
                 };
                 // Settings writes use this same lock and publish only after commit.
-                let Some(model) = db.settings.connection() else {
+                let Some(model) = db.settings.admission_snapshot() else {
                     return Ok(Admission::Unconfigured);
                 };
                 let (request_id, text, submissions, card) = match input {

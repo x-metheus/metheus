@@ -13,6 +13,8 @@ pub(crate) mod http_request;
 pub(crate) mod mcp;
 pub(crate) mod memory;
 mod model_failure;
+#[cfg(test)]
+mod observation_snapshot_tests;
 pub(crate) mod providers;
 pub(crate) mod recall;
 mod recovery;

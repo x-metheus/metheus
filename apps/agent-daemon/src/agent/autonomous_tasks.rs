@@ -14,6 +14,7 @@ use serde_json::json;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use super::providers;
 use crate::store::Store;
 use crate::store::autonomous_tasks::Planning;
 use crate::store::scheduled_tasks::Arguments;
@@ -31,6 +32,7 @@ static NEXT_EFFECT: AtomicU64 = AtomicU64::new(1);
 
 /// Generate a single plan in a tool-free request with only the saved authored duty as authority.
 pub(crate) async fn propose(store: &Store, planning: Planning) -> Result<Option<Arguments>> {
+    let model = providers::resolve(&planning.model)?;
     let input = json!({
         "saved_user_instruction": planning.evidence,
         "saved_time_zone": planning.time_zone,
@@ -46,7 +48,6 @@ pub(crate) async fn propose(store: &Store, planning: Planning) -> Result<Option<
     };
     let effect = EffectId::from_raw(NEXT_EFFECT.fetch_add(1, Ordering::Relaxed));
     let response = timeout(Duration::from_secs(30), async {
-        let model = planning.model;
         model
             .handler
             .0
@@ -106,7 +107,9 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".into()).await.unwrap().id;
-        store.install_test_model(Planner).await.unwrap();
+        let _model = providers::override_model(&store, bot, Planner)
+            .await
+            .unwrap();
         let crate::store::Admission::Accepted { model, .. } = store
             .accept_message(
                 bot,

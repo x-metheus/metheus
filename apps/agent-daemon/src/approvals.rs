@@ -11,7 +11,6 @@ use rig_core::completion::CompletionRequest;
 use rig_core::effect::{Answered, EffectId, EffectKind};
 use rig_core::message::StopReason;
 use rig_core::serve::Dispatch;
-use rig_ecs::model::Connection;
 use rig_harness::rig_memory::summary_text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -22,7 +21,9 @@ use uuid::Uuid;
 
 use crate::activity_problems;
 use crate::agent::autonomous_tasks;
+use crate::agent::providers;
 use crate::cards::CardResponse;
+use crate::settings::ModelAdmissionSnapshot;
 use crate::store::Store;
 use crate::store::work::UserMessageSource;
 
@@ -605,11 +606,12 @@ static NEXT_REVIEW: AtomicU64 = AtomicU64::new(1);
 
 async fn review(
     store: &Store,
-    model: &Connection,
+    snapshot: &ModelAdmissionSnapshot,
     request: &ReviewRequest,
     settings: &Settings,
     proposal: &Proposal,
 ) -> Result<Matches> {
+    let model = providers::resolve(snapshot)?;
     let (authored, quoted) = match request {
         ReviewRequest::Text(text) => (text.as_str(), None),
         ReviewRequest::Card(response) => ("", Some(response)),

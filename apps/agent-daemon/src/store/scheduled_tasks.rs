@@ -18,7 +18,6 @@ use chrono_tz::Tz;
 use events::{Event, EventData, EventTrigger, Registration};
 use metheus_protocol::{NotificationDestination, Problem, ProblemBody};
 use recurrence::Recurrence;
-use rig_ecs::model::Connection as RigConnection;
 use run_inputs::{Attempt, TriggerInput};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use schemars::JsonSchema;
@@ -40,6 +39,7 @@ use crate::execution_scope::{ExecutionScope, PermissionMode, ReportingMode};
 use crate::logging::{ActivityKind, TerminalStatus};
 use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
+use crate::settings::ModelAdmissionSnapshot;
 use crate::shutdown::Shutdown;
 use crate::store::work::UserMessageSource;
 
@@ -208,7 +208,7 @@ pub(crate) enum Stage {
 
 pub(crate) struct ActionRun {
     pub(crate) history: Option<RestoredConversation>,
-    pub(crate) model: Option<RigConnection>,
+    pub(crate) model: Option<ModelAdmissionSnapshot>,
     pub(crate) finding: Option<Finding>,
     pub(crate) completed_effects: Vec<String>,
 }
@@ -439,7 +439,7 @@ fn record_terminal_failure(
 fn restart(
     tx: &Transaction<'_>,
     now: DateTime<Utc>,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
 ) -> Result<Vec<Run>> {
     let mut reruns = prechecks::recover_detached(tx, model.clone())?;
     for plan in list(tx, None)? {
@@ -516,7 +516,7 @@ impl Store {
         let runs = self
             .run(|db| {
                 let tx = db.connection.transaction()?;
-                let mut runs = restart(&tx, Utc::now(), db.settings.connection())?;
+                let mut runs = restart(&tx, Utc::now(), db.settings.admission_snapshot())?;
                 let plans = tx
                     .prepare(&format!(
                         "SELECT {COLUMNS} FROM scheduled_tasks WHERE enabled = 1 AND running = 0
@@ -525,7 +525,7 @@ impl Store {
                     .query_map([], read)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 for plan in plans {
-                    if let Some(run) = admit_pending(&tx, &plan, db.settings.connection())? {
+                    if let Some(run) = admit_pending(&tx, &plan, db.settings.admission_snapshot())? {
                         changed(&tx, plan.bot)?;
                         runs.push(run);
                     }
@@ -882,7 +882,7 @@ impl Store {
                     &tx,
                     &plan,
                     history,
-                    db.settings.connection(),
+                    db.settings.admission_snapshot(),
                     RunInput::Time(deadline),
                 )?;
                 if next.is_some() || run.is_some() {
@@ -944,7 +944,7 @@ impl Store {
                     &tx,
                     &plan,
                     history,
-                    db.settings.connection(),
+                    db.settings.admission_snapshot(),
                     RunInput::Event(event),
                 )?;
                 if run.is_some() {
@@ -1002,7 +1002,9 @@ impl Store {
                 }
                 prechecks::clear(&tx, run)?;
                 let release = plan
-                    .map(|plan| release_plan(&tx, plan, db.settings.connection(), &shutdown))
+                    .map(|plan| {
+                        release_plan(&tx, plan, db.settings.admission_snapshot(), &shutdown)
+                    })
                     .transpose()?
                     .unwrap_or_default();
                 changed(&tx, bot)?;
@@ -1065,7 +1067,9 @@ impl Store {
                 }
                 prechecks::clear(&tx, run)?;
                 let release = plan
-                    .map(|plan| release_plan(&tx, plan, db.settings.connection(), &shutdown))
+                    .map(|plan| {
+                        release_plan(&tx, plan, db.settings.admission_snapshot(), &shutdown)
+                    })
                     .transpose()?
                     .unwrap_or_default();
                 changed(&tx, bot)?;
@@ -1101,7 +1105,7 @@ enum RunInput {
 fn admit_pending(
     tx: &Transaction<'_>,
     plan: &Plan,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
 ) -> Result<Option<Run>> {
     if !plan.enabled || plan.running {
         return Ok(None);
@@ -1117,7 +1121,7 @@ fn admit_run(
     tx: &Transaction<'_>,
     plan: &Plan,
     history: History,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
     input: RunInput,
 ) -> Result<Option<Run>> {
     if plan.running {
@@ -1193,7 +1197,7 @@ fn action_stage(
     bot: Uuid,
     run: Uuid,
     history: History,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
     finding: Option<Finding>,
 ) -> Result<Stage> {
     let history = match history {
@@ -1216,7 +1220,7 @@ fn rerun(
     tx: &Transaction<'_>,
     plan: &Plan,
     interrupted: Uuid,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
 ) -> Result<Option<Run>> {
     // Runs admitted by older versions lack a durable Trigger snapshot.
     let Some(mut attempt) = run_inputs::load(tx, interrupted)?.filter(|attempt| !attempt.rerun)
@@ -1300,7 +1304,7 @@ fn publish(
 fn release_plan(
     tx: &Transaction<'_>,
     mut plan: Plan,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
     shutdown: &Shutdown,
 ) -> Result<Release> {
     if !plan.is_ongoing() {

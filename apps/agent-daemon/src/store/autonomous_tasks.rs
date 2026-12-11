@@ -2,12 +2,12 @@
 
 use anyhow::{Result, ensure};
 use chrono::{NaiveDate, Utc};
-use rig_ecs::model::Connection as Model;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{Store, user_message_text};
 use crate::duties;
+use crate::settings::ModelAdmissionSnapshot;
 
 /// Disabled plans count toward the limit until they are deleted.
 pub(super) const MAX_TASKS: u32 = 3;
@@ -19,7 +19,7 @@ pub(crate) struct Planning {
     pub(crate) revision: i64,
     pub(crate) evidence: String,
     pub(crate) time_zone: Option<String>,
-    pub(crate) model: Model,
+    pub(crate) model: ModelAdmissionSnapshot,
 }
 
 pub(super) fn save_duties(db: &Connection, bot: Uuid, update: duties::Update) -> Result<()> {
@@ -91,7 +91,7 @@ impl Store {
     pub(crate) async fn claim_autonomous_planning(&self, bot: Uuid) -> Result<Option<Planning>> {
         let memory = self.user_memory().clone();
         self.run(move |db| {
-            let Some(model) = db.settings.connection() else {
+            let Some(model) = db.settings.admission_snapshot() else {
                 return Ok(None);
             };
             let tx = db.connection.transaction()?;
