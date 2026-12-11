@@ -1,13 +1,13 @@
 //! Instance-wide MCP configuration, capability metadata and dispatch bindings.
 
 use anyhow::Result;
-use rig_core::wire::Secret;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use super::recovery::dispatch::{DispatchError, EffectPermit, Reservation};
 use super::{ActiveExecution, Store, approvals};
 use crate::approvals::Check;
+use crate::ephemeral_credentials::SecretValue;
 use crate::mcp::resources::Authorization;
 use crate::mcp::{
     Authentication, Binding, Configuration, Definition, Entry, Identity, Metadata, Permission,
@@ -73,15 +73,15 @@ fn official_connections(db: &Connection, app: Uuid) -> Result<Vec<Entry>> {
         .collect()
 }
 
-fn read_credential(db: &Connection, id: Uuid) -> rusqlite::Result<Option<Secret>> {
+fn read_credential(db: &Connection, id: Uuid) -> rusqlite::Result<Option<SecretValue>> {
     db.query_row(
         "SELECT credential FROM mcp_connections WHERE id = ?1",
         [id.as_bytes()],
-        |row| Ok(row.get::<_, Option<String>>(0)?.map(Secret::from)),
+        |row| Ok(row.get::<_, Option<String>>(0)?.map(SecretValue::from)),
     )
 }
 
-fn snapshot(db: &Connection, id: Uuid) -> Result<Option<(Entry, Option<Secret>)>> {
+fn snapshot(db: &Connection, id: Uuid) -> Result<Option<(Entry, Option<SecretValue>)>> {
     let Some(entry) = find(db, id)? else {
         return Ok(None);
     };
@@ -242,7 +242,10 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn mcp_snapshot(&self, id: Uuid) -> Result<Option<(Entry, Option<Secret>)>> {
+    pub(crate) async fn mcp_snapshot(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(Entry, Option<SecretValue>)>> {
         self.run(move |db| snapshot(&db.connection, id)).await
     }
 
@@ -312,7 +315,7 @@ impl Store {
         mut entry: Entry,
         expected: Option<(Binding, i64)>,
         device: Uuid,
-        credential: Secret,
+        credential: SecretValue,
     ) -> Result<GrantSave> {
         let (result, notify) = self
             .run(move |db| {
@@ -363,8 +366,8 @@ impl Store {
     pub(crate) async fn rotate_mcp_grant(
         &self,
         binding: Binding,
-        previous: Secret,
-        replacement: Secret,
+        previous: SecretValue,
+        replacement: SecretValue,
     ) -> Result<bool> {
         self.run(move |db| {
             let Some((mut entry, Some(credential))) = snapshot(&db.connection, binding.connection)?
@@ -396,7 +399,7 @@ impl Store {
         &self,
         id: Option<Uuid>,
         configuration: Configuration,
-        credential: Option<Secret>,
+        credential: Option<SecretValue>,
     ) -> Result<Option<(Entry, Option<Binding>)>> {
         let (saved, notify) = self
             .run(move |db| {
@@ -454,7 +457,7 @@ impl Store {
                     has_credential,
                 };
                 let commit = db.commit_expiring_approvals(|tx| {
-                    write_entry(tx, &entry, credential.as_ref().map(Secret::expose))
+                    write_entry(tx, &entry, credential.as_ref().map(SecretValue::expose))
                 })?;
                 Ok((Some((entry, old_transport)), commit.expired_approvals))
             })

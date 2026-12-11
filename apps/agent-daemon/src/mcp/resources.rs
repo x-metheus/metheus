@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use rig_core::wire::Secret;
 use rig_harness::prelude::Wake;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -18,6 +17,7 @@ use super::authorization::Grant;
 use super::client::{Error, Resource, ResourceSession, valid_resource_uri};
 use super::{Authentication, Binding, Entry, Permission, Registry, Status};
 use crate::agent::AgentCommand;
+use crate::ephemeral_credentials::SecretValue;
 use crate::store::scheduled_tasks::events::{Event, EventData, EventTrigger, Registration};
 
 // Reconcile task controls and long-lived credential expiry even when the stream is idle.
@@ -31,7 +31,7 @@ pub(crate) struct Authorization {
     binding: Binding,
     revision: i64,
     scope_revision: i64,
-    token: Option<Secret>,
+    token: Option<SecretValue>,
 }
 
 impl Authorization {
@@ -43,7 +43,7 @@ impl Authorization {
         self.scope_revision
     }
 
-    pub(crate) fn matches(&self, entry: &Entry, credential: Option<Secret>) -> bool {
+    pub(crate) fn matches(&self, entry: &Entry, credential: Option<SecretValue>) -> bool {
         entry.configuration.permission != Permission::Blocked
             && self.binding == entry.binding
             && self.revision == entry.revision
@@ -60,7 +60,10 @@ impl Authorization {
     }
 }
 
-fn current_token(entry: &Entry, credential: Option<Secret>) -> Result<Option<Secret>, Error> {
+fn current_token(
+    entry: &Entry,
+    credential: Option<SecretValue>,
+) -> Result<Option<SecretValue>, Error> {
     if entry.metadata.status == Status::AuthorizationRequired || entry.metadata.oauth_token_rejected
     {
         return Err(Error::Authorization);
@@ -68,7 +71,7 @@ fn current_token(entry: &Entry, credential: Option<Secret>) -> Result<Option<Sec
     match entry.configuration.authentication {
         Authentication::None => Ok(None),
         Authentication::Bearer => credential
-            .filter(|token| !token.is_empty())
+            .filter(|token| !token.expose().is_empty())
             .map(Some)
             .ok_or(Error::Authorization),
         Authentication::OAuth => {
@@ -80,7 +83,7 @@ fn current_token(entry: &Entry, credential: Option<Secret>) -> Result<Option<Sec
             if grant.is_expired()? {
                 return Err(Error::Authorization);
             }
-            Ok(Some(Secret::from(grant.access_token())))
+            Ok(Some(SecretValue::from(grant.access_token().to_owned())))
         }
     }
 }
@@ -244,7 +247,7 @@ impl Registry {
         }
         let session = ResourceSession::connect(
             &entry.configuration.endpoint,
-            access.token.as_ref().map(Secret::expose),
+            access.token.as_ref().map(SecretValue::expose),
         )
         .await;
         match session {

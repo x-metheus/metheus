@@ -257,6 +257,39 @@ async fn negotiates_version_and_session_and_reads_paginated_json_and_sse() {
 }
 
 #[tokio::test]
+async fn refused_sse_discovery_uses_only_the_matching_json_rpc_error() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let version = "2026-07-28";
+    let endpoint = fixture.endpoint.clone();
+    let (session, ()) = tokio::join!(
+        sessions.session(Uuid::new_v4(), 1, &endpoint, None),
+        async {
+            let probe = fixture.next("server/discover").await;
+            let id = &probe.body["id"];
+            let unrelated = json!({"jsonrpc": "2.0", "id": "unrelated", "error": {
+                "code": -32601, "message": "Method not found"
+            }});
+            let matching = json!({"jsonrpc": "2.0", "id": id, "error": {
+                "code": -32022, "message": "Unsupported version", "data": {"supported": [version]}
+            }});
+            let body = format!("data: {unrelated}\n\ndata: {matching}\n\n");
+            probe.reply((
+                StatusCode::BAD_REQUEST,
+                [(CONTENT_TYPE, "text/event-stream")],
+                body,
+            ));
+            let retry = fixture.next("server/discover").await;
+            retry.result(json!({
+                "resultType": "complete", "supportedVersions": [version],
+                "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "private"
+            }));
+        },
+    );
+    assert!(session.is_ok());
+}
+
+#[tokio::test]
 async fn uses_discovery_and_per_request_metadata_for_current_protocol() {
     let mut fixture = Fixture::start().await;
     let sessions = Sessions::default();
@@ -503,6 +536,29 @@ async fn sse_tool_replies_count_ignored_events_toward_the_body_limit() {
     });
     assert_eq!(result, Err(Error::ResponseLost));
     assert!(fixture.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn sse_tool_replies_bound_decoded_events_and_inherited_ids() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let session = fixture.open(&sessions, Uuid::new_v4(), 1, None).await;
+    let long_id = format!("id: {}\n\n", "x".repeat(BODY_LIMIT / 2 + 1)).into_bytes();
+    // Lossy UTF-8 decoding turns each invalid byte into a three-byte replacement.
+    let mut long_comment = vec![b':'];
+    long_comment.extend(std::iter::repeat_n(0xff, BODY_LIMIT / 3 + 1));
+    long_comment.extend_from_slice(b"\n\n");
+    for mut body in [long_id, long_comment] {
+        let (result, ()) = tokio::join!(invoke_write(&session), async {
+            let call = fixture.next("tools/call").await;
+            let reply = json!({"jsonrpc": "2.0", "id": call.body["id"], "result": {"content": []}});
+            body.extend_from_slice(format!("data: {reply}\n\n").as_bytes());
+            assert!(body.len() < BODY_LIMIT);
+            call.reply(([(CONTENT_TYPE, "text/event-stream")], body));
+        });
+        assert_eq!(result, Err(Error::ResponseLost));
+        assert!(fixture.requests.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

@@ -3,10 +3,10 @@
 mod authorization;
 mod catalog;
 mod client;
-mod registration;
+pub(crate) mod registration;
 mod registry;
 pub(crate) mod resources;
-mod tools;
+pub(crate) mod tools;
 
 pub(crate) use authorization::{AuthorizationStart, AuthorizationStatus};
 pub(crate) use catalog::{AuthorizationUnavailable, Identity};
@@ -14,7 +14,7 @@ pub(crate) use registry::{
     AppDetail, Authentication, Binding, Configuration, Entry, Metadata, Permission, Registry,
     SaveInput, SettingsError, Status,
 };
-pub(crate) use tools::{CALL, LIST, register};
+pub(crate) use tools::{CALL, LIST};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

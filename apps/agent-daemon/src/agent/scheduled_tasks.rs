@@ -17,6 +17,7 @@ use super::AbortOnDrop;
 use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageSource};
 use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::ExecutionScope;
+use super::mcp::Connections;
 use super::recovery::Journal;
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
@@ -267,7 +268,7 @@ fn manage(
     mut decisions: Query<&mut Decision>,
     (writer, registry, workspace): (
         Res<ConversationWriter>,
-        Option<Res<Registry>>,
+        Option<Res<Connections>>,
         Option<Res<WorkspaceRoot>>,
     ),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
@@ -316,7 +317,7 @@ fn manage(
         Some(
             runtime
                 .0
-                .spawn(prepare_resource(registry.clone(), called.args.clone())),
+                .spawn(prepare_resource(registry.0.clone(), called.args.clone())),
         )
     } else if let Some(path) = trigger.and_then(EventTrigger::workspace_file) {
         let workspace = workspace.map(|root| root.0.clone());

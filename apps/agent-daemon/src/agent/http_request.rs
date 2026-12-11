@@ -30,7 +30,6 @@ use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL};
-use super::read_retry::{ReadRetry, transient_http, transient_status};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
 use crate::activity_problems::{
@@ -41,6 +40,7 @@ use crate::approvals::{self, CredentialDetail};
 use crate::ephemeral_credentials::{
     CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
 };
+use crate::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::store::Store;
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
 use crate::store::recovery::{self, ReceiptOwner};
