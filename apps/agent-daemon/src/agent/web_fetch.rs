@@ -18,6 +18,7 @@ use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
+use super::approvals::authorize_attempt;
 use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
@@ -161,7 +162,7 @@ impl Call {
             .copied();
         let authorization = match prior {
             Some(authorization) => authorization,
-            None => approvals::authorize_attempt(&self.store, proposal, check.clone())
+            None => authorize_attempt(&self.store, proposal, check.clone())
                 .await
                 .map_err(|_| Failure::ApprovalUnavailable)?
                 .ok_or(Failure::Denied)?,

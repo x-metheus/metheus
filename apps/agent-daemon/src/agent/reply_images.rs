@@ -14,6 +14,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
+use super::approvals::authorize_attempt;
 use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::host_approval::Host;
@@ -226,7 +227,7 @@ async fn load_images(
             operation: format!("{:?}", Local.canonical(&workspace.join(path))),
             arguments: ReviewArguments::DaemonHost(json!({"path": path})),
         };
-        let revision = match approvals::authorize_attempt(&store, proposal, check.clone()).await {
+        let revision = match authorize_attempt(&store, proposal, check.clone()).await {
             Ok(Some(authorization)) => authorization.revision(),
             Ok(None) => {
                 return Err(format!(

@@ -1,4 +1,5 @@
 mod activity_status;
+mod approvals;
 mod attachments;
 pub(crate) mod autonomous_tasks;
 mod bot_cards;
@@ -28,6 +29,7 @@ mod subagent_reports;
 pub(crate) mod tool_errors;
 mod tool_observability;
 mod web_fetch;
+pub(crate) mod web_search;
 mod work_control;
 
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};

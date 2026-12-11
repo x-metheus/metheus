@@ -8,6 +8,7 @@ use crate::mcp::registration::{Args as RegisterArgs, confirm};
 use crate::mcp::tools::{Call, CallArgs, Failure, INTERNAL, ListArgs};
 use crate::mcp::{CALL, LIST, Registry};
 
+use super::approvals::authorize_attempt;
 use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
@@ -111,7 +112,7 @@ fn call_called(
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
-        async move { registry.execute(call).await },
+        async move { registry.execute(call, authorize_attempt).await },
         answer,
     ));
 }

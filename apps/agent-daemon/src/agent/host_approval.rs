@@ -309,7 +309,7 @@ impl HostCall {
         {
             approvals::authorize_repeat(&self.store, proposal, check.clone()).await
         } else {
-            approvals::authorize_attempt(&self.store, proposal, check.clone()).await
+            super::approvals::authorize_attempt(&self.store, proposal, check.clone()).await
         };
         let authorization = approval
             .map_err(|_| {

@@ -153,7 +153,10 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
                 Scenario::TokenRejected => first.reply(StatusCode::UNAUTHORIZED),
             }
         };
-        let (result, ()) = tokio::join!(registry.execute(call), replies);
+        let execution = registry.execute(call, async |_, _, _| {
+            panic!("Always allow should bypass model-backed approval review");
+        });
+        let (result, ()) = tokio::join!(execution, replies);
         match scenario {
             Scenario::Repeat => assert_eq!(result.unwrap()["content"], json!([])),
             Scenario::SchemaChanged
