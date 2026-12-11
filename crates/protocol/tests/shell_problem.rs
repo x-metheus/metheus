@@ -1,5 +1,35 @@
-use metheus_protocol::{Problem, ProblemBody, ShellProblem};
+use metheus_protocol::{
+    Health, MIN_CLIENT_PROTOCOL_VERSION, MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION, Problem,
+    ProblemBody, SERVICE, ShellProblem, accepts_daemon,
+};
 use serde_json::json;
+use uuid::Uuid;
+
+#[test]
+fn health_and_protocol_version_contracts_stay_frozen() {
+    assert!(PROTOCOL_VERSION >= MIN_CLIENT_PROTOCOL_VERSION);
+    assert!(PROTOCOL_VERSION >= MIN_DAEMON_PROTOCOL_VERSION);
+    assert!(accepts_daemon(PROTOCOL_VERSION));
+    assert!(!accepts_daemon(MIN_DAEMON_PROTOCOL_VERSION - 1));
+    assert_eq!(SERVICE, "metheus-agent-daemon");
+
+    let instance_id = Uuid::from_u128(7);
+    let health = Health {
+        service: SERVICE.into(),
+        instance_id,
+        protocol_version: PROTOCOL_VERSION,
+    };
+    let wire = json!({
+        "service": "metheus-agent-daemon",
+        "instanceId": instance_id,
+        "protocolVersion": PROTOCOL_VERSION,
+    });
+    assert_eq!(serde_json::to_value(&health).unwrap(), wire);
+    let decoded: Health = serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded.service, SERVICE);
+    assert_eq!(decoded.instance_id, instance_id);
+    assert_eq!(decoded.protocol_version, PROTOCOL_VERSION);
+}
 
 #[test]
 fn shell_problem_serializes_as_a_flat_body_with_typed_params_and_detail() {
