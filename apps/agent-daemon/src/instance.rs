@@ -85,8 +85,12 @@ fn workspace(home: &Path, configured: &Path) -> Result<PathBuf> {
     Ok(workspace)
 }
 
+pub(crate) fn database_path(home: &Path) -> PathBuf {
+    home.join("metheus.sqlite3")
+}
+
 fn prepare_database(home: &Path) -> io::Result<PathBuf> {
-    let database = home.join("metheus.sqlite3");
+    let database = database_path(home);
     match private_file_options()
         .write(true)
         .create_new(true)

@@ -194,11 +194,11 @@ impl Store {
         bot: Uuid,
         id: Uuid,
         device: Uuid,
-        resolution: Resolution,
+        mut resolution: Resolution,
     ) -> Result<bool> {
         let store = self.clone();
         let submitted = Instant::now();
-        self.run(move |db| {
+        self.run_with_vault_key(move |db, key| {
             let Some(live) = db
                 .pending_credential_requests
                 .get(&id)
@@ -220,7 +220,7 @@ impl Store {
             };
             let request: Request = serde_json::from_str(&request)?;
             let mut ephemeral = None;
-            let (answer, fulfillment) = match resolution {
+            let (answer, fulfillment) = match &mut resolution {
                 Resolution::Save {
                     persistence: Persistence::Vault,
                     name,
@@ -228,7 +228,7 @@ impl Store {
                     fields,
                 } => {
                     let (fulfilled, name) =
-                        VaultStore::save_capture(&tx, &request, name, allowed_hosts, fields)?;
+                        VaultStore::save_capture(&tx, key, &request, name, allowed_hosts, fields)?;
                     (
                         Answer::Fulfilled(fulfilled),
                         Some(FulfillmentMetadata::Vault { name }),
@@ -241,8 +241,12 @@ impl Store {
                     ..
                 } => {
                     let scope = live.scope.as_ref().ok_or(CaptureError::ScopeUnavailable)?;
-                    let (capture, fulfilled) =
-                        OneTimeCapture::prepare(&request, allowed_hosts, fields, submitted)?;
+                    let (capture, fulfilled) = OneTimeCapture::prepare(
+                        &request,
+                        std::mem::take(allowed_hosts),
+                        std::mem::take(fields),
+                        submitted,
+                    )?;
                     ephemeral = Some((scope, capture));
                     (
                         Answer::Fulfilled(fulfilled),
@@ -251,7 +255,7 @@ impl Store {
                 }
                 Resolution::Select { handle, revision } => {
                     let (fulfilled, name) =
-                        VaultStore::select_capture(&tx, &request, &handle, revision)?;
+                        VaultStore::select_capture(&tx, &request, handle, *revision)?;
                     (
                         Answer::Fulfilled(fulfilled),
                         Some(FulfillmentMetadata::Vault { name }),

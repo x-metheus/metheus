@@ -306,7 +306,7 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
         high_water + 1
     );
     initialize(&mut db, None, MIGRATIONS).unwrap();
-    let store = Store::recover_on_startup(db).unwrap();
+    let store = Store::recover_on_startup(db, super::KeySource::Unavailable).unwrap();
     let replay = store.events_after(bot, 0).await.unwrap();
     assert_eq!(
         replay.iter().map(|event| event.id).collect::<Vec<_>>(),

@@ -135,6 +135,7 @@ async fn authorize(
         }
         Err(AuthorizeError::Unavailable) => StatusCode::NOT_FOUND.into_response(),
         Err(AuthorizeError::CredentialsChanged) => StatusCode::CONFLICT.into_response(),
+        Err(AuthorizeError::VaultProtection(error)) => super::ApiError::from(error).into_response(),
     }
 }
 

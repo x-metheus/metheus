@@ -1,7 +1,12 @@
 //! Private SQLite storage and safe metadata reads for the Credential Vault.
 
 mod capture;
+mod cipher;
 mod hosts;
+mod key;
+mod migration;
+mod protection_error;
+mod runtime_key;
 mod tool_reads;
 
 use std::collections::HashSet;
@@ -9,11 +14,23 @@ use std::fmt;
 
 use anyhow::Result;
 use chrono::Utc;
-use rig_core::wire::Secret;
-use rusqlite::{Connection, Row, Transaction, params};
+use rusqlite::{Connection, Row, Rows, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub(in crate::store) use self::cipher::FieldCipher;
+pub(crate) use self::key::KeySource;
+use self::key::KeyUse;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use self::key::export_native_key;
+pub(in crate::store) use self::migration::{
+    encrypt_legacy_values, finish_legacy_wal_cleanup, load_legacy_cipher,
+};
+pub(crate) use self::protection_error::ProtectionError;
+use self::runtime_key::RuntimeKey;
+use crate::ephemeral_credentials::SecretValue;
 
 pub(crate) use self::hosts::{AddressPolicy, normalize_host_binding};
 pub(crate) use self::tool_reads::{References, ResolvedCredential, ResolvedField, SavedRevisions};
@@ -129,17 +146,15 @@ struct FieldInput {
     name: String,
     label: Option<String>,
     #[serde(default, deserialize_with = "field_value")]
-    value: Option<Option<Secret>>,
+    value: Option<Option<SecretValue>>,
 }
 
 fn field_value<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Option<Secret>>, D::Error> {
+) -> Result<Option<Option<SecretValue>>, D::Error> {
     // The template may depend on the saved credential. Treat all values as secret on receipt.
-    let value = Option::<String>::deserialize(deserializer)?;
-    Ok(Some(
-        value.filter(|value| !value.is_empty()).map(Secret::from),
-    ))
+    let value = Option::<SecretValue>::deserialize(deserializer)?;
+    Ok(Some(value.filter(|value| !value.expose().is_empty())))
 }
 
 /// A rejected Settings write or missing handle.
@@ -193,21 +208,21 @@ impl fmt::Display for WriteError {
 impl std::error::Error for WriteError {}
 
 impl Input {
-    fn apply(&mut self, metadata: &mut Metadata) -> Result<(), WriteError> {
+    fn apply(&self, metadata: &mut Metadata) -> Result<(), WriteError> {
         if self.kind.is_some_and(|kind| kind != metadata.kind) {
             return Err(WriteError::KindImmutable);
         }
-        if let Some(name) = self.name.take() {
+        if let Some(name) = &self.name {
             metadata.name = name.trim().to_owned();
         }
         if metadata.name.is_empty() {
             return Err(WriteError::NameRequired);
         }
-        if let Some(description) = self.description.take() {
-            metadata.description = description;
+        if let Some(description) = &self.description {
+            metadata.description.clone_from(description);
         }
-        if let Some(hosts) = self.allowed_hosts.take() {
-            metadata.allowed_hosts = normalize_allowed_hosts(hosts)?;
+        if let Some(hosts) = &self.allowed_hosts {
+            metadata.allowed_hosts = normalize_allowed_hosts(hosts.clone())?;
         }
         if metadata.kind.requires_host_binding() && metadata.allowed_hosts.is_empty() {
             return Err(WriteError::HostsRequired);
@@ -276,9 +291,9 @@ impl VaultStore {
     /// Creates a credential with a stable handle and initial revision.
     pub(crate) async fn create(&self, input: Input) -> Result<Credential> {
         self.0
-            .run(move |db| {
+            .run_with_vault_key(move |db, key| {
                 let tx = db.connection.transaction()?;
-                let saved = Self::create_in(&tx, input)?;
+                let saved = Self::create_in(&tx, key, &input)?;
                 tx.commit()?;
                 Ok(saved)
             })
@@ -286,7 +301,11 @@ impl VaultStore {
     }
 
     /// Creates a credential within the caller's transaction. The caller owns commit.
-    pub(super) fn create_in(tx: &Transaction<'_>, mut input: Input) -> Result<Credential> {
+    pub(super) fn create_in(
+        tx: &Transaction<'_>,
+        key: &RuntimeKey,
+        input: &Input,
+    ) -> Result<Credential> {
         let kind = input.kind.ok_or(WriteError::KindRequired)?;
         let mut metadata = Metadata {
             kind,
@@ -316,15 +335,15 @@ impl VaultStore {
                 Utc::now().to_rfc3339()
             ],
         )?;
-        write_fields(tx, &handle, kind, input.fields)?;
+        write_fields(tx, key, &handle, kind, &input.fields)?;
         let saved = read(tx, &handle)?;
         saved.validate_bot_entry(None)?;
         Ok(saved)
     }
 
     /// Applies metadata changes and field mutations atomically.
-    pub(crate) async fn update(&self, handle: String, mut input: Input) -> Result<Credential> {
-        let commit = self.0.run(move |db| {
+    pub(crate) async fn update(&self, handle: String, input: Input) -> Result<Credential> {
+        let commit = self.0.run_with_vault_key(move |db, key| {
             db.commit_expiring_approvals(|tx| {
                 let mut previous = read(tx, &handle)?;
                 if input.revision.is_some_and(|expected| expected != previous.revision) {
@@ -337,7 +356,7 @@ impl VaultStore {
                     "UPDATE vault_credentials SET revision = revision + 1, metadata = ?2, updated_at = ?3 WHERE handle = ?1",
                     params![handle, serde_json::to_string(metadata)?, Utc::now().to_rfc3339()],
                 )?;
-                write_fields(tx, &handle, metadata.kind, input.fields)?;
+                write_fields(tx, key, &handle, metadata.kind, &input.fields)?;
                 let saved = read(tx, &handle)?;
                 saved.validate_bot_entry(previous_size)?;
                 Ok(saved)
@@ -349,12 +368,41 @@ impl VaultStore {
         Ok(commit.output)
     }
 
+    /// Clears stored secret values after confirmed key loss, without opening the key source.
+    pub(crate) async fn clear_secret_values(&self) -> Result<()> {
+        let commit = self
+            .0
+            .run(|db| {
+                db.commit_expiring_approvals(|tx| {
+                    tx.execute(
+                        "UPDATE vault_credentials SET revision = revision + 1
+                         WHERE handle IN (
+                             SELECT handle FROM vault_fields WHERE secret_ciphertext IS NOT NULL
+                         )",
+                        [],
+                    )?;
+                    tx.execute(
+                        "UPDATE vault_fields SET secret_ciphertext = NULL
+                         WHERE secret_ciphertext IS NOT NULL",
+                        [],
+                    )?;
+                    Ok(())
+                })
+            })
+            .await?;
+        if commit.expired_approvals {
+            self.0.events_changed();
+        }
+        Ok(())
+    }
+
     /// Deletes the credential and its fields from the vault.
     pub(crate) async fn delete(&self, handle: String) -> Result<()> {
         let commit = self
             .0
-            .run(move |db| {
+            .run_with_vault_key(move |db, key| {
                 db.commit_expiring_approvals(|tx| {
+                    authenticate_removal(tx, key, &handle, None)?;
                     if tx.execute("DELETE FROM vault_credentials WHERE handle = ?1", [&handle])?
                         == 0
                     {
@@ -383,7 +431,7 @@ fn read(db: &Connection, handle: &str) -> Result<Credential> {
 fn credential(db: &Connection, row: &Row<'_>) -> Result<Credential> {
     let handle: String = row.get(0)?;
     let mut stmt = db.prepare_cached(
-        "SELECT name, label, secret, secret_value IS NOT NULL, public_value
+        "SELECT name, label, secret, secret_ciphertext IS NOT NULL, public_value
          FROM vault_fields WHERE handle = ?1 ORDER BY name",
     )?;
     let fields = stmt
@@ -410,34 +458,110 @@ fn credential(db: &Connection, row: &Row<'_>) -> Result<Credential> {
 }
 
 fn write_fields(
-    db: &Connection,
+    tx: &Transaction<'_>,
+    key: &RuntimeKey,
     handle: &str,
     kind: CredentialKind,
-    fields: Vec<FieldInput>,
+    fields: &[FieldInput],
 ) -> Result<()> {
-    let mut stmt = db.prepare_cached(
-        "INSERT INTO vault_fields (handle, name, label, secret, public_value, secret_value)
+    // A batch can clear existing values and add new ones. Authenticate before either mutation.
+    let cipher = fields
+        .iter()
+        .any(|field| kind.is_secret(&field.name) && matches!(field.value, Some(Some(_))))
+        .then(|| {
+            let cipher = key.cipher(KeyUse::FirstWrite)?;
+            visit_secret_values(tx, || Ok(cipher), drop)?;
+            Ok::<_, anyhow::Error>(cipher)
+        })
+        .transpose()?;
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO vault_fields (handle, name, label, secret, public_value, secret_ciphertext)
          VALUES (?1, ?2, coalesce(?3, ?2), ?4, ?5, ?6)
          ON CONFLICT(handle, name) DO UPDATE SET
             label = coalesce(?3, label),
             public_value = CASE WHEN ?7 THEN excluded.public_value ELSE public_value END,
-            secret_value = CASE WHEN ?7 THEN excluded.secret_value ELSE secret_value END",
+            secret_ciphertext = CASE WHEN ?7 THEN excluded.secret_ciphertext ELSE secret_ciphertext END",
     )?;
     for field in fields {
         let secret = kind.is_secret(&field.name);
         let changed = field.value.is_some();
-        let value = field.value.flatten();
-        let value = value.as_ref().map(Secret::expose);
-        let (public_value, secret_value) = if secret { (None, value) } else { (value, None) };
+        let value = field
+            .value
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(SecretValue::expose);
+        if secret && changed && value.is_none() && cipher.is_none() {
+            authenticate_removal(tx, key, handle, Some(&field.name))?;
+        }
+        let (public_value, ciphertext) = match (secret, value) {
+            (true, Some(value)) => {
+                let cipher = cipher.expect("secret writes acquire a cipher");
+                (None, Some(cipher.seal(handle, &field.name, value)?))
+            }
+            (true, None) => (None, None),
+            (false, value) => (value, None),
+        };
         stmt.execute(params![
             handle,
             field.name,
             field.label,
             secret,
             public_value,
-            secret_value,
+            ciphertext,
             changed
         ])?;
     }
     Ok(())
+}
+
+fn authenticate_removal(
+    tx: &Transaction<'_>,
+    key: &RuntimeKey,
+    handle: &str,
+    name: Option<&str>,
+) -> Result<()> {
+    let mut fields = tx.prepare_cached(
+        "SELECT handle, name, secret_ciphertext FROM vault_fields
+         WHERE handle = ?1 AND (?2 IS NULL OR name = ?2) AND secret_ciphertext IS NOT NULL",
+    )?;
+    visit_secret_rows(
+        fields.query(params![handle, name])?,
+        || key.cipher(KeyUse::Existing),
+        drop,
+    )
+}
+
+fn visit_secret_values<'key>(
+    db: &Connection,
+    cipher: impl FnOnce() -> Result<&'key FieldCipher>,
+    visit: impl FnMut(Zeroizing<String>),
+) -> Result<()> {
+    let mut fields = db.prepare_cached(
+        "SELECT handle, name, secret_ciphertext FROM vault_fields WHERE secret_ciphertext IS NOT NULL",
+    )?;
+    visit_secret_rows(fields.query([])?, cipher, visit)
+}
+
+fn visit_secret_rows<'key>(
+    mut rows: Rows<'_>,
+    cipher: impl FnOnce() -> Result<&'key FieldCipher>,
+    mut visit: impl FnMut(Zeroizing<String>),
+) -> Result<()> {
+    let Some(mut row) = rows.next()? else {
+        return Ok(());
+    };
+    let cipher = cipher()?;
+    loop {
+        let handle_ref = row.get_ref(0)?;
+        let name_ref = row.get_ref(1)?;
+        let ciphertext_ref = row.get_ref(2)?;
+        let ciphertext = ciphertext_ref
+            .as_blob()
+            .map_err(|_| ProtectionError::CiphertextUnreadable)?;
+        visit(cipher.open(handle_ref.as_str()?, name_ref.as_str()?, ciphertext)?);
+        match rows.next()? {
+            Some(next) => row = next,
+            None => return Ok(()),
+        }
+    }
 }

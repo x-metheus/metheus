@@ -47,7 +47,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::instance::Instance;
 use crate::shutdown::Drain;
-use crate::store::{Store, schema};
+use crate::store::{Store, schema, vault::KeySource};
 
 /// Build version shared by the daemon's diagnostics and release tooling.
 const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
@@ -135,10 +135,26 @@ enum Command {
         directory: PathBuf,
         download: bool,
     },
+    #[cfg(any(target_os = "macos", windows))]
+    ExportVaultKey {
+        home: LockedDaemonHome,
+        destination: PathBuf,
+    },
 }
 
 fn command(arguments: &[OsString]) -> Result<Command> {
     let mut args = arguments.iter().skip(1).peekable();
+    #[cfg(any(target_os = "macos", windows))]
+    if args
+        .peek()
+        .is_some_and(|argument| *argument == "export-vault-key")
+    {
+        args.next();
+        let destination = PathBuf::from(args.next().context("missing_vault_export_destination")?);
+        anyhow::ensure!(args.next().is_none(), "unexpected_vault_export_argument");
+        let home = DaemonHome::default_home()?.lock()?;
+        return Ok(Command::ExportVaultKey { home, destination });
+    }
     if let Some(option @ ("--prepare-recall-model" | "--verify-recall-model")) =
         args.peek().and_then(|value| value.to_str())
     {
@@ -183,6 +199,10 @@ fn run(
                 })?;
             println!("Verified Recall model and CPU inference");
         }
+        #[cfg(any(target_os = "macos", windows))]
+        Command::ExportVaultKey { home, destination } => {
+            store::vault::export_native_key(&home, &destination)?;
+        }
         Command::Start { home, .. } => return serve(home, diagnostics, launch),
     }
     Ok(AppExit::Success)
@@ -195,8 +215,9 @@ fn serve(
 ) -> Result<AppExit> {
     let started_at = Instant::now();
     let instance = Instance::initialize(&mut home)?;
+    let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
-    let connection = schema::open(&instance.database)?;
+    let connection = schema::open_with_key(&instance.database, &key_source)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -205,7 +226,8 @@ fn serve(
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
-    let store = Store::recover_on_startup(connection).map_err(schema::OpenError::OpenFailed)?;
+    let store =
+        Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;

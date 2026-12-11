@@ -555,7 +555,11 @@ impl SettingsShortcut {
                 | Problem::TurnStreamTruncated,
             ) => Some(Self::Providers),
             ProblemKind::Daemon(
-                Problem::ToolVaultCredentialMissing
+                Problem::VaultKeyPathInvalid
+                | Problem::VaultKeyUnavailable
+                | Problem::VaultKeyInvalid
+                | Problem::VaultCiphertextUnreadable
+                | Problem::ToolVaultCredentialMissing
                 | Problem::ToolVaultApprovalRequired
                 | Problem::ToolEphemeralCredentialUnavailable
                 | Problem::ToolShellCredentialApprovalRequired

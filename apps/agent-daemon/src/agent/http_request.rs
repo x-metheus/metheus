@@ -44,7 +44,7 @@ use crate::ephemeral_credentials::{
 use crate::store::Store;
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
 use crate::store::recovery::{self, ReceiptOwner};
-use crate::store::vault::{ResolvedCredential, SavedRevisions, VaultStore};
+use crate::store::vault::{ProtectionError, ResolvedCredential, SavedRevisions, VaultStore};
 
 pub(crate) const LIST: &str = "vault_list";
 pub(crate) const REQUEST: &str = "http_request";
@@ -693,6 +693,7 @@ enum Failure {
     Transport,
     TransientTransport,
     Vault,
+    VaultProtection(ProtectionError),
     Effect(DispatchError),
 }
 
@@ -701,6 +702,7 @@ impl From<ResolutionError> for Failure {
         match error {
             ResolutionError::EphemeralUnavailable => Self::EphemeralUnavailable,
             ResolutionError::SavedMissing => Self::Missing,
+            ResolutionError::Protection(error) => Self::VaultProtection(error),
             ResolutionError::Vault => Self::Vault,
         }
     }
@@ -794,6 +796,10 @@ impl Failure {
                 "vault_unavailable",
                 "The Agent Daemon could not access the Credential Vault.",
             ),
+            Self::VaultProtection(error) => {
+                let (code, _, message) = error.diagnostic();
+                (code, message)
+            }
         };
         let mut feedback = json!({"code": code, "message": message});
         if matches!(self, Self::Missing | Self::Approval) && unattended {
@@ -803,7 +809,7 @@ impl Failure {
         }
         let error = match self {
             Self::Transport | Self::TransientTransport => ToolExecutionError::network(message),
-            Self::Vault => ToolExecutionError::other(message),
+            Self::Vault | Self::VaultProtection(_) => ToolExecutionError::other(message),
             Self::Redirect(target) => {
                 feedback["untrusted_redirect_target"] = target;
                 ToolExecutionError::other(message)

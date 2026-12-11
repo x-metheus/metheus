@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::approvals::CredentialDetail;
 use crate::credential_attachments::{Attachment, MAX_ATTACHMENTS, references};
 use crate::ephemeral_credentials::{CredentialScope, ResolutionError, resolve_credentials};
-use crate::store::vault::{References, SavedRevisions, VaultStore};
+use crate::store::vault::{ProtectionError, References, SavedRevisions, VaultStore};
 
 pub(super) const ARGUMENT: &str = "credentials";
 pub(super) const UNAVAILABLE: &str = "The Agent Daemon could not access the Credential Vault.";
@@ -66,7 +66,7 @@ impl AttachmentRequest {
         })
     }
 
-    pub(super) async fn propose(self, vault: &VaultStore) -> Result<Proposal, &'static str> {
+    pub(super) async fn propose(self, vault: &VaultStore) -> Result<Proposal, CredentialFailure> {
         let resolved = resolve_credentials(vault, self.scope.as_ref(), self.references.clone())
             .await
             .map_err(refusal)?;
@@ -115,7 +115,7 @@ pub(super) struct DispatchCredentials {
 }
 
 impl Proposal {
-    pub(super) async fn deliver(self, vault: &VaultStore) -> Result<Delivery, &'static str> {
+    pub(super) async fn deliver(self, vault: &VaultStore) -> Result<Delivery, CredentialFailure> {
         let AttachmentRequest {
             mut references,
             entries,
@@ -127,7 +127,7 @@ impl Proposal {
         let mut resolved = resolve_credentials(vault, None, saved)
             .await
             .map_err(|error| match error {
-                ResolutionError::SavedMissing => STALE,
+                ResolutionError::SavedMissing => CredentialFailure::Refused(STALE),
                 other => refusal(other),
             })?;
         if self
@@ -135,7 +135,7 @@ impl Proposal {
             .iter()
             .any(|(handle, revision)| resolved[handle].revision != Some(*revision))
         {
-            return Err(STALE);
+            return Err(CredentialFailure::Refused(STALE));
         }
         let handles = references.keys().cloned().collect();
         let ephemeral = resolve_credentials(vault, scope.as_ref(), references)
@@ -146,11 +146,12 @@ impl Proposal {
             .iter()
             .map(|entry| resolved[&entry.handle].fields[&entry.field].value())
             .collect();
-        let bytes = serde_json::to_vec(&values).map_err(|_| UNAVAILABLE)?;
+        let bytes =
+            serde_json::to_vec(&values).map_err(|_| CredentialFailure::Refused(UNAVAILABLE))?;
         if bytes.len() > MAX_PAYLOAD_BYTES {
-            return Err(
+            return Err(CredentialFailure::Refused(
                 "The credential attachment is too large. Select fewer fields and confirm a fresh operation.",
-            );
+            ));
         }
         Ok(Delivery {
             payload: bytes,
@@ -163,16 +164,35 @@ impl Proposal {
     }
 }
 
-fn refusal(error: ResolutionError) -> &'static str {
-    match error {
+#[derive(Debug)]
+pub(super) enum CredentialFailure {
+    Refused(&'static str),
+    Protection(ProtectionError),
+}
+
+impl CredentialFailure {
+    pub(super) fn tool_error(self) -> ToolExecutionError {
+        match self {
+            Self::Refused(message) => {
+                ToolExecutionError::refused(message).with_model_feedback(message)
+            }
+            Self::Protection(error) => error.tool_error(),
+        }
+    }
+}
+
+fn refusal(error: ResolutionError) -> CredentialFailure {
+    let message = match error {
         ResolutionError::EphemeralUnavailable => {
             "The one-time credential is unavailable to this work. Request a fresh one-time credential before asking for approval."
         }
         ResolutionError::SavedMissing => {
             "An attached credential or field is missing. Review the Credential Vault in Desktop Settings."
         }
+        ResolutionError::Protection(error) => return CredentialFailure::Protection(error),
         ResolutionError::Vault => UNAVAILABLE,
-    }
+    };
+    CredentialFailure::Refused(message)
 }
 
 #[cfg(test)]
@@ -222,14 +242,10 @@ mod tests {
             } else {
                 scope.close();
             }
-            assert!(
-                proposal
-                    .deliver(&vault)
-                    .await
-                    .err()
-                    .expect("unavailable one-time credential")
-                    .contains("one-time credential is unavailable")
-            );
+            assert!(matches!(
+                proposal.deliver(&vault).await,
+                Err(CredentialFailure::Refused(message)) if message.contains("one-time credential is unavailable")
+            ));
         }
     }
 }

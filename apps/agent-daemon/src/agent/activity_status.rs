@@ -12,6 +12,7 @@ use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::spawn_tool_answer;
+use crate::store::vault::ProtectionError;
 
 pub(super) const SET_STATUS: &str = "set_status";
 const MAX_SCALARS: usize = 80;
@@ -86,23 +87,29 @@ fn set_status(
         &runtime,
         &wake,
         async move {
-            let mut values = store
-                .vault()
-                .redaction_values()
-                .await
-                .map_err(|_| "The Agent Daemon could not scrub the Activity Status phrase.")?;
+            let mut values = store.vault().redaction_values().await.map_err(|error| {
+                error.downcast_ref::<ProtectionError>().map_or_else(
+                    || {
+                        ToolExecutionError::refused(
+                            "The Agent Daemon could not scrub the Activity Status phrase.",
+                        )
+                    },
+                    |error| error.tool_error(),
+                )
+            })?;
             if let Some(scope) = scope {
                 values.extend(scope.redaction_values());
             }
-            let text = status_text(&phrase, &status_scrubber(values))?;
+            let text = status_text(&phrase, &status_scrubber(values))
+                .map_err(ToolExecutionError::refused)?;
             store
                 .publish_activity_status(bot, turn_id, text)
                 .then_some(())
-                .ok_or(UNAVAILABLE)
+                .ok_or_else(|| ToolExecutionError::refused(UNAVAILABLE))
         },
-        |result| match result.unwrap_or(Err(UNAVAILABLE)) {
+        |result| match result.unwrap_or_else(|| Err(ToolExecutionError::refused(UNAVAILABLE))) {
             Ok(()) => ToolResult::success("OK".into()),
-            Err(reason) => ToolResult::failed(ToolExecutionError::refused(reason)),
+            Err(error) => ToolResult::failed(error),
         },
     ));
 }

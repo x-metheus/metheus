@@ -41,7 +41,7 @@ export BUN_INSTALL_CACHE_DIR="$root/.lane/macos-app/bun-cache"
 mkdir -p "$root/.lane/dist" "$root/.lane/macos-app/evidence"
 bun install --cwd tools/release --frozen-lockfile
 bun install --cwd apps/metheus --frozen-lockfile
-bun tools/release/build-agent-daemon.ts
+bun tools/release/build-agent-daemon.ts --stage
 arguments=(--bundles app,dmg --target "$triple" --config "$build_config")
 (cd apps/metheus && bun ../../tools/release/release-rustflags.ts bun run tauri build "${arguments[@]}" -- --locked)
 bundle="$CARGO_TARGET_DIR/$triple/release/bundle"
@@ -52,11 +52,10 @@ dmgs=("$bundle"/dmg/*.dmg)
 artifact="$root/.lane/dist/metheus_${version}_${architecture}.dmg"
 daemon="$app/Contents/MacOS/metheus-agent-daemon"
 "$daemon" --verify-recall-model "$app/Contents/Resources/recall-model"
-METHEUS_SMOKE_AGENT_ARCHIVE="$root/.lane/dist/metheus-agent-daemon_${version}_${triple}.tar.gz" \
-  METHEUS_SMOKE_EVIDENCE="$root/.lane/macos-app/evidence" bun tools/release/agent-release-smoke.ts
 if [[ $mode == --signed ]]; then
   codesign --verify --deep --strict --verbose=2 "$app"
-  codesign --verify --strict --verbose=2 "$daemon"
+  daemon_requirement="identifier \"metheus-agent-daemon\" and anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+  codesign --verify --strict --verbose=2 "--test-requirement==$daemon_requirement" "$daemon"
   spctl --assess --type execute --verbose=2 "$app"
   xcrun stapler validate "$app"
   # Tauri notarizes the app; notarize and staple the outer download as well.
@@ -65,6 +64,10 @@ if [[ $mode == --signed ]]; then
   xcrun stapler validate "${dmgs[0]}"
   spctl --assess --type open --context context:primary-signature --verbose=2 "${dmgs[0]}"
 fi
+# Both distributions must carry the same code signature for the daemon's Keychain access.
+bun tools/release/build-agent-daemon.ts --archive-from "$daemon"
+METHEUS_SMOKE_AGENT_ARCHIVE="$root/.lane/dist/metheus-agent-daemon_${version}_${triple}.tar.gz" \
+  METHEUS_SMOKE_EVIDENCE="$root/.lane/macos-app/evidence" bun tools/release/agent-release-smoke.ts
 cp "${dmgs[0]}" "$artifact"
 (cd "$root/.lane/dist" && shasum -a 256 "$(basename "$artifact")") | tee "$artifact.sha256"
 if [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} ]]; then

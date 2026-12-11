@@ -12,6 +12,16 @@ const dist = path.join(root, ".lane/dist");
 const binaries = path.join(root, "apps/metheus/src-tauri/binaries");
 const name = `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`;
 const executable = path.join(target, "release", name);
+const args = process.argv.slice(2);
+const [mode, signedDaemon] = args;
+assert.ok(
+  args.length === 0 ||
+    (mode === "--stage" && args.length === 1) ||
+    (mode === "--archive-from" && args.length === 2 && process.platform === "darwin"),
+  "Expected --stage or --archive-from <macOS bundle daemon>",
+);
+const archiveExecutable = signedDaemon ? path.resolve(root, signedDaemon) : executable;
+assert.equal(path.basename(archiveExecutable), name);
 const env = {
   ...process.env,
   CARGO_ENCODED_RUSTFLAGS: releaseRustflags(),
@@ -29,21 +39,27 @@ assert.equal(rustc.exitCode, 0, rustc.stderr.toString());
 const triple = rustc.stdout.toString().trim();
 assert.ok(["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"].includes(triple), `Unsupported native release target ${triple}`);
 
-await run(["cargo", "build", "--release", "--locked", "-j", "3", "-p", "metheus-agent-daemon"]);
-await Promise.all([mkdir(binaries, { recursive: true }), mkdir(dist, { recursive: true })]);
-await run([executable, "--prepare-recall-model", path.join(binaries, "recall-model")]);
-await copyFile(path.join(root, "apps/agent-daemon/recall-model.LICENSE"), path.join(binaries, "recall-model", "LICENSE"));
-await copyFile(executable, path.join(binaries, name.replace(/^metheus-agent-daemon/, `metheus-agent-daemon-${triple}`)));
-
-const archive = `metheus-agent-daemon_${version}_${triple}.tar.gz`;
-const output = path.join(dist, archive);
-await run(["tar", "-czf", `${output}.partial`, "-C", path.dirname(executable), name, "-C", binaries, "recall-model"]);
-const sha256 = new Bun.CryptoHasher("sha256");
-for await (const chunk of Bun.file(`${output}.partial`).stream()) sha256.update(chunk);
-await rm(`${output}.sig`, { force: true });
-await rename(`${output}.partial`, output);
-if (process.env.TAURI_SIGNING_PRIVATE_KEY) {
-  await run(["bun", "--cwd=apps/metheus", "run", "tauri", "signer", "sign", "--app-version", version, output]);
+if (mode !== "--archive-from") {
+  await run(["cargo", "build", "--release", "--locked", "-j", "3", "-p", "metheus-agent-daemon"]);
+  await mkdir(binaries, { recursive: true });
+  await run([executable, "--prepare-recall-model", path.join(binaries, "recall-model")]);
+  await copyFile(path.join(root, "apps/agent-daemon/recall-model.LICENSE"), path.join(binaries, "recall-model", "LICENSE"));
+  await copyFile(executable, path.join(binaries, name.replace(/^metheus-agent-daemon/, `metheus-agent-daemon-${triple}`)));
 }
-await Bun.write(`${output}.sha256`, `${sha256.digest("hex")}  ${archive}\n`);
-console.log(`Verified and packaged ${archive}`);
+if (mode !== "--stage") await archiveDaemon();
+
+async function archiveDaemon() {
+  await mkdir(dist, { recursive: true });
+  const archive = `metheus-agent-daemon_${version}_${triple}.tar.gz`;
+  const output = path.join(dist, archive);
+  await run(["tar", "-czf", `${output}.partial`, "-C", path.dirname(archiveExecutable), name, "-C", binaries, "recall-model"]);
+  const sha256 = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(`${output}.partial`).stream()) sha256.update(chunk);
+  await rm(`${output}.sig`, { force: true });
+  await rename(`${output}.partial`, output);
+  if (process.env.TAURI_SIGNING_PRIVATE_KEY) {
+    await run(["bun", "--cwd=apps/metheus", "run", "tauri", "signer", "sign", "--app-version", version, output]);
+  }
+  await Bun.write(`${output}.sha256`, `${sha256.digest("hex")}  ${archive}\n`);
+  console.log(`Verified and packaged ${archive}`);
+}

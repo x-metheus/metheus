@@ -5,14 +5,18 @@ use std::io;
 
 use anyhow::Result;
 use chrono::Utc;
-use rig_core::wire::Secret;
 use rusqlite::Connection;
+use rusqlite::types::ValueRef;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
-use super::{Credential, CredentialKind, Metadata, VaultStore, WriteError, credential};
+use super::{
+    Credential, CredentialKind, KeyUse, Metadata, ProtectionError, VaultStore, WriteError,
+    credential, visit_secret_values,
+};
+use crate::ephemeral_credentials::SecretValue;
 
 const ENTRY_LIMIT: usize = 50;
 const METADATA_LIMIT: usize = 24 * 1024;
@@ -28,24 +32,22 @@ pub(crate) type SavedRevisions = BTreeMap<String, i64>;
 
 #[derive(Clone, Debug)]
 pub(crate) enum ResolvedField {
-    Secret(Secret),
-    Ephemeral(crate::ephemeral_credentials::SecretValue),
+    Secret(SecretValue),
+    Ephemeral(SecretValue),
     Public(String),
 }
 
 impl ResolvedField {
     pub(crate) fn value(&self) -> &str {
         match self {
-            Self::Secret(value) => value.expose(),
-            Self::Ephemeral(value) => value.expose(),
+            Self::Secret(value) | Self::Ephemeral(value) => value.expose(),
             Self::Public(value) => value,
         }
     }
 
     pub(crate) fn secret(&self) -> Option<&str> {
         match self {
-            Self::Secret(value) => Some(value.expose()),
-            Self::Ephemeral(value) => Some(value.expose()),
+            Self::Secret(value) | Self::Ephemeral(value) => Some(value.expose()),
             Self::Public(_) => None,
         }
     }
@@ -146,13 +148,14 @@ impl VaultStore {
     /// Read current secret patterns for in-process redaction of user-visible status text.
     pub(crate) async fn redaction_values(&self) -> Result<Vec<Zeroizing<String>>> {
         self.0
-            .run(|db| {
-                let mut fields = db.connection.prepare_cached(
-                    "SELECT secret_value FROM vault_fields WHERE secret_value IS NOT NULL",
+            .run_with_vault_key(|db, key| {
+                let mut values = Vec::new();
+                visit_secret_values(
+                    &db.connection,
+                    || key.cipher(KeyUse::Existing),
+                    |value| values.push(value),
                 )?;
-                Ok(fields
-                    .query_map([], |row| row.get::<_, String>(0).map(Zeroizing::new))?
-                    .collect::<rusqlite::Result<_>>()?)
+                Ok(values)
             })
             .await
     }
@@ -220,17 +223,17 @@ impl VaultStore {
         &self,
         references: References,
     ) -> Result<Option<BTreeMap<String, ResolvedCredential>>> {
-        self.0.run(move |db| {
+        self.0.run_with_vault_key(move |db, key| {
             let db = db.connection.transaction()?;
             let mut resolved = BTreeMap::new();
             let mut metadata = db.prepare_cached(
                 "SELECT revision, metadata FROM vault_credentials WHERE handle = ?1",
             )?;
             let mut field = db.prepare_cached(
-                "SELECT public_value, secret_value FROM vault_fields WHERE handle = ?1 AND name = ?2",
+                "SELECT public_value, secret_ciphertext FROM vault_fields WHERE handle = ?1 AND name = ?2",
             )?;
-            for (handle, names) in references {
-                let Some((revision, json)) = metadata.query_row([&handle], |row| {
+            for (handle, names) in &references {
+                let Some((revision, json)) = metadata.query_row([handle], |row| {
                     Ok((row.get(0)?, row.get::<_, String>(1)?))
                 }).optional()? else {
                     return Ok(None);
@@ -239,24 +242,34 @@ impl VaultStore {
                 let header_name = if metadata.kind == CredentialKind::ApiToken {
                     db.query_row(
                         "SELECT public_value FROM vault_fields WHERE handle = ?1 AND name = 'header_name'",
-                        [&handle], |row| row.get(0),
+                        [handle], |row| row.get(0),
                     ).optional()?.flatten()
                 } else {
                     None
                 };
                 let mut fields = BTreeMap::new();
                 for name in names {
-                    let secret = metadata.kind.is_secret(&name);
-                    let value = field.query_row(params![handle, name], |row| {
-                        row.get::<_, Option<String>>(usize::from(secret))
-                    }).optional()?.flatten();
-                    let Some(value) = value else {
+                    let mut rows = field.query(params![handle, name])?;
+                    let Some(row) = rows.next()? else {
                         return Ok(None);
                     };
-                    let value = if secret { ResolvedField::Secret(Secret::from(value)) } else { ResolvedField::Public(value) };
-                    fields.insert(name, value);
+                    let value = if metadata.kind.is_secret(name) {
+                        let ciphertext = match row.get_ref(1)? {
+                            ValueRef::Null => return Ok(None),
+                            ValueRef::Blob(bytes) => bytes,
+                            _ => return Err(ProtectionError::CiphertextUnreadable.into()),
+                        };
+                        let plaintext = key.cipher(KeyUse::Existing)?.open(handle, name, ciphertext)?;
+                        ResolvedField::Secret(SecretValue::from_zeroizing(plaintext))
+                    } else {
+                        let Some(value) = row.get::<_, Option<String>>(0)? else {
+                            return Ok(None);
+                        };
+                        ResolvedField::Public(value)
+                    };
+                    fields.insert(name.clone(), value);
                 }
-                resolved.insert(handle, ResolvedCredential {
+                resolved.insert(handle.clone(), ResolvedCredential {
                     name: metadata.name,
                     revision: Some(revision),
                     allowed_hosts: metadata.allowed_hosts,

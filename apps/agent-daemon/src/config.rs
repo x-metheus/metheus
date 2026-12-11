@@ -17,6 +17,9 @@ pub(crate) struct Config {
     pub(crate) self_update: bool,
     /// Whether Bots can dispatch authenticated HTTP requests using bound Vault Credentials.
     pub(crate) http_request_enabled: bool,
+    /// Operator-provisioned key file for the Credential Vault, outside Daemon Home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vault_key_file: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) mcp_read_tools: Vec<McpReadTool>,
     /// Operator-supplied settings for MCP OAuth validation.
@@ -32,6 +35,7 @@ impl Default for Config {
             host_tools_enabled: false,
             self_update: true,
             http_request_enabled: true,
+            vault_key_file: None,
             mcp_read_tools: Vec::new(),
             mcp_oauth: McpOAuthConfig::default(),
         }

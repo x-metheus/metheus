@@ -49,7 +49,10 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
     let configured = serde_json::to_string(&work).unwrap();
     fs::write(
         daemon_home(&db).join("config.toml"),
-        format!("listen_port = 0\nworkspace = {configured}\nhost_tools_enabled = true\n"),
+        format!(
+            "listen_port = 0\nworkspace = {configured}\nhost_tools_enabled = true\n{}",
+            super::VAULT_FIXTURE_CONFIG,
+        ),
     )
     .unwrap();
     let mut command = settings_command(&db, provider);

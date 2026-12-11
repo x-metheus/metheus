@@ -419,6 +419,18 @@ export type Problem =
 { code: "vault_field_required" } |
 /**  The credential's model-visible metadata exceeds the supported size. */
 { code: "vault_metadata_too_large" } |
+/**  The configured Vault key file path is invalid or inside Daemon Home. */
+{ code: "vault_key_path_invalid" } |
+/**  The Agent Daemon could not access the configured Vault key. */
+{ code: "vault_key_unavailable" } |
+/**  A failed Vault key publication could not remove its private staging file. */
+{ code: "vault_key_cleanup_failed" } |
+/**  The configured Vault key has an invalid length or representation. */
+{ code: "vault_key_invalid" } |
+/**  A stored Vault field failed authenticated decryption. */
+{ code: "vault_ciphertext_unreadable" } |
+/**  The Agent Daemon could not encrypt a Vault field. */
+{ code: "vault_encryption_failed" } |
 /**  The Credential Request is no longer pending. */
 { code: "credential_request_stale" } |
 /**  The submission contains fields the Bot did not request. */
