@@ -1,11 +1,12 @@
-//! Shared filesystem tools for the Agent Daemon host and Target Device.
+//! Shared filesystem and shell tools for the Agent Daemon host and Target Device.
 //!
-//! These operations perform blocking I/O. Each caller supplies its own access
+//! Filesystem operations perform blocking I/O. Each caller supplies its own access
 //! policy and selects the [`Seen`] scope for the call.
 
 mod edit;
 mod file;
 mod read;
+mod shell;
 mod write;
 
 use std::collections::HashMap;
@@ -21,6 +22,10 @@ pub use edit::{EditArgs, EditResult, Replacement};
 pub use read::{
     Image, ImageMime, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_TEXT_LINES, Newlines, ReadArgs,
     ReadContent, ReadResult, TextExcerpt,
+};
+pub use shell::{
+    Shell, ShellArgs, ShellError, ShellExit, ShellOutputLimit, ShellRun, ShellSpill, ShellStream,
+    ShellTruncation,
 };
 pub use write::{FileChange, WriteArgs};
 
