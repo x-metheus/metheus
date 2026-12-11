@@ -32,7 +32,10 @@ fn check_directory(directory: &Path, uncoded: &mut Vec<String>) {
     for entry in fs::read_dir(directory).expect("read daemon source directory") {
         let entry = entry.expect("read daemon source directory entry");
         let path = entry.path();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         if name == "tests" || name == "tests.rs" || name.ends_with("_tests.rs") {
             continue;
         }

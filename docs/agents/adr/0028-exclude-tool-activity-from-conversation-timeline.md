@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md) and [ADR 0018](0018-route-tools-through-agent-daemon.md). Amends [ADR 0020](0020-pass-precheck-findings-to-the-bot.md). Follows [ADR 0023](0023-render-error-text-from-generated-codes.md) and [ADR 0029](0029-minimum-protocol-version.md).
+Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md) and [ADR 0018](0018-route-tools-through-agent-daemon.md). Amends [ADR 0020](0020-pass-precheck-findings-to-the-bot.md). Follows [ADR 0029](0029-minimum-protocol-version.md).
 
 ## Decision
 

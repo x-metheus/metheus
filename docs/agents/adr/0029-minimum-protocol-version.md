@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes ADR 0025. Amends the unknown-code consequence of [ADR 0023](0023-render-error-text-from-generated-codes.md).
+Accepted. Supersedes ADR 0025.
 
 ## Decision
 

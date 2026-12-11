@@ -106,6 +106,11 @@ function boundaryViolations(source: string, file: string): string[] {
       report(match.index, `Do not store credentials or tokens in WebView storage (${key}).`);
     }
   }
+  if (file !== "src/lib/daemonProtocol.ts") {
+    for (const match of code.matchAll(/\bprotocolMismatch\(\s*([^,()]+)\s*\)/g)) {
+      report(match.index, "Pass an explicit connectionGeneration to protocolMismatch(origin, generation) in production code.");
+    }
+  }
   return violations;
 }
 
@@ -120,18 +125,20 @@ test("desktop frontend routes daemon traffic through generated Tauri IPC without
   if (violations.length > 0) throw new Error(violations.join("\n"));
 });
 
-test("IPC boundary checks catch direct fetch, raw invoke, and credential web storage", () => {
+test("IPC boundary checks catch direct fetch, raw invoke, credential web storage, and unscoped protocolMismatch", () => {
   const sample = [
     'import { invoke } from "@tauri-apps/api/core";',
     'const ok = "fetch() in a string";',
     "void window.fetch('/bots');",
     "void globalThis.__TAURI_INTERNALS__;",
     'localStorage.setItem("device_token", "abc");',
+    "void protocolMismatch(baseUrl);",
   ].join("\n");
   expect(boundaryViolations(sample, "src/lib/example.ts")).toEqual([
     "src/lib/example.ts:3 Route network traffic through generated Tauri IPC commands instead of WebView fetch().",
     "src/lib/example.ts:4 Use generated Tauri bindings instead of __TAURI_INTERNALS__.",
     "src/lib/example.ts:1 Use generated Tauri bindings instead of raw @tauri-apps/api/core invoke().",
     "src/lib/example.ts:5 Do not store credentials or tokens in WebView storage (device_token).",
+    "src/lib/example.ts:6 Pass an explicit connectionGeneration to protocolMismatch(origin, generation) in production code.",
   ]);
 });

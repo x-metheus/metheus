@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, followConversation, followConversationSync } from "../src/lib/agentDaemon.ts";
-import { clearProtocolMismatch, daemonHealthProtocol, daemonSupportsProtocol, probeDaemonProtocol, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { clearProtocolMismatch, daemonHealthProtocol, daemonSupportsProtocol, observePairedDaemonHealth, probeDaemonProtocol, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { commands, events, type BootstrapState, type StreamFrame } from "../src/lib/generated/bindings.ts";
 import { initializeConnection, watchConnection } from "../src/lib/pairing.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
@@ -463,5 +463,27 @@ test("streaming frames validates against watched connection state without callin
     register.mockRestore();
     acknowledge.mockRestore();
     stream.mockRestore();
+  }
+});
+
+test("observePairedDaemonHealth rejects below-floor daemons without mutating the shared mismatch registry", async () => {
+  const expectedOrigin = "https://observe-only.example";
+  const observedScope = { expectedOrigin, connectionGeneration: "42" };
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({
+    status: "ok", data: { ...snapshot, baseUrl: expectedOrigin, connectionGeneration: "42" },
+  });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({
+    status: "error", error: { code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion: 6 },
+  });
+  try {
+    await expect(observePairedDaemonHealth(observedScope, AbortSignal.timeout(1500)))
+      .rejects.toBeInstanceOf(ProtocolMismatch);
+    expect(protocolMismatch(expectedOrigin, "42")).toBeUndefined();
+    expect(daemonHealthProtocol(observedScope)).toBe(6);
+  } finally {
+    bootstrap.mockRestore();
+    register.mockRestore();
+    probe.mockRestore();
   }
 });

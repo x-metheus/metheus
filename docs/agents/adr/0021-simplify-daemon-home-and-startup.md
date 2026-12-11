@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes ADR 0019. [ADR 0032](0032-shared-crate-responsibilities.md) refines the responsibilities of `metheus-daemon-instance`.
+Accepted. Supersedes ADR 0019. Crate boundaries for `metheus-daemon-instance` are enforced by `tools/repo-invariants/check.py`.
 
 ## Decision
 
