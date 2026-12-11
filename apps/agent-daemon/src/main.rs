@@ -24,6 +24,7 @@ mod read_retry;
 mod recall;
 mod recall_assets;
 mod reply_entry_id;
+mod runtime_port;
 mod settings;
 mod shutdown;
 mod store;
@@ -37,19 +38,19 @@ use std::env;
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
-use rig_harness::AppExit;
-use rig_harness::prelude::Wake;
 use ring::digest;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::instance::Instance;
+use crate::runtime_port::ExitOutcome;
 use crate::shutdown::Drain;
 use crate::store::{Store, schema, vault::KeySource};
 
@@ -60,13 +61,13 @@ const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
 };
 const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
-fn main() -> AppExit {
+fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().collect();
     if let [_, argument] = arguments.as_slice()
         && argument == "--version"
     {
         println!("{BUILD_VERSION}");
-        return AppExit::Success;
+        return ExitCode::SUCCESS;
     }
 
     let launch = Launch {
@@ -93,7 +94,7 @@ fn main() -> AppExit {
         Ok(exit) => exit,
         Err(error) => {
             logging::startup_failure(&error);
-            AppExit::error()
+            ExitCode::FAILURE
         }
     }
 }
@@ -106,7 +107,7 @@ struct Launch {
 
 impl Launch {
     #[cfg(unix)]
-    fn exec(&self) -> Result<AppExit> {
+    fn exec(&self) -> Result<ExitCode> {
         use std::os::unix::process::CommandExt;
 
         let executable = self
@@ -125,7 +126,7 @@ impl Launch {
     }
 
     #[cfg(not(unix))]
-    fn exec(&self) -> Result<AppExit> {
+    fn exec(&self) -> Result<ExitCode> {
         anyhow::bail!("exec is unavailable on this platform")
     }
 }
@@ -184,7 +185,7 @@ fn run(
     command: Command,
     diagnostics: metheus_logging::Diagnostics,
     launch: &Launch,
-) -> Result<AppExit> {
+) -> Result<ExitCode> {
     match command {
         Command::Recall {
             directory,
@@ -209,14 +210,14 @@ fn run(
         }
         Command::Start { home, .. } => return serve(home, diagnostics, launch),
     }
-    Ok(AppExit::Success)
+    Ok(ExitCode::SUCCESS)
 }
 
 fn serve(
     mut home: LockedDaemonHome,
     diagnostics: metheus_logging::Diagnostics,
     launch: &Launch,
-) -> Result<AppExit> {
+) -> Result<ExitCode> {
     let started_at = Instant::now();
     let instance = Instance::initialize(&mut home)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
@@ -311,7 +312,6 @@ fn serve(
         _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
     }
     let shutdown = store.shutdown().clone();
-    app.insert_resource(shutdown.clone());
     let managed_session = if let Some(token) = managed_token {
         let session =
             managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
@@ -323,12 +323,12 @@ fn serve(
     } else {
         None
     };
-    let wake = app.world().resource::<Wake>().clone();
-    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, turns.clone(), wake.clone()));
+    let control = agent::runtime::control(&app, turns);
+    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, control.clone()));
     let conversation_loop = runtime.spawn(conversation_writer::run(
         store.clone(),
-        turns,
-        wake.clone(),
+        control.clone(),
+        agent::runtime::Planner(store.clone()),
         commands,
         recall,
         conversation_writer::ConversationStartup {
@@ -354,7 +354,7 @@ fn serve(
     let http_abort = http.abort_handle();
     let writer_abort = conversation_loop.abort_handle();
     let drain = runtime.spawn(shutdown.clone().drain(Drain {
-        wake,
+        runtime: control,
         subscriptions: subscriptions.abort_handle(),
         conversations,
         writer: conversation_loop,
@@ -363,7 +363,7 @@ fn serve(
         http,
     }));
     println!("LISTENING http://{address}");
-    let exit = app.run();
+    let exit = agent::runtime::run(app, &shutdown);
     drain.abort();
     http_abort.abort();
     subscriptions.abort();
@@ -379,18 +379,20 @@ fn serve(
         // Tokio otherwise waits indefinitely for a blocking task after the drain deadline.
         runtime.shutdown_background();
     }
-    if shutdown.exit_ready() && shutdown.restart_requested() {
-        drop(scratch);
-        return launch.exec().or_else(|error| {
-            logging::failure(
-                "update_exec_failed",
-                "Could not restart the Agent Daemon after installing an update",
-                &error,
-            );
-            Ok(AppExit::error())
-        });
+    match exit {
+        ExitOutcome::Exit(code) => Ok(code),
+        ExitOutcome::Restart => {
+            drop(scratch);
+            launch.exec().or_else(|error| {
+                logging::failure(
+                    "update_exec_failed",
+                    "Could not restart the Agent Daemon after installing an update",
+                    &error,
+                );
+                Ok(ExitCode::FAILURE)
+            })
+        }
     }
-    Ok(exit)
 }
 
 fn token_digest(token: &str) -> digest::Digest {

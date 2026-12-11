@@ -10,12 +10,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bevy_ecs::resource::Resource;
 use futures::StreamExt;
 use metheus_daemon_instance::{
     MANAGED_SHUTDOWN_TOKEN_HEADER, ManagedProcess, ManagedSessionIdentity,
 };
-use rig_harness::prelude::Wake;
 use ring::digest::{self, Digest};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, RwLock, oneshot, watch};
@@ -23,13 +21,14 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, timeout_at};
 
 use crate::conversation_writer::ConversationWriter;
+use crate::runtime_port::RuntimeShutdown;
 use crate::store::Store;
 
 const BUDGET: Duration = Duration::from_secs(5);
 
 /// Running daemon tasks and storage that must be stopped in shutdown order.
 pub(crate) struct Drain {
-    pub(crate) wake: Wake,
+    pub(crate) runtime: Arc<dyn RuntimeShutdown>,
     pub(crate) subscriptions: AbortHandle,
     pub(crate) conversations: ConversationWriter,
     pub(crate) writer: JoinHandle<()>,
@@ -38,7 +37,7 @@ pub(crate) struct Drain {
     pub(crate) http: JoinHandle<()>,
 }
 
-#[derive(Clone, Resource)]
+#[derive(Clone)]
 pub(crate) struct Shutdown(Arc<Lifecycle>);
 
 struct Lifecycle {
@@ -147,7 +146,7 @@ impl Shutdown {
     pub(crate) async fn drain(
         self,
         Drain {
-            wake,
+            runtime,
             subscriptions,
             conversations,
             writer,
@@ -160,9 +159,8 @@ impl Shutdown {
         let writer_abort = writer.abort_handle();
         if timeout_at(deadline, async {
             self.wait_for_streams().await;
-            self.request_work_cancellation();
+            self.request_work_cancellation(runtime.as_ref());
             subscriptions.abort();
-            wake.wake();
             self.wait_for_work_and_writes().await;
             conversations.drain();
             let _ = writer.await;
@@ -174,13 +172,13 @@ impl Shutdown {
         .is_err()
         {
             tracing::warn!("Agent Daemon shutdown deadline reached");
-            self.request_work_cancellation();
+            self.request_work_cancellation(runtime.as_ref());
             subscriptions.abort();
             self.close_storage();
             writer_abort.abort();
         }
         self.0.exit_ready.store(true, Ordering::Release);
-        wake.wake();
+        runtime.exit_ready();
     }
 
     async fn deadline(&self) -> Instant {
@@ -197,8 +195,14 @@ impl Shutdown {
         let _closed = self.0.streams.write().await;
     }
 
-    fn request_work_cancellation(&self) {
-        self.0.cancel_work.send_replace(true);
+    fn request_work_cancellation(&self, runtime: &dyn RuntimeShutdown) {
+        if self
+            .0
+            .cancel_work
+            .send_if_modified(|requested| !std::mem::replace(requested, true))
+        {
+            runtime.cancel_work();
+        }
     }
 
     pub(crate) fn work_cancellation_requested(&self) -> bool {

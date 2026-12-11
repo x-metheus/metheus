@@ -1,18 +1,18 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use axum::response::sse::Event;
 use rig_basics::subagents::{MESSAGE, SpawnedAgent, TASK, WAIT};
 use rig_core::completion::Message;
 use rig_core::effect::{Answered, EffectId};
 use rig_core::message::{StopReason, turn_delivered_no_answer};
 use rig_harness::prelude::*;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::activity_status::SET_STATUS;
 use super::attachments::inbox_part;
 use super::desktop_tools::{DESKTOP_SHELL, DesktopSource};
+use super::duties::{self, DutyTurn};
 use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
 use super::memory::{ContextRefusal, LiveSources};
@@ -21,18 +21,17 @@ use super::providers;
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
-use crate::attachments::Stored as StoredAttachment;
-use crate::cards::CardResponse;
-use crate::conversation_writer::{ConversationWriter, SettledTurn, WriterError};
-use crate::duties::{self, DutyTurn};
+use super::{ShutdownState, Writer};
+use crate::conversation_writer::{ReplySink, SettledTurn, WriterError};
 use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use crate::reply_entry_id::ReplyEntryId;
+use crate::runtime_port::{RuntimeCommand, TurnRequest};
 use crate::settings::ModelAdmissionSnapshot;
 use crate::shutdown::Shutdown;
 use crate::store::{
     ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
     ReplySegment, RestoredConversation,
-    scheduled_tasks::{Plan, Run, Stage, events::Event as TriggerEvent},
+    scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
 
@@ -45,95 +44,22 @@ const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the
     if blocked on a report. Otherwise acknowledge the background work and end your turn. Use \
     the reports as they arrive to answer the user.";
 
-pub(crate) enum AgentCommand {
-    DeleteBot {
-        bot: Uuid,
-        reply: oneshot::Sender<Result<bool, WriterError>>,
-    },
-    Message(TurnRequest),
-    Recover(UserMessageSource),
-    ArmScheduled {
-        task: Uuid,
-        bot: Uuid,
-        deadline: Option<chrono::DateTime<chrono::Utc>>,
-    },
-    DisarmScheduled {
-        task: Uuid,
-        run: Option<Uuid>,
-    },
-    ScheduledEvents {
-        events: Vec<TriggerEvent>,
-        observed: oneshot::Sender<()>,
-    },
-    RunScheduled(Box<Run>),
-    ReplyCommitted {
-        bot: Uuid,
-        source: Option<(ReplyEntryId, i64)>,
-        prompt: Option<SystemPrompt>,
-    },
-}
+#[derive(Component)]
+struct ExecutionLease(ActiveExecution);
 
-impl AgentCommand {
-    pub(crate) fn arm_scheduled(plan: Plan) -> Self {
-        Self::ArmScheduled {
-            task: plan.id,
-            bot: plan.bot,
-            deadline: plan.next_occurrence,
-        }
-    }
+#[derive(Component)]
+struct ReplySubscriber(ReplySink);
 
-    fn bot(&self) -> Uuid {
-        match self {
-            Self::DeleteBot { bot, .. } | Self::ReplyCommitted { bot, .. } => *bot,
-            Self::Message(request) => request.bot,
-            Self::Recover(source) => source.bot,
-            Self::ArmScheduled { .. }
-            | Self::DisarmScheduled { .. }
-            | Self::ScheduledEvents { .. } => {
-                unreachable!("schedule controls are applied immediately")
-            }
-            Self::RunScheduled(run) => run.bot,
-        }
-    }
-}
-
-pub(crate) struct TurnRequest {
-    pub(crate) bot: Uuid,
-    pub(crate) history: Option<RestoredConversation>,
-    pub(crate) message_id: i64,
-    pub(crate) text: String,
-    pub(crate) card_response: Option<Box<CardResponse>>,
-    pub(crate) attachments: Vec<StoredAttachment>,
-    pub(crate) desktop: Option<Uuid>,
-    pub(crate) model_snapshot: ModelAdmissionSnapshot,
-    pub(crate) stream: Option<ReplySink>,
-    pub(crate) execution: ActiveExecution,
-    pub(crate) continuation: Option<Box<Continuation>>,
-}
-
-/// A subscriber may fall behind or disconnect without holding up Rig or SQLite.
-#[derive(Clone, Component)]
-pub(crate) struct ReplySink(Arc<Mutex<Option<mpsc::Sender<Event>>>>);
-
-impl ReplySink {
-    pub(crate) fn new(stream: mpsc::Sender<Event>) -> Self {
-        Self(Arc::new(Mutex::new(Some(stream))))
-    }
-
-    pub(crate) fn send(&self, event: Event) {
-        let mut stream = self.0.lock().expect("reply sink lock poisoned");
-        if stream
-            .as_ref()
-            .is_some_and(|sender| sender.try_send(event).is_err())
-        {
-            *stream = None;
-        }
-    }
-
-    pub(crate) fn finish(&self, event: Event) {
-        if let Some(sender) = self.0.lock().expect("reply sink lock poisoned").take() {
-            let _ = sender.try_send(event);
-        }
+fn command_bot(command: &RuntimeCommand) -> Uuid {
+    match command {
+        RuntimeCommand::DeleteBot { bot, .. } | RuntimeCommand::ReplyCommitted { bot, .. } => *bot,
+        RuntimeCommand::Message(request) => request.bot,
+        RuntimeCommand::Recover(source) => source.bot,
+        RuntimeCommand::RunScheduled(run) => run.bot,
+        RuntimeCommand::ArmScheduled { .. }
+        | RuntimeCommand::DisarmScheduled { .. }
+        | RuntimeCommand::ScheduledEvents { .. }
+        | RuntimeCommand::RecheckWork => unreachable!("runtime controls are applied immediately"),
     }
 }
 
@@ -275,12 +201,12 @@ struct ModelStep {
 #[derive(Resource)]
 struct Conversations {
     roots: HashMap<Uuid, Entity>,
-    pending: mpsc::UnboundedReceiver<AgentCommand>,
-    deferred: VecDeque<AgentCommand>,
+    pending: mpsc::UnboundedReceiver<RuntimeCommand>,
+    deferred: VecDeque<RuntimeCommand>,
     settled: Vec<(Entity, Vec<i64>)>,
 }
 
-pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<AgentCommand>) {
+pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand>) {
     let world = app.world_mut();
     let mut tools = world.query::<&mut ToolDef>();
     if let Some(mut task) = tools
@@ -336,10 +262,7 @@ fn delete_bot(
     bot: Uuid,
 ) -> Result<bool, WriterError> {
     // Rig is paused here while the Conversation writer drains earlier writes and deletes the Bot.
-    if !world
-        .resource::<ConversationWriter>()
-        .delete_bot_data(bot)?
-    {
+    if !world.resource::<Writer>().0.delete_bot_data(bot)? {
         return Ok(false);
     }
     if let Some(root) = conversations.roots.remove(&bot) {
@@ -354,7 +277,8 @@ fn delete_bot(
 
 fn deliver(world: &mut World) {
     if let Some(shutdown) = world
-        .get_resource::<Shutdown>()
+        .get_resource::<ShutdownState>()
+        .map(|state| &state.0)
         .filter(|shutdown| shutdown.requested())
         .cloned()
     {
@@ -370,28 +294,29 @@ fn deliver(world: &mut World) {
         let mut deleted = HashSet::new();
         while let Ok(command) = conversations.pending.try_recv() {
             match command {
-                AgentCommand::DeleteBot { bot, reply } => {
+                RuntimeCommand::DeleteBot { bot, reply } => {
                     let result = delete_bot(world, &mut conversations, bot);
                     if matches!(result, Ok(true)) {
                         deleted.insert(bot);
                     }
                     let _ = reply.send(result);
                 }
-                AgentCommand::ArmScheduled {
+                RuntimeCommand::ArmScheduled {
                     task,
                     bot,
                     deadline,
                 } if !deleted.contains(&bot) => {
                     scheduled_tasks::arm(world, task, bot, deadline);
                 }
-                AgentCommand::ArmScheduled { .. } => {}
-                AgentCommand::DisarmScheduled { task, run } => {
+                RuntimeCommand::ArmScheduled { .. } => {}
+                RuntimeCommand::DisarmScheduled { task, run } => {
                     scheduled_tasks::remove_alarm(world, task);
                     stopped.extend(run);
                 }
-                AgentCommand::ScheduledEvents { events, observed } => {
+                RuntimeCommand::ScheduledEvents { events, observed } => {
                     event_batches.push((events, observed));
                 }
+                RuntimeCommand::RecheckWork => {}
                 command => conversations.deferred.push_back(command),
             }
         }
@@ -399,7 +324,7 @@ fn deliver(world: &mut World) {
             // Includes admissions made while the writer was processing the deletion request.
             conversations
                 .deferred
-                .retain(|command| !deleted.contains(&command.bot()));
+                .retain(|command| !deleted.contains(&command_bot(command)));
         }
         let mut blocked = HashSet::new();
         for _ in 0..conversations.deferred.len() {
@@ -408,22 +333,23 @@ fn deliver(world: &mut World) {
                 .pop_front()
                 .expect("deferred command");
             let request = match command {
-                AgentCommand::DeleteBot { .. }
-                | AgentCommand::ArmScheduled { .. }
-                | AgentCommand::DisarmScheduled { .. }
-                | AgentCommand::ScheduledEvents { .. } => {
+                RuntimeCommand::DeleteBot { .. }
+                | RuntimeCommand::ArmScheduled { .. }
+                | RuntimeCommand::DisarmScheduled { .. }
+                | RuntimeCommand::ScheduledEvents { .. }
+                | RuntimeCommand::RecheckWork => {
                     unreachable!("applied before Inbox delivery")
                 }
-                AgentCommand::Message(request) => {
+                RuntimeCommand::Message(request) => {
                     if blocked.contains(&request.bot) {
                         conversations
                             .deferred
-                            .push_back(AgentCommand::Message(request));
+                            .push_back(RuntimeCommand::Message(request));
                         continue;
                     }
                     request
                 }
-                AgentCommand::Recover(source) => {
+                RuntimeCommand::Recover(source) => {
                     let root = conversations.roots.get(&source.bot).copied();
                     if !blocked.insert(source.bot)
                         || first.contains(&source.bot)
@@ -431,7 +357,7 @@ fn deliver(world: &mut World) {
                     {
                         conversations
                             .deferred
-                            .push_back(AgentCommand::Recover(source));
+                            .push_back(RuntimeCommand::Recover(source));
                         continue;
                     }
                     let history = if root.is_some() {
@@ -471,7 +397,7 @@ fn deliver(world: &mut World) {
                         Ok(None) => {
                             conversations
                                 .deferred
-                                .push_back(AgentCommand::Recover(source));
+                                .push_back(RuntimeCommand::Recover(source));
                             continue;
                         }
                         Ok(Some(_)) => unreachable!("queued work was already admitted"),
@@ -485,7 +411,7 @@ fn deliver(world: &mut World) {
                         }
                     }
                 }
-                AgentCommand::RunScheduled(run) => {
+                RuntimeCommand::RunScheduled(run) => {
                     if matches!(run.stage, Stage::Precheck(_)) {
                         let active = agent_wait("precheck_is_active", || {
                             world.resource::<Journal>().store.precheck_is_active(run.id)
@@ -502,10 +428,10 @@ fn deliver(world: &mut World) {
                     conversations.start_scheduled(world, *run, &mut first);
                     continue;
                 }
-                AgentCommand::ReplyCommitted {
+                RuntimeCommand::ReplyCommitted {
                     bot,
                     source,
-                    prompt,
+                    duties,
                 } => {
                     if let Some(&agent) = conversations.roots.get(&bot) {
                         let mut root = world.entity_mut(agent);
@@ -514,8 +440,8 @@ fn deliver(world: &mut World) {
                                 .expect("a Bot root has its committed history mapping")
                                 .committed(entry, message_id);
                         }
-                        if let Some(prompt) = prompt {
-                            root.insert(prompt);
+                        if let Some(duties) = duties {
+                            root.insert(duties::system_prompt(Some(&duties)));
                         }
                     }
                     continue;
@@ -564,7 +490,7 @@ fn deliver(world: &mut World) {
                 match inbox_part(attachment, &connection.spec) {
                     Ok(part) => incoming.parts.push(MessagePart::Attachment(part)),
                     Err(warning) => {
-                        world.resource::<ConversationWriter>().record_event(
+                        world.resource::<Writer>().0.record_event(
                             bot,
                             "attachment_warning",
                             serde_json::to_value(warning).expect("serialize attachment warning"),
@@ -577,7 +503,7 @@ fn deliver(world: &mut World) {
                 incoming,
                 ForAgent(agent),
                 UserMessageOrigin(UserMessageSource { bot, message_id }),
-                execution,
+                ExecutionLease(execution),
             ));
             if response_input {
                 delivery.insert(CardResponseInput);
@@ -589,7 +515,7 @@ fn deliver(world: &mut World) {
                 delivery.insert(DesktopSource(desktop));
             }
             if let Some(stream) = stream {
-                delivery.insert(stream);
+                delivery.insert(ReplySubscriber(stream));
             }
         }
     });
@@ -605,7 +531,8 @@ fn deliver(world: &mut World) {
             for event in events {
                 let history = conversations.scheduled_history(event.registration.bot);
                 match world
-                    .resource::<ConversationWriter>()
+                    .resource::<Writer>()
+                    .0
                     .start_scheduled_event(event, history)
                 {
                     Ok(Some(run)) => conversations.start_scheduled(world, run, &mut first),
@@ -643,7 +570,7 @@ fn deliver_during_shutdown(world: &mut World, shutdown: &Shutdown) {
     // An HTTP deletion admitted earlier still needs the ordered writer handoff.
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         while let Ok(command) = conversations.pending.try_recv() {
-            if let AgentCommand::DeleteBot { bot, reply } = command {
+            if let RuntimeCommand::DeleteBot { bot, reply } = command {
                 let result = delete_bot(world, &mut conversations, bot);
                 let _ = reply.send(result);
             }
@@ -766,7 +693,8 @@ impl Conversations {
         for (bot, id, observation) in scheduled_tasks::completed_checks(world) {
             let history = self.scheduled_history(bot);
             match world
-                .resource::<ConversationWriter>()
+                .resource::<Writer>()
+                .0
                 .complete_precheck(id, observation, history)
             {
                 Ok(Some(run)) => self.start_scheduled(world, run, first),
@@ -815,7 +743,7 @@ impl Conversations {
                 .expect("due alarm is present");
             world.despawn(entity);
             let history = self.scheduled_history(alarm.bot);
-            match world.resource::<ConversationWriter>().start_scheduled(
+            match world.resource::<Writer>().0.start_scheduled(
                 alarm.bot,
                 alarm.id,
                 alarm.deadline,
@@ -869,8 +797,8 @@ fn on_delivery(
     };
     let entity = delivered.entity;
     commands.queue(move |world: &mut World| {
-        let stream = world.entity_mut(entity).take::<ReplySink>();
-        let execution = world.entity_mut(entity).take::<ActiveExecution>();
+        let stream = world.entity_mut(entity).take::<ReplySubscriber>();
+        let execution = world.entity_mut(entity).take::<ExecutionLease>();
         let desktop = world.get::<DesktopSource>(entity).copied();
         let continuation = world.entity_mut(entity).take::<ContinueWork>();
         let authored = continuation.is_none() && world.get::<CardResponseInput>(entity).is_none();
@@ -911,8 +839,8 @@ fn on_delivery(
             had_attachments,
             desktop,
         });
-        delivery.streams.extend(stream);
-        delivery.executions.extend(execution);
+        delivery.streams.extend(stream.map(|stream| stream.0));
+        delivery.executions.extend(execution.map(|lease| lease.0));
         if let Some(continuation) = continuation {
             turn.insert(continuation);
         }
@@ -939,7 +867,7 @@ fn on_turn(
                 model: None,
                 last_interim: None,
             },
-            journal.store.admit_execution(),
+            ExecutionLease(journal.store.admit_execution()),
         ));
     }
 }
@@ -953,7 +881,7 @@ fn on_model_request(
         Option<&mut TurnDelivery>,
     )>,
     roots: Query<&BotAgent>,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     journal: Res<Journal>,
     mut commands: Commands,
 ) {
@@ -982,7 +910,10 @@ fn on_model_request(
         .map_or(&[][..], |delivery| &delivery.messages[delivery.started..]);
     if !new_sources.is_empty() || !new_reports.is_empty() {
         let sources = new_sources.iter().map(|user| user.source).collect();
-        let Ok(started) = writer.started(bot, reply.id, sources, new_reports.to_vec()) else {
+        let Ok(started) = writer
+            .0
+            .started(bot, reply.id, sources, new_reports.to_vec())
+        else {
             commands
                 .entity(built.entity)
                 .try_insert_if_new(Outcome::refused("work could not be stored"));
@@ -1213,7 +1144,7 @@ fn commit_interim_replies(
     mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>, Option<&TurnOutcome>)>,
     mut roots: Query<(&BotAgent, &Conversation, &mut LiveSources)>,
     scopes: ExecutionScopes,
-    writer: Res<ConversationWriter>,
+    writer: Res<Writer>,
     journal: Res<Journal>,
     mut commands: Commands,
 ) {
@@ -1251,7 +1182,10 @@ fn commit_interim_replies(
             continue;
         };
         let entry = reply_entry_id(at.reply);
-        match writer.commit_interim_reply(bot, step.position, entry, text) {
+        match writer
+            .0
+            .commit_interim_reply(bot, step.position, entry, text)
+        {
             Ok((record, id)) => {
                 sources.committed(entry, id);
                 turn.last_interim = Some(at.reply);
@@ -1396,9 +1330,9 @@ fn finish_turns(world: &mut World) {
                 .map_or_else(Default::default, |delivery| {
                     (delivery.streams, delivery.executions)
                 });
-            executions.extend(settled.take::<ActiveExecution>());
-            if let Some(stream) = settled.take::<ReplySink>() {
-                streams.push(stream);
+            executions.extend(settled.take::<ExecutionLease>().map(|lease| lease.0));
+            if let Some(stream) = settled.take::<ReplySubscriber>() {
+                streams.push(stream.0);
             }
             let reports = settled
                 .take::<DeliveredReports>()
@@ -1411,7 +1345,7 @@ fn finish_turns(world: &mut World) {
                 || turn.as_ref().is_some_and(ReplyTurn::has_interim_reply)
                 || settled.contains::<InterimReplySaveFailed>()
             {
-                world.resource::<ConversationWriter>().settled(SettledTurn {
+                world.resource::<Writer>().0.settled(SettledTurn {
                     bot,
                     turn_id: turn.map_or_else(Uuid::new_v4, |turn| turn.id),
                     answer,
@@ -1427,7 +1361,8 @@ fn finish_turns(world: &mut World) {
                 });
             } else if let Some(turn) = turn.filter(|turn| turn.streamed) {
                 world
-                    .resource::<ConversationWriter>()
+                    .resource::<Writer>()
+                    .0
                     .settle_provisional(bot, turn.id);
             }
         }

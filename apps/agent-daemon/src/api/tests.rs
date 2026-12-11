@@ -7,15 +7,14 @@ use std::time::{Duration, Instant};
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::Client;
-use rig_harness::prelude::Wake;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::*;
-use crate::agent::AgentCommand;
 use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
 use crate::instance::Instance;
+use crate::runtime_port::{RuntimeCommand, test_support::NoPlanning};
 use crate::token_digest;
 use crate::updates::{Checker, Startup, Updates};
 
@@ -127,11 +126,11 @@ impl Fixture {
             .unwrap()
     }
 
-    fn run(&mut self, turns: mpsc::UnboundedSender<AgentCommand>) -> tokio::task::JoinHandle<()> {
+    fn run(&mut self, turns: mpsc::UnboundedSender<RuntimeCommand>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(conversation_writer::run(
             self.store.clone(),
-            turns,
-            Wake::default(),
+            Arc::new(turns),
+            NoPlanning,
             self.commands.take().unwrap(),
             self.recall.clone(),
             ConversationStartup::default(),

@@ -8,6 +8,7 @@ pub(crate) mod conversation;
 mod credential_requests;
 pub(crate) mod credential_scopes;
 pub(crate) mod desktop_tools;
+mod duties;
 pub(crate) mod effect_owners;
 pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;
@@ -23,6 +24,7 @@ pub(crate) mod recall;
 mod recovery;
 mod redirect;
 pub(crate) mod reply_images;
+pub(crate) mod runtime;
 mod scheduled_tasks;
 mod staged_reply;
 mod subagent_reports;
@@ -31,8 +33,6 @@ mod tool_observability;
 mod web_fetch;
 pub(crate) mod web_search;
 mod work_control;
-
-pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};
 
 use std::future::Future;
 use std::path::Path;
@@ -53,12 +53,13 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use crate::conversation_writer::ConversationWriter;
-use crate::duties;
+use crate::runtime_port::RuntimeCommand;
+use crate::shutdown::Shutdown;
 use crate::store::Store;
 use crate::user_memory;
 
 pub(crate) fn headless_app(
-    pending: mpsc::UnboundedReceiver<AgentCommand>,
+    pending: mpsc::UnboundedReceiver<RuntimeCommand>,
     conversations: ConversationWriter,
     runtime: Handle,
     scratch: &Path,
@@ -93,7 +94,8 @@ pub(crate) fn headless_app(
         // Subagents inherit the parent's BYOK connection. There is no second catalog login.
         .insert_resource(Models(Connector::new(Catalog::default())));
     rig_harness::load::<SubagentsPlugin>(&mut app, "rig-basics", "");
-    app.insert_resource(conversations);
+    app.insert_resource(Writer(conversations))
+        .insert_resource(ShutdownState(store.shutdown().clone()));
     recovery::register(&mut app, store);
     tool_observability::add(&mut app);
     conversation::add(&mut app, pending);
@@ -116,6 +118,12 @@ pub(crate) fn headless_app(
     bot_cards::register(&mut app);
     app
 }
+
+#[derive(Resource)]
+struct Writer(ConversationWriter);
+
+#[derive(Resource)]
+struct ShutdownState(Shutdown);
 
 #[derive(Component)]
 struct StreamedModelCall;

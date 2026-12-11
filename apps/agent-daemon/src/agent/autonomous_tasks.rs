@@ -31,7 +31,7 @@ Other supported recurrence rules are {"kind":"daily","time":"HH:MM"}, {"kind":"w
 static NEXT_EFFECT: AtomicU64 = AtomicU64::new(1);
 
 /// Generate a single plan in a tool-free request with only the saved authored duty as authority.
-pub(crate) async fn propose(store: &Store, planning: Planning) -> Result<Option<Arguments>> {
+pub(super) async fn propose(store: &Store, planning: Planning) -> Result<Option<Arguments>> {
     let model = providers::resolve(&planning.model)?;
     let input = json!({
         "saved_user_instruction": planning.evidence,

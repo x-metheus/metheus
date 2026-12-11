@@ -261,7 +261,7 @@ pub(crate) enum Admission {
 }
 
 /// Holds an admission through terminal settlement, including runtimes without a work row.
-#[derive(bevy_ecs::component::Component, Debug)]
+#[derive(Debug)]
 pub(crate) struct ActiveExecution(Arc<AtomicUsize>);
 
 impl ActiveExecution {

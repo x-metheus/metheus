@@ -699,6 +699,7 @@ impl Store {
         }
 
         let memory = self.user_memory().clone();
+        let shutdown = self.shutdown().clone();
         let (output, change) = self.run(move |db| {
             let now = Utc::now();
             let default_zone = memory.time_zone();
@@ -736,6 +737,10 @@ impl Store {
             } else {
                 None
             };
+            // Shutdown can start while a proposal is waiting for the SQLite lock.
+            if autonomous_revision.is_some() && shutdown.requested() {
+                return error("Autonomous task creation is unavailable during shutdown.");
+            }
             if let Some(revision) = autonomous_revision
                 && (!autonomous_tasks::eligible(&tx, bot)?
                     || !matches!(autonomous_tasks::latest(&tx, bot)?, Some((current, _, 1)) if current == revision))

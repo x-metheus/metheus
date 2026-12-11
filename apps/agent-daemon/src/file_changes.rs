@@ -9,11 +9,10 @@ use std::time::Duration;
 use cap_std::fs::{Dir, Metadata};
 use cap_std::time::SystemTime;
 use metheus_private_fs::open_absolute_dir;
-use rig_harness::prelude::Wake;
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, oneshot, watch};
 use uuid::Uuid;
 
-use crate::agent::AgentCommand;
+use crate::runtime_port::{RuntimeCommand, RuntimeSubmit};
 use crate::store::scheduled_tasks::events::{Event, EventData, FileChange, Registration};
 use crate::workspace_path;
 
@@ -41,14 +40,10 @@ pub(crate) struct Watches {
 }
 
 impl Watches {
-    pub(crate) fn new(
-        workspace: Option<PathBuf>,
-        turns: mpsc::UnboundedSender<AgentCommand>,
-        wake: Wake,
-    ) -> Self {
+    pub(crate) fn new(workspace: Option<PathBuf>, runtime: Arc<dyn RuntimeSubmit>) -> Self {
         let (registrations, updates) = watch::channel(HashMap::new());
         if let Some(workspace) = workspace {
-            tokio::spawn(watch_files(Arc::from(workspace), updates, turns, wake));
+            tokio::spawn(watch_files(Arc::from(workspace), updates, runtime));
         }
         Self { registrations }
     }
@@ -124,8 +119,7 @@ pub(crate) async fn validate(
 async fn watch_files(
     workspace: Arc<Path>,
     mut updates: watch::Receiver<Registrations>,
-    turns: mpsc::UnboundedSender<AgentCommand>,
-    wake: Wake,
+    runtime: Arc<dyn RuntimeSubmit>,
 ) {
     let mut baselines = Baselines::default();
     loop {
@@ -161,13 +155,12 @@ async fn watch_files(
             if !events.is_empty() {
                 // Let the Agent Daemon admit or skip this batch before sampling again.
                 let (observed, done) = oneshot::channel();
-                if turns
-                    .send(AgentCommand::ScheduledEvents { events, observed })
+                if runtime
+                    .submit(RuntimeCommand::ScheduledEvents { events, observed })
                     .is_err()
                 {
                     break;
                 }
-                wake.wake();
                 if done.await.is_err() {
                     break;
                 }
@@ -419,8 +412,8 @@ mod tests {
     async fn the_configured_baseline_catches_changes_before_the_first_watcher_sample() {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().canonicalize().unwrap();
-        let (turns, mut pending) = mpsc::unbounded_channel();
-        let watches = Watches::new(Some(workspace.clone()), turns, Wake::default());
+        let (turns, mut pending) = tokio::sync::mpsc::unbounded_channel();
+        let watches = Watches::new(Some(workspace.clone()), Arc::new(turns));
         let path = "created.txt";
         let registration = registration(path);
         let initial = validate(Some(workspace.clone()), path.to_owned())
@@ -431,7 +424,7 @@ mod tests {
         let command = tokio::time::timeout(Duration::from_secs(5), pending.recv())
             .await
             .unwrap();
-        let Some(AgentCommand::ScheduledEvents { events, observed }) = command else {
+        let Some(RuntimeCommand::ScheduledEvents { events, observed }) = command else {
             panic!("the watcher should route a Scheduled Task event");
         };
         let [event] = events.as_slice() else {
