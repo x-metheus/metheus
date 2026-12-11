@@ -4036,7 +4036,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "metheus-agent-daemon"
+name = "metheus-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -4047,32 +4047,59 @@ dependencies = [
  "bevy_tasks",
  "chrono",
  "ego-tree",
- "flate2",
  "futures",
- "image",
- "libc",
  "metheus-credential-redaction",
  "metheus-daemon-core",
  "metheus-daemon-instance",
  "metheus-egress",
  "metheus-local-tools",
- "metheus-logging",
  "metheus-private-fs",
  "metheus-protocol",
  "mime",
- "minisign-verify",
  "oauth2",
- "proc-macro2",
  "reqwest",
  "rig-basics",
  "rig-core",
  "rig-ecs",
  "rig-harness",
  "rig-reqwest",
- "ring",
  "rusqlite",
  "schemars 1.2.3",
  "scraper",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "unicode-ident",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "metheus-agent-daemon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "flate2",
+ "futures",
+ "image",
+ "libc",
+ "metheus-agent",
+ "metheus-credential-redaction",
+ "metheus-daemon-core",
+ "metheus-daemon-instance",
+ "metheus-logging",
+ "metheus-protocol",
+ "minisign-verify",
+ "proc-macro2",
+ "reqwest",
+ "ring",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",
@@ -4087,7 +4114,6 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "tracing-subscriber",
- "unicode-ident",
  "url",
  "uuid",
  "zeroize",

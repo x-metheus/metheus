@@ -1,4 +1,3 @@
-mod agent;
 mod api;
 #[cfg(test)]
 mod bindings_tests;
@@ -14,12 +13,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use metheus_agent::runtime::{self, RuntimeConfig};
+#[cfg(test)]
+use metheus_daemon_core::cards;
 use metheus_daemon_core::{
-    activity_problems, approvals, attachments, cards, config, conversation_writer,
-    credential_attachments, credential_requests, desktop_tools, duties, ephemeral_credentials,
-    execution_scope, file_changes, host_tools, instance, logging, mcp, network, precheck,
-    read_retry, recall, recall_assets, reply_entry_id, runtime_port, settings, shutdown, store,
-    user_memory, web_search, workspace_path,
+    approvals, attachments, config, conversation_writer, credential_requests, desktop_tools,
+    host_tools, instance, logging, mcp, network, recall, recall_assets, runtime_port, settings,
+    shutdown, store,
 };
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use ring::digest;
@@ -248,7 +248,7 @@ fn serve(
         .config
         .host_tools_enabled
         .then_some(instance.workspace);
-    let agent = agent::runtime::build(agent::runtime::Startup {
+    let agent = runtime::build(RuntimeConfig {
         store: &store,
         scratch: scratch.path(),
         tokio: runtime.handle().clone(),

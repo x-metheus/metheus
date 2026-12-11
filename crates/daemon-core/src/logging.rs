@@ -26,7 +26,11 @@ pub fn init(
         None => (None, None),
     };
     metheus_logging::init(
-        &["metheus_agent_daemon", env!("CARGO_CRATE_NAME")],
+        &[
+            "metheus_agent_daemon",
+            "metheus_agent",
+            env!("CARGO_CRATE_NAME"),
+        ],
         metheus_logging::Destination {
             file: file.as_deref(),
             always_stderr: false,

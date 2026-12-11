@@ -475,7 +475,7 @@ After a restart, work already running or waiting for a delegated report becomes 
 
 ### Structured activity logs
 
-Use `--file-logs` with `RUST_LOG=metheus_agent_daemon=debug,metheus_daemon_core=debug` to inspect execution activity in `~/.metheus/logs/agent-daemon.log`. The file sink rotates at 5 MiB and keeps three archives. Tool, Subagent, Precheck, and Scheduled Task activity records include the Bot and correlation IDs, an allowlisted activity name and destination, and completion duration, status, and coded failure when available. Logs omit tool arguments, outputs, and secret payloads. SQLite retains the Conversation, work and result state needed for recovery, and the authorization records shown in the timeline.
+Use `--file-logs` with `RUST_LOG=metheus_agent_daemon=debug,metheus_agent=debug,metheus_daemon_core=debug` to inspect execution activity in `~/.metheus/logs/agent-daemon.log`. The file sink rotates at 5 MiB and keeps three archives. Tool, Subagent, Precheck, and Scheduled Task activity records include the Bot and correlation IDs, an allowlisted activity name and destination, and completion duration, status, and coded failure when available. Logs omit tool arguments, outputs, and secret payloads. SQLite retains the Conversation, work and result state needed for recovery, and the authorization records shown in the timeline.
 
 ### Pending Scheduled Task Triggers
 

@@ -12,7 +12,6 @@ use axum::routing::post;
 use axum::{Json, Router};
 use futures::stream;
 use reqwest::Client;
-use rig_core::conversation::short_id;
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -65,6 +64,10 @@ fn text_parts(message: &Value) -> impl Iterator<Item = &str> {
 fn lookup_brief(message: &Value) -> Option<&str> {
     let line = text_parts(message).next()?.lines().last()?.trim();
     [NORTH, SOUTH, BIRCH].contains(&line).then_some(line)
+}
+
+fn short_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
 }
 
 fn author(text: &str) -> Option<&str> {

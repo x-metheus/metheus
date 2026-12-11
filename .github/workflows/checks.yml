@@ -4,6 +4,7 @@ on:
     paths:
       - 'apps/agent-daemon/**'
       - 'apps/metheus/**'
+      - 'crates/agent/**'
       - 'crates/credential-redaction/**'
       - 'crates/daemon-core/**'
       - 'crates/logging/**'
@@ -46,6 +47,7 @@ jobs:
       - run: cargo build --locked -p metheus-daemon-core
       - run: cargo test --locked -p metheus-daemon-core --all-features
       - run: cargo test --locked -p metheus-daemon-core --no-default-features
+      - run: cargo test --locked -p metheus-agent
       - run: cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging
   windows-check:
     runs-on: windows-latest

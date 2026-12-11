@@ -4,10 +4,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use metheus_agent::providers::{MODEL_LIST_LIMIT_MIB, discover, validate_save};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::agent::providers::{MODEL_LIST_LIMIT_MIB, discover, validate_save};
 use crate::settings::SwitchConfirmation;
 use crate::settings::providers::{DiscoveryInput, Error, Mutation, SaveInput, Status};
 

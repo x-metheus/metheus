@@ -23,6 +23,7 @@ pub(crate) fn target(value: &str) -> &str {
         modules.next(),
         Some(
             "metheus"
+                | "metheus_agent"
                 | "metheus_agent_daemon"
                 | "metheus_credential_redaction"
                 | "metheus_daemon_core"
@@ -77,6 +78,7 @@ pub(crate) fn panic_location(value: &str) -> String {
     let is_source = [
         "apps/agent-daemon/",
         "apps/metheus/src-tauri/",
+        "crates/agent/",
         // Renamed to private-fs; panic records from earlier builds keep this path.
         "crates/credential-files/",
         "crates/credential-redaction/",
