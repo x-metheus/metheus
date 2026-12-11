@@ -5,7 +5,10 @@ use tokio::process::Command;
 
 pub(super) fn command(system_root: &Path, script: &str) -> Command {
     let executable = system_root.join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let script: Vec<u8> = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
+    // Windows PowerShell serializes progress records to CLIXML on redirected stderr.
+    let prelude = "$ProgressPreference = 'SilentlyContinue'\n\
+                   [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n";
+    let script: Vec<u8> = prelude
         .encode_utf16()
         .chain(script.encode_utf16())
         .flat_map(u16::to_le_bytes)
@@ -56,7 +59,9 @@ mod tests {
             .collect();
         assert_eq!(
             String::from_utf16(&utf16).unwrap(),
-            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n[Console]::WriteLine('café 🐚'); exit $LASTEXITCODE"
+            "$ProgressPreference = 'SilentlyContinue'\n\
+             [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n\
+             [Console]::WriteLine('café 🐚'); exit $LASTEXITCODE"
         );
     }
 }

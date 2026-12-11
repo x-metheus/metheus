@@ -19,18 +19,20 @@ permissions:
 jobs:
   rig-acl:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v3
+      # jdx/mise-action@v3 requires unzip, which is missing on windows-latest.
+      - uses: dtolnay/rust-toolchain@1.97.1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       # Keep this toolchain in sync with the rustdoc JSON format in check.py.
       - run: rustup toolchain install nightly-2026-07-03 --profile minimal
-      - run: mise run test-rig-acl
+      - run: python tools/rig-acl/check.py
   desktop:
     runs-on: ubuntu-24.04
     steps:

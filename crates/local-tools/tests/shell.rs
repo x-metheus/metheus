@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 #[tokio::test]
 async fn reports_nonzero_exit_with_both_output_streams() {
     let args = ShellArgs::new(if cfg!(windows) {
-        "[Console]::WriteLine('stdout'); [Console]::Error.WriteLine('stderr'); exit 7"
+        "Write-Progress -Activity 'Test' -Status 'Running'; [Console]::WriteLine('stdout'); [Console]::Error.WriteLine('stderr'); exit 7"
     } else {
         "printf 'stdout\\n'; printf 'stderr\\n' >&2; exit 7"
     });
@@ -266,7 +266,7 @@ async fn descendant_pid(descendant: oneshot::Receiver<u32>) -> u32 {
 
 async fn assert_descendant_stopped(pid: u32) {
     let probe = if cfg!(windows) {
-        format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }}")
+        format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }}; exit 0")
     } else {
         // A process killed together with its parent can briefly remain a zombie.
         format!("case \"$(ps -o stat= -p {pid})\" in ''|*Z*) exit 0;; *) exit 1;; esac")

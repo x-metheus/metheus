@@ -22,7 +22,7 @@ const DIRECTORY_MODE: u32 = 0o700;
 const PERMISSION_BITS: u32 = 0o777;
 
 #[derive(Clone)]
-pub(crate) struct LinuxKeyFile(ExternalKeyFile);
+pub struct LinuxKeyFile(ExternalKeyFile);
 
 impl LinuxKeyFile {
     pub(super) fn select(daemon_home: &Path) -> Result<Self, ProtectionError> {
