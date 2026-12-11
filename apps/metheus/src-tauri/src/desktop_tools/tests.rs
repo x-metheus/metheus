@@ -1,6 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
 use metheus_daemon_instance::DaemonHome;
+use metheus_protocol::target_device::{Approval, ContentItem};
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -48,20 +49,17 @@ async fn retired_dialog_does_not_hold_the_replacement_approval_gate() {
 fn native_repeat_request_and_display_language_decode_the_unknown_outcome_warning() {
     let id = Uuid::new_v4();
     let confirmation = Uuid::new_v4();
-    let request: Request = serde_json::from_value(serde_json::json!({
+    let request: Call = serde_json::from_value(serde_json::json!({
         "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
     }))
     .unwrap();
-    assert!(matches!(request.approval, ApprovalRequirement::Ordinary));
-    let request: Request = serde_json::from_value(serde_json::json!({
+    assert!(matches!(request.approval, Approval::Ordinary));
+    let request: Call = serde_json::from_value(serde_json::json!({
         "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
         "outcomeUnknown":true, "confirmation":confirmation,
     }))
     .unwrap();
-    assert!(matches!(
-        request.approval,
-        ApprovalRequirement::OutcomeUnknown { .. }
-    ));
+    assert!(matches!(request.approval, Approval::OutcomeUnknown { .. }));
     assert_eq!(request.approval.confirmation(), Some(confirmation));
     for invalid in [
         serde_json::json!({"outcomeUnknown":true}),
@@ -199,7 +197,9 @@ async fn open_channel(
             report_health(listener, fixture.instance_id).await;
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
             let (line, bearer, version) = request(&mut socket).await.unwrap();
-            assert!(line.starts_with("GET /api/desktop-tools?credentials=false"));
+            assert!(
+                line.starts_with("GET /api/desktop-tools?") && line.contains("credentials=false")
+            );
             assert!(bearer, "the matching listener should receive authorization");
             assert_eq!(version, Some(PROTOCOL_VERSION.to_string()));
             let id = fixture.instance_id;
@@ -278,7 +278,7 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         let ((approved, submitted), ()) = tokio::join!(
             async {
                 let approved = peer.authorize(&fixture.local, id, None).await;
-                let submitted = peer.submit(&fixture.local, id, &Execution::Denied).await;
+                let submitted = peer.submit(&fixture.local, id, &Execution::Denied {}).await;
                 peer.disconnect(&fixture.local).await;
                 (approved, submitted)
             },
@@ -339,6 +339,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
         tokio::join!(
             async {
                 Peer::run_requests(&mut events, &stopped, availability, |request| {
+                    let Request::Call(request) = request else { panic!("expected a typed request") };
                     assert_eq!(request.id, id, "the disabled session accepted a new request");
                     let (approved, finished) = completion.take().unwrap();
                     let (peer, fixture) = (peer.clone(), fixture.clone());
@@ -350,7 +351,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
                             &fixture.local,
                             request.id,
                             &Execution::Completed {
-                                output: ToolOutput::text("finished"),
+                                output: ContentItem::Text { text: "finished".into() }.into(),
                             },
                         )
                         .await
@@ -361,7 +362,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
                 peer.disconnect(&fixture.local).await;
             },
             async {
-                send_sse(&mut socket, &format!("event: request\ndata: {{\"id\":\"{id}\",\"name\":\"read\",\"arguments\":{{}}}}\n\n")).await;
+                send_sse(&mut socket, &format!("event: request\ndata: {{\"id\":\"{id}\",\"name\":\"read\",\"arguments\":{{\"path\":\"Documents/sample.txt\"}}}}\n\n")).await;
                 let call_path = format!("{CHANNEL_PATH}/{session}/{id}");
                 accept_update(
                     &listener,
@@ -373,10 +374,10 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
                 approval_received.await.unwrap();
                 enabled.send_replace(false);
                 let other = Uuid::new_v4();
-                send_sse(&mut socket, &format!("event: request\ndata: {{\"id\":\"{other}\",\"name\":\"read\",\"arguments\":{{}}}}\n\n")).await;
+                send_sse(&mut socket, &format!("event: request\ndata: {{\"id\":\"{other}\",\"name\":\"read\",\"arguments\":{{\"path\":\"Documents/sample.txt\"}}}}\n\n")).await;
                 finish.send(()).unwrap();
                 let result = serde_json::to_vec(&Execution::Completed {
-                    output: ToolOutput::text("finished"),
+                    output: ContentItem::Text { text: "finished".into() }.into(),
                 })
                 .unwrap();
                 accept_update(
@@ -517,7 +518,7 @@ async fn an_unbound_loopback_origin_cannot_use_plaintext() {
             Method::GET,
             CHANNEL_PATH,
             None,
-            ApprovalHeaders::default(),
+            RequestOptions::default(),
         ),
     )
     .await

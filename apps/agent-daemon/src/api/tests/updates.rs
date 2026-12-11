@@ -851,7 +851,7 @@ impl Feed {
 }
 
 async fn reply_manifest(socket: TcpStream, version: &str) {
-    let manifest = json!({"version": version, "platforms": {}, "protocolVersion": 8});
+    let manifest = json!({"version": version, "platforms": {}, "protocolVersion": 9});
     reply(socket, manifest.to_string().as_bytes()).await;
 }
 

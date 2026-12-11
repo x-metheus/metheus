@@ -1,0 +1,34 @@
+//! Agent Daemon persistence, domain services, and ports for the runtime and HTTP server.
+
+pub mod activity_problems;
+pub mod approvals;
+pub mod attachments;
+pub mod cards;
+pub mod config;
+pub mod conversation_writer;
+pub mod credential_attachments;
+pub mod credential_requests;
+pub mod desktop_tools;
+pub mod duties;
+pub mod ephemeral_credentials;
+pub mod execution_scope;
+pub mod file_changes;
+pub mod host_tools;
+pub mod instance;
+pub mod logging;
+pub mod mcp;
+pub mod network;
+pub mod precheck;
+pub mod read_retry;
+pub mod recall;
+pub mod recall_assets;
+pub mod reply_entry_id;
+pub mod runtime_port;
+pub mod settings;
+pub mod shutdown;
+pub mod store;
+pub mod stream_event;
+mod tool_names;
+pub mod user_memory;
+pub mod web_search;
+pub mod workspace_path;

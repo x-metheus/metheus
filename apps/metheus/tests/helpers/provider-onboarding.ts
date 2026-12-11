@@ -40,7 +40,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: ["en"], macos: false, protocol: { version: 8, minDaemonVersion: 8 },
+    preferredLanguages: ["en"], macos: false, protocol: { version: 9, minDaemonVersion: 9 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
@@ -87,9 +87,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         assert.deepEqual(args.scope, { expectedOrigin: current.baseUrl, connectionGeneration: current.connectionGeneration });
         current = { ...current, paired: false, baseUrl: null, connectionGeneration: "1" };
         return current;
-      case "ensure_local_daemon": return { attached: true, managed: false, protocolVersion: 8 };
+      case "ensure_local_daemon": return { attached: true, managed: false, protocolVersion: 9 };
       case "probe_daemon_protocol": return {
-        connectionGeneration: current.connectionGeneration, protocolVersion: 8, instanceId: fixtureDaemonInstanceId,
+        connectionGeneration: current.connectionGeneration, protocolVersion: 9, instanceId: fixtureDaemonInstanceId,
       } satisfies DaemonHealthObservation;
       case "daemon_json_request": {
         const { path, method, body } = args.request as JsonRequest;

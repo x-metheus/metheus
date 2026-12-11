@@ -12,7 +12,7 @@ const snapshot: BootstrapState = {
   baseUrl,
   connectionGeneration: "12",
   localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
-  protocol: { version: 8, minDaemonVersion: 8 },
+  protocol: { version: 9, minDaemonVersion: 9 },
   problem: null,
   revokedOrigin: null,
   preferredLanguages: [],
@@ -20,7 +20,7 @@ const snapshot: BootstrapState = {
 };
 
 const scope = { expectedOrigin: baseUrl, connectionGeneration: "12" };
-const daemonHealth = { connectionGeneration: "12", protocolVersion: 8, instanceId: fixtureDaemonInstanceId };
+const daemonHealth = { connectionGeneration: "12", protocolVersion: 9, instanceId: fixtureDaemonInstanceId };
 
 const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";

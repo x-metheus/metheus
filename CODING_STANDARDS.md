@@ -8,7 +8,7 @@ Judgement-call standards enforced during code review (`.agents/skills/code-revie
 - Reject or drop stale-generation results and callbacks on both Rust and TypeScript sides; never fall back to the active generation when cleaning up an earlier session.
 - Keep device bearer tokens and native credentials out of WebView JS, logs, and `Debug` output.
 
-## Local Daemon Lifecycle & Wire Contracts (ADR 0025, ADR 0026)
+## Local Daemon Lifecycle & Wire Contracts (ADR 0026, ADR 0029)
 
 - Keep `/health` and `protocol_version_mismatch` frozen; put lifecycle/internal probes on dedicated loopback-only authenticated `/internal/*` routes.
 - Track unpaired Step 1 onboarding launches separately from `saved_instance` so `app-bound` exit cleans up failed onboarding launches without stopping a previous local daemon after disconnect or a remote switch.
@@ -20,7 +20,7 @@ Judgement-call standards enforced during code review (`.agents/skills/code-revie
 
 - Follow [rust-best-practices](.agents/skills/rust-best-practices/SKILL.md).
 - Keep mutex lock scopes free of any blocking I/O (SQLite transactions, filesystem canonicalization/reads, network I/O, or streaming attachment downloads).
-- Treat poisoned internal mutexes as fatal invariant failures (`.expect(...)`), not recoverable IPC errors.
+- Use `.expect(...)` on poisoned internal mutexes. [clippy.toml](clippy.toml) bans `PoisonError::into_inner`.
 - Redact request bodies and credentials in manual `fmt::Debug` implementations; prefer typed enums over boolean flags on IPC boundaries.
 - Normalize keys identically across live dispatch and migrations for side-effect guards and effect receipts; preserve receipts across `waiting` delegations and rerun handoffs, and clear them symmetrically on every terminal outcome (success and terminal failure).
 

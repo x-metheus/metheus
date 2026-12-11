@@ -31,7 +31,7 @@ pub(super) fn init(directory: Option<&Path>, diagnostics: &Diagnostics) -> fn() 
     }
     let file = directory.map(|path| path.join("metheus.log"));
     let close_file = metheus_logging::init(
-        env!("CARGO_CRATE_NAME"),
+        &[env!("CARGO_CRATE_NAME")],
         metheus_logging::Destination {
             file: file.as_deref(),
             always_stderr: true,

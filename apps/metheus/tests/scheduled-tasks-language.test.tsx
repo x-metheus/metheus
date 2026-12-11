@@ -85,7 +85,7 @@ const task: ScheduledTask = {
 
 test("a missing webhook renders a localized problem with an action to reload Scheduled Tasks", async () => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     baseUrl: baseUrl,
   });
   const diagnostic = "Scheduled Task webhook not found";

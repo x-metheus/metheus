@@ -58,7 +58,7 @@ test("the editor sends only a bearer token entered for the current endpoint and 
 test("an expired authorization explains how to start again", async () => {
   const daemon = "https://daemon.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     baseUrl: daemon,
     handlers: { open_browser: () => null },
   });
@@ -149,7 +149,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
   const signal = new AbortController().signal;
   let selectedDaemon = daemon;
   const restoreNative = installNativeFixture({
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     baseUrl: () => selectedDaemon,
   });
   const fetcher = spyOn(globalThis, "fetch");
@@ -189,7 +189,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
       [settingsPath, "GET"], [settingsPath, "POST"], [appPath, "GET"], [appPath, "PUT"], [appPath, "DELETE"],
       [officialPath, "PATCH"], [connectionPath, "DELETE"],
     ]);
-    expect(calls.every(call => call.authorization === "Bearer fixture-pairing" && call.protocol === "8")).toBe(true);
+    expect(calls.every(call => call.authorization === "Bearer fixture-pairing" && call.protocol === "9")).toBe(true);
     expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
     expect(calls[2]?.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.parse(String(calls[1]?.body))).not.toHaveProperty("credential");

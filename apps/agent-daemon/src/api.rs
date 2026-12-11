@@ -15,6 +15,8 @@ mod vault;
 mod web_search;
 mod webhooks;
 
+pub(crate) mod shutdown;
+
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -22,26 +24,29 @@ use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::{StatusCode, header};
+use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response, Sse};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use metheus_daemon_core::stream_event::StreamEvent;
 use metheus_protocol::{Problem as DaemonProblem, ProblemBody};
 use ring::digest::Digest;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-use crate::agent::ReplySink;
-use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
-use crate::conversation_writer::{ConversationWriter, MessageOutcome, WriterError, event};
-use crate::desktop_tools::{DesktopSource, Desktops};
+use crate::conversation_writer::{
+    ConversationWriter, MessageOutcome, ReplySink, WriterError, event as stream_event,
+};
+use crate::desktop_tools::TargetDevices;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::Error as ProviderError;
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::work::Retry;
+use crate::store::work::UserMessageSource;
 use crate::store::{
     Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot, ConversationTimelinePage,
     Message, MessageInput, Store,
@@ -66,7 +71,7 @@ struct Daemon {
     store: Store,
     conversations: ConversationWriter,
     recall: Recall,
-    desktops: Desktops,
+    desktops: TargetDevices,
     pairing: Pairing,
     webhook_signer: webhooks::Signer,
 }
@@ -88,7 +93,7 @@ pub(crate) fn router(
     settings_token: Digest,
     instance_id: Uuid,
     recall: Recall,
-    desktops: Desktops,
+    desktops: TargetDevices,
     status: StatusSources,
 ) -> Router {
     let shutdown = store.shutdown().clone();
@@ -139,8 +144,7 @@ pub(crate) fn router(
         webhook_signer: webhooks::Signer::new(settings_token),
     };
     // The install claim gates update writes, including while ordinary writes drain.
-    shutdown
-        .with_admission(router.with_state(daemon.clone()))
+    shutdown::with_admission(shutdown, router.with_state(daemon.clone()))
         .merge(update_routes.with_state(daemon))
 }
 
@@ -408,14 +412,30 @@ async fn send_message(
     if let Some(receipt) = receipt {
         return Ok(message_receipt_response(receipt));
     }
-    Ok(Sse::new(ReceiverStream::new(stream).map(Ok::<_, Infallible>)).into_response())
+    Ok(Sse::new(ReceiverStream::new(stream).map(sse_event)).into_response())
 }
 
 fn message_receipt_response(receipt: Message) -> Response {
-    Sse::new(tokio_stream::once(Ok::<_, Infallible>(event(
+    Sse::new(tokio_stream::once(sse_event(stream_event(
         "message", receipt,
     ))))
     .into_response()
+}
+
+fn event(name: &'static str, value: impl Serialize) -> Event {
+    sse_frame(stream_event(name, value))
+}
+
+fn sse_frame(event: StreamEvent) -> Event {
+    let mut frame = Event::default();
+    if let Some(id) = event.id {
+        frame = frame.id(id.to_string());
+    }
+    frame.event(event.name).data(event.data)
+}
+
+pub(crate) fn sse_event(event: StreamEvent) -> Result<Event, Infallible> {
+    Ok(sse_frame(event))
 }
 
 async fn respond_to_card(
@@ -437,7 +457,7 @@ async fn admit_message(
     input: MessageInput,
     stream: Option<ReplySink>,
 ) -> Result<Option<Message>, ApiError> {
-    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource(id));
+    let desktop = device.map(|Extension(PairedDevice(id))| id);
     match daemon
         .conversations
         .admit_message(bot, input, desktop, stream)

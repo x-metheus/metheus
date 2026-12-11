@@ -1,23 +1,30 @@
 //! Paired desktop transport. A connection ID is only valid for its own device.
 
+use std::time::Duration;
+
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Extension, Router};
+use axum::{Extension, Json, Router};
+use futures::StreamExt;
+use metheus_protocol::target_device::{
+    AuthorizationResponse, CHANNEL_PATH, Execution, MAX_RESULT_PAYLOAD_BYTES,
+    NATIVE_CONFIRMATION_HEADER, NATIVE_CREDENTIAL_HEADER, Presence, TRUSTED_HTTPS_INGRESS_HEADER,
+};
 use ring::digest::Digest;
-use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::Daemon;
 use super::pairing::PairedDevice;
 use super::request::{RequestJson, RequestPath, RequestQuery};
-use crate::desktop_tools::{AuthorizeError, Execution, Platform};
+use crate::desktop_tools::AuthorizeError;
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
-        .route("/api/desktop-tools", get(connect))
+        .route(CHANNEL_PATH, get(connect))
         .route("/api/desktop-tools/{session}", delete(disconnect))
         .route(
             "/api/desktop-tools/{session}/{call}/authorize",
@@ -25,22 +32,13 @@ pub(super) fn routes() -> Router<Daemon> {
         )
         .route(
             "/api/desktop-tools/{session}/{call}",
-            post(result).layer(DefaultBodyLimit::max(6 * 1024 * 1024)),
+            post(result).layer(DefaultBodyLimit::max(MAX_RESULT_PAYLOAD_BYTES)),
         )
-}
-
-#[derive(Deserialize)]
-struct Presence {
-    platform: Option<Platform>,
-    #[serde(default)]
-    credentials: bool,
 }
 
 // The operator's TLS terminator replaces this header with a private shared token.
 fn trusted_https(headers: &HeaderMap, ingress: Option<Extension<Digest>>) -> bool {
-    let mut proof = headers
-        .get_all("x-metheus-desktop-https-ingress")
-        .into_iter();
+    let mut proof = headers.get_all(TRUSTED_HTTPS_INGRESS_HEADER).into_iter();
     match (ingress, proof.next(), proof.next()) {
         (Some(Extension(expected)), Some(value), None) => value.to_str().is_ok_and(|value| {
             bool::from(crate::token_digest(value).as_ref().ct_eq(expected.as_ref()))
@@ -58,7 +56,7 @@ async fn native_consent(
     if !trusted_https(headers, ingress) {
         return false;
     }
-    let mut proof = headers.get_all("x-metheus-native-credential").into_iter();
+    let mut proof = headers.get_all(NATIVE_CREDENTIAL_HEADER).into_iter();
     let (Some(value), None) = (proof.next(), proof.next()) else {
         return false;
     };
@@ -87,9 +85,11 @@ async fn connect(
 ) -> impl IntoResponse {
     let credentials =
         presence.credentials && native_consent(&daemon, device, &headers, ingress).await;
-    daemon
+    let events = daemon
         .desktops
-        .connect(device, presence.platform, credentials)
+        .connect(device, presence.platform, credentials);
+    Sse::new(events.map(super::sse_event))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(5)))
 }
 
 async fn disconnect(
@@ -108,7 +108,7 @@ async fn authorize(
     headers: HeaderMap,
 ) -> Response {
     let native_approved = native_consent(&daemon, device, &headers, ingress).await;
-    let confirmation_headers = headers.get_all("x-metheus-native-confirmation");
+    let confirmation_headers = headers.get_all(NATIVE_CONFIRMATION_HEADER);
     let mut confirmation = confirmation_headers.iter();
     let confirmation = match (confirmation.next(), confirmation.next()) {
         (None, None) => None,
@@ -124,18 +124,25 @@ async fn authorize(
         }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    match daemon
+    let outcome = match daemon
         .desktops
         .authorize(device, session, call, native_approved, confirmation)
         .await
     {
-        Ok(None) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Some(payload)) => {
-            ([(header::CONTENT_TYPE, "application/json")], payload).into_response()
+        Ok(None) => AuthorizationResponse::Authorized,
+        Ok(Some(payload)) => AuthorizationResponse::Credentials(payload),
+        Err(AuthorizeError::Unavailable) => AuthorizationResponse::Unavailable,
+        Err(AuthorizeError::CredentialsChanged) => AuthorizationResponse::Conflict,
+        Err(AuthorizeError::VaultProtection(error)) => {
+            let super::ApiError(_, problem) = error.into();
+            AuthorizationResponse::VaultProtection(problem)
         }
-        Err(AuthorizeError::Unavailable) => StatusCode::NOT_FOUND.into_response(),
-        Err(AuthorizeError::CredentialsChanged) => StatusCode::CONFLICT.into_response(),
-        Err(AuthorizeError::VaultProtection(error)) => super::ApiError::from(error).into_response(),
+    };
+    let status = StatusCode::from_u16(outcome.status_code()).expect("native authorization status");
+    match outcome {
+        AuthorizationResponse::Credentials(payload) => (status, Json(payload)).into_response(),
+        AuthorizationResponse::VaultProtection(problem) => (status, Json(problem)).into_response(),
+        _ => status.into_response(),
     }
 }
 

@@ -1,9 +1,11 @@
 #[path = "desktop_tools/credentials.rs"]
 mod credentials;
 
+use metheus_protocol::target_device::{Call, ContentItem, Execution, Operation, Ready, WriteArgs};
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::host_tools::{latest_result, start, start_for_model, tool};
 use super::{Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client};
@@ -75,11 +77,13 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         StatusCode::UNAUTHORIZED
     );
     let mut desktop = ReplyStream::new(connect(&token).await.unwrap());
-    let ready = desktop.expect("ready").await;
-    let session = ready["session"].as_str().unwrap();
+    let ready: Ready = serde_json::from_value(desktop.expect(Ready::EVENT).await).unwrap();
+    let session = ready.session;
     let mut sending_desktop = ReplyStream::new(connect(&other).await.unwrap());
-    let sender_ready = sending_desktop.expect("ready").await;
-    let sender_session = sender_ready["session"].as_str().unwrap();
+    let Ready {
+        session: sender_session,
+        ..
+    } = serde_json::from_value(sending_desktop.expect(Ready::EVENT).await).unwrap();
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
     let send = |text: &str| {
@@ -110,19 +114,21 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         json!({"device":"Mac", "path":"Documents/denied.txt", "content":"calibration\n"}),
     )
     .await;
-    let request = desktop.expect("request").await;
-    assert_eq!(request["name"], "write");
+    let request: Call = serde_json::from_value(desktop.expect("request").await).unwrap();
     assert_eq!(
-        request["arguments"],
-        json!({"path":"Documents/denied.txt", "content":"calibration\n"})
+        request.operation,
+        Operation::Write(WriteArgs {
+            path: "Documents/denied.txt".into(),
+            content: "calibration\n".into(),
+        }),
     );
-    let id = request["id"].as_str().unwrap();
+    let id = request.id;
     let result = |token: &str| {
         client
             .post(format!("{url}/{session}/{id}"))
             .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .json(&json!({"status":"denied"}))
+            .json(&Execution::Denied {})
             .send()
     };
     assert_eq!(
@@ -165,7 +171,9 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             .post(&result_url)
             .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .json(&json!({"status":"completed", "output":[{"type":"text", "text":text}]}))
+            .json(&Execution::Completed {
+                output: ContentItem::Text { text: text.into() }.into(),
+            })
             .send()
     };
     let authorize = |token: &str| {
@@ -305,8 +313,10 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     chat_reply(call, &mut reply, "Mac mini is offline.").await;
 
     let mut reconnected = ReplyStream::new(connect(&token).await.unwrap());
-    let ready = reconnected.expect("ready").await;
-    let new_session = ready["session"].as_str().unwrap();
+    let Ready {
+        session: new_session,
+        ..
+    } = serde_json::from_value(reconnected.expect(Ready::EVENT).await).unwrap();
     assert_ne!(new_session, session);
     let mut reply = ReplyStream::new(
         send("Repeat the interrupted write on Mac mini.")
@@ -328,7 +338,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             ))
             .bearer_auth(&token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .json(&json!({"status":"denied"}))
+            .json(&Execution::Denied {})
             .send()
             .await
             .unwrap()
@@ -360,7 +370,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             .send()
     };
     assert_eq!(complete().await.unwrap().status(), StatusCode::NOT_FOUND);
-    let authorize = |session: &str, token: &str, confirmation: Option<&str>| {
+    let authorize = |session: Uuid, token: &str, confirmation: Option<&str>| {
         let mut request = client
             .post(format!("{url}/{session}/{new_id}/authorize"))
             .bearer_auth(token)
@@ -446,11 +456,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     )
     .await;
     let pending = reconnected.expect("request").await;
-    let revoke = format!(
-        "{}/api/devices/paired/{}/revoke",
-        daemon.url,
-        ready["device"].as_str().unwrap()
-    );
+    let revoke = format!("{}/api/devices/paired/{}/revoke", daemon.url, ready.device);
     assert_eq!(
         client
             .post(revoke)
@@ -480,8 +486,9 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     chat_reply(call, &mut reply, "The Mac mini operation was interrupted.").await;
     let replacement = pair(&daemon, &client, "Mac mini").await;
     let mut replacement_desktop = ReplyStream::new(connect(&replacement).await.unwrap());
-    let replacement_ready = replacement_desktop.expect("ready").await;
-    assert_ne!(replacement_ready["device"], ready["device"]);
+    let replacement_ready: Ready =
+        serde_json::from_value(replacement_desktop.expect(Ready::EVENT).await).unwrap();
+    assert_ne!(replacement_ready.device, ready.device);
     assert_eq!(
         std::fs::read_to_string(mac_files.join("sample.txt")).unwrap(),
         "must stay on desktop"
@@ -641,7 +648,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             ))
             .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .json(&json!({"status":"denied"}))
+            .json(&Execution::Denied {})
             .send()
             .await
             .unwrap();
@@ -975,7 +982,9 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
                 .post(&result_url)
                 .bearer_auth(target)
                 .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-                .json(&json!({"status":"completed", "output":[{"type":"text", "text":text}]}))
+                .json(&Execution::Completed {
+                    output: ContentItem::Text { text: text.into() }.into(),
+                })
                 .send()
         };
         let approve = |token: &str| {
@@ -1014,7 +1023,10 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         if text == mixed_workspace {
             tool(call, 4, "read", shared.clone()).await;
             let call = provider.next().await;
-            assert_eq!(latest_result(&call).trim_end(), "shared Workspace fixture");
+            assert_eq!(
+                latest_result(&call).trim_end(),
+                "1: shared Workspace fixture"
+            );
             chat_reply(call, &mut reply, "已处理。").await;
             continue;
         }
@@ -1092,7 +1104,11 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
         tool(provider.next().await, 4, "read", json!({"path": CONTRACT})).await;
         let call = provider.next().await;
-        assert_eq!(latest_result(&call).trim_end(), WORKSPACE_FIXTURE, "{text}");
+        assert_eq!(
+            latest_result(&call).trim_end(),
+            format!("1: {WORKSPACE_FIXTURE}"),
+            "{text}"
+        );
         chat_reply(call, &mut reply, WORKSPACE_FIXTURE).await;
     }
     daemon.stop().await;

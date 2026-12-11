@@ -1,5 +1,6 @@
 use super::super::settings_json;
 use super::*;
+use metheus_protocol::target_device::CredentialPayload;
 
 #[tokio::test]
 async fn desktop_credentials_require_fresh_native_consent_on_the_original_session() {
@@ -48,6 +49,20 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     )
     .await;
     let handle = credential["handle"].as_str().unwrap();
+    let alternate = settings_json(
+        client
+            .post(&vault)
+            .bearer_auth(owner)
+            .json(&json!({
+                "kind":"custom", "name":"Alternate fixture",
+                "fields":[{"name":"sample", "label":"Sample", "value":SAMPLE}]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
     let url = format!("{}/api/desktop-tools", daemon.url);
@@ -77,7 +92,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             .json(&json!({"text":"Run printf sample in Documents on Mac mini."}))
             .send()
     };
-    let command = json!({"command":"printf sample", "cwd":"Documents"});
+    let command = json!({"command":"printf sample", "cwd":"Documents", "timeout_secs":30});
     let mut args = command.clone();
     args["device"] = json!("Mac mini");
     args["credentials"] = json!([{"handle":handle, "field":"sample"}]);
@@ -99,7 +114,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         }
         .send()
     };
-    let submit = |session: &Value, request: &Value, outcome: Value| {
+    let submit = |session: &Value, request: &Value, outcome: Execution| {
         client
             .post(format!(
                 "{url}/{}/{}",
@@ -110,8 +125,12 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
             .json(&outcome)
             .send()
     };
-    let complete =
-        || json!({"status":"completed", "output":[{"type":"text", "text":"fixture approved"}]});
+    let complete = || Execution::Completed {
+        output: ContentItem::Text {
+            text: "fixture approved".into(),
+        }
+        .into(),
+    };
     let assert_proposal = |request: &Value| {
         assert_eq!(request["arguments"], command);
         assert_eq!(
@@ -164,7 +183,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        submit(&session, &denied, json!({"status":"denied"}))
+        submit(&session, &denied, Execution::Denied {})
             .await
             .unwrap()
             .status(),
@@ -187,14 +206,43 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.json::<Value>().await.unwrap(), json!([SAMPLE]));
+    assert_eq!(
+        response
+            .json::<CredentialPayload>()
+            .await
+            .unwrap()
+            .into_values()[0]
+            .as_str(),
+        SAMPLE
+    );
 
     // Reconnect after releasing credentials and before reporting any result.
     let mut replacement = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
     let new_session = replacement.expect("ready").await["session"].clone();
     let call = provider.next().await;
     assert!(latest_result(&call).contains("outcome_unknown"));
-    tool(call, 4, "desktop_shell", args.clone()).await;
+    let mut distinct = args.clone();
+    distinct["credentials"][0]["handle"] = alternate["handle"].clone();
+    tool(call, 9, "desktop_shell", distinct).await;
+    let alternate_request = replacement.expect("request").await;
+    assert_eq!(alternate_request["arguments"], command);
+    assert_eq!(
+        alternate_request["credentialDetail"]["credentialLabels"],
+        json!(["Alternate fixture"])
+    );
+    assert!(alternate_request.get("confirmation").is_none());
+    assert_eq!(
+        submit(&new_session, &alternate_request, Execution::Denied {})
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("denied"));
+    let mut equivalent = args.clone();
+    equivalent["timeout_secs"] = json!(30.0);
+    tool(call, 4, "desktop_shell", equivalent).await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("outcome_unknown"));
     tool(call, 6, "desktop_shell", args.clone()).await;
@@ -212,7 +260,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let call = provider.next().await;
     assert!(latest_result(&call).contains("credential changed"));
 
-    tool(call, 7, "desktop_shell", args).await;
+    tool(call, 7, "desktop_shell", args.clone()).await;
     let fresh = replacement.expect("request").await;
     assert_proposal(&fresh);
     assert_eq!(fresh["outcomeUnknown"], true);
@@ -241,7 +289,15 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         .unwrap();
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.json::<Value>().await.unwrap(), json!([ROTATED]));
+    assert_eq!(
+        response
+            .json::<CredentialPayload>()
+            .await
+            .unwrap()
+            .into_values()[0]
+            .as_str(),
+        ROTATED
+    );
     let current = client
         .get(format!("{vault}/{handle}"))
         .bearer_auth(owner)
@@ -267,6 +323,30 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         "The desktop command completed.",
     )
     .await;
+
+    let mut reply = ReplyStream::new(send().await.unwrap());
+    tool(provider.next().await, 8, "desktop_shell", args).await;
+    let pending = replacement.expect("request").await;
+    assert_proposal(&pending);
+    // Change the fixture key after the request enters the pending state.
+    std::fs::write(directory.path().join("metheus-vault-test.key"), [0; 32]).unwrap();
+    let response = approve(&new_session, &pending, owner, Some(NATIVE))
+        .await
+        .unwrap();
+    assert_eq!(
+        settings_json(response, StatusCode::SERVICE_UNAVAILABLE).await["code"],
+        "vault_ciphertext_unreadable"
+    );
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Verify the original key and the Vault backup."));
+    assert_eq!(
+        submit(&new_session, &pending, complete())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    chat_reply(call, &mut reply, "Credential Vault protection failed.").await;
     daemon.stop().await;
 }
 

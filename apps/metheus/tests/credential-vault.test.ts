@@ -47,7 +47,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
   const scope = { expectedOrigin: daemon, connectionGeneration: "0" };
   let selectedDaemon = daemon;
   const restoreNative = installNativeFixture({
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     baseUrl: () => selectedDaemon,
   });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ...saved, revision: 2 }));
@@ -60,7 +60,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
     expect(url).toBe(`${daemon}/settings/credential-vault/vault%3Alogin`);
     expect(request?.method).toBe("PATCH");
     expect(new Headers(request?.headers).get("authorization")).toBe("Bearer fixture-pairing");
-    expect(new Headers(request?.headers).get("x-metheus-protocol-version")).toBe("8");
+    expect(new Headers(request?.headers).get("x-metheus-protocol-version")).toBe("9");
     expect(JSON.parse(String(request?.body))).toEqual({
       name: "Work account", description: "Team documents", allowedHosts: ["docs.example", "*.internal.corp"],
       requireApprovalOnUse: true, allowInQuery: true, revision: 1,

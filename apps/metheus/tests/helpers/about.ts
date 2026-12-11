@@ -67,7 +67,7 @@ async function exercise(entry: Entry) {
     paired: baseUrl !== null, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: ["en"], macos: ["menu", "local", "switch", "settings"].includes(entry),
-    protocol: { version: 8, minDaemonVersion: 8 }, problem: null, appVersion: "1.2.3",
+    protocol: { version: 9, minDaemonVersion: 9 }, problem: null, appVersion: "1.2.3",
   };
   const copied: string[] = [];
   const opened: unknown[] = [];
@@ -85,14 +85,14 @@ async function exercise(entry: Entry) {
   const { promise: oldResponse, resolve: finishOldResponse } = Promise.withResolvers<void>();
   const diagnostics = (buildVersion: string, connectionGeneration: string) => ({
     connectionGeneration, status: 200, outcome: { kind: "json", body: {
-      buildVersion, protocolVersion: 8, os: "linux", osVersion: "6.12.1", arch: "x86_64",
+      buildVersion, protocolVersion: 9, os: "linux", osVersion: "6.12.1", arch: "x86_64",
       uptimeSeconds: 12, recentErrors: [], lastPanic: null,
     } },
   });
   const download = Promise.withResolvers<void>();
   const verify = Promise.withResolvers<void>();
   const health = (connectionGeneration: string): DaemonHealthObservation => ({
-    connectionGeneration, protocolVersion: entry === "banner-local" ? 9 : 8, instanceId: fixtureDaemonInstanceId,
+    connectionGeneration, protocolVersion: entry === "banner-local" ? 10 : 9, instanceId: fixtureDaemonInstanceId,
   });
   const newHealth = Promise.withResolvers<DaemonHealthObservation>();
   let newHealthStarted = false;
@@ -127,8 +127,8 @@ async function exercise(entry: Entry) {
   let daemonUpgraded = false;
   const refreshedHealth = Promise.withResolvers<void>();
   const refreshedScopes: ConnectionScope[] = [];
-  const readyV2 = { version: "2.0.0", protocolVersion: 10, minDaemonProtocol: 8 };
-  const readyV3 = { version: "3.0.0", protocolVersion: 11, minDaemonProtocol: 9 };
+  const readyV2 = { version: "2.0.0", protocolVersion: 11, minDaemonProtocol: 9 };
+  const readyV3 = { version: "3.0.0", protocolVersion: 12, minDaemonProtocol: 10 };
   if (combinedCase) updates.ready = readyV3;
   if (entry === "banner-restored" || entry === "update-retry") browser.localStorage.setItem("metheus.dismissedUpdateVersion", readyV2.version);
   if (["banner-restored", "banner-invalidated", "about-install-error"].includes(entry)) {
@@ -137,7 +137,7 @@ async function exercise(entry: Entry) {
   if (entry === "update-retry" || entry === "update-retry-remote" || entry === "update-retry-replaced") {
     updates.recovery = { notice: { kind: "update_failed", version: readyV2.version }, error: null };
     updates.ready = entry === "update-retry-replaced" ? readyV3
-      : entry === "update-retry-remote" ? { ...readyV2, minDaemonProtocol: 9 } : readyV2;
+      : entry === "update-retry-remote" ? { ...readyV2, minDaemonProtocol: 10 } : readyV2;
   } else if (manualRecovery) {
     updates.recovery = { notice: { kind: "manual_daemon_stopped" }, error: null };
   } else if (entry === "failed-update-lifecycle-error" || entry === "applied-update-lifecycle-error") {
@@ -183,7 +183,7 @@ async function exercise(entry: Entry) {
         return null;
       })();
       case "desktop_diagnostics": return {
-        appVersion: "1.2.3", protocolVersion: 8, os: "macos", osVersion: "15.3", arch: "aarch64",
+        appVersion: "1.2.3", protocolVersion: 9, os: "macos", osVersion: "15.3", arch: "aarch64",
         recentErrors: [], lastPanic: null,
       };
       case "open_log_folder": opened.push((payload as { folder: unknown }).folder); return null;
@@ -207,7 +207,7 @@ async function exercise(entry: Entry) {
       case "check_for_app_update": return (async () => {
         updateChecks++;
         if (entry === "protocol-update-check") {
-          await publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol: 10 } });
+          await publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol: 11 } });
           return null;
         }
         const { ready } = updates;
@@ -234,15 +234,15 @@ async function exercise(entry: Entry) {
       }
       case "ensure_local_daemon": {
         checkedAfterStart = daemonStarted;
-        if (daemonRecovery === "unpaired") return { attached: false, managed: false, protocolVersion: 7 };
+        if (daemonRecovery === "unpaired") return { attached: false, managed: false, protocolVersion: 8 };
         return daemonStarted || entry === "banner-local" || ownsManagedDaemon
-          ? { attached: true, managed: daemonStarted || ownsManagedDaemon, protocolVersion: entry === "banner-local" ? 9 : 8 } : null;
+          ? { attached: true, managed: daemonStarted || ownsManagedDaemon, protocolVersion: entry === "banner-local" ? 10 : 9 } : null;
       }
       case "probe_daemon_protocol": {
         if (normalDaemonUpdate) {
           daemonHealthChecks++;
           return { ...health(bootstrap.connectionGeneration),
-            protocolVersion: combinedCase && combinedCase !== "incompatible" && runningNewDaemon ? 9 : 8,
+            protocolVersion: combinedCase && combinedCase !== "incompatible" && runningNewDaemon ? 10 : 9,
             instanceId: wrongDaemonIdentity ? "b85fbca2-bd49-4725-acdf-217db2d1b765" : fixtureDaemonInstanceId };
         }
         if (daemonRecovery) {
@@ -250,7 +250,7 @@ async function exercise(entry: Entry) {
           return {
             ...health(bootstrap.connectionGeneration),
             instanceId: wrongDaemonIdentity ? "b85fbca2-bd49-4725-acdf-217db2d1b765" : fixtureDaemonInstanceId,
-            protocolVersion: runningNewDaemon || bootstrap.connectionGeneration !== "0" ? 8 : 7,
+            protocolVersion: runningNewDaemon || bootstrap.connectionGeneration !== "0" ? 9 : 8,
           };
         }
         if (daemonUpgraded) {
@@ -258,17 +258,17 @@ async function exercise(entry: Entry) {
           refreshedScopes.push(scope);
           return refreshedHealth.promise.then(() => {
             if (healthOffline) throw { code: "shell_daemon_unreachable", message: "fixture health failure" };
-            return { ...health(scope.connectionGeneration), protocolVersion: 9 };
+            return { ...health(scope.connectionGeneration), protocolVersion: 10 };
           });
         }
-        if (entry.startsWith("protocol-update-")) return { ...health(bootstrap.connectionGeneration), protocolVersion: 9 };
+        if (entry.startsWith("protocol-update-")) return { ...health(bootstrap.connectionGeneration), protocolVersion: 10 };
         if ((entry === "banner-remote-mismatch" || entry === "readiness-generation") && bootstrap.connectionGeneration === "1") {
           newHealthStarted = true;
           return newHealth.promise;
         }
         if (entry === "report-protocol-refresh") {
-          if (++protocolProbes === 1) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 6 };
-          return protocolRefresh.promise.then(() => { throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 7 }; });
+          if (++protocolProbes === 1) throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 7 };
+          return protocolRefresh.promise.then(() => { throw { code: "protocol_version_mismatch", baseUrl, protocolVersion: 8 }; });
         }
         return entry === "waiting" ? new Promise(() => {}) : health(bootstrap.connectionGeneration);
       }
@@ -310,11 +310,11 @@ async function exercise(entry: Entry) {
         }
         if (daemonCase === "app-too-old" && runningNewDaemon) return {
           connectionGeneration: scope.connectionGeneration, status: 409,
-          outcome: { kind: "protocol_mismatch", protocolVersion: 9 },
+          outcome: { kind: "protocol_mismatch", protocolVersion: 10 },
         };
         if (daemonUpgraded || entry === "protocol" || entry.startsWith("protocol-update-")) return {
           connectionGeneration: scope.connectionGeneration, status: 409,
-          outcome: { kind: "protocol_mismatch", protocolVersion: entry.startsWith("protocol-update-") ? 9 : 8 },
+          outcome: { kind: "protocol_mismatch", protocolVersion: entry.startsWith("protocol-update-") ? 10 : 9 },
         };
         if (request.path === "/diagnostics") {
           diagnosticsRequests++;
@@ -397,7 +397,7 @@ async function exercise(entry: Entry) {
     assert.doesNotMatch(initial, /Provider types:|daemon\.example/);
     let displayed = initial;
     if (protocolBlocked) {
-      assert.match(displayed, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 8/);
+      assert.match(displayed, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 9/);
     } else {
       await act(async () => label.click());
       displayed = await until(() => {
@@ -678,7 +678,7 @@ async function exercise(entry: Entry) {
     await until(() => protocolProbes === 2 || undefined, "pending protocol recheck");
     const preview = await openReportPreview(root);
     const original = await until(() => preview.querySelector("pre")?.textContent, "original report");
-    assert.match(original, /Protocol version \(\/health\): 6/);
+    assert.match(original, /Protocol version \(\/health\): 7/);
 
     const clipboardWrite = Promise.withResolvers<void>();
     finishClipboardWrite = clipboardWrite.promise;
@@ -686,7 +686,7 @@ async function exercise(entry: Entry) {
     await act(async () => protocolRefresh.resolve());
     const refreshed = await until(() => {
       const text = preview.querySelector("pre")?.textContent;
-      return text?.includes("Protocol version (/health): 7") ? text : undefined;
+      return text?.includes("Protocol version (/health): 8") ? text : undefined;
     }, "report for the refreshed protocol version");
     await act(async () => clipboardWrite.resolve());
     assert.deepEqual(browserRequests, [], "a superseded report does not open GitHub");
@@ -771,7 +771,7 @@ async function exercise(entry: Entry) {
 
   if (entry === "banner-remote-mismatch") {
     await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
-    await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol: 9 } }));
+    await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol: 10 } }));
     const visible = await until(banner, "ready update banner");
     const warning = "Upgrade the remote Agent Daemon to 2.0.0 first so the updated Metheus can connect.";
     assert.match(visible.textContent ?? "", /Upgrade the remote Agent Daemon to 2\.0\.0 first/);
@@ -790,7 +790,7 @@ async function exercise(entry: Entry) {
     assert.deepEqual(installRequests, []);
     await click("Install and restart", visible);
     await until(findConfirmation, "install confirmation");
-    await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol: 10 } }));
+    await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol: 11 } }));
     assert.equal(findConfirmation(), null, "a changed daemon minimum invalidates the pending confirmation");
     await click("Install and restart", visible);
     await until(findConfirmation, "install confirmation for the changed minimum");
@@ -836,9 +836,9 @@ async function exercise(entry: Entry) {
     await until(() => root.textContent?.includes("Settings") || undefined, "connected workspace");
     if (entry === "banner-local") {
       const { daemonHealthProtocol } = await import("../../src/lib/daemonProtocol.ts");
-      assert.equal(daemonHealthProtocol({ expectedOrigin: localUrl, connectionGeneration: bootstrap.connectionGeneration }), 9);
+      assert.equal(daemonHealthProtocol({ expectedOrigin: localUrl, connectionGeneration: bootstrap.connectionGeneration }), 10);
     }
-    const minDaemonProtocol = entry === "banner-remote-missing" ? null : 8;
+    const minDaemonProtocol = entry === "banner-remote-missing" ? null : 9;
     await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol } }));
     const visible = await until(banner, "ready update banner");
     assert.doesNotMatch(visible.textContent ?? "", /Upgrade the remote Agent Daemon|Upgrade instructions/);
@@ -854,9 +854,9 @@ async function exercise(entry: Entry) {
     const { daemonHealthProtocol, ProtocolMismatch } = await import("../../src/lib/daemonProtocol.ts");
     assert.ok(baseUrl);
     const scope = { expectedOrigin: baseUrl, connectionGeneration: bootstrap.connectionGeneration };
-    assert.equal(daemonHealthProtocol(scope), 8);
+    assert.equal(daemonHealthProtocol(scope), 9);
     const warns = entry === "mid-session-update-mismatch" || entry === "mid-session-health-unreachable";
-    const minDaemonProtocol = entry === "mid-session-update-mismatch" ? 10 : entry === "mid-session-health-unreachable-matching" ? 8 : 9;
+    const minDaemonProtocol = entry === "mid-session-update-mismatch" ? 11 : entry === "mid-session-health-unreachable-matching" ? 9 : 10;
     const ready = { ...readyV2, minDaemonProtocol };
     await act(async () => publishUpdate({ activity: { kind: "idle" }, ready }));
     await until(banner, "ready banner before the daemon upgrade");
@@ -871,7 +871,7 @@ async function exercise(entry: Entry) {
     await click("Install and restart", page);
     assert.ok(refreshedScopes.every(probed => probed.expectedOrigin === scope.expectedOrigin && probed.connectionGeneration === scope.connectionGeneration));
     assert.ok(refreshedScopes.length >= 2, "refresh health on entry and before installing");
-    if (!healthOffline) assert.equal(daemonHealthProtocol(scope), 9);
+    if (!healthOffline) assert.equal(daemonHealthProtocol(scope), 10);
     assert.equal(updateChecks, 0);
     assert.equal(page.textContent?.includes(warning), warns);
     assert.deepEqual(installRequests, [warns ? expectedInstallWithWarning(warning) : expectedInstall]);
@@ -885,7 +885,7 @@ async function exercise(entry: Entry) {
       await click("Check for updates", page);
       assert.deepEqual(installRequests, []);
     } else {
-      const minDaemonProtocol = entry === "protocol-update-mismatch" ? 10 : entry === "protocol-update-compatible" ? 9 : null;
+      const minDaemonProtocol = entry === "protocol-update-mismatch" ? 11 : entry === "protocol-update-compatible" ? 10 : null;
       await act(async () => publishUpdate({ activity: { kind: "idle" }, ready: { ...readyV2, minDaemonProtocol } }));
     }
     const warning = "The latest Metheus release is incompatible with this Agent Daemon.";
@@ -960,7 +960,7 @@ async function exercise(entry: Entry) {
       await click("Copy diagnostics");
       const report = await until(() => copied[0], "protocol block diagnostics on the clipboard");
       assert.match(report, /App version: 1\.2\.3/);
-      assert.match(report, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 8/);
+      assert.match(report, /Agent Daemon\nunavailable: protocol_version_mismatch\nProtocol version \(\/health\): 9/);
       assert.doesNotMatch(report, /daemon\.example|Build version:/);
       await reportProblem(root, true);
     }

@@ -8,7 +8,7 @@ This list records MCP connections users can make in Connect Apps and the deploym
 | --- | --- | --- |
 | **Custom MCP** | Streamable HTTP with anonymous access or an `Authorization: Bearer` credential. | Local or remote Agent Daemon when the endpoint is reachable from the daemon host. [Connect Apps setup](../apps/agent-daemon/README.md#connect-apps) |
 
-Official apps currently appear in the bundled catalog with authorization unavailable. This section will list each official app once its connection is enabled. [Bundled catalog](../apps/agent-daemon/src/mcp/mcpCatalog.json) · [Catalog implementation](../apps/agent-daemon/src/mcp/catalog.rs)
+Official apps currently appear in the bundled catalog with authorization unavailable. This section will list each official app once its connection is enabled. [Bundled catalog](../crates/daemon-core/src/mcp/mcpCatalog.json) · [Catalog implementation](../crates/daemon-core/src/mcp/catalog.rs)
 
 ## Phase one
 

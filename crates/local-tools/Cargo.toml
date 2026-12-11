@@ -1,0 +1,30 @@
+[package]
+name = "metheus-local-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+cap-fs-ext.workspace = true
+cap-std.workspace = true
+metheus-credential-redaction.workspace = true
+metheus-private-fs.workspace = true
+sha2 = "0.11"
+tempfile.workspace = true
+thiserror = "2"
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "signal", "time"] }
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
+[lints]
+workspace = true

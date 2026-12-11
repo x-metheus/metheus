@@ -20,7 +20,7 @@
 ## Tests
 
 - Add a test when a requirement or regression needs coverage. Prefer extending an existing test with one representative input per behavior. Use unit tests for isolated behavior and scripted/mocked integration tests for behavior that spans components.
-- During single-issue implementation, run fast deterministic checks only (unit/mocked integration tests, typechecks, Clippy). On multi-ticket `/implement-spec` integration branches, follow the [multi-ticket spec execution](docs/development.md#multi-ticket-spec-execution) workflow (shared exploration pass for 5+ tickets, tiered per-ticket verification, and one pre-PR verification gate). Run live native-window / real-device verification or live external API tests once on the integrated branch before PR merge.
+- During single-issue implementation, run fast deterministic checks only (unit/mocked integration tests, typechecks, Clippy). On multi-ticket `/implement-spec` integration branches, follow the [multi-ticket spec execution](docs/development.md#multi-ticket-spec-execution) workflow (shared exploration pass for 5+ tickets, tiered per-ticket verification, and one pre-PR verification gate).
 
 ## Agent skills
 
@@ -43,6 +43,6 @@ Use the shared root glossary and relevant architecture decisions when exploring 
 - For frontend changes in `apps/metheus/`, follow the [frontend instructions](apps/metheus/AGENTS.md).
 - For code review, apply [CODING_STANDARDS.md](CODING_STANDARDS.md) alongside [rust-best-practices](.agents/skills/rust-best-practices/SKILL.md).
 - Run focused fast tests and applicable Bun or Cargo checks for the affected code. For documentation, check links, paths, commands, and the diff. Report results and blockers.
-- Before merging a PR that changes desktop interactions, native capabilities, or external integrations, run `mise run dev` and any live external API checks once on the integrated branch. Report blockers honestly.
+- Before merging desktop interaction, native capability, or external integration changes, run `mise run dev` once on the integrated branch and verify the affected native window, device, or live API.
 - Run App production builds, packaging, and cross-platform package checks only for explicit release tasks. See the [development guide](docs/development.md#stack-and-verification).
 - Commit, push, merge, or deploy when the user’s request or an authorized project workflow calls for it.

@@ -11,71 +11,45 @@ use metheus_private_fs::{
     create_private_dir_at, ensure_dir_identity, is_regular_file, is_singly_linked_file,
     open_absolute_dir, sweep, Cleanup, FileLease,
 };
-use rig_tools::LineFilter;
-use serde::Deserialize;
+use metheus_protocol::target_device::{
+    CredentialDetail, CredentialPayload, MAX_CREDENTIAL_PAYLOAD_BYTES,
+};
 use zeroize::Zeroizing;
 
 pub(super) const FILE_ENV_PREFIX: &str = "METHEUS_CREDENTIAL_FILE_";
-pub(super) const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
 const MAX_ATTACHMENTS: usize = 8;
 const DIRECTORY_PREFIX: &str = "execution-";
 const CLEANUP: Cleanup = Cleanup::TruncateWritten {
-    max_bytes: MAX_PAYLOAD_BYTES as u64,
+    max_bytes: MAX_CREDENTIAL_PAYLOAD_BYTES as u64,
 };
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Detail {
-    credential_labels: Vec<String>,
-    field_names: Vec<String>,
-    plaintext_command_access: bool,
-}
-
-impl Detail {
-    pub(super) fn fields(&self) -> usize {
-        self.field_names.len()
-    }
-
-    pub(super) fn warning(&self) -> Option<String> {
-        if !self.plaintext_command_access
-            || self.credential_labels.is_empty()
-            || self.credential_labels.len() != self.field_names.len()
-        {
-            return None;
-        }
-        use std::fmt::Write;
-        let mut warning = String::from(
+pub(super) fn warning(detail: &CredentialDetail) -> String {
+    use std::fmt::Write;
+    let mut warning = String::from(
             "\n\nThis command receives plaintext credentials. It may copy them or return them to the Bot after the temporary files are deleted.\n\nCredential fields, in file order:",
         );
-        for (index, (label, name)) in self
-            .credential_labels
-            .iter()
-            .zip(&self.field_names)
-            .enumerate()
-        {
-            let _ = write!(
-                warning,
-                "\n{FILE_ENV_PREFIX}{}: {label:?} / {name:?}",
-                index + 1
-            );
-        }
-        Some(warning)
+    for (index, (label, name)) in detail
+        .credential_labels
+        .iter()
+        .zip(&detail.field_names)
+        .enumerate()
+    {
+        let _ = write!(
+            warning,
+            "\n{FILE_ENV_PREFIX}{}: {label:?} / {name:?}",
+            index + 1
+        );
     }
+    warning
 }
 
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct Field(#[serde(deserialize_with = "field")] Zeroizing<String>);
-
-fn field<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Zeroizing<String>, D::Error> {
-    String::deserialize(input).map(Zeroizing::new)
-}
-
-pub(super) struct Payload(Vec<Field>);
+pub(super) struct Payload(Vec<Zeroizing<String>>);
 
 impl Payload {
-    pub(super) fn parse(bytes: Zeroizing<Vec<u8>>, fields: usize) -> Option<Self> {
-        let values: Vec<Field> = serde_json::from_slice(&bytes).ok()?;
+    pub(super) fn parse(bytes: &[u8], fields: usize) -> Option<Self> {
+        let values = serde_json::from_slice::<CredentialPayload>(bytes)
+            .ok()?
+            .into_values();
         (values.len() == fields && (1..=MAX_ATTACHMENTS).contains(&fields)).then_some(Self(values))
     }
 }
@@ -134,7 +108,7 @@ impl CredentialFiles {
             .0
             .iter()
             .enumerate()
-            .map(|(index, Field(value))| lease.write(&(index + 1).to_string(), value))
+            .map(|(index, value)| lease.write(&(index + 1).to_string(), value))
             .collect::<io::Result<_>>()?;
         Ok(Attachment {
             paths,
@@ -202,12 +176,11 @@ impl Attachment {
         self.paths.iter().map(PathBuf::as_path)
     }
 
-    pub(super) fn output_filter(&self, payload: Payload) -> LineFilter {
-        let scrubber = Scrubber::for_lines(
-            payload.0.into_iter().map(|Field(value)| value),
+    pub(super) fn scrubber(&self, payload: Payload) -> Scrubber {
+        Scrubber::for_lines(
+            payload.0,
             self.paths().map(|path| path.to_string_lossy().into_owned()),
-        );
-        LineFilter::new(move |line| scrubber.redact(line))
+        )
     }
 }
 
@@ -239,7 +212,7 @@ mod tests {
             let moved = fixture.path().join("moved");
             fs::rename(&root, &moved).unwrap();
             fs::create_dir(&root).unwrap();
-            let payload = Payload::parse(br#"["fixture"]"#.to_vec().into(), 1).unwrap();
+            let payload = Payload::parse(br#"["fixture"]"#, 1).unwrap();
             assert!(first.attach(&payload).is_err());
             assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
             fs::remove_dir(&root).unwrap();

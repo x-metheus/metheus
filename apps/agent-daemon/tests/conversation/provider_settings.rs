@@ -348,6 +348,11 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         json!({"models": [MODEL]})
     );
 
+    assert_eq!(
+        status(&client, &daemon, device_token).await,
+        json!({"configurations": [], "currentId": null})
+    );
+
     let mut first = connection;
     first["name"] = json!("First");
     first["model"] = json!(MODEL);
@@ -442,6 +447,8 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let response = activate("?confirmSwitch=true").send().await.unwrap();
     let activated = settings_json(response, StatusCode::OK).await;
     assert_eq!(activated["currentId"], second_id);
+    assert_eq!(activated["configurations"], second_saved["configurations"]);
+    upstream.assert_no_discovery();
     let second_bot = daemon.create(&client).await;
     let mut anonymous = ReplyStream::new(
         daemon

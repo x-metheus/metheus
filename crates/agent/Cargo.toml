@@ -1,0 +1,51 @@
+[package]
+name = "metheus-agent"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64.workspace = true
+bevy_ecs = { version = "=0.20.1", default-features = false }
+bevy_log = "=0.20.1"
+bevy_tasks = { version = "=0.20.1", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ego-tree = "0.11"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+metheus-credential-redaction.workspace = true
+metheus-daemon-core = { workspace = true, default-features = false }
+metheus-egress.workspace = true
+metheus-local-tools.workspace = true
+metheus-private-fs.workspace = true
+metheus-protocol.workspace = true
+mime = "0.3"
+reqwest = { workspace = true, features = ["json", "rustls"] }
+rig-basics = { version = "=0.47.1", default-features = false }
+rig-core = { version = "=0.47.1", default-features = false, features = ["reqwest", "rustls"] }
+rig-ecs = "=0.47.1"
+rig-harness = "=0.47.1"
+rig-reqwest = "=0.47.1"
+schemars = "1"
+scraper = { version = "0.27", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "process", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+unicode-ident = "1"
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+metheus-daemon-core = { workspace = true, default-features = false, features = ["test-util"] }
+metheus-daemon-instance = { workspace = true, features = ["test-util"] }
+oauth2 = { version = "5", default-features = false }
+rusqlite = "0.32.1"
+tokio = { workspace = true, features = ["net", "test-util"] }
+
+[lints]
+workspace = true

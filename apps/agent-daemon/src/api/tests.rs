@@ -7,15 +7,14 @@ use std::time::{Duration, Instant};
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::Client;
-use rig_harness::prelude::Wake;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::*;
-use crate::agent::AgentCommand;
 use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
 use crate::instance::Instance;
+use crate::runtime_port::{RuntimeCommand, test_support::NoPlanning};
 use crate::token_digest;
 use crate::updates::{Checker, Startup, Updates};
 
@@ -46,7 +45,7 @@ impl Fixture {
         let (updates, checker) = Updates::prepare(startup);
         let store = Store::open(&instance.database).unwrap();
         let (outgoing, commands) = conversation_writer::channel();
-        let desktops = Desktops::new(store.clone());
+        let desktops = TargetDevices::new(store.clone());
         let recall = Recall::start(&tokio::runtime::Handle::current(), None, store.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -127,11 +126,11 @@ impl Fixture {
             .unwrap()
     }
 
-    fn run(&mut self, turns: mpsc::UnboundedSender<AgentCommand>) -> tokio::task::JoinHandle<()> {
+    fn run(&mut self, turns: mpsc::UnboundedSender<RuntimeCommand>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(conversation_writer::run(
             self.store.clone(),
-            turns,
-            Wake::default(),
+            Arc::new(turns),
+            NoPlanning,
             self.commands.take().unwrap(),
             self.recall.clone(),
             ConversationStartup::default(),
@@ -198,17 +197,17 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
     for rejected in [
         paired(),
         paired().header(PROTOCOL_VERSION_HEADER, "invalid"),
-        paired().header(PROTOCOL_VERSION_HEADER, 7),
+        paired().header(PROTOCOL_VERSION_HEADER, 8),
         paired()
-            .header(PROTOCOL_VERSION_HEADER, 8)
-            .header(PROTOCOL_VERSION_HEADER, 8),
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
     ] {
         let response = rejected.send().await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["code"], "protocol_version_mismatch");
     }
-    for version in [8, PROTOCOL_VERSION, 9] {
+    for version in [PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
         let response = paired()
             .header(PROTOCOL_VERSION_HEADER, version)
             .send()
@@ -285,7 +284,7 @@ async fn diagnostics_returns_only_the_documented_fields() {
         body,
         json!({
             "buildVersion": expected_build_version,
-            "protocolVersion": 8,
+            "protocolVersion": 9,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "redacted"},
