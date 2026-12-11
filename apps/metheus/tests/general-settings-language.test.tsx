@@ -16,7 +16,7 @@ import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import type { AgentSettings, BotCardPart, BotPermissionSettings, ConversationSnapshot, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { useSyncAppearance } from "../src/lib/appearance.ts";
-import { setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
+import { closeSettings, setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaemon.ts";
@@ -789,7 +789,7 @@ test("Settings search shows results for a localized section title and an English
 
     await searchFor("API key");
     expect(resultLabels()).toEqual(["プロバイダー設定、プロバイダー"]);
-  }, <Settings />);
+  }, <Settings />).finally(closeSettings);
 });
 
 test("the Credential Vault formats the last-used date in the Display Language", async () => {
