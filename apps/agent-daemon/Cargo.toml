@@ -7,13 +7,7 @@ publish = false
 
 [features]
 default = ["recall"]
-recall = [
-    "dep:fastembed",
-    "dep:ort",
-    "dep:rayon",
-    "dep:rig-fastembed",
-    "futures/executor",
-]
+recall = ["dep:fastembed", "dep:ort", "dep:rayon"]
 
 [dependencies]
 anyhow = "1"
@@ -29,7 +23,7 @@ chrono-tz = "0.10"
 regex = "1"
 ego-tree = "0.11"
 encoding_rs = "0.8"
-fastembed = { version = "=4.9.1", default-features = false, optional = true }
+fastembed = { version = "=4.9.1", default-features = false, features = ["ort-download-binaries"], optional = true }
 flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
@@ -48,7 +42,6 @@ reqwest = { workspace = true, features = ["json", "rustls"] }
 rig-basics = { version = "=0.47.1", default-features = false }
 rig-core = { workspace = true, features = ["reqwest", "rustls"] }
 rig-ecs = "=0.47.1"
-rig-fastembed = { version = "=0.47.1", default-features = false, features = ["ort-download-binaries"], optional = true }
 rig-harness = "=0.47.1"
 rig-reqwest = "=0.47.1"
 ring = "0.17"

@@ -12,6 +12,7 @@ pub(crate) mod http_request;
 pub(crate) mod memory;
 pub(crate) mod providers;
 pub(crate) mod read_retry;
+pub(crate) mod recall;
 mod recovery;
 mod redirect;
 pub(crate) mod reply_images;
