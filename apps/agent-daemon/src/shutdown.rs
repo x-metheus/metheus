@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,10 +12,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use bevy_ecs::resource::Resource;
 use futures::StreamExt;
-use metheus_daemon_instance::{MANAGED_SHUTDOWN_TOKEN_HEADER, ManagedSessionIdentity};
+use metheus_daemon_instance::{
+    MANAGED_SHUTDOWN_TOKEN_HEADER, ManagedProcess, ManagedSessionIdentity,
+};
 use rig_harness::prelude::Wake;
 use ring::digest::{self, Digest};
-use serde::Serialize;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, RwLock, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -24,13 +26,6 @@ use crate::conversation_writer::ConversationWriter;
 use crate::store::Store;
 
 const BUDGET: Duration = Duration::from_secs(5);
-
-#[derive(Serialize)]
-struct ManagedProcess {
-    #[serde(flatten)]
-    identity: ManagedSessionIdentity,
-    pid: u32,
-}
 
 /// Running daemon tasks and storage that must be stopped in shutdown order.
 pub(crate) struct Drain {
@@ -97,6 +92,7 @@ impl Shutdown {
             .route("/internal/shutdown", post(request_shutdown))
             .with_state(self.clone());
         if let Some(identity) = session {
+            let pid = NonZeroU32::new(std::process::id()).expect("the daemon has a nonzero PID");
             internal = internal.route(
                 "/internal/managed-session",
                 get(move || async move {
@@ -104,7 +100,7 @@ impl Shutdown {
                         [(header::CACHE_CONTROL, "no-store")],
                         Json(ManagedProcess {
                             identity,
-                            pid: std::process::id(),
+                            pid: Some(pid),
                         }),
                     )
                 }),

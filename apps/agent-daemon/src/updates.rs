@@ -23,6 +23,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use url::Url;
 
 use self::install::Installer;
+use crate::config::Config;
 use crate::shutdown::Shutdown;
 use crate::{logging, network};
 
@@ -53,7 +54,7 @@ pub(crate) struct Startup<'a> {
 
 impl<'a> Startup<'a> {
     pub(crate) fn release(
-        config: &metheus_daemon_instance::Config,
+        config: &Config,
         launch: &'a crate::Launch,
         managed: Option<&str>,
     ) -> Self {
@@ -121,19 +122,24 @@ impl InstallError {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "DaemonUpdateStatus")]
 pub(crate) struct Status {
     version: &'static str,
     state: State,
 }
 
 #[derive(Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "DaemonUpdateState", tag = "kind", rename_all = "snake_case")]
 enum State {
     Idle,
     Downloading {
+        #[cfg_attr(test, specta(type = String))]
         version: Version,
     },
     Ready {
+        #[cfg_attr(test, specta(type = String))]
         version: Version,
         #[serde(skip)]
         cache: PathBuf,
@@ -144,6 +150,8 @@ enum State {
 }
 
 #[derive(Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "DaemonUpdateUnavailable")]
 enum Unavailable {
     #[serde(rename = "self_update_disabled")]
     Disabled,

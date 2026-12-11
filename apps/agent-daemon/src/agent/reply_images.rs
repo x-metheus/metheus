@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
+use metheus_private_fs::open_absolute_dir;
 use rig_harness::prelude::*;
 use rig_harness::rig_tools::workspace::{Local, Workspace};
 use schemars::JsonSchema;
@@ -223,8 +224,8 @@ async fn load_images(
             operation: format!("{:?}", Local.canonical(&workspace.join(path))),
             arguments: ReviewArguments::DaemonHost(json!({"path": path})),
         };
-        let revision = match approvals::authorize(&store, proposal, check.clone()).await {
-            Ok(Some(revision)) => revision,
+        let revision = match approvals::authorize_attempt(&store, proposal, check.clone()).await {
+            Ok(Some(authorization)) => authorization.revision(),
             Ok(None) => {
                 return Err(format!(
                     "Reading {path:?} was denied or its approval expired."
@@ -259,7 +260,7 @@ async fn load_images(
 }
 
 fn read_images(workspace: &Path, paths: &[String]) -> Result<Vec<Stored>, String> {
-    let root = workspace_path::open_workspace(workspace)
+    let root = open_absolute_dir(workspace)
         .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
     let mut images = Vec::with_capacity(paths.len());
     for path in paths {

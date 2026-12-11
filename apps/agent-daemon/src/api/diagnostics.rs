@@ -3,7 +3,8 @@
 use std::env::consts;
 
 use axum::{Extension, Json, Router, routing::get};
-use metheus_daemon_instance::{PROTOCOL_VERSION, os_version};
+use metheus_logging::os_version;
+use metheus_protocol::PROTOCOL_VERSION;
 use metheus_protocol::diagnostics::DaemonDiagnostics;
 
 use super::{Daemon, DiagnosticsSource};

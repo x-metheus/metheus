@@ -14,11 +14,11 @@ import { waitForText } from "./helpers/waitForText.ts";
 const custom: McpApp = {
   id: "custom-fixture", name: "Editorial MCP", description: "Brings together our team notes.",
   endpoint: "https://example.test/mcp", account: null, authentication: "none", hasCredential: false,
-  permission: "automatic_review", status: "connected", tools: [],
+  permission: "automatic_review", status: "connected", tools: [], connectionCount: 1,
 };
 const official: McpApp = {
   ...custom, id: "official-fixture", name: "Asana", description: "Asana tasks from the daemon’s older catalog.",
-  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable",
+  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable", connectionCount: 0, connections: [],
   official: {
     serviceId: "asana", category: "Project management",
     documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
@@ -34,7 +34,7 @@ const local: LocalDaemonController = {
 const daemon = "https://daemon.example";
 const diagnostic = "English operator diagnostic";
 
-async function withStore(responses: Response[], run: (browser: Window) => Promise<void>, language = "en") {
+async function withStore(responses: Response[], run: (browser: Window, client: QueryClient) => Promise<void>, language = "en") {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const mount = browser.document.createElement("div");
   browser.document.body.append(mount);
@@ -61,12 +61,14 @@ async function withStore(responses: Response[], run: (browser: Window) => Promis
   try {
     await act(async () => root.render(
       <DisplayLanguageProvider preferredLanguages={[language]}>
-        <GeneralSettings local={local} />
-        <QueryClientProvider client={client}><ConnectApps scope={{ expectedOrigin: daemon, connectionGeneration: "0" }} /></QueryClientProvider>
+        <QueryClientProvider client={client}>
+          <GeneralSettings local={local} />
+          <ConnectApps scope={{ expectedOrigin: daemon, connectionGeneration: "0" }} />
+        </QueryClientProvider>
       </DisplayLanguageProvider>,
     ));
-    await run(browser);
-    return fetcher.mock.calls.map(([url, options]) => ({ url, method: options?.method ?? "GET" }));
+    await run(browser, client);
+    return fetcher.mock.calls.map(([url, options]) => ({ url, method: options?.method ?? "GET", body: options?.body }));
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -108,16 +110,24 @@ test("changing the Display Language translates official MCP listings and setup n
   });
 });
 
-test("the MCP App Store explains an invalid URL beside the endpoint input", async () => {
+test("a rejected bearer-token save shows the endpoint error without retaining mutation variables", async () => {
+  const app: McpApp = { ...custom, authentication: "bearer", hasCredential: true };
   const rejected = Response.json({
     code: "mcp_endpoint_invalid", params: { max_bytes: 4096 }, field: "endpoint", message: diagnostic,
   }, { status: 400 });
-  await withStore([Response.json([custom]), Response.json(custom), rejected], async browser => {
-    const details = `button[aria-label="${custom.name} の詳細"]`;
-    await waitForText(() => browser.document.body.textContent, custom.name);
+  const token = "fixture-mcp-bearer-token";
+  const requests = await withStore([Response.json([app]), Response.json(app), rejected], async (browser, client) => {
+    const details = `button[aria-label="${app.name} の詳細"]`;
+    await waitForText(() => browser.document.body.textContent, app.name);
     await click(browser, details);
-    await waitForText(() => browser.document.body.textContent, custom.endpoint);
+    await waitForText(() => browser.document.body.textContent, app.endpoint);
     await click(browser, '[role="dialog"] button', "編集");
+    const credential = browser.document.getElementById("mcp-credential")!;
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")!.set!;
+      setValue.call(credential, token);
+      credential.dispatchEvent(new browser.Event("input", { bubbles: true }));
+    });
     await click(browser, 'button[type="submit"]');
     const message = "HTTP または HTTPS の URL を入力してください。";
     await waitForText(() => browser.document.body.textContent, message);
@@ -127,11 +137,17 @@ test("the MCP App Store explains an invalid URL beside the endpoint input", asyn
     expect(description).toContain(message);
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(browser.document.body.textContent).not.toContain(diagnostic);
+    const mutations = client.getMutationCache().getAll();
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]?.state.status).toBe("error");
+    expect(mutations[0]?.state.variables).toBeUndefined();
   }, "ja");
+  const save = requests.find(request => request.method === "PUT" && request.url === `${daemon}/settings/mcp/${app.id}`);
+  expect(JSON.parse(String(save?.body))).toHaveProperty("credential", token);
 });
 
 test("a missing Bearer token is explained beside the credential field", async () => {
-  const disconnected: McpApp = { ...custom, authentication: "bearer", status: "authorization_required" };
+  const disconnected: McpApp = { ...custom, authentication: "bearer", status: "authorization_required", connectionCount: 0 };
   await withStore([Response.json([disconnected]), Response.json(disconnected)], async browser => {
     await waitForText(() => browser.document.body.textContent, custom.name);
     await click(browser, `button[aria-label="Details for ${custom.name}"]`);
@@ -155,12 +171,22 @@ test("the MCP App Store renders unreadable list responses as coded problems", as
 
 test("the MCP App Store renders denied authorization and can start a new attempt", async () => {
   const app: McpApp = {
-    ...official,
+    ...official, status: "not_connected",
     official: { serviceId: "asana", category: "Project management", documentationUrl: "https://example.test/docs", authorizationMode: "direct" },
   };
   const start = () => Response.json({ id: "attempt", authorizationUrl: "https://mcp.example/authorize" });
   const denied = Response.json({ status: "denied", problem: { code: "mcp_authorization_denied", message: diagnostic } });
-  const connected: McpApp = { ...app, status: "connected" };
+  const account = "Design workspace";
+  const connected: McpApp = {
+    ...app, status: "connected", hasCredential: true, connectionCount: 1,
+    connections: [{
+      id: "asana-design", account, status: "connected", tools: [],
+      identity: {
+        accountId: "account-1", accountName: "Morgan", accountEmail: "morgan@example.com",
+        workspaceId: "workspace-1", workspaceName: account,
+      },
+    }],
+  };
   const requests = await withStore([
     Response.json([app]), Response.json(app), start(), denied, new Response(null, { status: 204 }),
     start(), Response.json({ status: "connected" }), Response.json([connected]), Response.json(connected),
@@ -174,6 +200,10 @@ test("the MCP App Store renders denied authorization and can start a new attempt
     expect(browser.document.body.textContent).not.toContain(diagnostic);
     await click(browser, '[role="dialog"] button', "Try again");
     await waitForText(() => browser.document.body.textContent, "1 connected");
+    await waitForText(() => browser.document.querySelector('[role="dialog"] li h4')?.textContent ?? "", account);
+    const controls = browser.document.querySelector(`[role="dialog"] li [role="group"][aria-label="Manage ${account}"]`);
+    expect(controls?.textContent).toContain("Reconnect");
+    expect(controls?.textContent).toContain("Disconnect");
     expect(browser.document.body.textContent).not.toContain(message);
   });
   expect(requests.filter(request => request.method === "POST" && request.url === `${daemon}/settings/mcp/${app.id}/authorization`)).toHaveLength(2);

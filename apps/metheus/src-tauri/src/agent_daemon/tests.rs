@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use metheus_daemon_instance::ManagedSessionIdentity;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener as AsyncTcpListener, TcpSocket};
 
@@ -174,7 +176,7 @@ async fn login_skips_daemon_home_unless_paired_local_and_explicitly_background()
     let profile = tempfile::tempdir().unwrap();
     let home = profile.path().join(".metheus");
     fs::create_dir(&home).unwrap();
-    fs::write(home.join("config.toml"), "invalid-setting = true").unwrap();
+    fs::write(home.join("config.toml"), "listen_port = [").unwrap();
     let registrar = TestRegistrar::default();
     let paired = LocalDaemon::new(
         profile.path().into(),
@@ -215,12 +217,12 @@ async fn login_skips_daemon_home_unless_paired_local_and_explicitly_background()
 }
 
 #[test]
-fn local_launch_rejects_an_unknown_config_setting() {
+fn local_launch_rejects_an_invalid_listen_port() {
     let fixture = tempfile::tempdir().unwrap();
     let directory = fixture.path().join("instance");
     let daemon = launcher(fixture.path(), &directory);
     fs::create_dir(&directory).unwrap();
-    fs::write(directory.join("config.toml"), "unknown_setting = true\n").unwrap();
+    fs::write(directory.join("config.toml"), "listen_port = 'invalid'\n").unwrap();
     let error = daemon
         .start_if_needed(LaunchIntent::Pair, LaunchMode::Normal)
         .unwrap_err();
@@ -343,7 +345,18 @@ async fn reconnect_only_marks_the_active_managed_boot_as_managed() {
         .await
         .unwrap();
     let address = listener.local_addr().unwrap();
-    configure(&home, address.port());
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "listen_port = {}\nfuture_daemon_setting = true\n",
+            address.port()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        configured_address(&DaemonHome::at(&home).unwrap()).unwrap(),
+        address
+    );
     let daemon = LocalDaemon::new(
         profile.path().into(),
         None,
@@ -497,11 +510,17 @@ impl ManagedStopFixture {
             boot: Uuid::new_v4(),
             token: URL_SAFE_NO_PAD.encode([3; 32]),
         };
-        let mut record = serde_json::json!({
-            "instanceId": fixture.instance, "bootId": fixture.boot, "token": fixture.token,
-        });
-        if let Some(address) = address {
-            record["address"] = serde_json::json!(address);
+        let mut record = serde_json::to_value(SessionFile {
+            identity: ManagedSessionIdentity {
+                instance_id: fixture.instance,
+                boot_id: fixture.boot,
+            },
+            token: fixture.token.clone(),
+            address,
+        })
+        .unwrap();
+        if address.is_none() {
+            record.as_object_mut().unwrap().remove("address");
         }
         fs::write(fixture.session(), record.to_string()).unwrap();
         fixture
@@ -511,7 +530,7 @@ impl ManagedStopFixture {
         self.profile.path().join(MANAGED_SESSION_FILE)
     }
 
-    async fn report_process(&self, listener: &AsyncTcpListener) {
+    async fn report_process(&self, listener: &AsyncTcpListener, pid: &serde_json::Value) {
         report_health(listener, SERVICE, self.instance).await;
         let mut stream = accept_authenticated_request(
             listener,
@@ -520,7 +539,9 @@ impl ManagedStopFixture {
         )
         .await;
         let body = serde_json::json!({
-            "instanceId": self.instance, "bootId": self.boot, "pid": MANAGED_PID,
+            "instanceId": self.instance,
+            "bootId": self.boot,
+            "pid": pid,
         });
         write_health(&mut stream, &body.to_string()).await;
     }
@@ -558,7 +579,8 @@ async fn stopping_the_confirmed_daemon_waits_for_process_exit_after_session_clea
         })
     });
     let result = tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
-        let (target, ()) = tokio::join!(prepare, fixture.report_process(&listener));
+        let pid = MANAGED_PID.into();
+        let (target, ()) = tokio::join!(prepare, fixture.report_process(&listener, &pid));
         let target = target
             .unwrap()
             .expect("authenticate the running daemon before confirmation");
@@ -592,6 +614,48 @@ async fn stopping_the_confirmed_daemon_waits_for_process_exit_after_session_clea
     .expect("the stop should finish after the process exits");
     assert_eq!(result.unwrap(), ManagedStopOutcome::Stopped);
     assert!(daemon.home.get().is_none());
+}
+
+#[tokio::test]
+async fn app_bound_exit_leaves_the_daemon_running_when_it_reports_a_zero_pid() {
+    let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = ManagedStopFixture::new(Some(address));
+    let home = fixture.profile.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("instance-id"), fixture.instance.to_string()).unwrap();
+    configure(&home, address.port());
+    let daemon = LocalDaemon::new(
+        fixture.profile.path().into(),
+        None,
+        DaemonHome::at(&home),
+        Some((fixture.instance, local_origin(address))),
+    );
+    daemon
+        .set_lifecycle_mode(LocalLifecycleMode::AppBound, &TestRegistrar::default())
+        .unwrap();
+
+    let (finished, wait_for_exit) = tokio::sync::oneshot::channel();
+    let (result, ()) = tokio::join!(
+        async {
+            let result = daemon.shutdown_on_exit().await;
+            finished.send(()).unwrap();
+            result
+        },
+        async {
+            fixture.report_process(&listener, &0.into()).await;
+            tokio::select! {
+                _ = fixture.accept_shutdown(&listener) => {
+                    panic!("app-bound exit sent shutdown for a daemon reporting pid 0");
+                }
+                result = wait_for_exit => result.unwrap(),
+            }
+        },
+    );
+    result.unwrap();
+    assert!(fixture.session().exists());
 }
 
 #[tokio::test]
@@ -763,7 +827,7 @@ async fn a_failed_shutdown_of_a_daemon_with_a_legacy_record_returns_a_coded_erro
     let (result, ()) = tokio::join!(
         daemon.stop_managed_daemon_with(ManagedStopScope::Update, |_| Ok(|| Ok(false))),
         async {
-            fixture.report_process(&listener).await;
+            fixture.report_process(&listener, &MANAGED_PID.into()).await;
             let mut stream = fixture.accept_shutdown(&listener).await;
             stream
                 .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -777,7 +841,7 @@ async fn a_failed_shutdown_of_a_daemon_with_a_legacy_record_returns_a_coded_erro
 }
 
 #[tokio::test]
-async fn an_update_cannot_stop_an_authenticated_legacy_daemon_without_a_pid() {
+async fn an_update_cannot_stop_an_authenticated_daemon_without_a_valid_pid() {
     let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -790,20 +854,43 @@ async fn an_update_cannot_stop_an_authenticated_legacy_daemon_without_a_pid() {
             local_origin(listener.local_addr().unwrap()),
         )),
     );
-    let (result, ()) = tokio::join!(
-        daemon.stop_managed_daemon(ManagedStopScope::Update),
-        async {
-            report_health(&listener, SERVICE, fixture.instance).await;
-            report_managed_session(
-                &listener,
-                &fixture.token,
-                Some((fixture.instance, fixture.boot)),
-            )
-            .await;
-        }
-    );
-    let error = serde_json::to_value(result.unwrap_err()).unwrap();
-    assert_eq!(error["code"], "shell_update_daemon_stop_failed");
+    let missing_pid = "The Agent Daemon did not report a process ID";
+    for (pid, output) in [
+        (None, missing_pid),
+        (Some(serde_json::Value::Null), missing_pid),
+        (
+            Some(0.into()),
+            "Could not read the local Agent Daemon's managed session",
+        ),
+    ] {
+        let (result, ()) = tokio::join!(
+            daemon.stop_managed_daemon_with(
+                ManagedStopScope::Update,
+                |_| -> std::io::Result<fn() -> std::io::Result<bool>> {
+                    panic!("an unavailable PID must not open a process watcher")
+                }
+            ),
+            async {
+                if let Some(pid) = &pid {
+                    fixture.report_process(&listener, pid).await;
+                } else {
+                    report_health(&listener, SERVICE, fixture.instance).await;
+                    report_managed_session(
+                        &listener,
+                        &fixture.token,
+                        Some((fixture.instance, fixture.boot)),
+                    )
+                    .await;
+                }
+            }
+        );
+        let error = serde_json::to_value(result.unwrap_err()).unwrap();
+        assert_eq!(
+            error["code"], "shell_update_daemon_stop_failed",
+            "pid {pid:?}"
+        );
+        assert_eq!(error["output"], output, "pid {pid:?}");
+    }
     assert!(matches!(
         listener.into_std().unwrap().accept(),
         Err(error) if error.kind() == ErrorKind::WouldBlock

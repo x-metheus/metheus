@@ -13,9 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build packaged Linux app in pinned container
-        run: bash tools/release/build-linux-app.sh
+        run: bash tools/release/linux-app/build.sh
       - name: Smoke packaged AppImage in private WebKitGTK session
-        run: bash tools/release/smoke-linux-app.sh .lane/dist/metheus_0.1.0_amd64.AppImage
+        run: bash tools/release/linux-app/smoke.sh .lane/dist/metheus_0.1.0_amd64.AppImage
       - name: Prove signed updates and tamper refusal in packaged WebKitGTK
         run: bash tools/release/linux-app/updater-smoke.sh
       - uses: actions/upload-artifact@v4

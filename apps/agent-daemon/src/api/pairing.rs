@@ -1,6 +1,6 @@
 //! Operator pairing and revocable, per-device authorization.
 
-use std::{collections::HashMap, sync::Arc, time::SystemTime};
+use std::{collections::HashMap, io, sync::Arc, time::SystemTime};
 
 use axum::{
     Json, Router,
@@ -11,11 +11,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
-use metheus_daemon_instance::{
+use metheus_daemon_instance::generate_token;
+use metheus_protocol::{
     Health, MIN_CLIENT_PROTOCOL_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
 };
 use ring::digest::Digest;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, watch};
@@ -27,7 +30,7 @@ use super::{
     store_error,
 };
 use crate::store::{Device, Store};
-use crate::{random_secret, token_digest as hash};
+use crate::token_digest as hash;
 
 const PAIRING_TTL_SECS: u64 = 600;
 const DEVICE_NAME_MAX_BYTES: u32 = 120;
@@ -193,7 +196,18 @@ async fn no_store(request: Request, next: Next) -> Response {
     uncached(next.run(request).await)
 }
 
+#[cfg(test)]
+pub(super) fn register_response_types(types: specta::Types) -> specta::Types {
+    types
+        .register::<Health>()
+        .register::<ProtocolMismatch>()
+        .register::<Issued>()
+        .register::<Paired>()
+        .register::<Devices>()
+}
+
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 struct ProtocolMismatch {
     code: &'static str,
     message: &'static str,
@@ -215,9 +229,11 @@ struct Name {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "PairingCode", rename_all = "camelCase")]
 struct Issued {
     code: String,
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     expires_at: u64,
 }
 
@@ -252,7 +268,7 @@ async fn issue(
             "name",
         ));
     }
-    let code = secret::<16>()?;
+    let code = pairing_secret(generate_pairing_code())?;
     let now = now();
     let expires_at = now + PAIRING_TTL_SECS;
     daemon
@@ -271,6 +287,8 @@ struct Exchange {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "PairingExchange")]
 struct Paired {
     token: String,
     device: Device,
@@ -285,7 +303,7 @@ async fn exchange(
     State(daemon): State<Daemon>,
     RequestJson(input): RequestJson<Exchange>,
 ) -> Result<Json<Paired>, ApiError> {
-    let token = secret::<32>()?;
+    let token = pairing_secret(generate_token())?;
     let device = daemon
         .store
         .exchange_pairing_code(
@@ -344,6 +362,8 @@ async fn revoke(
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "PairedDevices")]
 struct Devices {
     devices: Vec<Device>,
 }
@@ -355,8 +375,16 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn secret<const BYTES: usize>() -> Result<String, ApiError> {
-    random_secret::<BYTES>().map_err(|error| {
+fn generate_pairing_code() -> io::Result<String> {
+    let mut bytes = zeroize::Zeroizing::new([0; 16]);
+    SystemRandom::new()
+        .fill(bytes.as_mut())
+        .map_err(|_| io::Error::other("system_random_unavailable"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes.as_ref()))
+}
+
+fn pairing_secret(secret: io::Result<String>) -> Result<String, ApiError> {
+    secret.map_err(|error| {
         tracing::error!(error_code = "request_pairing_secret_failed", %error, "Could not generate a pairing secret");
         ApiError::coded(
             StatusCode::INTERNAL_SERVER_ERROR,

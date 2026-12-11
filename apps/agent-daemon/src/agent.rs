@@ -21,7 +21,9 @@ mod tool_observability;
 mod web_fetch;
 mod work_control;
 
+pub(crate) use bot_questions::ASK_QUESTION;
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};
+pub(crate) use scheduled_tasks::TOOL as SCHEDULED_TASKS;
 
 use std::future::Future;
 use std::path::Path;

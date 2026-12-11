@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
-use metheus_credential_files::{ensure_dir_identity, open_dir};
+use metheus_private_fs::{ensure_dir_identity, open_dir};
 use zeroize::Zeroizing;
 
 use super::{MasterKey, ProtectionError};

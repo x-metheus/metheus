@@ -97,6 +97,18 @@ function command(args: string[], env = process.env) {
   assert.equal(child.exitCode, 0, child.stderr.toString());
   return child.stdout.toString();
 }
+// Only the wire fields used by this standalone smoke script.
+type Health = { service: string; instanceId: string; protocolVersion: number };
+type PairingCode = { code: string };
+type PairingExchange = { token: string };
+type PairedDevices = { devices: unknown[] };
+type RecallAvailability = { status: "loading" | "ready" | "unavailable" };
+type ConversationSnapshot = {
+  items: (
+    | { kind: "message"; message: { text: string } }
+    | { kind: "approval" | "credential_request" }
+  )[];
+};
 type DeviceAuthorization = { token: string; protocolVersion: number };
 
 async function request(origin: string, route: string, authorization?: string | DeviceAuthorization, body?: object, method = body ? "POST" : "GET") {
@@ -112,13 +124,13 @@ async function request(origin: string, route: string, authorization?: string | D
 }
 async function ready(origin: string) {
   return until("Agent Daemon listener", async () => {
-    const health = await (await request(origin, "/health")).json();
-    return health.service === "metheus-agent-daemon" && health;
+    const health: Health = await (await request(origin, "/health")).json();
+    return health.service === "metheus-agent-daemon" ? health : undefined;
   });
 }
 async function recallReady(origin: string, token: string) {
   await until("offline bundled Recall", async () => {
-    const status = await (await request(origin, "/recall/status", token)).json();
+    const status: RecallAvailability = await (await request(origin, "/recall/status", token)).json();
     if (status.status === "unavailable") throw new Error(JSON.stringify(status));
     return status.status === "ready";
   });
@@ -256,8 +268,8 @@ try {
   const status = await (await request(origin, "/settings", operator, settings, "PUT")).json();
   assert.deepEqual(status.active, { provider: "openai", model: settings.model, source: "saved" });
   assert.equal(status.storedCredentials.openai, true);
-  const { code } = await (await request(origin, "/api/pairing/codes", operator, { name: "Release smoke" })).json();
-  const { token } = await (await request(origin, "/api/pairing/exchange", undefined, { code })).json();
+  const { code }: PairingCode = await (await request(origin, "/api/pairing/codes", operator, { name: "Release smoke" })).json();
+  const { token }: PairingExchange = await (await request(origin, "/api/pairing/exchange", undefined, { code })).json();
   assert.ok(token);
   const device = { token, protocolVersion: health.protocolVersion };
   const { id } = await (await request(origin, "/bots", device, { name: "Standalone fixture" })).json();
@@ -270,8 +282,8 @@ try {
   assert.match(await turn("Read the host fixture"), /The host file contains cobalt/);
   await request(origin, "/settings/bot-permissions", operator, { ...rules, mode: "automatic_review" }, "PUT");
   assert.match(await turn("Recall QN-731"), /Recalled cobalt from QN-731/);
-  const history = await (await request(origin, `/bots/${id}`, device)).json();
-  assert.equal(history.messages[0].text, marker);
+  const history: ConversationSnapshot = await (await request(origin, `/bots/${id}`, device)).json();
+  assert.equal(history.items.find(item => item.kind === "message")?.message.text, marker);
   pass("Standalone archive launches, pairs, configures a provider, persists Conversation and attachments, runs a host tool, and recalls offline");
 
   await stopStandalone();
@@ -308,7 +320,8 @@ try {
     await closeDesktop();
     await openDesktop();
     await visible("Standalone fixture");
-    assert.equal((await (await request(local, "/api/devices/paired", operator)).json()).devices.length, 2);
+    const { devices }: PairedDevices = await (await request(local, "/api/devices/paired", operator)).json();
+    assert.equal(devices.length, 2);
     pass("Packaged WebView honors disabled launch, starts the bundled daemon in the shared Daemon Home, and reopens the paired desktop with the standalone Bot");
     await click("Settings");
     await visible("Start the local daemon on launch");

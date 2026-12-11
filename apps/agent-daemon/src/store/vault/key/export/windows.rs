@@ -10,7 +10,7 @@ use std::path::Path;
 use std::ptr;
 
 use cap_std::fs::Dir;
-use metheus_credential_files::ensure_dir_identity;
+use metheus_private_fs::ensure_dir_identity;
 use uuid::Uuid;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{

@@ -105,15 +105,15 @@ jobs:
           APPLE_TEAM_ID: ${{ github.event_name != 'pull_request' && inputs.signed && secrets.APPLE_TEAM_ID || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-          TAURI_SIGNING_PUBLIC_KEY: ${{ inputs.updater-public-key || vars.TAURI_UPDATER_PUBKEY }}
+          TAURI_UPDATER_PUBKEY: ${{ inputs.updater-public-key || vars.TAURI_UPDATER_PUBKEY }}
         run: |
           if [[ $UPDATER == true ]]; then
-            [[ $SIGNED == true && -n $APP_VERSION && -n $TAURI_SIGNING_PRIVATE_KEY && -n $TAURI_SIGNING_PUBLIC_KEY ]] || { echo 'Updater publication requires signing, version, TAURI_SIGNING_PRIVATE_KEY and updater-public-key' >&2; exit 1; }
+            [[ $SIGNED == true && -n $APP_VERSION && -n $TAURI_SIGNING_PRIVATE_KEY && -n $TAURI_UPDATER_PUBKEY ]] || { echo 'Updater publication requires signing, version, TAURI_SIGNING_PRIVATE_KEY and TAURI_UPDATER_PUBKEY' >&2; exit 1; }
           fi
           if [[ $SIGNED == true ]]; then
-            bash tools/release/build-macos-app.sh --signed
+            bash tools/release/macos-app/build.sh --signed
           else
-            bash tools/release/build-macos-app.sh --unsigned
+            bash tools/release/macos-app/build.sh --unsigned
           fi
       - name: Check native certificate diagnostics
         run: cargo test --locked -p metheus

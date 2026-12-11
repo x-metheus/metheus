@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::mcp::resources::Authorization;
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum EventTrigger {
     /// Creation, modification or removal of one Agent Workspace file.
@@ -27,6 +28,7 @@ pub(crate) enum EventTrigger {
         uri: String,
         #[schemars(skip)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, specta(type = Option<specta_typescript::Number>))]
         scope_revision: Option<i64>,
     },
 }

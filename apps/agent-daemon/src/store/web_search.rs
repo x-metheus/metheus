@@ -13,7 +13,9 @@ use crate::settings::{Source, valid_header_token};
 
 /// A supported public Web Search provider.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "WebSearchProvider", rename_all = "lowercase")]
+#[schemars(rename = "Provider")]
 pub(crate) enum Provider {
     Brave,
     Tavily,
@@ -73,7 +75,8 @@ impl KeyUpdate {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "WebSearchStatus", rename_all = "camelCase")]
 pub(crate) struct Status {
     default_provider: Option<Provider>,
     source: Option<Source>,
@@ -82,7 +85,8 @@ pub(crate) struct Status {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "WebSearchProviderStatus", rename_all = "camelCase")]
 struct ProviderStatus {
     has_api_key: bool,
     source: Option<Source>,

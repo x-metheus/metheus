@@ -7,6 +7,14 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use zeroize::{Zeroize, Zeroizing};
 
+/// Provider credential variables excluded from Shell processes on the daemon and desktop.
+pub const PROVIDER_CREDENTIAL_ENV: [&str; 4] = [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "BRAVE_API_KEY",
+    "TAVILY_API_KEY",
+];
+
 /// Finds credentials and their common encodings in tool output.
 #[derive(Default)]
 pub struct Scrubber {

@@ -4,9 +4,8 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use metheus_daemon_instance::{
-    DaemonHome, LockedDaemonHome, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER,
-};
+use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
+use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::Client;
 use rig_harness::prelude::Wake;
 use serde_json::{Value, json};
@@ -16,8 +15,9 @@ use tokio::time::timeout;
 use super::*;
 use crate::agent::AgentCommand;
 use crate::conversation_writer::{self, ConversationCommand, ConversationStartup};
+use crate::instance::Instance;
+use crate::token_digest;
 use crate::updates::{Checker, Startup, Updates};
-use crate::{random_secret, token_digest};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -42,9 +42,9 @@ impl Fixture {
     async fn start_with_updates(startup: Startup<'_>) -> (Self, Option<Checker>) {
         let directory = tempfile::tempdir().unwrap();
         let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
-        let instance = home.initialize(random_secret::<32>).unwrap();
+        let instance = Instance::initialize(&mut home).unwrap();
         let (updates, checker) = Updates::prepare(startup);
-        let store = Store::open(&home.database()).unwrap();
+        let store = Store::open(&instance.database).unwrap();
         let (outgoing, commands) = conversation_writer::channel();
         let desktops = Desktops::new(store.clone());
         let recall = Recall::start(&tokio::runtime::Handle::current(), None, store.clone());

@@ -6,15 +6,15 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { agentDaemon, DaemonError, type ScheduledRunFailure, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
 import { openSettings } from "../lib/appUiStore.ts";
+import { daemonQueries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
+import type { EventTrigger } from "../lib/generated/daemonApi.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemControls, problemFromError, renderProblem } from "../lib/problems.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
-
-export const scheduledTasksKey = (baseUrl: string, botId: string) => ["scheduled-tasks", baseUrl, botId];
 
 export function ScheduledTasks({ scope, botId, close }: {
   scope: ConnectionScope;
@@ -23,8 +23,8 @@ export function ScheduledTasks({ scope, botId, close }: {
 }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const queryKey = scheduledTasksKey(scope.expectedOrigin, botId);
-  const tasks = useQuery({ queryKey, queryFn: ({ signal }) => agentDaemon.scheduledTasks(botId, signal, scope) });
+  const options = daemonQueries.scheduledTasks(scope, botId);
+  const tasks = useQuery(options);
   const update = useMutation({
     mutationFn: async ({ id, enabled }: { id: string; enabled?: boolean }) => {
       if (enabled !== undefined) {
@@ -38,12 +38,12 @@ export function ScheduledTasks({ scope, botId, close }: {
         if (!(cause instanceof DaemonError && cause.code === "scheduled_task_not_found")) throw cause;
       }
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: options.queryKey }),
   });
 
   const dismiss = useMutation({
     mutationFn: (run: string) => agentDaemon.dismissScheduledRunFailure(botId, run, scope),
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: options.queryKey }),
   });
   const { plans, failures } = tasks.data ?? {};
   const error = tasks.error ?? update.error ?? dismiss.error;
@@ -73,12 +73,13 @@ export function ScheduledTasks({ scope, botId, close }: {
       </section>}
       {!!plans?.length && <ul className="flex flex-col gap-3">
         {plans.map(plan => {
-          const ongoing = Boolean(plan.recurrence || plan.trigger);
+          const trigger = "trigger" in plan ? plan.trigger : undefined;
+          const ongoing = Boolean(plan.recurrence || trigger);
           const removeAction = ongoing ? "delete" : "cancel";
           return <li key={plan.id} className="flex flex-col items-start gap-1 rounded-md border p-3">
             <h3 className="w-full wrap-break-word text-sm font-medium">{plan.name}</h3>
-            <TriggerDetails plan={plan} locale={locale} />
-            {plan.trigger?.kind === "webhook" && <WebhookDetails scope={scope} botId={botId} taskId={plan.id} locale={locale}
+            <TriggerDetails plan={plan} trigger={trigger} locale={locale} />
+            {trigger?.kind === "webhook" && <WebhookDetails scope={scope} botId={botId} taskId={plan.id} locale={locale}
               reload={() => void tasks.refetch()} />}
             {plan.running && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.running")}</p>}
             {ongoing && <div className="mt-2 flex w-full items-center justify-between gap-2">
@@ -131,18 +132,18 @@ function FailureRow({ failure, locale, dismiss, busy }: {
   </li>;
 }
 
-function TriggerDetails({ plan, locale }: { plan: ScheduledTask; locale: Locale }) {
-  if (plan.trigger?.kind === "file_change") {
+function TriggerDetails({ plan, trigger, locale }: { plan: ScheduledTask; trigger: EventTrigger | undefined; locale: Locale }) {
+  if (trigger?.kind === "file_change") {
     return <p className="w-full wrap-break-word text-xs text-muted-foreground">
-      {translate(locale, "scheduledTasks.fileChange")}<br /><span className="font-mono">{plan.trigger.path}</span>
+      {translate(locale, "scheduledTasks.fileChange")}<br /><span className="font-mono">{trigger.path}</span>
     </p>;
   }
-  if (plan.trigger?.kind === "webhook") {
+  if (trigger?.kind === "webhook") {
     return <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.webhook")}</p>;
   }
-  if (plan.trigger?.kind === "mcp_resource") {
+  if (trigger?.kind === "mcp_resource") {
     return <p className="w-full wrap-break-word text-xs text-muted-foreground">
-      {translate(locale, "scheduledTasks.mcpResource")}<br /><span className="font-mono">{plan.trigger.uri}</span>
+      {translate(locale, "scheduledTasks.mcpResource")}<br /><span className="font-mono">{trigger.uri}</span>
     </p>;
   }
   return <>

@@ -7,7 +7,7 @@ use axum::http::header::{HOST, LOCATION, WWW_AUTHENTICATE};
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use metheus_daemon_instance::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
+use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Method, Url};
 use ring::digest::{SHA256, digest};
 use uuid::Uuid;

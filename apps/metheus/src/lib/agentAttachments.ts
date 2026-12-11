@@ -13,7 +13,7 @@ export const attachmentAccept = ["text/*", ...textExtensions, ...imageTypes].joi
 export type { Metadata as AgentAttachment } from "./generated/daemonApi.ts";
 
 export type DraftAttachment = File | AgentAttachment;
-export type AttachmentInput =
+type AttachmentInput =
   | { type: "inline"; name: string; mediaType: string; content: string }
   | { type: "reference"; id: string };
 

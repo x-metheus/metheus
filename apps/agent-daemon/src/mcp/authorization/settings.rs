@@ -1,10 +1,10 @@
 //! Operator configuration for the shared OAuth flow.
 
 use anyhow::{Context, Result, ensure};
-use metheus_daemon_instance::{McpOAuthApp, McpOAuthConfig, McpOAuthRegistration};
 use serde::Serialize;
 use url::Url;
 
+use crate::config::{McpOAuthApp, McpOAuthConfig, McpOAuthRegistration};
 use crate::mcp::catalog::{AuthorizationUnavailable, CatalogEntry};
 
 pub(in crate::mcp) const FIXTURE: &str = "controlled-fixture";
@@ -17,7 +17,8 @@ pub(in crate::mcp) struct OAuthSettings {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "McpAuthorizationMode", rename_all = "snake_case")]
 pub(crate) enum AuthorizationMode {
     Direct,
     Loopback,

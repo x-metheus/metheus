@@ -45,11 +45,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
-    : providerRemoval || loginAutostartRetry ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
+    : providerRemoval || loginAutostartRetry || scenario === "bot-double-submit" ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
   const saved: unknown[] = [];
+  const writeResponse = Promise.withResolvers<void>();
+  let botCreates = 0;
   const discoveries: unknown[] = [];
   const bots = scenario === "skip" ? [otherBot, notifiedBot] : (providerRemoval || scenario === "provider-refetch-error") ? [otherBot] : [];
   let conversationStream: Channel<StreamFrame> | undefined;
@@ -95,6 +97,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         const reply = (body: unknown): JsonResponse => ({ connectionGeneration, status: 200, outcome: { kind: "json", body: body as JsonResponseBody } });
         if (path === "/settings" && method === "PUT") {
           saved.push(JSON.parse(body!));
+          if (scenario === "provider-double-submit") await writeResponse.promise;
           settings = savedSettings;
           return reply(settings);
         }
@@ -121,6 +124,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           outcome: { kind: "problem", problem: { code: "provider_unconfigured", message: "Provider removed" } } };
         if (path === "/bots" && method === "POST") {
           assert.ok(settings.active);
+          botCreates++;
+          if (scenario === "bot-double-submit") await writeResponse.promise;
           const created = { ...otherBot, id: "created", name: JSON.parse(body!).name };
           bots.push(created);
           return reply(created);
@@ -183,7 +188,37 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     await until(() => step() === "Connect to an Agent Daemon", "Step 1 after disconnect");
   };
 
+  async function submitTwice(input: string) {
+    const form = (await element(input)).closest("form");
+    assert.ok(form);
+    await act(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true }));
+      }
+    });
+    await until(() => form.querySelector('button[type="submit"][disabled]'), "pending submit button");
+  }
+
   switch (scenario) {
+    case "provider-double-submit": {
+      await fill("#builtin-model", "fixture-model");
+      await fill("#builtin-key", "fixture-key");
+      await submitTwice("#builtin-model");
+      assert.equal(saved.length, 1, "number of PUT /settings requests");
+      await act(async () => writeResponse.resolve());
+      await element(`${newBot}:not([disabled])`);
+      break;
+    }
+    case "bot-double-submit": {
+      const create = await element(`${newBot}:not([disabled])`) as HTMLButtonElement;
+      await act(async () => create.click());
+      await fill("#bot-name", "First Bot");
+      await submitTwice("#bot-name");
+      assert.equal(botCreates, 1, "number of POST /bots requests");
+      await act(async () => writeResponse.resolve());
+      await until(() => root.querySelector('nav [aria-current="page"]')?.textContent === "First Bot", "newly created Bot");
+      break;
+    }
     case "save": {
       await click("Remote");
       await fill("#daemon-address", remoteUrl);

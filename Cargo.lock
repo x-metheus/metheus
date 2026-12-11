@@ -3996,10 +3996,11 @@ dependencies = [
  "hyper-util",
  "keyring",
  "libc",
- "metheus-credential-files",
  "metheus-credential-redaction",
  "metheus-daemon-instance",
+ "metheus-egress",
  "metheus-logging",
+ "metheus-private-fs",
  "metheus-protocol",
  "reqwest",
  "rig-core",
@@ -4058,10 +4059,11 @@ dependencies = [
  "image",
  "keyring",
  "libc",
- "metheus-credential-files",
  "metheus-credential-redaction",
  "metheus-daemon-instance",
+ "metheus-egress",
  "metheus-logging",
+ "metheus-private-fs",
  "metheus-protocol",
  "mime",
  "minisign-verify",
@@ -4097,6 +4099,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "unicode-ident",
@@ -4104,17 +4107,6 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "metheus-credential-files"
-version = "0.1.0"
-dependencies = [
- "cap-fs-ext",
- "cap-std",
- "libc",
- "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -4133,16 +4125,26 @@ dependencies = [
  "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
+ "metheus-private-fs",
  "nix 0.32.0",
- "reqwest",
+ "ring",
  "serde",
+ "specta",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
- "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "metheus-egress"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -4150,13 +4152,27 @@ name = "metheus-logging"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "metheus-private-fs",
  "metheus-protocol",
+ "nix 0.32.0",
  "rolling-file",
  "semver",
  "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "metheus-private-fs"
+version = "0.1.0"
+dependencies = [
+ "cap-fs-ext",
+ "cap-std",
+ "libc",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -4166,6 +4182,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "uuid",
 ]
 
 [[package]]

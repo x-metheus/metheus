@@ -46,4 +46,7 @@ test("the English report includes only allowlisted fields and validates wire val
   const forgedPanic = buildDiagnosticsReport({ ...input, desktop: { ...input.desktop, lastPanic: { ...panic, location: forgedPath } } });
   expect(forgedPanic).toContain("Location: redacted");
   expect(forgedPanic).not.toContain(instance);
+  const earlierBuildPath = "crates/credential-files/src/lib.rs:159";
+  const earlierBuildPanic = buildDiagnosticsReport({ ...input, desktop: { ...input.desktop, lastPanic: { ...panic, location: earlierBuildPath } } });
+  expect(earlierBuildPanic).toContain(`Location: ${earlierBuildPath}`);
 });

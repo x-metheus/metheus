@@ -1,7 +1,8 @@
+use std::error::Error as _;
 use std::future::Future;
 use std::time::Duration;
 
-use metheus_daemon_instance::public_ip;
+use metheus_egress::{public_ip, public_name, PublicDns, PublicDnsError};
 use metheus_protocol::ShellProblem::*;
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, LOCATION, USER_AGENT};
 use reqwest::{Response, StatusCode};
@@ -149,10 +150,7 @@ fn validate_url(url: &Url) -> Result<(), ShellError> {
     let public_host = match url.host() {
         Some(Host::Ipv4(ip)) => public_ip(ip.into()),
         Some(Host::Ipv6(ip)) => public_ip(ip.into()),
-        Some(Host::Domain(host)) => host
-            .trim_end_matches('.')
-            .rsplit_once('.')
-            .is_some_and(|(_, suffix)| !matches!(suffix, "localhost" | "local")),
+        Some(Host::Domain(host)) => public_name(host),
         None => false,
     };
     if url.scheme() != "https"
@@ -167,34 +165,15 @@ fn validate_url(url: &Url) -> Result<(), ShellError> {
 }
 
 async fn request(url: Url, roots: &RootCertStore) -> Result<Response, ShellError> {
-    let mut builder = client_builder(roots.clone())
+    client_builder(roots.clone())
         .map_err(download_failed)?
         .https_only(true)
         .referer(false)
         .no_gzip()
         .no_brotli()
         .no_zstd()
-        .no_deflate();
-    if let Some(Host::Domain(host)) = url.host() {
-        let port = url.port().unwrap_or(443);
-        let absolute = format!("{}.", host.trim_end_matches('.'));
-        let addresses: Vec<_> = tokio::net::lookup_host((absolute.as_str(), port))
-            .await
-            .map_err(|error| {
-                ShellError::new(
-                    ShellImageDownloadFailed,
-                    "Could not resolve the remote image host",
-                )
-                .detail(error)
-            })?
-            .collect();
-        if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
-            return Err(outside_public_web());
-        }
-        // Pin the checked addresses to prevent a second lookup at connection time.
-        builder = builder.resolve_to_addrs(host, &addresses);
-    }
-    builder
+        .no_deflate()
+        .dns_resolver(PublicDns)
         .build()
         .map_err(download_failed)?
         .get(url)
@@ -203,7 +182,25 @@ async fn request(url: Url, roots: &RootCertStore) -> Result<Response, ShellError
         .header(ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(|error| download_failed(error.without_url()))
+        .map_err(request_failed)
+}
+
+fn request_failed(error: reqwest::Error) -> ShellError {
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        match source.downcast_ref::<PublicDnsError>() {
+            Some(PublicDnsError::OutsidePublicWeb) => return outside_public_web(),
+            Some(PublicDnsError::Lookup(error)) => {
+                return ShellError::new(
+                    ShellImageDownloadFailed,
+                    "Could not resolve the remote image host",
+                )
+                .detail(error);
+            }
+            _ => cause = source.source(),
+        }
+    }
+    download_failed(error.without_url())
 }
 
 fn image_extension(bytes: &[u8]) -> Result<&'static str, ShellError> {
@@ -253,7 +250,7 @@ mod tests {
 
     #[tokio::test]
     async fn follows_public_https_redirects_but_refuses_private_or_insecure_hops() {
-        let image_url = "https://images.example/start";
+        let image_url = "https://images.example.org/start";
         let extension_and_bytes = download_from(image_url, |url| async move {
             Ok(if url.path() == "/start" {
                 HttpResponse::builder()
@@ -284,8 +281,8 @@ mod tests {
             "https://[::ffff:192.168.1.2]/image.png",
             "https://[64:ff9b::c0a8:102]/image.png",
             "https://localhost./image.png",
-            "http://images.example/image.png",
-            "https://user:password@images.example/image.png",
+            "http://images.example.org/image.png",
+            "https://user:password@images.example.org/image.png",
         ] {
             let error = download_from(image_url, |url| async move {
                 assert_eq!(url.as_str(), image_url, "followed {destination}");
@@ -306,13 +303,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_internal_image_hosts_before_sending() {
+        let error = download_from("https://images.internal./image.png", |_| async {
+            panic!("an internal image URL must not reach the transport")
+        })
+        .await
+        .expect_err("internal image URL is ineligible");
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["code"],
+            "shell_image_source_invalid"
+        );
+    }
+
+    #[tokio::test]
     async fn refuses_a_non_image_or_unexpected_encoding() {
         for (kind, encoding) in [
             ("text/html", "identity"),
             ("application/octet-stream", "identity"),
             ("image/png", "gzip"),
         ] {
-            let error = download_from("https://images.example/image.png", |_| async {
+            let error = download_from("https://images.example.org/image.png", |_| async {
                 Ok(HttpResponse::builder()
                     .header("content-type", kind)
                     .header("content-encoding", encoding)
@@ -355,7 +365,7 @@ mod tests {
         let half = Bytes::from(half);
         for tail in [half.clone(), Bytes::from(vec![0; half.len() + 1])] {
             let expected_bytes = half.len() + tail.len();
-            let result = download_from("https://images.example/image.png", |_| async {
+            let result = download_from("https://images.example.org/image.png", |_| async {
                 Ok(HttpResponse::new(reqwest::Body::wrap(Chunks(
                     [half.clone(), tail.clone()].into_iter(),
                 )))

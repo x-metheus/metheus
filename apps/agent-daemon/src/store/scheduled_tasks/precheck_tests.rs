@@ -7,8 +7,8 @@ use uuid::Uuid;
 use super::super::{History, Store};
 use super::{ActionRun, Plan, Report, Run, Stage};
 use crate::activity_problems;
+use crate::instance::Instance;
 use crate::precheck::Finding;
-use crate::random_secret;
 
 const INITIAL: &str = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd";
 const CHANGED: &str = "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c";
@@ -24,8 +24,8 @@ impl Fixture {
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
-        home.initialize(random_secret::<32>).unwrap();
-        let store = Store::open(&home.database()).unwrap();
+        let instance = Instance::initialize(&mut home).unwrap();
+        let store = Store::open(&instance.database).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         Self {
             store,
@@ -117,8 +117,8 @@ impl Fixture {
     }
 
     fn restart(&mut self) {
-        self.home.initialize(random_secret::<32>).unwrap();
-        self.store = Store::open(&self.home.database()).unwrap();
+        let instance = Instance::initialize(&mut self.home).unwrap();
+        self.store = Store::open(&instance.database).unwrap();
     }
 }
 

@@ -26,7 +26,7 @@ pub(super) fn init(directory: Option<&Path>, diagnostics: &Diagnostics) -> fn() 
         if std::fs::symlink_metadata(directory)
             .is_ok_and(|metadata| metadata.is_dir() && metadata.permissions().mode() & 0o077 != 0)
         {
-            let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+            let _ = metheus_private_fs::set_private_dir_permissions(directory);
         }
     }
     let file = directory.map(|path| path.join("metheus.log"));

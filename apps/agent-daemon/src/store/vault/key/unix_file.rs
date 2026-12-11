@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use cap_std::fs::Dir;
-use metheus_credential_files::ensure_dir_identity;
+use metheus_private_fs::ensure_dir_identity;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 use uuid::Uuid;

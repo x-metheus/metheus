@@ -1,7 +1,6 @@
 import { DaemonError, type ConversationSyncFrame, type DeviceNotification } from "./agentDaemon.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
-import { waitFor } from "./daemonIpc.ts";
-import { ProtocolMismatch } from "./daemonProtocol.ts";
+import { followWithReconnect } from "./daemonReconnect.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 
 type FollowConversationSync = (
@@ -26,7 +25,7 @@ export async function syncConversations(
 ): Promise<void> {
   let lastNotification = 0n;
   const pending = new Map<string, CredentialRequest>();
-  while (!signal.aborted) {
+  await followWithReconnect(async () => {
     let caughtUp = false;
     const catchUp = new AbortController();
     const catchUpSignal = AbortSignal.any([signal, catchUp.signal]);
@@ -72,14 +71,11 @@ export async function syncConversations(
           credentials.attention(new Map(pending));
         }
       });
-    } catch (error) {
-      if (error instanceof ProtocolMismatch || (error instanceof DaemonError &&
-        (error.status === 401 || error.code === "desktop_connection_changed"))) return;
-      report(error);
     } finally {
       catchUp.abort();
     }
-    if (signal.aborted) return;
-    await waitFor(reconnectDelayMs, signal);
-  }
+  }, signal, {
+    delayMs: reconnectDelayMs,
+    onError: error => { if (error instanceof DaemonError) onProblem?.(error.problem); },
+  });
 }

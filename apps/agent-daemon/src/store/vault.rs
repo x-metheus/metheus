@@ -79,9 +79,11 @@ pub(crate) fn normalize_allowed_hosts(hosts: Vec<String>) -> Result<Vec<String>,
 
 /// Safe metadata for a saved Vault Credential.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "VaultCredential", rename_all = "camelCase")]
 pub(crate) struct Credential {
     handle: String,
+    #[cfg_attr(test, specta(type = specta_typescript::Number))]
     revision: i64,
     #[serde(flatten)]
     metadata: Metadata,
@@ -92,7 +94,8 @@ pub(crate) struct Credential {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "VaultCredentialMetadata", rename_all = "camelCase")]
 struct Metadata {
     kind: CredentialKind,
     name: String,
@@ -103,7 +106,8 @@ struct Metadata {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "VaultField", rename_all = "camelCase")]
 struct Field {
     name: String,
     label: String,

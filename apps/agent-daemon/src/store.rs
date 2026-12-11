@@ -4,6 +4,7 @@ mod card_responses;
 mod credential_requests;
 mod devices;
 mod events;
+pub(crate) use events::bot_exists;
 pub(crate) mod mcp;
 mod notifications;
 mod observations;

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
+use metheus_private_fs::create_private_dir_all;
 use metheus_protocol::diagnostics::{DiagnosticError, DiagnosticPanic};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
@@ -105,7 +106,7 @@ fn write_panic(path: &Path, version: &str, panic: &PanicHookInfo<'_>) -> io::Res
         location,
     };
     let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    crate::create_private_directory(directory)?;
+    create_private_dir_all(directory)?;
     if !fs::symlink_metadata(directory)?.is_dir() {
         return Err(io::ErrorKind::InvalidInput.into());
     }

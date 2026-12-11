@@ -5,7 +5,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use rig_core::wire::Secret;
 use rig_harness::prelude::Wake;
@@ -77,11 +77,7 @@ fn current_token(entry: &Entry, credential: Option<Secret>) -> Result<Option<Sec
                 .ok_or(Error::Authorization)?;
             let grant: Grant =
                 serde_json::from_str(credential.expose()).map_err(|_| Error::Authorization)?;
-            let now = SystemTime::UNIX_EPOCH
-                .elapsed()
-                .map_err(|_| Error::Unavailable)?
-                .as_secs();
-            if grant.expires_at().is_some_and(|expiry| expiry <= now) {
+            if grant.is_expired()? {
                 return Err(Error::Authorization);
             }
             Ok(Some(Secret::from(grant.access_token())))

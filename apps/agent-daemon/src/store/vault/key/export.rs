@@ -19,7 +19,9 @@ use windows::write_private;
 /// Transfers an existing native key while holding the stopped instance's home lock.
 pub(crate) fn export_native_key(home: &LockedDaemonHome, destination: &Path) -> Result<()> {
     anyhow::ensure!(
-        home.config()?.vault_key_file.is_none(),
+        home.read_config::<crate::config::Config>()?
+            .vault_key_file
+            .is_none(),
         "vault_export_source_is_external_file"
     );
     export_from(home, destination, || {
@@ -50,7 +52,7 @@ fn export_from(
         Err(_) => anyhow::bail!("vault_export_destination_unavailable"),
     }
     let key = load()?;
-    authenticate_saved_values(&home.database(), &key)?;
+    authenticate_saved_values(&crate::instance::database_path(home.path()), &key)?;
     let result = write_private(&directory, &destination, &key);
     if let Err(error) = &result
         && let Some(cleanup) = StagingCleanupError::from_io_error(error)
@@ -104,7 +106,7 @@ mod database_tests {
             .unwrap()
             .lock()
             .unwrap();
-        let path = home.database();
+        let path = crate::instance::database_path(home.path());
         let wal = path.with_file_name("metheus.sqlite3-wal");
         fs::File::create(&path).unwrap();
         let db = schema::open_with_key(&path, &KeySource::Unavailable).unwrap();

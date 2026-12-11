@@ -24,10 +24,11 @@ pub(crate) fn target(value: &str) -> &str {
         Some(
             "metheus"
                 | "metheus_agent_daemon"
-                | "metheus_credential_files"
                 | "metheus_credential_redaction"
                 | "metheus_daemon_instance"
+                | "metheus_egress"
                 | "metheus_logging"
+                | "metheus_private_fs"
                 | "metheus_protocol"
         )
     );
@@ -75,10 +76,13 @@ pub(crate) fn panic_location(value: &str) -> String {
     let is_source = [
         "apps/agent-daemon/",
         "apps/metheus/src-tauri/",
+        // Renamed to private-fs; panic records from earlier builds keep this path.
         "crates/credential-files/",
         "crates/credential-redaction/",
         "crates/daemon-instance/",
+        "crates/egress/",
         "crates/logging/",
+        "crates/private-fs/",
         "crates/protocol/",
     ]
     .iter()

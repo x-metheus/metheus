@@ -4,9 +4,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cap_std::fs::{Dir, DirBuilder};
-use metheus_credential_files::{Cleanup, FileLease, ensure_dir_identity, open_dir, sweep};
+use cap_std::fs::Dir;
 use metheus_daemon_instance::LockedDaemonHome;
+use metheus_private_fs::{
+    Cleanup, FileLease, create_private_dir_at, ensure_dir_identity, open_dir, sweep,
+};
 use rig_harness::prelude::Resource;
 
 const EXECUTION_PREFIX: &str = "execution-";
@@ -29,15 +31,11 @@ impl CredentialFiles {
         workspace: &Path,
         host_tools_enabled: bool,
     ) -> io::Result<Option<Self>> {
-        let home_path = home.database();
-        let home_path = home_path
-            .parent()
-            .expect("database is inside Daemon Home")
-            .canonicalize()?;
+        let home_path = home.path().canonicalize()?;
         let home_directory = home.directory();
         ensure_dir_identity(home_directory, &home_path)?;
         let cache = if host_tools_enabled {
-            open_private_directory(home_directory, "cache", true)?
+            Some(create_private_dir_at(home_directory, "cache".as_ref())?)
         } else {
             match open_dir(home_directory, "cache".as_ref()) {
                 Ok(cache) => Some(cache),
@@ -66,8 +64,17 @@ impl CredentialFiles {
                 ));
             }
         }
-        let Some(root) = open_private_directory(&cache, "secrets", host_tools_enabled)? else {
-            return Ok(None);
+        let root = if host_tools_enabled {
+            create_private_dir_at(&cache, "secrets".as_ref())?
+        } else {
+            let root = match open_dir(&cache, "secrets".as_ref()) {
+                Ok(root) => root,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            #[cfg(unix)]
+            metheus_private_fs::set_private_dir_permissions_at(&root)?;
+            root
         };
         ensure_dir_identity(&root, &path)?;
         sweep(&root, EXECUTION_PREFIX, CLEANUP)?;
@@ -85,35 +92,6 @@ impl CredentialFiles {
     pub(super) fn write(lease: &mut FileLease, index: usize, value: &str) -> io::Result<PathBuf> {
         lease.write(&format!("{FIELD_PREFIX}{index}"), value)
     }
-}
-
-fn open_private_directory(parent: &Dir, name: &str, create: bool) -> io::Result<Option<Dir>> {
-    if create {
-        let builder = DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use cap_std::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        match parent.create_dir_with(name, &builder) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let directory = match open_dir(parent, name.as_ref()) {
-        Ok(directory) => directory,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !create => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    #[cfg(unix)]
-    {
-        use cap_std::fs::PermissionsExt;
-        directory.set_permissions(".", cap_std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(Some(directory))
 }
 
 #[cfg(all(test, unix))]

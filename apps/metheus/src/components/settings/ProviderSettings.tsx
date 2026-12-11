@@ -2,10 +2,6 @@ import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleAlertIcon, PlusIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -14,12 +10,12 @@ import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
-import { agentDaemon, type Provider, type ProviderConfiguration } from "../../lib/agentDaemon.ts";
+import type { Provider, ProviderConfiguration } from "../../lib/agentDaemon.ts";
+import { daemonQueries } from "../../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../../lib/generated/bindings.ts";
 import { problemFromError } from "../../lib/problems.ts";
-import {
-  agentSettingsKey, providerConfigurationsKey, useAgentSettings, useProviderSave, useProviderWrites,
-} from "../../lib/providerSettings.ts";
+import { useAgentSettings, useProviderSave, useProviderWrites } from "../../lib/providerSettings.ts";
+import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 import { builtInProviders, ModelForm, ProviderForm } from "./ProviderForms.tsx";
 
@@ -32,14 +28,13 @@ type ProviderEditor = { kind: "built-in"; provider: Provider } | { kind: "custom
 export function ProviderSettings({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
-  const settingsKey = agentSettingsKey(scope);
-  const providersKey = providerConfigurationsKey(scope);
+  const settingsKey = daemonQueries.settings(scope).queryKey;
+  const providerOptions = daemonQueries.providerConfigurations(scope);
   const writes = useProviderWrites(scope);
   const settingsQuery = useAgentSettings(scope);
   const settings = settingsQuery.data;
   const providers = useQuery({
-    queryKey: providersKey,
-    queryFn: ({ signal }) => agentDaemon.providerConfigurations(signal, scope),
+    ...providerOptions,
     enabled: settings !== undefined,
   });
   const [editor, setEditor] = useState<ProviderEditor>();
@@ -71,7 +66,7 @@ export function ProviderSettings({ scope }: { scope: ConnectionScope }) {
 
   function reloadProviders() {
     closeEditor();
-    void queryClient.invalidateQueries({ queryKey: providersKey });
+    void queryClient.invalidateQueries({ queryKey: providerOptions.queryKey });
     void queryClient.invalidateQueries({ queryKey: settingsKey });
   }
 
@@ -87,20 +82,13 @@ export function ProviderSettings({ scope }: { scope: ConnectionScope }) {
     {submit}
   </DialogFooter>;
 
-  const confirmation = pendingSwitch && <AlertDialog open onOpenChange={open => { if (!open) clearError(); }}>
-    <AlertDialogContent>
-      <AlertDialogHeader>
-        <AlertDialogTitle>{translate(locale, "settings.provider.switchTitle")}</AlertDialogTitle>
-        <AlertDialogDescription render={<div />}>
-          <ProblemDisplay problem={pendingSwitch.problem} variant="inline" />
-        </AlertDialogDescription>
-      </AlertDialogHeader>
-      <AlertDialogFooter>
-        <AlertDialogCancel>{translate(locale, "settings.common.cancel")}</AlertDialogCancel>
-        <AlertDialogAction onClick={() => pendingSwitch.confirm?.()}>{translate(locale, "settings.provider.switch")}</AlertDialogAction>
-      </AlertDialogFooter>
-    </AlertDialogContent>
-  </AlertDialog>;
+  const confirmation = pendingSwitch && <ConfirmDialog open onOpenChange={open => { if (!open) clearError(); }}
+    title={translate(locale, "settings.provider.switchTitle")}
+    description={<ProblemDisplay problem={pendingSwitch.problem} variant="inline" />}
+    descriptionProps={{ render: <div /> }}
+    cancelLabel={translate(locale, "settings.common.cancel")}
+    confirmLabel={translate(locale, "settings.provider.switch")}
+    onConfirm={() => pendingSwitch.confirm?.()} />;
 
   const errorField = errorFeedback?.problem.field;
   const inlineError = errorFeedback && editor && errorField &&

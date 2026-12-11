@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -22,6 +21,7 @@ import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
   activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
+import { daemonQueries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { refreshDaemonUpdateConnection } from "../lib/daemonUpdates.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
@@ -32,16 +32,18 @@ import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
-import { problemField, problemFromError, shellNotice, type ShellNotice } from "../lib/problems.ts";
-import { agentSettingsKey, useAgentSettings } from "../lib/providerSettings.ts";
+import { problemField, problemFromError, ProblemError, shellNotice, type ShellNotice } from "../lib/problems.ts";
+import { useAgentSettings } from "../lib/providerSettings.ts";
+import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
 import { ProviderSetupAction, ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
-import { ScheduledTasks, scheduledTasksKey } from "./ScheduledTasks.tsx";
+import { ScheduledTasks } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
 function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings: AgentSettings | undefined,
@@ -81,10 +83,8 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const { check, checking } = local;
   const [toolsProblem, setToolsProblem] = useState<ShellNotice>();
   const compatibility = useQuery({
-    queryKey: ["daemon-protocol", baseUrl, connectionGeneration],
-    queryFn: ({ signal }) => probeDaemonProtocol(baseUrl, { signal, pairedScope: scope }),
+    ...daemonQueries.protocol(scope),
     enabled: paired && !daemon.paired && !mismatch,
-    retry: (attempt, error) => attempt === 0 && !(error instanceof ProtocolMismatch),
   });
   const connectionReady = paired && !mismatch && (daemon.paired ? local.attached : compatibility.data === true);
   useEffect(() => {
@@ -96,7 +96,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const queryClient = useQueryClient();
   useEffect(() => subscribeProviderUnconfigured(origin => {
     if (origin.expectedOrigin === baseUrl && origin.connectionGeneration === connectionGeneration) {
-      void queryClient.invalidateQueries({ queryKey: agentSettingsKey(scope) });
+      void queryClient.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey });
     }
   }), [baseUrl, connectionGeneration, queryClient, scope]);
   const providerStepSkipped = useProviderStepSkipped(connectionGeneration);
@@ -186,57 +186,33 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
 }
 
 function PairingProblem({ problem }: { problem: DisplayProblem }) {
-  const [retryProblem, setRetryProblem] = useState<ShellNotice>();
-  const [busy, setBusy] = useState(false);
+  const retry = useMutation({ networkMode: "always", mutationFn: retryDisableLocalLoginStartup });
+  const write = useMutationGuard();
   if (problem.code !== "shell_local_login_autostart_failed") return <ProblemDisplay problem={problem} />;
-
-  async function retry() {
-    setBusy(true);
-    setRetryProblem(undefined);
-    try { await retryDisableLocalLoginStartup(); }
-    catch (error) { setRetryProblem(shellNotice(error, { code: "shell_local_login_autostart_failed" })); }
-    finally { setBusy(false); }
-  }
-
-  return <ProblemDisplay problem={retryProblem ?? problem} actions={{ retry: () => void retry() }} busy={busy} />;
+  const retryProblem = retry.isError ? shellNotice(retry.error, { code: "shell_local_login_autostart_failed" }) : undefined;
+  return <ProblemDisplay problem={retryProblem ?? problem} actions={{ retry: () => void write.run(() => retry.mutateAsync()) }} busy={retry.isPending} />;
 }
 
 function DisconnectService({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ShellNotice>();
-  const button = useRef<HTMLButtonElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
-
-  async function disconnect() {
-    setBusy(true);
-    setError(undefined);
-    try { await disconnectService(scope); }
-    catch (cause) {
-      setError(shellNotice(cause));
-      setBusy(false);
-    }
-  }
-
-  return <>
-    <Button ref={button} variant="outline" onClick={() => { setError(undefined); setOpen(true); }}>{translate(locale, "connection.disconnect")}</Button>
-    <AlertDialog open={open} onOpenChange={next => { if (!busy) setOpen(next); }}>
-      <AlertDialogContent initialFocus={cancel} finalFocus={button}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{translate(locale, "connection.disconnectTitle")}</AlertDialogTitle>
-          <AlertDialogDescription>{translate(locale, "connection.disconnectHint")}</AlertDialogDescription>
-        </AlertDialogHeader>
-        {error && <ProblemDisplay problem={error} />}
-        <AlertDialogFooter>
-          <AlertDialogCancel ref={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void disconnect()}>
-            {busy && <Spinner data-icon="inline-start" />} {translate(locale, "connection.disconnect")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  </>;
+  const disconnect = useMutation({ networkMode: "always", mutationFn: () => disconnectService(scope) });
+  const write = useMutationGuard();
+  const busy = disconnect.isPending || disconnect.isSuccess;
+  const label = translate(locale, "connection.disconnect");
+  return <ConfirmDialog open={open} onOpenChange={next => {
+    if (write.isRunning()) return;
+    if (next) disconnect.reset();
+    setOpen(next);
+  }} disabled={busy} focusCancel
+    trigger={<Button variant="outline">{label}</Button>}
+    title={translate(locale, "connection.disconnectTitle")}
+    description={translate(locale, "connection.disconnectHint")}
+    cancelLabel={translate(locale, "conversation.cancel")}
+    confirmLabel={<>{busy && <Spinner data-icon="inline-start" />} {label}</>}
+    confirmVariant="destructive" onConfirm={() => void write.run(() => disconnect.mutateAsync())}>
+    {disconnect.isError && <ProblemDisplay problem={shellNotice(disconnect.error)} />}
+  </ConfirmDialog>;
 }
 
 function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingProblem, shellProblems }: {
@@ -251,18 +227,13 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const { locale } = useDisplayLanguage();
   const queryClient = useQueryClient();
   const { expectedOrigin: baseUrl } = scope;
-  const bots = useQuery({
-    queryKey: ["agent-bots", baseUrl],
-    queryFn: async ({ signal }) => {
-      const current = await agentDaemon.bots(signal, scope);
-      if (cacheAvailable && !signal.aborted && isCurrentConnection(scope)) {
-        void desktopTimelineCache.removeMissingBots(baseUrl, new Set(current.map(({ id }) => id)), () => isCurrentConnection(scope)).catch(error => {
-          console.warn("Could not remove cached Conversations for missing Bots.", error);
-        });
-      }
-      return current;
-    },
-  });
+  const bots = useQuery(daemonQueries.bots(scope, current => {
+    if (cacheAvailable && isCurrentConnection(scope)) {
+      void desktopTimelineCache.removeMissingBots(baseUrl, new Set(current.map(({ id }) => id)), () => isCurrentConnection(scope)).catch(error => {
+        console.warn("Could not remove cached Conversations for missing Bots.", error);
+      });
+    }
+  }));
   const selected = useAppUi(state => state.selectedBots[baseUrl]);
   useLayoutEffect(() => restoreSelectedBot(baseUrl), [baseUrl]);
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
@@ -276,8 +247,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const tasksOpen = useAppUi(state => state.tasksOpen);
   const tasksButton = useRef<HTMLButtonElement>(null);
   const refreshTasks = useCallback((botId: string) => {
-    void queryClient.invalidateQueries({ queryKey: scheduledTasksKey(baseUrl, botId) });
-  }, [baseUrl, queryClient]);
+    void queryClient.invalidateQueries({ queryKey: daemonQueries.scheduledTasks(scope, botId).queryKey });
+  }, [scope, queryClient]);
   const action = useAppUi(state => state.botAction);
   const [credentialRequests, setCredentialRequests] = useState<ReadonlyMap<string, CredentialRequest>>(() => new Map());
   const [notificationProblem, setNotificationProblem] = useState<ShellNotice>();
@@ -291,9 +262,9 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   }, [baseUrl, botId, cacheAvailable, feed, feeds, scope]);
 
   const updateBotProfile = useCallback((profile: AgentBot) => {
-    queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current =>
+    queryClient.setQueryData(daemonQueries.bots(scope).queryKey, current =>
       current?.map(bot => bot.id === profile.id ? profile : bot));
-  }, [baseUrl, queryClient]);
+  }, [scope, queryClient]);
 
   const showNotification = useEffectEvent((notification: DeviceNotification) => {
     if (!isCurrentConnection(scope)) return;
@@ -315,8 +286,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
           loadPending: signal => agentDaemon.pendingCredentialRequests(signal, scope),
           receive: request => {
             const pending = receiveCredentialRequest(feeds, request);
-            const key = ["agent-bots", baseUrl];
-            if (pending && !queryClient.getQueryData<AgentBot[]>(key)?.some(bot => bot.id === request.bot)) {
+            const key = daemonQueries.bots(scope).queryKey;
+            if (pending && !queryClient.getQueryData(key)?.some(bot => bot.id === request.bot)) {
               void queryClient.invalidateQueries({ queryKey: key });
             }
             return pending;
@@ -326,7 +297,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       },
     );
     return () => controller.abort();
-  }, [baseUrl, feeds, queryClient, scope]);
+  }, [feeds, queryClient, scope]);
 
   const select = useCallback((id: string, messageId?: string) => {
     setMissingBot(undefined);
@@ -350,8 +321,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       select(bot, requestId ? `credential-request-${requestId}` : undefined);
       setTasksOpen(false);
     }
-    void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
-  }, [baseUrl, notificationTarget, queryClient, refreshTasks, scope, select]);
+    void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
+  }, [notificationTarget, queryClient, refreshTasks, scope, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -361,8 +332,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         console.warn("Could not remove the Bot's cached Conversation.", error);
       });
     }
-    queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => current?.filter(bot => bot.id !== id));
-    void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
+    queryClient.setQueryData(daemonQueries.bots(scope).queryKey, current => current?.filter(bot => bot.id !== id));
+    void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
   }, [baseUrl, cacheAvailable, feeds, queryClient, scope]);
 
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
@@ -403,7 +374,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       {syncProblem && <ProblemDisplay problem={syncProblem} />}
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} baseUrl={baseUrl} scope={scope} feed={feed} cache={cache}
+        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
           unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
           onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
@@ -439,13 +410,13 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         forget(action.bot.id);
       } else {
         const changed = action.kind === "create" ? await agentDaemon.create(name, scope) : await agentDaemon.updateBot(action.bot.id, update, scope);
-        await queryClient.cancelQueries({ queryKey: ["agent-bots", baseUrl] });
+        await queryClient.cancelQueries({ queryKey: daemonQueries.bots(scope).queryKey });
         if (!isCurrentConnection(scope)) return;
-        queryClient.setQueryData<AgentBot[]>(["agent-bots", baseUrl], current => action.kind === "create"
+        queryClient.setQueryData(daemonQueries.bots(scope).queryKey, current => action.kind === "create" && !current?.some(candidate => candidate.id === changed.id)
           ? [...(current ?? []), changed]
           : current?.map(candidate => candidate.id === changed.id ? changed : candidate));
         if (action.kind === "create") select(changed.id);
-        void queryClient.invalidateQueries({ queryKey: ["agent-bots", baseUrl] });
+        void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
       }
       setBotAction(undefined, action);
     }} />}
@@ -527,50 +498,41 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
   const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
   const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<DisplayProblem>();
-  const cancelRef = useRef<HTMLButtonElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const deleting = action.kind === "delete";
   const providerRequired = action.kind === "create" ? unconfiguredSettings : undefined;
+  const write = useMutationGuard();
+  const saveMutation = useMutation({
+    networkMode: "always",
+    mutationFn: ({ name, update }: { name: string; update: BotUpdate }) => {
+      if (!deleting && !name) throw new ProblemError({ code: "bot_name_required", field: "name" });
+      return submit(name, update);
+    },
+  });
+  const busy = saveMutation.isPending;
+  const error = saveMutation.isError ? problemFromError(saveMutation.error) : undefined;
   const nameProblem = problemField(error, "name", "bot-name");
 
-  async function save() {
+  function save() {
     if (busy || providerRequired) return;
     const trimmed = name.trim();
-    if (!deleting && !trimmed) {
-      setError({ code: "bot_name_required", field: "name" });
-      return;
-    }
-    setBusy(true);
-    setError(undefined);
     const update: BotUpdate = {};
     if (action.kind === "edit" && trimmed !== action.bot.name) update.name = trimmed;
     if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
-    try { await submit(trimmed, update); }
-    catch (cause) {
-      setError(problemFromError(cause));
-    }
-    finally { setBusy(false); }
+    void write.run(() => saveMutation.mutateAsync({ name: trimmed, update }));
   }
 
-  const closeOnDismiss = (open: boolean) => { if (!open && !busy) close(); };
+  const cancel = () => { if (!busy && !write.isRunning()) close(); };
+  const closeOnDismiss = (open: boolean) => { if (!open) cancel(); };
   const notice = error && <ProblemDisplay problem={error} actions={{ reload }} />;
-  if (deleting) return <AlertDialog open onOpenChange={closeOnDismiss}>
-    <AlertDialogContent initialFocus={cancelRef}>
-      <AlertDialogHeader>
-        <AlertDialogTitle>{translate(locale, "conversation.nav.deletePrompt", { name: action.bot.name })}</AlertDialogTitle>
-        <AlertDialogDescription>{translate(locale, "conversation.nav.deleteDescription")}</AlertDialogDescription>
-      </AlertDialogHeader>
-      {notice}
-      <AlertDialogFooter>
-        <AlertDialogCancel ref={cancelRef} disabled={busy}>{translate(locale, "conversation.cancel")}</AlertDialogCancel>
-        <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void save()}>
-          {busy ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />} {translate(locale, "conversation.nav.deletePermanently")}
-        </AlertDialogAction>
-      </AlertDialogFooter>
-    </AlertDialogContent>
-  </AlertDialog>;
+  if (deleting) return <ConfirmDialog open onOpenChange={closeOnDismiss} disabled={busy} focusCancel
+    title={translate(locale, "conversation.nav.deletePrompt", { name: action.bot.name })}
+    description={translate(locale, "conversation.nav.deleteDescription")}
+    cancelLabel={translate(locale, "conversation.cancel")}
+    confirmLabel={<>{busy ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />} {translate(locale, "conversation.nav.deletePermanently")}</>}
+    confirmVariant="destructive" onConfirm={save}>
+    {notice}
+  </ConfirmDialog>;
 
   return <Dialog open onOpenChange={closeOnDismiss}>
     <DialogContent showCloseButton={!busy} closeLabel={translate(locale, "conversation.close")}>
@@ -578,7 +540,7 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
         <DialogTitle>{translate(locale, action.kind === "create" ? "conversation.nav.newBot" : "conversation.nav.editBot")}</DialogTitle>
         {action.kind === "create" && <DialogDescription>{translate(locale, "conversation.nav.chooseBotName")}</DialogDescription>}
       </DialogHeader>
-      <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void save(); }}>
+      <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); save(); }}>
         {!nameProblem.error && notice}
         {providerRequired && <ProviderSetupAlert message={translate(locale, "providerGuard.createBot")}
           writable={providerRequired.writable} returnFocus={() => nameRef.current} />}
@@ -587,7 +549,7 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
             <FieldLabel htmlFor="bot-name">{translate(locale, "conversation.nav.botName")}</FieldLabel>
             <Input ref={nameRef} id="bot-name" value={name} onChange={event => {
               setName(event.target.value);
-              if (nameProblem.error) setError(undefined);
+              if (nameProblem.error) saveMutation.reset();
             }} required disabled={busy} {...nameProblem.control} />
             {nameProblem.error && <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} />}
           </Field>
@@ -602,7 +564,7 @@ function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
           </Field>}
         </FieldGroup>
         <DialogFooter>
-          <Button variant="outline" onClick={close} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
+          <Button variant="outline" onClick={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy || Boolean(providerRequired)}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, action.kind === "create" ? "conversation.nav.createBot" : "conversation.nav.saveChanges")}
           </Button>

@@ -3,7 +3,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-pub(super) use metheus_daemon_instance::{read_bounded_into, ReadBoundedError};
+pub(super) use metheus_egress::{read_bounded_into, ReadBoundedError};
 use metheus_protocol::ShellProblem::ShellDaemonResponseInvalid;
 use reqwest::{Client, ClientBuilder};
 use rustls::RootCertStore;

@@ -33,10 +33,11 @@ fastembed = { version = "=4.9.1", default-features = false, optional = true }
 flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-metheus-credential-files.workspace = true
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
+metheus-egress.workspace = true
 metheus-logging.workspace = true
+metheus-private-fs.workspace = true
 metheus-protocol.workspace = true
 mime = "0.3"
 minisign-verify = "0.3"
@@ -104,6 +105,7 @@ specta-serde = "=0.0.15"
 specta-typescript.workspace = true
 specta-util = "=0.0.15"
 tokio = { workspace = true, features = ["test-util"] }
+toml = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [lints]

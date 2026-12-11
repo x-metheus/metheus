@@ -33,7 +33,7 @@ use crate::store::{
 };
 
 pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
-const TOOL: &str = "scheduled_tasks";
+pub(crate) const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
 const MAX_TRANSIENT_RETRIES: u8 = 2;
 pub(super) const FINDINGS_PROMPT: &[&str] = &[

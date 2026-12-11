@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use metheus_private_fs::open_absolute_dir;
 use metheus_protocol::{Problem, ProblemBody};
 use ring::digest::{SHA256, digest};
 use schemars::JsonSchema;
@@ -45,6 +46,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 static READS: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -62,6 +64,7 @@ pub(crate) enum Definition {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Script {
     /// One to four workspace files of up to 64 KiB each.
@@ -195,11 +198,7 @@ impl Definition {
         match self {
             Self::FileSha256 { path, .. } => {
                 let content = read(path, MAX_BYTES)?;
-                let mut hex = String::with_capacity(64);
-                for byte in digest(&SHA256, &content).as_ref() {
-                    write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
-                }
-                Ok(hex)
+                Ok(sha256_hex(&content))
             }
             Self::Script(script) => {
                 let expression = script::Expression::compile(&script.expression, &script.inputs)
@@ -341,7 +340,7 @@ impl Drop for ReadGuard {
 }
 
 fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, Failure> {
-    let directory = workspace_path::open_workspace(workspace).map_err(|_| {
+    let directory = open_absolute_dir(workspace).map_err(|_| {
         Failure::new(
             Problem::PrecheckWorkspaceUnavailable,
             "The configured Agent Workspace is unavailable or has moved.",
@@ -368,6 +367,17 @@ fn read_file(workspace: &Path, path: &str, limit: u64) -> Result<Vec<u8>, Failur
         ));
     }
     Ok(content)
+}
+
+/// Lowercase hex SHA-256 digest.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+            hex
+        })
 }
 
 #[cfg(test)]

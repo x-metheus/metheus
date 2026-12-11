@@ -15,8 +15,8 @@ TAURI_SIGNING_PRIVATE_KEY=$(cat "$keydir/updater")
 TAURI_UPDATER_PUBKEY=$(cat "$keydir/updater.pub")
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD= METHEUS_UPDATER_SMOKE=1
 export TAURI_UPDATER_ENDPOINT=http://127.0.0.1:7436/latest.json
-APP_VERSION=0.1.0 bash tools/release/build-linux-app.sh
-APP_VERSION=0.1.1 bash tools/release/build-linux-app.sh
+APP_VERSION=0.1.0 bash tools/release/linux-app/build.sh
+APP_VERSION=0.1.1 bash tools/release/linux-app/build.sh
 # Do not pass signing material into the running app's test container.
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBKEY
-bash tools/release/smoke-linux-app.sh .lane/dist/metheus_0.1.0_amd64.AppImage
+bash tools/release/linux-app/smoke.sh .lane/dist/metheus_0.1.0_amd64.AppImage

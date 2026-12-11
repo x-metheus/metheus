@@ -46,8 +46,8 @@ use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation,
 use crate::store::recovery::{self, ReceiptOwner};
 use crate::store::vault::{ProtectionError, ResolvedCredential, SavedRevisions, VaultStore};
 
-pub(super) const LIST: &str = "vault_list";
-pub(super) const REQUEST: &str = "http_request";
+pub(crate) const LIST: &str = "vault_list";
+pub(crate) const REQUEST: &str = "http_request";
 const MAX_REDIRECTS: usize = 5;
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) fn scheduled_credential_failure(result: &ToolResult) -> Option<&str> {

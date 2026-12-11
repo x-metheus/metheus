@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLButtonElement as BrowserButton } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { ScheduledTasks, scheduledTasksKey } from "../src/components/ScheduledTasks.tsx";
+import { ScheduledTasks } from "../src/components/ScheduledTasks.tsx";
 import type { ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScheduleRecurrence } from "../src/lib/agentDaemon.ts";
+import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import { closeSettings, useAppUi } from "../src/lib/appUiStore.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
@@ -35,7 +36,7 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
   const query = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, enabled: tasks !== undefined } } });
-  if (tasks) query.setQueryData(scheduledTasksKey(baseUrl, botId), Array.isArray(tasks) ? { plans: tasks, failures: [] } : tasks);
+  if (tasks) query.setQueryData(daemonQueries.scheduledTasks(scope, botId).queryKey, Array.isArray(tasks) ? { plans: tasks, failures: [] } : tasks);
   const root = createRoot(element as unknown as HTMLElement);
   try {
     await act(async () => root.render(
@@ -78,7 +79,8 @@ test("the pending panel exposes a localized loading status", async () => {
 });
 
 const task: ScheduledTask = {
-  id: "fixture-task", name: "Review reports", instructions: "Read the reports", nextOccurrence: null, running: false,
+  id: "fixture-task", name: "Review reports", instructions: "Read the reports", nextOccurrence: null,
+  enabled: true, running: false, recurrence: null, permissionMode: "normal", reportingMode: "every_action",
 };
 
 test("a missing webhook renders a localized problem with an action to reload Scheduled Tasks", async () => {

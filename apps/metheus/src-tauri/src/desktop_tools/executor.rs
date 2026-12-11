@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use metheus_daemon_instance::PROVIDER_CREDENTIAL_ENV;
+use metheus_credential_redaction::PROVIDER_CREDENTIAL_ENV;
 use rig_core::tool::{
     decode_args, Tool, ToolContext, ToolErrorKind, ToolExecutionError, ToolOutput,
 };

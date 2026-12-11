@@ -15,7 +15,7 @@ mod settings;
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use oauth2::{TokenResponse, basic::BasicTokenType};
 use reqwest::Url;
@@ -34,6 +34,8 @@ use uuid::Uuid;
 pub(super) use attempts::AuthorizationAttempts;
 pub(crate) use attempts::{AuthorizationStart, AuthorizationStatus};
 use network::Http;
+
+use crate::mcp::client::Error as ClientError;
 pub(crate) use network::Network;
 pub(super) use refresh::Refreshes;
 pub(super) use settings::{AuthorizationMode, FIXTURE, OAuthSettings};
@@ -633,6 +635,15 @@ impl Grant {
             self.token_received_at?
                 .saturating_add(self.token.expires_in()?.as_secs()),
         )
+    }
+
+    /// Whether the access token has passed its provider-supplied expiry.
+    pub(crate) fn is_expired(&self) -> Result<bool, ClientError> {
+        let now = SystemTime::UNIX_EPOCH
+            .elapsed()
+            .map_err(|_| ClientError::Unavailable)?
+            .as_secs();
+        Ok(self.expires_at().is_some_and(|expiry| expiry <= now))
     }
 
     /// A field from the bound issuer's token response. JWTs and other attestations

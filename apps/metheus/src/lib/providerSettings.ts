@@ -1,38 +1,23 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { agentDaemon, DaemonError, type Provider, type ProviderConfigurations } from "./agentDaemon.ts";
+import { daemonQueries } from "./daemonQueries.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { problemFromError } from "./problems.ts";
-
-export function agentSettingsKey({ expectedOrigin, connectionGeneration }: ConnectionScope) {
-  return ["agent-settings", expectedOrigin, connectionGeneration] as const;
-}
-
-export function agentSettingsOptions(scope: ConnectionScope) {
-  return queryOptions({
-    queryKey: agentSettingsKey(scope),
-    refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
-    queryFn: ({ signal }) => agentDaemon.settings(signal, scope),
-  });
-}
+import { useMutationGuard } from "./useMutationGuard.ts";
 
 export function useAgentSettings(scope: ConnectionScope, enabled = true) {
-  return useQuery({ ...agentSettingsOptions(scope), enabled });
+  return useQuery({ ...daemonQueries.settings(scope), enabled });
 }
 
-export function providerConfigurationsKey({ expectedOrigin, connectionGeneration }: ConnectionScope) {
-  return ["provider-configurations", expectedOrigin, connectionGeneration] as const;
-}
-
-export interface ProviderWriteFailure {
+interface ProviderWriteFailure {
   problem: DisplayProblem;
   retry: () => void;
   confirm?: () => void;
 }
 
-export function providerWriteFailure(error: unknown, confirmed: boolean, retry: (confirmed: boolean) => void): ProviderWriteFailure {
+function providerWriteFailure(error: unknown, confirmed: boolean, retry: (confirmed: boolean) => void): ProviderWriteFailure {
   const requiresConfirmation = !confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required";
   return {
     problem: problemFromError(error),
@@ -43,8 +28,8 @@ export function providerWriteFailure(error: unknown, confirmed: boolean, retry: 
 
 export function useProviderWrites(scope: ConnectionScope) {
   const client = useQueryClient();
-  const settingsKey = agentSettingsKey(scope);
-  const providersKey = providerConfigurationsKey(scope);
+  const settingsKey = daemonQueries.settings(scope).queryKey;
+  const providersKey = daemonQueries.providerConfigurations(scope).queryKey;
 
   async function applyConfigurations(saved: ProviderConfigurations) {
     await client.cancelQueries({ queryKey: providersKey });
@@ -60,7 +45,7 @@ export function useProviderWrites(scope: ConnectionScope) {
         client.cancelQueries({ queryKey: providersKey }),
       ]);
       client.setQueryData(settingsKey, saved);
-      client.setQueryData<ProviderConfigurations>(providersKey, previous => previous && { ...previous, currentId: null });
+      client.setQueryData(providersKey, previous => previous && { ...previous, currentId: null });
       void client.invalidateQueries({ queryKey: providersKey });
     },
     async saveCustom(configuration: Parameters<typeof agentDaemon.saveProviderConfiguration>[0],
@@ -73,44 +58,57 @@ export function useProviderWrites(scope: ConnectionScope) {
   };
 }
 
-export type ProviderSaveFeedback<Success> =
+type ProviderSaveFeedback<Success> =
   | { status: "success"; value: Success }
   | ({ status: "error" } & ProviderWriteFailure);
 
 /** Runs Provider Configuration writes with confirmation and retry state shared by Onboarding and Desktop Settings. */
 export function useProviderSave<Success = void>(disabled = false) {
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<ProviderSaveFeedback<Success>>();
+  const [success, setSuccess] = useState<{ value: Success }>();
+  const write = useMutationGuard();
+  const save = useMutation({
+    gcTime: 0,
+    networkMode: "always",
+    mutationFn: async ({ action, onSuccess, confirmed }: {
+      action: (confirmed: boolean) => Promise<void>;
+      onSuccess: (() => Success) | undefined;
+      confirmed: boolean;
+    }) => {
+      await action(confirmed);
+      return onSuccess?.();
+    },
+    onSuccess: value => {
+      if (value !== undefined) setSuccess({ value });
+      // Only a failed write needs to retain the action and its input for retry.
+      save.reset();
+    },
+  });
 
-  async function run(
+  function run(
     action: (confirmed: boolean) => Promise<void>,
     onSuccess?: () => Success,
     confirmed = false,
   ) {
-    if (disabled || busy) return;
-    setBusy(true);
-    setFeedback(undefined);
-    try {
-      await action(confirmed);
-      const value = onSuccess?.();
-      if (value !== undefined) setFeedback({ status: "success", value });
-    } catch (error) {
-      setFeedback({
-        status: "error",
-        ...providerWriteFailure(error, confirmed, next => void run(action, onSuccess, next)),
-      });
-    } finally {
-      setBusy(false);
-    }
+    if (disabled) return;
+    void write.run(() => {
+      setSuccess(undefined);
+      return save.mutateAsync({ action, onSuccess, confirmed });
+    });
   }
 
-  function clearFeedback() {
-    setFeedback(undefined);
+  let feedback: ProviderSaveFeedback<Success> | undefined;
+  if (save.isError) {
+    const { action, onSuccess, confirmed } = save.variables;
+    feedback = { status: "error", ...providerWriteFailure(save.error, confirmed, next => run(action, onSuccess, next)) };
+  } else if (success) {
+    feedback = { status: "success", value: success.value };
   }
 
-  function clearError() {
-    setFeedback(current => current?.status === "error" ? undefined : current);
-  }
-
-  return { busy, feedback, run, clearFeedback, clearError };
+  return {
+    busy: save.isPending,
+    feedback,
+    run,
+    clearFeedback: () => { save.reset(); setSuccess(undefined); },
+    clearError: () => { if (save.isError) save.reset(); },
+  };
 }

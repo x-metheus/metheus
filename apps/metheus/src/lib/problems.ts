@@ -46,7 +46,7 @@ export class ProblemError extends Error {
   }
 }
 
-export type ShellProblemBody = ProblemBody & ShellProblem;
+type ShellProblemBody = ProblemBody & ShellProblem;
 export type ShellNotice = DisplayProblem & ShellProblem;
 
 export function decodeShellProblem(error: unknown): ShellProblemBody | undefined {

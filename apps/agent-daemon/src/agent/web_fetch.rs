@@ -27,8 +27,6 @@ use crate::approvals::{self, Check, Proposal, ReviewArguments};
 use crate::store::Store;
 
 pub(super) const NAME: &str = "web_fetch";
-pub(super) const BODY_LIMIT: usize = 512 * 1024;
-pub(super) const TEXT_LIMIT: usize = 24 * 1024;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -155,14 +153,7 @@ impl Call {
             operation: url.to_string(),
             arguments: ReviewArguments::PublicWeb(json!({"url": url.as_str()})),
         };
-        let bot = self.bot;
-        let check = Check::database(move |db| {
-            Ok(db.query_row(
-                "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
-                [bot.as_bytes()],
-                |row| row.get(0),
-            )?)
-        });
+        let check = Check::bot_exists(self.bot);
         let prior = reviewed
             .lock()
             .expect("Web fetch approvals poisoned")

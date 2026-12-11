@@ -22,7 +22,9 @@ async fn read(Extension(updates): Extension<Updates>) -> Json<Status> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct InstallVersion {
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "DaemonUpdateInstallVersion")]
+pub(super) struct InstallVersion {
     version: String,
 }
 

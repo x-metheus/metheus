@@ -92,7 +92,9 @@ pub(super) fn ingress_routes() -> Router<Daemon> {
 }
 
 #[derive(Serialize)]
-struct Setup {
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "WebhookSetup")]
+pub(super) struct Setup {
     path: String,
     token: String,
 }
@@ -207,9 +209,10 @@ mod tests {
 
     use super::*;
     use crate::desktop_tools::Desktops;
+    use crate::instance::Instance;
     use crate::recall::Recall;
     use crate::store::Store;
-    use crate::{random_secret, token_digest};
+    use crate::token_digest;
 
     async fn request(
         app: &mut Router,
@@ -245,9 +248,9 @@ mod tests {
     async fn only_a_scoped_webhook_bearer_routes_bounded_json_to_the_writer() {
         let directory = tempfile::tempdir().unwrap();
         let mut home = DaemonHome::at(directory.path()).unwrap().lock().unwrap();
-        let instance = home.initialize(random_secret::<32>).unwrap();
+        let instance = Instance::initialize(&mut home).unwrap();
         let operator = instance.token.as_str();
-        let store = Store::open(&home.database()).unwrap();
+        let store = Store::open(&instance.database).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
         let other_bot = store.create_bot("Other Bot".to_owned()).await.unwrap().id;
         let task = create(&store, bot).await;

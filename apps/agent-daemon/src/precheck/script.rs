@@ -15,6 +15,7 @@ const MAX_NODES: usize = 64;
 const MAX_OBSERVATION_BYTES: usize = 8 * 1024;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Input {
     /// A slash-separated path to a regular Agent Workspace file.
@@ -24,6 +25,7 @@ pub(crate) struct Input {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 enum Format {
     Json,

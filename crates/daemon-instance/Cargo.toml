@@ -12,22 +12,18 @@ test-util = []
 base64.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true
-reqwest.workspace = true
+metheus-private-fs.workspace = true
+ring = "0.17"
 serde.workspace = true
+specta = { workspace = true, features = ["uuid"] }
+tempfile.workspace = true
 thiserror = "2"
 toml = "1"
 uuid.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", features = ["feature", "fs"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_System_SystemInformation"] }
-
-[dev-dependencies]
-tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt"] }
+nix = { version = "0.32", features = ["fs"] }
 
 [lints]
 workspace = true

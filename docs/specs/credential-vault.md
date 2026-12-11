@@ -121,11 +121,11 @@ Add an **Agent Daemon**-owned **Credential Vault** shared across **Bots**, paire
   - Re-parse and re-validate the final URL and `allowed_hosts` **after** substitution.
 - **Hardened outbound transport** (reusing the `web_fetch` transport discipline):
   - Reject URL userinfo, port `0`, and oversize URLs.
-  - Resolve DNS **once** per hop, verify every resolved IP matches the network class allowed by the bound `allowed_hosts` rule (public-only for standard HTTPS bindings; explicitly permitted loopback/RFC 1918/ULA only for matching private bindings; always blocking denied link-local/metadata/multicast/CGNAT ranges), and pin only the checked addresses on the HTTP connector to prevent DNS-rebinding SSRF.
+  - Resolve DNS **once** per hop. Reject an empty answer or any answer that contains an address outside the network class allowed by the bound `allowed_hosts` rule. Standard HTTPS bindings permit public addresses, and explicitly bound private HTTP destinations permit loopback, RFC 1918, and ULA addresses. Pin all addresses in an accepted answer on the HTTP connector to prevent DNS rebinding.
   - Disable implicit environment proxies (`.no_proxy()`).
   - Disable automatic redirect following (`Policy::none()`) and use a bounded manual redirect loop (max 5 hops): on credentialed requests, **refuse any redirect to a different host, different port, or scheme downgrade** without forwarding credentials and return the redirect target metadata to the Bot.
 - **Response hygiene and untrusted labeling**:
-  - Reuse `web_fetch`'s response limits (`BODY_LIMIT = 512 KiB`, `TEXT_LIMIT = 24 KiB`) and wrap returned payloads with `untrusted_content` and `truncated` metadata; reject or summarize non-text binary content types.
+  - Apply the Agent Daemon's shared response limits of 512 KiB for the body and 24 KiB for the returned text. Include `untrusted_content` and `truncated` metadata. Reject or summarize non-text binary content types.
   - The daemon resolves and injects secrets internally. The model-facing request and daemon-generated records carry only references and non-secret data. An authorized upstream can echo or transform the injected value in a response, and an arbitrary transformation can evade scrubbing. Treat all returned upstream content as untrusted.
   - Apply **best-effort scrubbing** of injected `secret: true` values (raw, URL-encoded, standard/URL-safe Base64) from returned response headers, body, and transport error messages. Redact sensitive header names (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, and configured `header_name`) from echoed request summaries.
   - Update `last_used_at` on each referenced **Vault Credential** on dispatch.

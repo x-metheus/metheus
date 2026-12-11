@@ -168,13 +168,7 @@ async fn execute<F: Future<Output = Result<Vec<u8>, AttemptFailure>>>(
         operation: query.into(),
         arguments: ReviewArguments::PublicWeb(json!({"query":query, "provider":kind})),
     };
-    let check = Check::database(move |db| {
-        Ok(db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
-            [bot.as_bytes()],
-            |row| row.get(0),
-        )?)
-    });
+    let check = Check::bot_exists(bot);
     let review_failed =
         |_| ToolExecutionError::refused("The daemon could not authorize the Web search.");
     let denied =

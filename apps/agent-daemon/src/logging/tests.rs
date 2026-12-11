@@ -50,3 +50,28 @@ fn activity_logs_at_trace_use_fixed_labels_and_coded_errors() {
     assert_eq!(log.matches("terminal_status=\"failed\"").count(), 4);
     assert_eq!(log.matches("duration_ms=").count(), 4);
 }
+
+#[test]
+fn tool_labels_keep_known_tool_names_and_hide_others() {
+    for name in [
+        "shell",
+        "read",
+        "edit",
+        "write",
+        "desktop_read",
+        "desktop_edit",
+        "desktop_write",
+        "desktop_shell",
+        "http_request",
+        "vault_list",
+        "mcp_call",
+        "attach_images",
+        "ask_question",
+        "recall",
+        "scheduled_tasks",
+        "request_credential",
+    ] {
+        assert_eq!(tool_name(name), name);
+    }
+    assert_eq!(tool_name("user-titled secret tool"), "tool");
+}

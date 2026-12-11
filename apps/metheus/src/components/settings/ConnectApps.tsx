@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlertIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,22 +22,20 @@ import {
   mcpCategoryLabel, type McpAppDraft,
 } from "../../lib/mcpApps.ts";
 import { problemField, problemFromError, shellNotice } from "../../lib/problems.ts";
+import { daemonQueries } from "../../lib/daemonQueries.ts";
 import { resultOf } from "../../lib/daemonIpc.ts";
 import { commands, type ConnectionScope } from "../../lib/generated/bindings.ts";
+import { useMutationGuard } from "../../lib/useMutationGuard.ts";
+import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
 const permissionModes = ["automatic_review", "always_allow", "requires_approval", "blocked"] as const satisfies readonly McpPermission[];
-const mcpListKey = (baseUrl: string) => ["mcp-apps", baseUrl];
 
 const bearerTokenRequired = { code: "desktop_mcp_bearer_token_required", field: "credential" } as const;
 
 export function ConnectApps({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
-  const appsQuery = useQuery({
-    queryKey: mcpListKey(scope.expectedOrigin),
-    queryFn: ({ signal }) => agentDaemon.mcpApps(signal, scope),
-    refetchOnMount: "always",
-  });
+  const appsQuery = useQuery(daemonQueries.mcpApps(scope));
   const [search, setSearch] = useState("");
   const [connectedOnly, setConnectedOnly] = useState(false);
   const [category, setCategory] = useState("");
@@ -134,36 +128,78 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
 function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; initialId: string | undefined; close: () => void }) {
   const { locale } = useDisplayLanguage();
   const client = useQueryClient();
-  const listKey = mcpListKey(scope.expectedOrigin);
+  const listKey = daemonQueries.mcpApps(scope).queryKey;
   const [id, setId] = useState(initialId);
   const [editing, setEditing] = useState(id === undefined);
   const [removal, setRemoval] = useState<string>();
-  const [pending, setPending] = useState<"save" | "remove" | "authorize">();
-  const [feedback, setFeedback] = useState<{ problem: DisplayProblem; retry?: () => void }>();
+  const [authorizing, setAuthorizing] = useState(false);
+  const [externalFeedback, setExternalFeedback] = useState<{ problem: DisplayProblem; retry?: () => void }>();
   const authorization = useRef<AbortController>(null);
   useEffect(() => () => authorization.current?.abort(), []);
-  const detail = useQuery<McpApp>({
-    queryKey: [...listKey, id],
-    queryFn: id === undefined ? skipToken : async ({ signal }) => {
-      const loaded = await agentDaemon.mcpApp(id, signal, scope);
-      if (!signal.aborted) {
-        client.setQueryData<McpApp[]>(listKey, apps => apps?.map(app => app.id === loaded.id ? loaded : app));
-      }
-      return loaded;
-    },
+  const detail = useQuery({
+    ...daemonQueries.mcpApp(scope, id, loaded => {
+      client.setQueryData(listKey, apps => apps?.map(app => app.id === loaded.id ? loaded : app));
+    }),
     enabled: !editing,
-    staleTime: 0,
-    retry: false,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
   });
   const app = detail.data;
   const detailProblem = detail.isError ? problemFromError(detail.error) : undefined;
+  const write = useMutationGuard();
+  const submission = useRef<McpAppUpdate>(null);
+  const saveApp = useMutation({
+    gcTime: 0,
+    networkMode: "always",
+    mutationFn: () => {
+      // The update can contain a bearer token.
+      const update = submission.current;
+      submission.current = null;
+      if (!update) throw new Error("Missing MCP app update");
+      if (id === undefined) return agentDaemon.createMcpApp(update, scope);
+      if (app?.official) return agentDaemon.saveMcpPermissions(id, update.permission, scope);
+      return agentDaemon.saveMcpApp(id, update, scope);
+    },
+    onSuccess: async saved => {
+      await client.cancelQueries({ queryKey: listKey, exact: true });
+      client.setQueryData(listKey, apps => apps && (apps.some(app => app.id === saved.id)
+        ? apps.map(app => app.id === saved.id ? saved : app) : [...apps, saved]));
+      client.setQueryData(daemonQueries.mcpApp(scope, saved.id).queryKey, saved);
+      setId(saved.id);
+      setEditing(false);
+      saveApp.reset();
+    },
+  });
+  const removeApp = useMutation({
+    networkMode: "always",
+    mutationFn: ({ appId, connection }: { appId: string; connection: string | undefined }) => connection
+      ? agentDaemon.removeMcpConnection(appId, connection, scope)
+      : agentDaemon.removeMcpApp(appId, scope),
+    onSuccess: async (_, { appId, connection }) => {
+      if (connection) {
+        setRemoval(undefined);
+        await client.invalidateQueries({ queryKey: listKey });
+        return;
+      }
+      await client.cancelQueries({ queryKey: listKey, exact: true });
+      client.setQueryData(listKey, apps => apps?.filter(app => app.id !== appId));
+      client.removeQueries({ queryKey: daemonQueries.mcpApp(scope, appId).queryKey, exact: true });
+      close();
+    },
+  });
+  const pending = authorizing ? "authorize" : saveApp.isPending ? "save" : removeApp.isPending ? "remove" : undefined;
+  const failure = removeApp.isError ? removeApp.variables : undefined;
+  const feedback = externalFeedback ?? (failure
+    ? { problem: problemFromError(removeApp.error), retry: () => remove(failure.connection) }
+    : saveApp.isError ? { problem: problemFromError(saveApp.error) } : undefined);
   const retryAction = feedback?.retry ? { retry: feedback.retry } : {};
 
+  function clearFeedback() {
+    setExternalFeedback(undefined);
+    if (saveApp.isError) saveApp.reset();
+    if (removeApp.isError) removeApp.reset();
+  }
+
   function reload() {
-    setFeedback(undefined);
+    clearFeedback();
     setRemoval(undefined);
     const missingApp = [feedback?.problem, detailProblem].some(problem =>
       problem?.code === "mcp_app_not_found");
@@ -173,68 +209,41 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
     else setEditing(false);
   }
 
-  async function save(update: McpAppUpdate) {
-    if (pending) return;
-    setPending("save");
-    setFeedback(undefined);
-    try {
-      const saved = id === undefined ? await agentDaemon.createMcpApp(update, scope) : app?.official
-        ? await agentDaemon.saveMcpPermissions(id, update.permission, scope)
-        : await agentDaemon.saveMcpApp(id, update, scope);
-      await client.cancelQueries({ queryKey: listKey, exact: true });
-      client.setQueryData<McpApp[]>(listKey, apps => apps && (apps.some(app => app.id === saved.id)
-        ? apps.map(app => app.id === saved.id ? saved : app) : [...apps, saved]));
-      client.setQueryData([...listKey, saved.id], saved);
-      setId(saved.id);
-      setEditing(false);
-    } catch (error) {
-      setFeedback({ problem: problemFromError(error) });
-    } finally {
-      setPending(undefined);
-    }
+  function save(update: McpAppUpdate) {
+    if (authorization.current) return;
+    void write.run(() => {
+      clearFeedback();
+      submission.current = update;
+      return saveApp.mutateAsync();
+    });
   }
 
   async function authorize(connection?: string) {
-    if (!app?.official?.authorizationMode || pending || authorization.current) return;
+    if (!app?.official?.authorizationMode || write.isRunning() || authorization.current) return;
     const attempt = new AbortController();
     authorization.current = attempt;
-    setPending("authorize");
-    setFeedback(undefined);
+    setAuthorizing(true);
+    clearFeedback();
     const retry = () => void authorize(connection);
     try {
       const problem = await authorizeMcpApp(scope, app, connection, attempt.signal);
       if (attempt.signal.aborted) return;
-      if (problem) setFeedback({ problem, retry });
+      if (problem) setExternalFeedback({ problem, retry });
       else await client.invalidateQueries({ queryKey: listKey });
     } catch (error) {
-      if (!attempt.signal.aborted) setFeedback({ problem: problemFromError(error), retry });
+      if (!attempt.signal.aborted) setExternalFeedback({ problem: problemFromError(error), retry });
     } finally {
       authorization.current = null;
-      setPending(undefined);
+      setAuthorizing(false);
     }
   }
 
-  async function remove(connection: string | undefined) {
-    if (pending || id === undefined) return;
-    setPending("remove");
-    setFeedback(undefined);
-    try {
-      if (connection) {
-        await agentDaemon.removeMcpConnection(id, connection, scope);
-        setRemoval(undefined);
-        await client.invalidateQueries({ queryKey: listKey });
-        return;
-      }
-      await agentDaemon.removeMcpApp(id, scope);
-      await client.cancelQueries({ queryKey: listKey, exact: true });
-      client.setQueryData<McpApp[]>(listKey, apps => apps?.filter(app => app.id !== id));
-      client.removeQueries({ queryKey: [...listKey, id], exact: true });
-      close();
-    } catch (error) {
-      setFeedback({ problem: problemFromError(error), retry: () => void remove(connection) });
-    } finally {
-      setPending(undefined);
-    }
+  function remove(connection: string | undefined) {
+    if (authorization.current || id === undefined) return;
+    void write.run(() => {
+      clearFeedback();
+      return removeApp.mutateAsync({ appId: id, connection });
+    });
   }
 
   function removalDialog(target: Pick<McpApp, "id" | "account">, appName: string, connection?: string) {
@@ -247,36 +256,28 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
     const verb = translate(locale, messages.action);
     const label = translate(locale, messages.label, { name });
     const title = translate(locale, messages.title, { name });
-    return <AlertDialog open={removal === target.id} onOpenChange={open => {
-      if (pending) return;
-      setFeedback(undefined);
+    return <ConfirmDialog open={removal === target.id} onOpenChange={open => {
+      if (write.isRunning()) return;
+      clearFeedback();
       setRemoval(open ? target.id : undefined);
-    }}>
-      <AlertDialogTrigger render={<Button variant="destructive" size="sm" disabled={detail.isFetching || !!pending} />}
-        aria-label={label}>{verb}</AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle className="wrap-anywhere">{title}</AlertDialogTitle>
-          <AlertDialogDescription>{translate(locale, "mcpStore.removeConnectionDescription")}</AlertDialogDescription>
-        </AlertDialogHeader>
-        {feedback && <ProblemDisplay problem={feedback.problem} actions={{ ...retryAction, reload }} busy={!!pending} />}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={!!pending}>{translate(locale, "mcpStore.cancel")}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={!!pending} onClick={() => void remove(connection)}>
-            {pending === "remove" && <Spinner data-icon="inline-start" aria-hidden />} {verb}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>;
+    }} disabled={!!pending}
+      trigger={<Button variant="destructive" size="sm" disabled={detail.isFetching || !!pending} aria-label={label}>{verb}</Button>}
+      title={title} titleClassName="wrap-anywhere"
+      description={translate(locale, "mcpStore.removeConnectionDescription")}
+      cancelLabel={translate(locale, "mcpStore.cancel")} confirmVariant="destructive"
+      confirmLabel={<>{pending === "remove" && <Spinner data-icon="inline-start" aria-hidden />} {verb}</>}
+      onConfirm={() => remove(connection)}>
+      {feedback && <ProblemDisplay problem={feedback.problem} actions={{ ...retryAction, reload }} busy={!!pending} />}
+    </ConfirmDialog>;
   }
 
   async function openSource() {
     if (!app?.official) return;
-    setFeedback(undefined);
+    clearFeedback();
     try {
       await resultOf(commands.openBrowser(app.official.documentationUrl));
     } catch (error) {
-      setFeedback({ problem: shellNotice(error, { code: "shell_browser_open_failed" }), retry: () => void openSource() });
+      setExternalFeedback({ problem: shellNotice(error, { code: "shell_browser_open_failed" }), retry: () => void openSource() });
     }
   }
 
@@ -284,15 +285,16 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
     : editing ? (app ? translate(locale, "mcpStore.editNamedApp", { name: app.name }) : translate(locale, "mcpStore.editApp"))
     : app?.name ?? translate(locale, "mcpStore.appDetails");
 
-  return <Dialog open onOpenChange={open => { if (!open && !pending) close(); }}>
+  return <Dialog open onOpenChange={open => { if (!open && !pending && !write.isRunning() && !authorization.current) close(); }}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl" showCloseButton={!pending}
       closeLabel={translate(locale, "mcpStore.close")}>
       <DialogHeader className="pr-7">
         <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
       </DialogHeader>
-      {editing ? <McpAppForm app={app} saving={pending === "save"} problem={feedback?.problem} save={update => void save(update)}
-        clearProblem={() => setFeedback(undefined)} reload={reload} cancel={() => {
-          setFeedback(undefined);
+      {editing ? <McpAppForm app={app} saving={pending === "save"} problem={feedback?.problem} save={save}
+        clearProblem={clearFeedback} reload={reload} cancel={() => {
+          if (write.isRunning()) return;
+          clearFeedback();
           if (id === undefined) close();
           else setEditing(false);
         }} /> : <>
@@ -337,7 +339,7 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
           </Button>}
           {app && <>
             <Button variant={app.official ? "outline" : "default"} size="sm" disabled={detail.isFetching || !!pending} onClick={() => {
-              setFeedback(undefined);
+              clearFeedback();
               setEditing(true);
             }}>
               {translate(locale, app.official ? "mcpStore.editPermissions" : "mcpStore.edit")}

@@ -5,6 +5,7 @@ import {
   type ProviderConnection,
 } from "./agentDaemon.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
+import type { ProviderModels } from "./generated/daemonApi.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { problemFromError } from "./problems.ts";
 
@@ -31,8 +32,8 @@ interface ResolvedProviderConnection {
 type ProviderModelFetcher = (
   connection: ProviderConnection & { id?: string },
   signal: AbortSignal,
-  scope?: ConnectionScope,
-) => Promise<{ models: string[] }>;
+  scope: ConnectionScope,
+) => Promise<ProviderModels>;
 
 function apiRoot(value: string): string | undefined {
   try {
@@ -71,8 +72,8 @@ export function useProviderModelDiscovery(
   options: {
     delayMs?: number;
     fetchModels?: ProviderModelFetcher;
-    scope?: ConnectionScope;
-  } = {},
+    scope: ConnectionScope;
+  },
 ) {
   const { delayMs = defaultDiscoveryDelayMs, fetchModels = agentDaemon.providerModels, scope } = options;
   const [discovery, setDiscovery] = useState<ModelDiscoveryOutcome>();

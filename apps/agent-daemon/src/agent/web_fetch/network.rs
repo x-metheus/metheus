@@ -1,18 +1,12 @@
 //! Public-only transport for anonymous Web requests.
 
-use std::io;
-use std::net::SocketAddr;
-
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use metheus_egress::{PublicDns, public_ip, public_name};
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING};
 use reqwest::{Client, Response};
-use tokio::net::lookup_host;
 use url::{Host, Url};
 
 use super::Failure;
-use crate::network::{public_ip, uncompressed_egress_client_builder};
-
-const URL_LIMIT: usize = 8 * 1024;
+use crate::network::{URL_LIMIT, uncompressed_egress_client_builder};
 
 pub(super) fn public_url(mut url: Url) -> Result<Url, Failure> {
     url.set_fragment(None);
@@ -35,6 +29,7 @@ pub(super) fn public_url(mut url: Url) -> Result<Url, Failure> {
 }
 
 pub(super) fn client() -> Result<Client, reqwest::Error> {
+    // Resolve inside the pooled client so DNS shares the connection deadline.
     uncompressed_egress_client_builder()
         .dns_resolver(PublicDns)
         .build()
@@ -48,49 +43,4 @@ pub(super) async fn get(client: &Client, url: Url) -> Result<Response, Failure> 
         .send()
         .await
         .map_err(|error| Failure::transport(&error))
-}
-
-struct PublicDns;
-
-impl Resolve for PublicDns {
-    fn resolve(&self, name: Name) -> Resolving {
-        Box::pin(async move {
-            let host = name.as_str();
-            if !public_name(host) {
-                return Err(private_address().into());
-            }
-            // Resolve an absolute name and give the connector only the checked
-            // addresses. A second lookup could return a different destination.
-            let absolute = format!("{}.", host.trim_end_matches('.'));
-            let addresses = lookup_host((absolute.as_str(), 0)).await?;
-            Ok(public_addresses(addresses)?)
-        })
-    }
-}
-
-pub(super) fn public_addresses(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<Addrs> {
-    let addresses: Vec<_> = addresses.collect();
-    if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
-        return Err(private_address());
-    }
-    Ok(Box::new(addresses.into_iter()))
-}
-
-fn private_address() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "destination is outside the public Web",
-    )
-}
-
-fn public_name(host: &str) -> bool {
-    let host = host.trim_end_matches('.');
-    let Some((_, tld)) = host.rsplit_once('.') else {
-        return false;
-    };
-    !matches!(
-        tld,
-        "localhost" | "local" | "internal" | "lan" | "onion" | "test" | "invalid" | "example"
-    ) && host != "home.arpa"
-        && !host.ends_with(".home.arpa")
 }

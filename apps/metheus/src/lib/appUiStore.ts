@@ -12,7 +12,7 @@ type SettingsState = {
 };
 
 export type ColorMode = "system" | "light" | "dark";
-export type OnboardingConnectionTab = "local" | "remote";
+type OnboardingConnectionTab = "local" | "remote";
 export type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
 
 type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget };

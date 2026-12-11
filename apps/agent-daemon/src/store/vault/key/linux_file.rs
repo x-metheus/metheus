@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use cap_fs_ext::OsMetadataExt as _;
 use cap_std::fs::{Dir, DirBuilder, DirBuilderExt as _};
-use metheus_credential_files::{ensure_dir_identity, open_dir};
+use metheus_private_fs::{ensure_dir_identity, open_dir};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustix::fs::{self, Mode, OFlags};
 use rustix::io::Errno;

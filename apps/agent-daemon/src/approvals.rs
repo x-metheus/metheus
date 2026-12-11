@@ -27,7 +27,8 @@ use crate::cards::CardResponse;
 use crate::store::Store;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename = "BotPermissionMode", rename_all = "snake_case")]
 pub(crate) enum Mode {
     #[default]
     AutomaticReview,
@@ -35,7 +36,12 @@ pub(crate) enum Mode {
 }
 
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(
+    rename = "BotPermissionSettings",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 pub(crate) struct Settings {
     pub(crate) mode: Mode,
     always_ask: Vec<String>,
@@ -296,6 +302,11 @@ impl Check {
         }
     }
 
+    /// Current while the Bot that requested the operation still exists.
+    pub(crate) fn bot_exists(bot: Uuid) -> Self {
+        Self::database(move |db| Ok(crate::store::bot_exists(db, bot)?))
+    }
+
     pub(crate) fn with_filesystem(
         mut self,
         check: impl Fn() -> bool + Send + Sync + 'static,
@@ -327,16 +338,6 @@ impl Authorization {
             Self::Automatic(revision) | Self::Once(revision) => revision,
         }
     }
-}
-
-pub(crate) async fn authorize(
-    store: &Store,
-    proposal: Proposal,
-    check: Check,
-) -> Result<Option<i64>> {
-    Ok(authorize_attempt(store, proposal, check)
-        .await?
-        .map(Authorization::revision))
 }
 
 pub(crate) async fn authorize_attempt(
