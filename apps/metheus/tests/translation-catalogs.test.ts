@@ -6,6 +6,39 @@ import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 
 const identicalToEnglishCap = 0.1;
 
+// Terms explicitly marked "Avoid" in the Metheus product glossary.
+const forbiddenEnglishTerms = [
+  /\bservice host\b/i,
+  /\bdaemon instance root\b/i,
+  /\binstance root\b/i,
+  /\bdesktop daemon\b/i,
+  /\bbundled daemon\b/i,
+  /\bowned daemon\b/i,
+  /\btool trace\b/i,
+  /\btool status\b/i,
+  /\bquestion card\b/i,
+  /\bprogress bubble\b/i,
+  /\bui language\b/i,
+  /\bapp language\b/i,
+  /\bdebug info\b/i,
+  /\bsystem info\b/i,
+  /\bcrash report\b/i,
+];
+
+// Terms kept in English ("Bot", "Agent Daemon") rather than translated in CJK catalogs.
+const forbiddenCjkSubstitutes = [
+  "代理守护进程",
+  "代理守護進程",
+  "守护进程",
+  "守護進程",
+  "机器人",
+  "機器人",
+  "デーモン",
+  "ボット",
+];
+
+const missingCjkLatinSpace = /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff][A-Za-z0-9]|[A-Za-z0-9][\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff]/;
+
 function placeholders(message: string): string[] {
   return [...new Set(Array.from(message.matchAll(placeholderPattern), match => match[1]!))].sort();
 }
@@ -18,6 +51,18 @@ function checkTranslations<Key extends string>(
   });
   const english = translations.en;
   const englishKeys = Object.keys(english) as Key[];
+
+  test(`${name} in en avoids deprecated glossary terminology`, () => {
+    const violations: string[] = [];
+    for (const key of englishKeys) {
+      const value = english[key];
+      for (const pattern of forbiddenEnglishTerms) {
+        if (pattern.test(value)) violations.push(`${key}: matched ${pattern} in ${JSON.stringify(value)}`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   for (const locale of ["zh-Hans", "zh-Hant", "ja"] as const) {
     const catalog = translations[locale];
     test(`${name} in ${locale} has the same keys and placeholders as English`, () => {
@@ -32,6 +77,29 @@ function checkTranslations<Key extends string>(
       const keysToTranslate = englishKeys.filter(key => !keptInEnglish.has(key));
       const identical = keysToTranslate.filter(key => catalog[key] === english[key]);
       expect(identical.length / keysToTranslate.length, identical.join(", ")).toBeLessThanOrEqual(identicalToEnglishCap);
+    });
+
+    test(`${name} in ${locale} follows CJK style and terminology rules`, () => {
+      const violations: string[] = [];
+      for (const key of englishKeys) {
+        const value = catalog[key];
+        const withoutPlaceholders = value.replace(placeholderPattern, "");
+        if (missingCjkLatinSpace.test(withoutPlaceholders)) {
+          violations.push(`${key}: missing space between CJK and Latin/digits in ${JSON.stringify(value)}`);
+        }
+        if ((locale === "zh-Hans" || locale === "zh-Hant") && value.includes("您")) {
+          violations.push(`${key}: address the user as 你 rather than 您 in ${JSON.stringify(value)}`);
+        }
+        if ((locale === "zh-Hant" || locale === "ja") && /[“”]/.test(value)) {
+          violations.push(`${key}: use 「」 quotes instead of “” in ${JSON.stringify(value)}`);
+        }
+        for (const forbidden of forbiddenCjkSubstitutes) {
+          if (value.includes(forbidden)) {
+            violations.push(`${key}: keep Bot / Agent Daemon in English instead of ${forbidden}`);
+          }
+        }
+      }
+      expect(violations).toEqual([]);
     });
   }
 }

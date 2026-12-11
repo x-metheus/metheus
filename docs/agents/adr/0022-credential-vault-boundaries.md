@@ -31,5 +31,3 @@ Keep the **Credential Vault** as an **Agent Daemon**-level store shared across *
 - **Database backup and same-user shell boundary**: As noted in [ADR 0021](0021-simplify-daemon-home-and-startup.md), `metheus.sqlite3` (and its WAL/SHM sidecars) must be treated as sensitive secret material on disk, and same-OS-user `shell` access on the daemon host remains outside the at-rest file boundary until an optional Keychain or external vault backend is configured.
 - **Mandatory host binding and Settings-only mutation**: API Token and Login **Vault Credentials** require at least one valid `allowed_hosts` entry when saved or updated. A Custom **Vault Credential** or **Ephemeral Secret** can have an empty binding for shell-only use. HTTP dispatch refuses every empty binding. Host expansion and rotation take place in **Desktop Settings**.
 - **Two-track UI evolution**: Future adoption of A2UI for rich **Bot** outputs will coexist alongside—never wrap or intercept—the trusted write-only **Credential Request** submission path.
-
-[Credential Vault specification](../../specs/credential-vault.md)

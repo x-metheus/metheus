@@ -6,7 +6,7 @@ Publish tickets and specifications to `x-metheus/metheus` with `gh`. Before the 
 
 - Publish a ticket or spec with `gh issue create --title "<title>" --body-file <file>`. When the project maintains a spec in `docs/specs/`, include its GitHub file link in the issue.
 - Fetch a ticket with `gh issue view <number> --json number,title,body,labels,comments`. List open tickets with `gh issue list --state open --json number,title,labels`. Add `--label <label>` to filter by state label.
-- Change state with `gh issue edit <number> --add-label <new>`. Include `--remove-label <old>` when replacing a state. Use the [triage label mapping](triage-labels.md).
+- Change state with `gh issue edit <number> --add-label <new>`. Include `--remove-label <old>` when replacing a state (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`).
 - Comment with `gh issue comment <number> --body-file <file>`. To close with an explanation, post the comment first, then run `gh issue close <number>`.
 
 **PRs as a request surface: no.**

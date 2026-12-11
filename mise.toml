@@ -24,6 +24,11 @@ description = "Check the Rig/Bevy dependency graphs and the metheus-agent public
 run = "python3 tools/rig-acl/check.py"
 run_windows = "python tools/rig-acl/check.py"
 
+[tasks.check-invariants]
+description = "Check workspace lint inheritance, Specta pinning, crate boundaries, Debug redaction, and doc links"
+run = "python3 tools/repo-invariants/check.py"
+run_windows = "python tools/repo-invariants/check.py"
+
 [tasks.check-rust]
 description = "Check Rust formatting, workspace Clippy lints, and workspace documentation"
 env = { RUSTDOCFLAGS = "-D warnings" }
@@ -45,6 +50,7 @@ for package in apps/metheus tools/release; do
   fi
 done
 mise run test-rig-acl
+mise run check-invariants
 mise run gen-types
 git diff --exit-code HEAD -- apps/metheus/src/lib/generated apps/metheus/tests/helpers/conversation-snapshot-wire.ts
 mise run check-rust

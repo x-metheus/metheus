@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes [ADR 0025](0025-exact-protocol-version-before-1-0.md). Amends the unknown-code consequence of [ADR 0023](0023-render-error-text-from-generated-codes.md).
+Accepted. Supersedes ADR 0025.
 
 ## Decision
 
@@ -14,7 +14,7 @@ Several desktops, and later mobile clients, pair with one **Agent Daemon**, and 
 
 ## Considered Options
 
-- **An exact protocol version match until 1.0** ([ADR 0025](0025-exact-protocol-version-before-1-0.md)): dropped. It avoided tolerant readers, but forced a remote **Agent Daemon** and all its desktops to upgrade together. Its precedent, VS Code Remote, pushes its server over SSH to one client at a time, which does not fit an **Agent Daemon** reached over HTTPS by several clients.
+- **An exact protocol version match until 1.0** (ADR 0025): dropped. It avoided tolerant readers, but forced a remote **Agent Daemon** and all its desktops to upgrade together. Its precedent, VS Code Remote, pushes its server over SSH to one client at a time, which does not fit an **Agent Daemon** reached over HTTPS by several clients.
 - **A protocol that is always compatible in both directions**, as in Paseo: rejected while the protocol changes almost weekly before 1.0, because every schema change would need a manual check in both directions.
 - **Named capability flags**, as in Orca and T3 Code: rejected because they need a new handshake field while `/health` is frozen. With a single release line, comparing the integer version is enough.
 
