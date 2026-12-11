@@ -109,7 +109,7 @@ struct RequestArgs {
     query: BTreeMap<String, String>,
     /// Optional text body. Set Content-Type explicitly when sending JSON or form data.
     body: Option<String>,
-    /// Exactly the opaque handles referenced as {{secret:<handle>.<field>}} in this call.
+    /// Exactly the opaque handles referenced as `{{secret:<handle>.<field>}}` in this call.
     credentials: Vec<String>,
 }
 

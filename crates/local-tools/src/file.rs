@@ -185,6 +185,7 @@ impl StagedFile {
         &self,
         location: &Location<'_>,
         expected: Option<Fingerprint>,
+        bytes: &[u8],
     ) -> Result<(), Error> {
         location.recheck()?;
         let directory = self.directory();
@@ -195,14 +196,40 @@ impl StagedFile {
             directory.rename(Self::DATA, &location.parent, location.name)?;
         } else {
             match directory.hard_link(Self::DATA, &location.parent, location.name) {
+                Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     return Err(Error::UnseenFile);
                 }
-                result => result?,
+                Err(error) if hard_link_unsupported(&error) => {
+                    let mut options = OpenOptions::new();
+                    options
+                        .write(true)
+                        .create_new(true)
+                        .follow(FollowSymlinks::No);
+                    let mut file = match location.parent.open_with(location.name, &options) {
+                        Ok(file) => file,
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                            return Err(Error::UnseenFile);
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                    file.write_all(bytes)?;
+                    file.sync_all()?;
+                }
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())
     }
+}
+
+fn hard_link_unsupported(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported
+            | io::ErrorKind::CrossesDevices
+            | io::ErrorKind::PermissionDenied
+    )
 }
 
 impl Drop for StagedFile {

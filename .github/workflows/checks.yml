@@ -1,6 +1,18 @@
 name: checks
 on:
   pull_request:
+    paths:
+      - 'apps/agent-daemon/**'
+      - 'apps/metheus/**'
+      - 'crates/**'
+      - 'tools/release/**'
+      - 'tools/memory-eval/**'
+      - 'tools/rig-acl/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'mise.toml'
+      - '.github/workflows/checks.yml'
   workflow_dispatch:
 permissions:
   contents: read

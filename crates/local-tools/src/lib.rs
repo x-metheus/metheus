@@ -193,9 +193,7 @@ impl Seen {
     }
 
     fn files(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Fingerprint>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0.lock().expect("local-tools seen lock poisoned")
     }
 }
 

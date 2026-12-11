@@ -259,6 +259,9 @@ async fn execute_shell(
             cut.omitted_lines
         );
     }
+    if !run.output.is_empty() && !run.output.ends_with('\n') {
+        run.output.push('\n');
+    }
     let status = match run.status {
         ShellExit::Exited(code) => format!("[exit code {code}]"),
         ShellExit::Signaled(signal) => format!("[killed by signal {signal}]"),
@@ -267,12 +270,12 @@ async fn execute_shell(
         ShellExit::MissingExitStatus => "[missing exit status]".into(),
     };
     run.output.push_str(&status);
-    if matches!(run.status, ShellExit::Exited(_)) {
+    if matches!(run.status, ShellExit::Cancelled) {
+        failed(run.output)
+    } else {
         Execution::Completed {
             output: text_output(run.output),
         }
-    } else {
-        failed(run.output)
     }
 }
 
@@ -622,7 +625,13 @@ mod tests {
         .unwrap()
         .execute(&seen, &files, Some(payload()))
         .await;
-        assert!(matches!(timed, Execution::Failed { message } if message.contains("timed out")));
+        let Execution::Completed { output } = timed else {
+            panic!("expected completed timeout output");
+        };
+        assert!(matches!(
+            output.into_items().as_slice(),
+            [ContentItem::Text { text }] if text.contains("timed out")
+        ));
         assert!(execution().is_none());
 
         let blocked = scoped("shell", json!({"cwd":cwd,"command":"sleep 10"}))

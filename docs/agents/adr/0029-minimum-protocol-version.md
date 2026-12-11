@@ -22,3 +22,4 @@ Several desktops, and later mobile clients, pair with one **Agent Daemon**, and 
 
 - The desktop needs the fallback for unknown error codes that ADR 0023 deferred to 1.0.
 - A release that raises the minimum client version still locks out desktops that have not updated. Raise a minimum only when keeping the old shape costs more than that.
+- **Direct-cut exception (protocol 8 → 9)**: While isolating Rig behind `metheus-agent` before 1.0 ([#322](https://github.com/x-metheus/metheus/issues/322)), the native **Target Device** tool wire contract cut directly from Rig-serialized payloads to typed `metheus-protocol` DTOs by raising `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL_VERSION`, and `MIN_DAEMON_PROTOCOL_VERSION` from 8 to 9 together with no dual-format v8 compatibility adapter.

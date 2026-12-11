@@ -84,9 +84,9 @@ impl FileTools<'_> {
         let index = hash as usize % PUBLISH_LOCKS.len();
         let _guard = PUBLISH_LOCKS[index]
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .expect("local-tools publish lock poisoned");
         self.check(requested, operation, target, AccessPoint::BeforePublish)?;
-        staged.publish(location, expected)?;
+        staged.publish(location, expected, bytes)?;
         self.seen.record(target.canonical(), after);
         Ok(FileChange {
             path: target.canonical().to_owned(),
