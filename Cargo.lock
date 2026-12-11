@@ -4061,6 +4061,7 @@ dependencies = [
  "metheus-credential-redaction",
  "metheus-daemon-instance",
  "metheus-egress",
+ "metheus-local-tools",
  "metheus-logging",
  "metheus-private-fs",
  "metheus-protocol",

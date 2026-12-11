@@ -30,6 +30,7 @@ image = { version = "0.25.10", default-features = false, features = ["gif", "jpe
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
 metheus-egress.workspace = true
+metheus-local-tools.workspace = true
 metheus-logging.workspace = true
 metheus-private-fs.workspace = true
 metheus-protocol.workspace = true

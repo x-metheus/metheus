@@ -5,9 +5,9 @@ use rig_core::completion::CompletionRequest;
 use rig_core::error::{ErrorKind, ErrorReport};
 use rig_core::message::Message;
 
+use super::host_tools::WorkspaceRoot;
 use super::*;
 use crate::conversation_writer;
-use crate::host_tools::WorkspaceRoot;
 
 fn model_call_frame_fixture(scratch: &Path, event: StreamEvent) -> (App, Entity) {
     let database = scratch.join("metheus.sqlite3");

@@ -5,9 +5,9 @@ use base64::Engine;
 
 const SECRET: &str = super::super::credential_requests::SECRETS[0];
 #[cfg(unix)]
-const READ_FILE: &str = r#"set -e; test -z "${OPENAI_API_KEY+x}"; test -f "$METHEUS_CREDENTIAL_FILE_1"; cat "$METHEUS_CREDENTIAL_FILE_1"; printf '\n'; base64 < "$METHEUS_CREDENTIAL_FILE_1" >&2; printf '\n'; printf 'fixture-read\n'"#;
+const READ_FILE: &str = r#"set -e; test -f "$METHEUS_CREDENTIAL_FILE_1"; cat "$METHEUS_CREDENTIAL_FILE_1"; printf '\n'; base64 < "$METHEUS_CREDENTIAL_FILE_1" >&2; printf '\n'; printf 'fixture-read\n'"#;
 #[cfg(windows)]
-const READ_FILE: &str = r#"$ErrorActionPreference = 'Stop'; if (Test-Path Env:OPENAI_API_KEY) { exit 29 }; $bytes = [IO.File]::ReadAllBytes($env:METHEUS_CREDENTIAL_FILE_1); [Console]::WriteLine([Text.Encoding]::UTF8.GetString($bytes)); [Console]::Error.WriteLine([Convert]::ToBase64String($bytes)); [Console]::WriteLine('fixture-read')"#;
+const READ_FILE: &str = r#"$ErrorActionPreference = 'Stop'; $bytes = [IO.File]::ReadAllBytes($env:METHEUS_CREDENTIAL_FILE_1); [Console]::WriteLine([Text.Encoding]::UTF8.GetString($bytes)); [Console]::Error.WriteLine([Convert]::ToBase64String($bytes)); [Console]::WriteLine('fixture-read')"#;
 
 fn args(command: &str, handle: &str) -> Value {
     json!({"command":command, "credentials":[{"handle":handle, "field":"token"}]})
@@ -60,6 +60,7 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
     .await;
     let mut call = provider.next().await;
     let mut previous = Value::Null;
+    let command = require_filtered_environment(READ_FILE);
     for (attempt, decision) in ["deny", "rotate", "approve"].into_iter().enumerate() {
         if decision == "approve" {
             set_permissions(
@@ -71,7 +72,7 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
             )
             .await;
         }
-        let mut input = args(READ_FILE, handle);
+        let mut input = args(&command, handle);
         input["credentials"]
             .as_array_mut()
             .unwrap()
@@ -88,7 +89,7 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
                 .split_once('\n')
                 .unwrap()
                 .1,
-            READ_FILE
+            command
         );
         assert_eq!(
             pending["credentialDetail"]["credentialLabels"],
@@ -141,10 +142,8 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
         let output = latest_result(&call);
         assert_secret_free(call.body.to_string().as_bytes());
         if decision == "approve" {
-            assert!(
-                output.contains("fixture-read") && output.contains("[exit code 0]"),
-                "{output}"
-            );
+            assert!(output.contains("fixture-read"), "{output}");
+            assert_eq!(output.lines().last(), Some("[exit code 0]"));
             assert!(output.matches("[redacted]").count() >= 2, "{output}");
             assert!(!output.contains(&base64::engine::general_purpose::STANDARD.encode(SECRET)));
         } else {

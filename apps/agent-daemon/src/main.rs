@@ -268,23 +268,23 @@ fn serve(
     agent::mcp::register(&mut app, mcp.clone());
     web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::TargetDevices::new(store.clone());
-    match host_tools::CredentialFiles::prepare(
+    let credential_files = match host_tools::CredentialFiles::prepare(
         &home,
         &instance.workspace,
         instance.config.host_tools_enabled,
     ) {
-        Ok(Some(files)) => {
-            app.insert_resource(files);
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(%error, "Private shell credential files are unavailable");
+            None
         }
-        Ok(None) => {}
-        Err(error) => tracing::warn!(%error, "Private shell credential files are unavailable"),
-    }
+    };
     let workspace = instance
         .config
         .host_tools_enabled
-        .then_some(host_tools::WorkspaceRoot(instance.workspace));
+        .then_some(agent::host_tools::WorkspaceRoot(instance.workspace));
     let watched_workspace = workspace.as_ref().map(|root| root.0.clone());
-    host_tools::register(&mut app, workspace);
+    agent::host_tools::register(&mut app, workspace, credential_files);
     agent::host_approval::install(&mut app, instance.id);
     agent::desktop_tools::install(&mut app, desktops.clone(), store.clone());
     let mut router = api::router(
