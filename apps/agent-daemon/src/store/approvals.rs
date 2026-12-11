@@ -65,6 +65,16 @@ fn revision(db: &Connection) -> rusqlite::Result<i64> {
     )
 }
 
+fn bot_name(db: &Connection, bot: Uuid) -> Result<String> {
+    db.query_row(
+        "SELECT name FROM bots WHERE id = ?1",
+        [bot.as_bytes()],
+        |row| row.get(0),
+    )
+    .optional()?
+    .context("Approval Conversation no longer exists")
+}
+
 fn pending(db: &Connection, id: Uuid) -> Result<Option<Event>> {
     let data: Option<String> = db
         .query_row(
@@ -169,6 +179,10 @@ impl Store {
         Ok(update)
     }
 
+    pub(crate) async fn approval_bot_name(&self, bot: Uuid) -> Result<String> {
+        self.run(move |db| bot_name(&db.connection, bot)).await
+    }
+
     pub(crate) async fn approval_context(
         &self,
         bot: Uuid,
@@ -182,15 +196,7 @@ impl Store {
     )> {
         self.run(move |db| {
             let (revision, settings) = settings(&db.connection)?;
-            let bot_name = db
-                .connection
-                .query_row(
-                    "SELECT name FROM bots WHERE id = ?1",
-                    [bot.as_bytes()],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .context("Approval Conversation no longer exists")?;
+            let bot_name = bot_name(&db.connection, bot)?;
             let request = source
                 .filter(|source| source.message().bot == bot)
                 .map(|source| review_request(&db.connection, source))

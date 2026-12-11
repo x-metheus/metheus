@@ -266,7 +266,7 @@ fn serve(
     }
     agent::recall::register(&mut app, recall.clone());
     agent::mcp::register(&mut app, mcp.clone());
-    web_search::register(&mut app, &store)?;
+    agent::web_search::register(&mut app, &store)?;
     let desktops = desktop_tools::Desktops::new(store.clone());
     match host_tools::CredentialFiles::prepare(
         &home,

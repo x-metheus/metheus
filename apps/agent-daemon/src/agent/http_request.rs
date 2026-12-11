@@ -348,8 +348,8 @@ async fn execute(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let (_, _, bot_name, _, _) = store
-            .approval_context(bot, None)
+        let bot_name = store
+            .approval_bot_name(bot)
             .await
             .map_err(|_| Failure::Vault)?;
         let event = approvals::Event {

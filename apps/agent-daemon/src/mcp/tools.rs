@@ -10,11 +10,12 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::activity_problems::{self, Diagnostic};
-use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
+use crate::approvals::{self, Authorization, Check, Event, Proposal, ReviewArguments, Source};
 use crate::ephemeral_credentials::SecretValue;
 use crate::execution_scope::{PermissionMode, READ_ONLY_REFUSAL};
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::read_retry::ReadRetry;
+use crate::store::Store;
 use crate::store::mcp::{Dispatch, current_scope};
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Settlement};
 use crate::store::recovery::{EffectScope, ReceiptOwner};
@@ -93,8 +94,12 @@ impl Registry {
         result
     }
 
-    pub(crate) async fn execute(&self, call: Call) -> Result<Value, Failure> {
-        match self.authorize(&call).await {
+    pub(crate) async fn execute(
+        &self,
+        call: Call,
+        authorize_attempt: impl AsyncFnOnce(&Store, Proposal, Check) -> Result<Option<Authorization>>,
+    ) -> Result<Value, Failure> {
+        match self.authorize(&call, authorize_attempt).await {
             Ok(authorized) => self.dispatch(call, authorized).await,
             Err(failure) => {
                 log_refusal(call.bot, &failure);
@@ -103,7 +108,11 @@ impl Registry {
         }
     }
 
-    async fn authorize(&self, call: &Call) -> Result<Authorized, Failure> {
+    async fn authorize(
+        &self,
+        call: &Call,
+        authorize_attempt: impl AsyncFnOnce(&Store, Proposal, Check) -> Result<Option<Authorization>>,
+    ) -> Result<Authorized, Failure> {
         let app = app_id(&call.args.app)?;
         let entry = self
             .resolve(
@@ -201,12 +210,12 @@ impl Registry {
                 let approved = if outcome_unknown {
                     approvals::authorize_repeat(self.store(), proposal, check.clone()).await?
                 } else {
-                    approvals::authorize_attempt(self.store(), proposal, check.clone()).await?
+                    authorize_attempt(self.store(), proposal, check.clone()).await?
                 };
                 Consent::Reviewed(approved.ok_or(DENIED)?)
             }
             Permission::RequiresApproval => {
-                let (_, _, bot_name, _, _) = self.store().approval_context(call.bot, None).await?;
+                let bot_name = self.store().approval_bot_name(call.bot).await?;
                 let reason = activity_problems::problem(
                     Problem::ApprovalMcpPermissionRequired {
                         connection: target.clone(),
