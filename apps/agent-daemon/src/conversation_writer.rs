@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc as sync;
 
 use axum::response::sse::Event;
+use futures::future::BoxFuture;
 use rig_core::conversation::MessageId;
 use rig_harness::prelude::{Resource, Wake};
 use serde::Serialize;
@@ -97,19 +98,48 @@ impl ConversationWriter {
         source: Option<UserMessageSource>,
         initial: Option<InitialSnapshot>,
     ) -> Result<serde_json::Value, WriterError> {
-        self.request(|reply| ConversationCommand::ManageScheduled {
-            bot,
-            args,
-            source,
-            initial,
-            reply,
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .manage_scheduled(bot, args, source)
+                        .await
+                        .map_err(log_storage_error)
+                        .and_then(|(value, change)| {
+                            if let Some(change) = change {
+                                ctx.send_schedule_change(change, initial)?;
+                            }
+                            Ok(value)
+                        });
+                    let _ = reply.send(result);
+                })
+            })
         })
         .await
     }
 
     pub(crate) async fn delete_scheduled(&self, bot: Uuid, id: Uuid) -> Result<bool, WriterError> {
-        self.request(|reply| ConversationCommand::DeleteScheduled { bot, id, reply })
-            .await
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .delete_scheduled(bot, id)
+                        .await
+                        .map_err(log_storage_error)
+                        .and_then(|change| {
+                            let Some(change) = change else {
+                                return Ok(false);
+                            };
+                            ctx.send_schedule_change(change, None)?;
+                            Ok(true)
+                        });
+                    let _ = reply.send(result);
+                })
+            })
+        })
+        .await
     }
 
     pub(crate) async fn toggle_scheduled(
@@ -118,11 +148,26 @@ impl ConversationWriter {
         id: Uuid,
         enabled: bool,
     ) -> Result<bool, WriterError> {
-        self.request(|reply| ConversationCommand::ToggleScheduled {
-            bot,
-            id,
-            enabled,
-            reply,
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .toggle_scheduled(bot, id, enabled)
+                        .await
+                        .map_err(log_storage_error)
+                        .and_then(|result| {
+                            let Some((_, change)) = result else {
+                                return Ok(false);
+                            };
+                            if let Some(change) = change {
+                                ctx.send_schedule_change(change, None)?;
+                            }
+                            Ok(true)
+                        });
+                    let _ = reply.send(result);
+                })
+            })
         })
         .await
     }
@@ -135,13 +180,32 @@ impl ConversationWriter {
         history: History,
     ) -> Result<Option<Run>, WriterError> {
         self.request_blocking("start_scheduled", |reply| {
-            ConversationCommand::StartScheduled {
-                bot,
-                id,
-                deadline,
-                history,
-                reply,
-            }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let run = ctx
+                        .store
+                        .start_scheduled(bot, id, deadline, history)
+                        .await
+                        .map_err(log_storage_error)
+                        .and_then(|trigger| {
+                            if trigger.next.is_some() {
+                                // Hand off in writer order so a pending edit cannot replace this alarm
+                                // with the occurrence we just consumed.
+                                ctx.turns
+                                    .send(AgentCommand::ArmScheduled {
+                                        task: id,
+                                        bot,
+                                        deadline: trigger.next,
+                                    })
+                                    .map_err(|_| WriterError::RuntimeUnavailable)?;
+                                ctx.wake.wake();
+                            }
+                            Ok(trigger.run)
+                        });
+                    track_scheduled_root(&mut ctx.live, run.as_ref().ok().and_then(Option::as_ref));
+                    let _ = reply.send(run);
+                })
+            })
         })
     }
 
@@ -151,11 +215,17 @@ impl ConversationWriter {
         history: History,
     ) -> Result<Option<Run>, WriterError> {
         self.request_blocking("start_scheduled_event", |reply| {
-            ConversationCommand::StartScheduledEvent {
-                event,
-                history,
-                reply,
-            }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let run = ctx
+                        .store
+                        .start_scheduled_event(event, history)
+                        .await
+                        .map_err(log_storage_error);
+                    track_scheduled_root(&mut ctx.live, run.as_ref().ok().and_then(Option::as_ref));
+                    let _ = reply.send(run);
+                })
+            })
         })
     }
 
@@ -185,18 +255,46 @@ impl ConversationWriter {
         history: History,
     ) -> Result<Option<Run>, WriterError> {
         self.request_blocking("complete_precheck", |reply| {
-            ConversationCommand::CompletePrecheck {
-                id,
-                observation,
-                history,
-                reply,
-            }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let run = ctx
+                        .store
+                        .complete_precheck(id, observation, history)
+                        .await
+                        .map_err(log_storage_error)
+                        .and_then(|completed| {
+                            let Some(completed) = completed else {
+                                return Ok(None);
+                            };
+                            ctx.dispatch_release(completed.release)?;
+                            Ok(completed.action)
+                        });
+                    track_scheduled_root(&mut ctx.live, run.as_ref().ok().and_then(Option::as_ref));
+                    let _ = reply.send(run);
+                })
+            })
         })
     }
 
     pub(crate) fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<bool, WriterError> {
         self.request_blocking("stop_scheduled_run", |reply| {
-            ConversationCommand::StopScheduledRun { bot, run, reply }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .stop_scheduled_run(bot, run)
+                        .await
+                        .map_err(log_storage_error)
+                        .and_then(|stopped| {
+                            let Some(release) = stopped else {
+                                return Ok(false);
+                            };
+                            ctx.dispatch_release(release)?;
+                            Ok(true)
+                        });
+                    let _ = reply.send(result);
+                })
+            })
         })
     }
 
@@ -206,7 +304,26 @@ impl ConversationWriter {
         report: ScheduledReport,
     ) -> Result<Option<Published>, WriterError> {
         self.request_blocking("finish_scheduled", |reply| {
-            ConversationCommand::FinishScheduled { id, report, reply }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let message = ctx
+                        .store
+                        .finish_scheduled(id, report)
+                        .await
+                        .map_err(log_storage_error)
+                        .and_then(|finished| {
+                            let Some(finished) = finished else {
+                                return Ok(None);
+                            };
+                            if finished.published.is_some() {
+                                ctx.recall.history_changed();
+                            }
+                            ctx.dispatch_release(finished.release)?;
+                            Ok(finished.published)
+                        });
+                    let _ = reply.send(message);
+                })
+            })
         })
     }
 
@@ -217,12 +334,19 @@ impl ConversationWriter {
         source: Report,
     ) -> Result<Published, WriterError> {
         self.request_blocking("commit_subagent_report", |reply| {
-            ConversationCommand::CommitSubagentReport {
-                bot,
-                answer,
-                source,
-                reply,
-            }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let message = ctx
+                        .store
+                        .commit_subagent_report(bot, answer, source)
+                        .await
+                        .map_err(log_storage_error);
+                    if message.is_ok() {
+                        ctx.recall.history_changed();
+                    }
+                    let _ = reply.send(message);
+                })
+            })
         })
     }
 
@@ -233,7 +357,16 @@ impl ConversationWriter {
 
     pub(crate) fn delete_bot_data(&self, bot: Uuid) -> Result<bool, WriterError> {
         self.request_blocking("delete_bot", |committed| {
-            ConversationCommand::DeleteBotData { bot, committed }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx.store.delete_bot(bot).await.map_err(log_storage_error);
+                    if matches!(result, Ok(true)) {
+                        ctx.live.remove(&bot);
+                        ctx.watches.discard_bot(bot);
+                    }
+                    let _ = committed.send(result);
+                })
+            })
         })
     }
 
@@ -242,10 +375,16 @@ impl ConversationWriter {
         input: SettingsUpdate,
         confirmation: SwitchConfirmation,
     ) -> Result<anyhow::Result<Update>, WriterError> {
-        self.request_raw(|reply| ConversationCommand::Settings {
-            input,
-            confirmation,
-            reply,
+        self.request_raw(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let update = ctx.store.update_settings(input, confirmation).await;
+                    if matches!(update, Ok(Update::Saved(_))) {
+                        ctx.wake.wake();
+                    }
+                    let _ = reply.send(update);
+                })
+            })
         })
         .await
     }
@@ -255,17 +394,42 @@ impl ConversationWriter {
         mutation: Mutation,
         confirmation: SwitchConfirmation,
     ) -> Result<Result<ProviderStatus, ProviderError>, WriterError> {
-        self.request_raw(|reply| ConversationCommand::ProviderSettings {
-            mutation,
-            confirmation,
-            reply,
+        self.request_raw(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let update = ctx.store.mutate_provider(mutation, confirmation).await;
+                    if update.is_ok() {
+                        ctx.wake.wake();
+                    }
+                    let _ = reply.send(update);
+                })
+            })
         })
         .await
     }
 
     pub(crate) async fn retry_work(&self, source: UserMessageSource) -> Result<Retry, WriterError> {
-        self.request(|reply| ConversationCommand::Retry { source, reply })
-            .await
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = match ctx.store.retry(source).await {
+                        Ok(Retry::Queued) => ctx
+                            .turns
+                            .send(AgentCommand::Recover(source))
+                            .map_err(|_| WriterError::RuntimeUnavailable)
+                            .map(|()| {
+                                ctx.live.insert(source.bot);
+                                ctx.wake.wake();
+                                Retry::Queued
+                            }),
+                        Ok(other) => Ok(other),
+                        Err(error) => Err(log_storage_error(error)),
+                    };
+                    let _ = reply.send(result);
+                })
+            })
+        })
+        .await
     }
 
     pub(crate) fn started(
@@ -275,30 +439,45 @@ impl ConversationWriter {
         sources: Vec<UserMessageSource>,
         reports: Vec<Report>,
     ) -> Result<Vec<i64>, WriterError> {
-        self.request_blocking("start_turn", |reply| ConversationCommand::Started {
-            bot,
-            turn,
-            sources,
-            reports,
-            reply,
+        self.request_blocking("start_turn", |reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .start_work(bot, turn, sources, reports)
+                        .await
+                        .map_err(log_storage_error);
+                    let _ = reply.send(result);
+                })
+            })
         })
     }
 
     pub(crate) fn delegated(&self, source: UserMessageSource, turn: Uuid, report: Report) -> bool {
         self.commit_blocking("commit_delegation", |committed| {
-            ConversationCommand::Delegated {
-                source,
-                turn,
-                report,
-                committed,
-            }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .add_delegation(source, turn, report)
+                        .await
+                        .map_err(log_storage_error);
+                    let _ = committed.send(result.is_ok());
+                })
+            })
         })
     }
 
     pub(crate) fn consumed_report(&self, bot: Uuid, report: Report) {
-        let _ = self
-            .0
-            .send(ConversationCommand::ConsumedReport { bot, report });
+        let _ = self.0.send(ConversationCommand::run(move |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .store
+                    .consume_report(bot, report)
+                    .await
+                    .map_err(log_storage_error);
+            })
+        }));
     }
 
     pub(crate) async fn admit_message(
@@ -325,12 +504,21 @@ impl ConversationWriter {
         data: serde_json::Value,
         streams: Vec<ReplySink>,
     ) {
-        let _ = self.0.send(ConversationCommand::Event {
-            bot,
-            name,
-            data,
-            streams,
-        });
+        let _ = self.0.send(ConversationCommand::run(move |ctx| {
+            Box::pin(async move {
+                let record = match ctx.store.record_event(bot, name, data).await {
+                    Ok(record) => record,
+                    Err(error) => {
+                        log_storage_error(error);
+                        return;
+                    }
+                };
+                let event = record.sse();
+                for stream in streams {
+                    stream.send(event.clone());
+                }
+            })
+        }));
     }
 
     pub(crate) fn commit_interim_reply(
@@ -341,20 +529,32 @@ impl ConversationWriter {
         text: String,
     ) -> Result<(ConversationEvent, i64), WriterError> {
         self.request_blocking("commit_interim_reply", |reply| {
-            ConversationCommand::CommitInterimReply {
-                bot,
-                position,
-                entry,
-                text,
-                reply,
-            }
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .commit_interim_reply(bot, position, entry, text)
+                        .await
+                        .map_err(log_storage_error);
+                    if result.is_ok() {
+                        ctx.recall.history_changed();
+                    }
+                    let _ = reply.send(result);
+                })
+            })
         })
     }
 
     pub(crate) fn settle_provisional(&self, bot: Uuid, turn_id: Uuid) {
-        let _ = self
-            .0
-            .send(ConversationCommand::SettleProvisional { bot, turn_id });
+        let _ = self.0.send(ConversationCommand::run(move |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .store
+                    .settle_provisional(bot, turn_id)
+                    .await
+                    .map_err(log_storage_error);
+            })
+        }));
     }
 
     pub(crate) fn settled(&self, turn: SettledTurn) {
@@ -399,101 +599,11 @@ impl ConversationWriter {
 }
 
 pub(crate) enum ConversationCommand {
+    Run(WriterOperation),
     Drain,
-    ManageScheduled {
-        bot: Uuid,
-        args: Arguments,
-        source: Option<UserMessageSource>,
-        initial: Option<InitialSnapshot>,
-        reply: oneshot::Sender<Result<serde_json::Value, WriterError>>,
-    },
-    DeleteScheduled {
-        bot: Uuid,
-        id: Uuid,
-        reply: oneshot::Sender<Result<bool, WriterError>>,
-    },
-    ToggleScheduled {
-        bot: Uuid,
-        id: Uuid,
-        enabled: bool,
-        reply: oneshot::Sender<Result<bool, WriterError>>,
-    },
-    StartScheduled {
-        bot: Uuid,
-        id: Uuid,
-        deadline: chrono::DateTime<chrono::Utc>,
-        history: History,
-        reply: sync::SyncSender<Result<Option<Run>, WriterError>>,
-    },
-    StartScheduledEvent {
-        event: TriggerEvent,
-        history: History,
-        reply: sync::SyncSender<Result<Option<Run>, WriterError>>,
-    },
-    ReceiveWebhook {
-        event: TriggerEvent,
-        reply: oneshot::Sender<Result<WebhookOutcome, WriterError>>,
-    },
-    CompletePrecheck {
-        id: Uuid,
-        observation: Observation,
-        history: History,
-        reply: sync::SyncSender<Result<Option<Run>, WriterError>>,
-    },
-    StopScheduledRun {
-        bot: Uuid,
-        run: Uuid,
-        reply: sync::SyncSender<Result<bool, WriterError>>,
-    },
-    FinishScheduled {
-        id: Uuid,
-        report: ScheduledReport,
-        reply: sync::SyncSender<Result<Option<Published>, WriterError>>,
-    },
-    CommitSubagentReport {
-        bot: Uuid,
-        answer: Reply,
-        source: Report,
-        reply: sync::SyncSender<Result<Published, WriterError>>,
-    },
     DeleteBot {
         bot: Uuid,
         reply: oneshot::Sender<Result<bool, WriterError>>,
-    },
-    DeleteBotData {
-        bot: Uuid,
-        committed: sync::SyncSender<Result<bool, WriterError>>,
-    },
-    Settings {
-        input: SettingsUpdate,
-        confirmation: SwitchConfirmation,
-        reply: oneshot::Sender<anyhow::Result<Update>>,
-    },
-    ProviderSettings {
-        mutation: Mutation,
-        confirmation: SwitchConfirmation,
-        reply: oneshot::Sender<Result<ProviderStatus, ProviderError>>,
-    },
-    Retry {
-        source: UserMessageSource,
-        reply: oneshot::Sender<Result<Retry, WriterError>>,
-    },
-    Started {
-        bot: Uuid,
-        turn: Uuid,
-        sources: Vec<UserMessageSource>,
-        reports: Vec<Report>,
-        reply: sync::SyncSender<Result<Vec<i64>, WriterError>>,
-    },
-    Delegated {
-        source: UserMessageSource,
-        turn: Uuid,
-        report: Report,
-        committed: sync::SyncSender<bool>,
-    },
-    ConsumedReport {
-        bot: Uuid,
-        report: Report,
     },
     Message {
         bot: Uuid,
@@ -502,24 +612,74 @@ pub(crate) enum ConversationCommand {
         stream: Option<ReplySink>,
         accepted: oneshot::Sender<Result<MessageOutcome, WriterError>>,
     },
-    Event {
-        bot: Uuid,
-        name: &'static str,
-        data: serde_json::Value,
-        streams: Vec<ReplySink>,
-    },
-    CommitInterimReply {
-        bot: Uuid,
-        position: ReplySegment,
-        entry: MessageId,
-        text: String,
-        reply: sync::SyncSender<Result<(ConversationEvent, i64), WriterError>>,
-    },
-    SettleProvisional {
-        bot: Uuid,
-        turn_id: Uuid,
+    ReceiveWebhook {
+        event: TriggerEvent,
+        reply: oneshot::Sender<Result<WebhookOutcome, WriterError>>,
     },
     Settled(SettledTurn),
+}
+
+type WriterOperation = Box<dyn for<'a> FnOnce(&'a mut WriterCtx<'_>) -> BoxFuture<'a, ()> + Send>;
+
+impl ConversationCommand {
+    fn run(
+        operation: impl for<'a> FnOnce(&'a mut WriterCtx<'_>) -> BoxFuture<'a, ()> + Send + 'static,
+    ) -> Self {
+        Self::Run(Box::new(operation))
+    }
+}
+
+/// Holds the state shared by ordered writes and their runtime handoffs.
+pub(crate) struct WriterCtx<'store> {
+    store: &'store Store,
+    turns: mpsc::UnboundedSender<AgentCommand>,
+    wake: Wake,
+    live: HashSet<Uuid>,
+    watches: Watches,
+    recall: Recall,
+}
+
+impl WriterCtx<'_> {
+    fn send_schedule_change(
+        &self,
+        change: Change,
+        initial: Option<InitialSnapshot>,
+    ) -> Result<(), WriterError> {
+        let command = match change {
+            Change::Arm(plan) => {
+                self.watches.set(plan.id, plan.registration(), initial);
+                AgentCommand::arm_scheduled(*plan)
+            }
+            Change::Disarm { task, run } => {
+                self.watches.set(task, None, None);
+                AgentCommand::DisarmScheduled { task, run }
+            }
+        };
+        self.turns
+            .send(command)
+            .map_err(|_| WriterError::RuntimeUnavailable)?;
+        self.wake.wake();
+        Ok(())
+    }
+
+    fn dispatch_scheduled(&mut self, run: Run) -> Result<(), WriterError> {
+        track_scheduled_root(&mut self.live, Some(&run));
+        self.turns
+            .send(AgentCommand::RunScheduled(Box::new(run)))
+            .map_err(|_| WriterError::RuntimeUnavailable)?;
+        self.wake.wake();
+        Ok(())
+    }
+
+    fn dispatch_release(&mut self, release: Release) -> Result<(), WriterError> {
+        if let Some(change) = release.change {
+            self.send_schedule_change(change, None)?;
+        }
+        if let Some(run) = release.run {
+            self.dispatch_scheduled(run)?;
+        }
+        Ok(())
+    }
 }
 
 /// Scheduled Work to dispatch and the workspace to watch as the writer starts.
@@ -538,9 +698,16 @@ pub(crate) async fn run(
     startup: ConversationStartup,
 ) {
     let watches = Watches::new(startup.workspace, turns.clone(), wake.clone());
-    let mut live = HashSet::new();
-    recall.history_changed();
-    let queued = match store.recovery_queue().await {
+    let mut ctx = WriterCtx {
+        store: &store,
+        turns,
+        wake,
+        live: HashSet::new(),
+        watches,
+        recall,
+    };
+    ctx.recall.history_changed();
+    let queued = match ctx.store.recovery_queue().await {
         Ok(queued) => queued,
         Err(error) => {
             log_storage_error(error);
@@ -548,16 +715,16 @@ pub(crate) async fn run(
         }
     };
     for source in queued {
-        live.insert(source.bot);
-        if turns.send(AgentCommand::Recover(source)).is_err() {
+        ctx.live.insert(source.bot);
+        if ctx.turns.send(AgentCommand::Recover(source)).is_err() {
             return;
         }
     }
-    match store.scheduled_plans(None).await {
+    match ctx.store.scheduled_plans(None).await {
         Ok(plans) => {
             for plan in plans {
-                watches.set(plan.id, plan.registration(), None);
-                if turns.send(AgentCommand::arm_scheduled(plan)).is_err() {
+                ctx.watches.set(plan.id, plan.registration(), None);
+                if ctx.turns.send(AgentCommand::arm_scheduled(plan)).is_err() {
                     return;
                 }
             }
@@ -568,11 +735,11 @@ pub(crate) async fn run(
         }
     }
     for run in startup.runs {
-        if dispatch_scheduled(&turns, &wake, &mut live, run).is_err() {
+        if ctx.dispatch_scheduled(run).is_err() {
             return;
         }
     }
-    wake.wake();
+    ctx.wake.wake();
     let mut proposals = JoinSet::<Option<(Uuid, i64, Arguments)>>::new();
     let shutdown = store.shutdown();
     let mut stopping = false;
@@ -589,8 +756,8 @@ pub(crate) async fn run(
                 if let Some(Ok(Some((bot, revision, args)))) = proposal
                     && !shutdown.requested()
                 {
-                    match store.create_autonomous_task(bot, revision, args).await {
-                        Ok(Some(change)) => { let _ = send_schedule_change(&turns, &wake, &watches, change, None); }
+                    match ctx.store.create_autonomous_task(bot, revision, args).await {
+                        Ok(Some(change)) => { let _ = ctx.send_schedule_change(change, None); }
                         Ok(None) => {}
                         Err(error) => { log_storage_error(error); }
                     }
@@ -600,276 +767,20 @@ pub(crate) async fn run(
         };
         let Some(command) = command else { break };
         match command {
+            ConversationCommand::Run(operation) => operation(&mut ctx).await,
             ConversationCommand::Drain => {
                 commands.close();
                 proposals.abort_all();
             }
-            ConversationCommand::ManageScheduled {
-                bot,
-                args,
-                source,
-                initial,
-                reply,
-            } => {
-                let result = store
-                    .manage_scheduled(bot, args, source)
-                    .await
-                    .map_err(log_storage_error)
-                    .and_then(|(value, change)| {
-                        if let Some(change) = change {
-                            send_schedule_change(&turns, &wake, &watches, change, initial)?;
-                        }
-                        Ok(value)
-                    });
-                let _ = reply.send(result);
-            }
-            ConversationCommand::DeleteScheduled { bot, id, reply } => {
-                let result = store
-                    .delete_scheduled(bot, id)
-                    .await
-                    .map_err(log_storage_error)
-                    .and_then(|change| {
-                        let Some(change) = change else {
-                            return Ok(false);
-                        };
-                        send_schedule_change(&turns, &wake, &watches, change, None)?;
-                        Ok(true)
-                    });
-                let _ = reply.send(result);
-            }
-            ConversationCommand::ToggleScheduled {
-                bot,
-                id,
-                enabled,
-                reply,
-            } => {
-                let result = store
-                    .toggle_scheduled(bot, id, enabled)
-                    .await
-                    .map_err(log_storage_error)
-                    .and_then(|result| {
-                        let Some((_, change)) = result else {
-                            return Ok(false);
-                        };
-                        if let Some(change) = change {
-                            send_schedule_change(&turns, &wake, &watches, change, None)?;
-                        }
-                        Ok(true)
-                    });
-                let _ = reply.send(result);
-            }
-            ConversationCommand::StartScheduled {
-                bot,
-                id,
-                deadline,
-                history,
-                reply,
-            } => {
-                let run = store
-                    .start_scheduled(bot, id, deadline, history)
-                    .await
-                    .map_err(log_storage_error)
-                    .and_then(|trigger| {
-                        if trigger.next.is_some() {
-                            // Hand off in writer order so a pending edit cannot replace this alarm
-                            // with the occurrence we just consumed.
-                            turns
-                                .send(AgentCommand::ArmScheduled {
-                                    task: id,
-                                    bot,
-                                    deadline: trigger.next,
-                                })
-                                .map_err(|_| WriterError::RuntimeUnavailable)?;
-                            wake.wake();
-                        }
-                        Ok(trigger.run)
-                    });
-                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
-                let _ = reply.send(run);
-            }
-            ConversationCommand::StartScheduledEvent {
-                event,
-                history,
-                reply,
-            } => {
-                let run = store
-                    .start_scheduled_event(event, history)
-                    .await
-                    .map_err(log_storage_error);
-                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
-                let _ = reply.send(run);
-            }
-            ConversationCommand::ReceiveWebhook { event, reply } => {
-                let history = if live.contains(&event.registration.bot) {
-                    History::Live
-                } else {
-                    History::Restore
-                };
-                let result = match store.admit_scheduled_event(event, history).await {
-                    Ok(EventAdmission::Started(run)) => {
-                        dispatch_scheduled(&turns, &wake, &mut live, run)
-                            .map(|()| WebhookOutcome::Accepted)
-                    }
-                    Ok(EventAdmission::Pending) => Ok(WebhookOutcome::Accepted),
-                    Ok(EventAdmission::Rejected) => Ok(WebhookOutcome::Rejected),
-                    Ok(EventAdmission::ShuttingDown) => Err(WriterError::ShuttingDown),
-                    Err(error) if error.is::<WebhookPendingFull>() => {
-                        Ok(WebhookOutcome::PendingFull)
-                    }
-                    Err(error) => Err(log_storage_error(error)),
-                };
-                let _ = reply.send(result);
-            }
-            ConversationCommand::CompletePrecheck {
-                id,
-                observation,
-                history,
-                reply,
-            } => {
-                let run = store
-                    .complete_precheck(id, observation, history)
-                    .await
-                    .map_err(log_storage_error)
-                    .and_then(|completed| {
-                        let Some(completed) = completed else {
-                            return Ok(None);
-                        };
-                        dispatch_release(&turns, &wake, &watches, &mut live, completed.release)?;
-                        Ok(completed.action)
-                    });
-                track_scheduled_root(&mut live, run.as_ref().ok().and_then(Option::as_ref));
-                let _ = reply.send(run);
-            }
-            ConversationCommand::StopScheduledRun { bot, run, reply } => {
-                let result = store
-                    .stop_scheduled_run(bot, run)
-                    .await
-                    .map_err(log_storage_error)
-                    .and_then(|stopped| {
-                        let Some(release) = stopped else {
-                            return Ok(false);
-                        };
-                        dispatch_release(&turns, &wake, &watches, &mut live, release)?;
-                        Ok(true)
-                    });
-                let _ = reply.send(result);
-            }
-            ConversationCommand::FinishScheduled { id, report, reply } => {
-                let message = store
-                    .finish_scheduled(id, report)
-                    .await
-                    .map_err(log_storage_error)
-                    .and_then(|finished| {
-                        let Some(finished) = finished else {
-                            return Ok(None);
-                        };
-                        if finished.published.is_some() {
-                            recall.history_changed();
-                        }
-                        dispatch_release(&turns, &wake, &watches, &mut live, finished.release)?;
-                        Ok(finished.published)
-                    });
-                let _ = reply.send(message);
-            }
-            ConversationCommand::CommitSubagentReport {
-                bot,
-                answer,
-                source,
-                reply,
-            } => {
-                let message = store
-                    .commit_subagent_report(bot, answer, source)
-                    .await
-                    .map_err(log_storage_error);
-                if message.is_ok() {
-                    recall.history_changed();
-                }
-                let _ = reply.send(message);
-            }
             ConversationCommand::DeleteBot { bot, reply } => {
-                match turns.send(AgentCommand::DeleteBot { bot, reply }) {
-                    Ok(()) => wake.wake(),
+                // Rig owns the reply and calls back into this actor to delete the Bot data.
+                match ctx.turns.send(AgentCommand::DeleteBot { bot, reply }) {
+                    Ok(()) => ctx.wake.wake(),
                     Err(mpsc::error::SendError(AgentCommand::DeleteBot { reply, .. })) => {
                         let _ = reply.send(Err(WriterError::RuntimeUnavailable));
                     }
                     Err(_) => unreachable!("only a DeleteBot command was sent"),
                 }
-            }
-            ConversationCommand::DeleteBotData { bot, committed } => {
-                let result = store.delete_bot(bot).await.map_err(log_storage_error);
-                if matches!(result, Ok(true)) {
-                    live.remove(&bot);
-                    watches.discard_bot(bot);
-                }
-                let _ = committed.send(result);
-            }
-            ConversationCommand::Settings {
-                input,
-                confirmation,
-                reply,
-            } => {
-                let update = store.update_settings(input, confirmation).await;
-                if matches!(update, Ok(Update::Saved(_))) {
-                    wake.wake();
-                }
-                let _ = reply.send(update);
-            }
-            ConversationCommand::ProviderSettings {
-                mutation,
-                confirmation,
-                reply,
-            } => {
-                let update = store.mutate_provider(mutation, confirmation).await;
-                if update.is_ok() {
-                    wake.wake();
-                }
-                let _ = reply.send(update);
-            }
-            ConversationCommand::Retry { source, reply } => {
-                let result = match store.retry(source).await {
-                    Ok(Retry::Queued) => turns
-                        .send(AgentCommand::Recover(source))
-                        .map_err(|_| WriterError::RuntimeUnavailable)
-                        .map(|()| {
-                            live.insert(source.bot);
-                            wake.wake();
-                            Retry::Queued
-                        }),
-                    Ok(other) => Ok(other),
-                    Err(error) => Err(log_storage_error(error)),
-                };
-                let _ = reply.send(result);
-            }
-            ConversationCommand::Started {
-                bot,
-                turn,
-                sources,
-                reports,
-                reply,
-            } => {
-                let result = store
-                    .start_work(bot, turn, sources, reports)
-                    .await
-                    .map_err(log_storage_error);
-                let _ = reply.send(result);
-            }
-            ConversationCommand::Delegated {
-                source,
-                turn,
-                report,
-                committed,
-            } => {
-                let result = store
-                    .add_delegation(source, turn, report)
-                    .await
-                    .map_err(log_storage_error);
-                let _ = committed.send(result.is_ok());
-            }
-            ConversationCommand::ConsumedReport { bot, report } => {
-                let _ = store
-                    .consume_report(bot, report)
-                    .await
-                    .map_err(log_storage_error);
             }
             ConversationCommand::Message {
                 bot,
@@ -878,12 +789,12 @@ pub(crate) async fn run(
                 stream,
                 accepted,
             } => {
-                let history = if live.contains(&bot) {
+                let history = if ctx.live.contains(&bot) {
                     History::Live
                 } else {
                     History::Restore
                 };
-                let admission = match store.accept_message(bot, input, desktop, history).await {
+                let admission = match ctx.store.accept_message(bot, input, desktop, history).await {
                     Ok(Admission::Accepted {
                         history,
                         message_id,
@@ -894,11 +805,11 @@ pub(crate) async fn run(
                         model,
                         execution,
                     }) => {
-                        recall.history_changed();
+                        ctx.recall.history_changed();
                         let receipt = card_response.as_ref().map(|response| {
                             Message::from_card_response(message_id, response.clone())
                         });
-                        turns
+                        ctx.turns
                             .send(AgentCommand::Message(TurnRequest {
                                 bot,
                                 history: history.map(|history| *history),
@@ -914,8 +825,8 @@ pub(crate) async fn run(
                             }))
                             .map_err(|_| WriterError::RuntimeUnavailable)
                             .map(|()| {
-                                live.insert(bot);
-                                wake.wake();
+                                ctx.live.insert(bot);
+                                ctx.wake.wake();
                                 MessageOutcome::Accepted(receipt)
                             })
                     }
@@ -928,45 +839,25 @@ pub(crate) async fn run(
                 };
                 let _ = accepted.send(admission);
             }
-            ConversationCommand::Event {
-                bot,
-                name,
-                data,
-                streams,
-            } => {
-                let record = match store.record_event(bot, name, data).await {
-                    Ok(record) => record,
-                    Err(error) => {
-                        log_storage_error(error);
-                        continue;
-                    }
+            ConversationCommand::ReceiveWebhook { event, reply } => {
+                let history = if ctx.live.contains(&event.registration.bot) {
+                    History::Live
+                } else {
+                    History::Restore
                 };
-                let event = record.sse();
-                for stream in streams {
-                    stream.send(event.clone());
-                }
-            }
-            ConversationCommand::CommitInterimReply {
-                bot,
-                position,
-                entry,
-                text,
-                reply,
-            } => {
-                let result = store
-                    .commit_interim_reply(bot, position, entry, text)
-                    .await
-                    .map_err(log_storage_error);
-                if result.is_ok() {
-                    recall.history_changed();
-                }
+                let result = match ctx.store.admit_scheduled_event(event, history).await {
+                    Ok(EventAdmission::Started(run)) => ctx
+                        .dispatch_scheduled(run)
+                        .map(|()| WebhookOutcome::Accepted),
+                    Ok(EventAdmission::Pending) => Ok(WebhookOutcome::Accepted),
+                    Ok(EventAdmission::Rejected) => Ok(WebhookOutcome::Rejected),
+                    Ok(EventAdmission::ShuttingDown) => Err(WriterError::ShuttingDown),
+                    Err(error) if error.is::<WebhookPendingFull>() => {
+                        Ok(WebhookOutcome::PendingFull)
+                    }
+                    Err(error) => Err(log_storage_error(error)),
+                };
                 let _ = reply.send(result);
-            }
-            ConversationCommand::SettleProvisional { bot, turn_id } => {
-                let _ = store
-                    .settle_provisional(bot, turn_id)
-                    .await
-                    .map_err(log_storage_error);
             }
             ConversationCommand::Settled(SettledTurn {
                 bot,
@@ -985,11 +876,13 @@ pub(crate) async fn run(
                             .map(|update| duties::system_prompt(Some(&update.duties)));
                         let authored_turn = !work.started.is_empty();
                         let saved = match answer {
-                            Some(answer) => store
+                            Some(answer) => ctx
+                                .store
                                 .commit_reply(bot, turn_id, answer, duties, work)
                                 .await
                                 .map(|(record, id)| (record, Some(id))),
-                            None => store
+                            None => ctx
+                                .store
                                 .settle_reply_without_message(bot, turn_id, duties, work)
                                 .await
                                 .map(|record| (record, None)),
@@ -998,17 +891,17 @@ pub(crate) async fn run(
                             Ok((record, message_id)) => {
                                 let source = reply.zip(message_id);
                                 if source.is_some() || prompt.is_some() {
-                                    let _ = turns.send(AgentCommand::ReplyCommitted {
+                                    let _ = ctx.turns.send(AgentCommand::ReplyCommitted {
                                         bot,
                                         source,
                                         prompt,
                                     });
                                 }
                                 if message_id.is_some() {
-                                    recall.history_changed();
+                                    ctx.recall.history_changed();
                                 }
                                 if authored_turn && !shutdown.requested() {
-                                    match store.claim_autonomous_planning(bot).await {
+                                    match ctx.store.claim_autonomous_planning(bot).await {
                                         Ok(Some(planning)) => {
                                             let revision = planning.revision;
                                             let store = store.clone();
@@ -1035,7 +928,7 @@ pub(crate) async fn run(
                     }
                     Err(failure) => {
                         tracing::warn!(%bot, %turn_id, ?failure, "Agent Turn did not complete a reply");
-                        match store.fail_work(bot, turn_id, work, failure).await {
+                        match ctx.store.fail_work(bot, turn_id, work, failure).await {
                             Ok(record) => record.sse(),
                             Err(error) => unsaved_turn(turn_id, &error),
                         }
@@ -1045,64 +938,10 @@ pub(crate) async fn run(
                 for stream in streams {
                     stream.finish(terminal.clone());
                 }
-                wake.wake();
+                ctx.wake.wake();
             }
         }
     }
-}
-
-fn send_schedule_change(
-    turns: &mpsc::UnboundedSender<AgentCommand>,
-    wake: &Wake,
-    watches: &Watches,
-    change: Change,
-    initial: Option<InitialSnapshot>,
-) -> Result<(), WriterError> {
-    let command = match change {
-        Change::Arm(plan) => {
-            watches.set(plan.id, plan.registration(), initial);
-            AgentCommand::arm_scheduled(*plan)
-        }
-        Change::Disarm { task, run } => {
-            watches.set(task, None, None);
-            AgentCommand::DisarmScheduled { task, run }
-        }
-    };
-    turns
-        .send(command)
-        .map_err(|_| WriterError::RuntimeUnavailable)?;
-    wake.wake();
-    Ok(())
-}
-
-fn dispatch_scheduled(
-    turns: &mpsc::UnboundedSender<AgentCommand>,
-    wake: &Wake,
-    live: &mut HashSet<Uuid>,
-    run: Run,
-) -> Result<(), WriterError> {
-    track_scheduled_root(live, Some(&run));
-    turns
-        .send(AgentCommand::RunScheduled(Box::new(run)))
-        .map_err(|_| WriterError::RuntimeUnavailable)?;
-    wake.wake();
-    Ok(())
-}
-
-fn dispatch_release(
-    turns: &mpsc::UnboundedSender<AgentCommand>,
-    wake: &Wake,
-    watches: &Watches,
-    live: &mut HashSet<Uuid>,
-    release: Release,
-) -> Result<(), WriterError> {
-    if let Some(change) = release.change {
-        send_schedule_change(turns, wake, watches, change, None)?;
-    }
-    if let Some(run) = release.run {
-        dispatch_scheduled(turns, wake, live, run)?;
-    }
-    Ok(())
 }
 
 fn track_scheduled_root(live: &mut HashSet<Uuid>, run: Option<&Run>) {
