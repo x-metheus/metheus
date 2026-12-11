@@ -1097,8 +1097,8 @@ test("a custom field error cannot hide a newer Vault revision conflict", async (
     await act(async () => addField.click());
     expectFieldProblem(browser, field as unknown as Element, "Enter a different field name");
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
-    await waitForSettingsElement(browser, '[role="alert"]');
-    expect(form.textContent).toContain("This Vault Credential has changed.");
+    // The field error is already an alert, so wait for the conflict itself.
+    await waitForText(() => form.textContent ?? "", "This Vault Credential has changed.");
     expect([...form.querySelectorAll("button")].some(button => button.textContent === "Reload")).toBe(true);
   }, <CredentialVault scope={scope} />);
 });
