@@ -1,6 +1,7 @@
 //! Ordered credential fields for daemon-host and paired desktop shell calls.
 
-use rig_core::tool::ToolExecutionError;
+use std::fmt;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -18,15 +19,27 @@ pub(crate) struct Attachment {
     pub(crate) field: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReferenceError {
+    InvalidPairs,
+}
+
+impl fmt::Display for ReferenceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPairs => {
+                formatter.write_str("Use one to eight distinct credential handle and field pairs.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReferenceError {}
+
 /// Validates each ordered pair before building the lookup used to resolve the fields.
-pub(crate) fn references(attachments: &[Attachment]) -> Result<References, ToolExecutionError> {
-    let invalid = || {
-        ToolExecutionError::invalid_args(
-            "Use one to eight distinct credential handle and field pairs.",
-        )
-    };
+pub(crate) fn references(attachments: &[Attachment]) -> Result<References, ReferenceError> {
     if attachments.is_empty() || attachments.len() > MAX_ATTACHMENTS {
-        return Err(invalid());
+        return Err(ReferenceError::InvalidPairs);
     }
     let mut references = References::new();
     for Attachment { handle, field } in attachments {
@@ -39,7 +52,7 @@ pub(crate) fn references(attachments: &[Attachment]) -> Result<References, ToolE
                 .or_default()
                 .insert(field.clone())
         {
-            return Err(invalid());
+            return Err(ReferenceError::InvalidPairs);
         }
     }
     Ok(references)
@@ -60,6 +73,9 @@ mod tests {
             ..attachment.clone()
         };
         assert!(references(&[attachment.clone(), second]).is_ok());
-        assert!(references(&[attachment.clone(), attachment]).is_err());
+        assert_eq!(
+            references(&[attachment.clone(), attachment]),
+            Err(ReferenceError::InvalidPairs)
+        );
     }
 }

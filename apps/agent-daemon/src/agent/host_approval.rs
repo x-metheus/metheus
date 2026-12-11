@@ -23,6 +23,7 @@ use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
+use super::tool_errors::dispatch_reply;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
 use crate::desktop_tools::Target;
 use crate::host_tools::{
@@ -191,7 +192,7 @@ impl Serve for HostCall {
             .spawn(async move { host.execute(kind, dispatch).await });
         let _abort = AbortOnDrop(task.abort_handle());
         task.await
-            .unwrap_or_else(|cause| DispatchError::storage(cause.into()).reply())
+            .unwrap_or_else(|cause| dispatch_reply(DispatchError::storage(cause.into())))
     }
 }
 
@@ -227,7 +228,7 @@ impl HostCall {
                 };
                 match reservation.settle(settlement).await {
                     Ok(()) => Reply::Outcome(result),
-                    Err(error) => error.reply(),
+                    Err(error) => dispatch_reply(error),
                 }
             }
             Err(error) => Reply::Outcome(Ok(Answered::ToolResult {
@@ -288,8 +289,7 @@ impl HostCall {
                         name.to_string(),
                         arguments.clone(),
                     )
-                    .await
-                    .map_err(|error| error.tool_error())?,
+                    .await?,
             );
         }
         let args = if shell { arguments.to_string() } else { args };
@@ -327,8 +327,7 @@ impl HostCall {
             Some(
                 effect
                     .reserve_approved(&self.store, Some(authorization.revision()), check.clone())
-                    .await
-                    .map_err(|error| error.tool_error())?,
+                    .await?,
             )
         } else {
             None
@@ -336,10 +335,7 @@ impl HostCall {
         // The path may have changed while another operation held the SQLite mutex.
         if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
             if let Some(reservation) = reservation {
-                reservation
-                    .settle(Settlement::Rejected)
-                    .await
-                    .map_err(|error| error.tool_error())?;
+                reservation.settle(Settlement::Rejected).await?;
             }
             return Err(ToolExecutionError::refused(
                 "The Workspace path changed while waiting for approval.",

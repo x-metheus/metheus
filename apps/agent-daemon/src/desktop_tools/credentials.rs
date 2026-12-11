@@ -176,7 +176,7 @@ impl CredentialFailure {
             Self::Refused(message) => {
                 ToolExecutionError::refused(message).with_model_feedback(message)
             }
-            Self::Protection(error) => error.tool_error(),
+            Self::Protection(error) => error.into(),
         }
     }
 }

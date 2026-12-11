@@ -4,7 +4,7 @@ use metheus_protocol::{Problem, ProblemKind};
 use rig_basics::subagents::{Report, Role, SpawnSubagent, SpawnedAgent};
 use rig_core::effect::Answered;
 use rig_core::error::{ErrorKind, ErrorReport};
-use rig_core::tool::ToolResult;
+use rig_core::tool::{ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
@@ -245,6 +245,7 @@ fn on_credential_failure(
             let failure = SubagentFailure::new(reason.to_owned()).with_problem(
                 result
                     .refusal()
+                    .and_then(ToolExecutionError::code)
                     .and_then(crate::activity_problems::credential_problem_code)
                     .unwrap_or(Problem::ToolVaultCredentialMissing),
             );

@@ -212,7 +212,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let call = provider.next().await;
     assert!(latest_result(&call).contains("credential changed"));
 
-    tool(call, 7, "desktop_shell", args).await;
+    tool(call, 7, "desktop_shell", args.clone()).await;
     let fresh = replacement.expect("request").await;
     assert_proposal(&fresh);
     assert_eq!(fresh["outcomeUnknown"], true);
@@ -267,6 +267,30 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         "The desktop command completed.",
     )
     .await;
+
+    let mut reply = ReplyStream::new(send().await.unwrap());
+    tool(provider.next().await, 8, "desktop_shell", args).await;
+    let pending = replacement.expect("request").await;
+    assert_proposal(&pending);
+    // Change the fixture key after the request enters the pending state.
+    std::fs::write(directory.path().join("metheus-vault-test.key"), [0; 32]).unwrap();
+    let response = approve(&new_session, &pending, owner, Some(NATIVE))
+        .await
+        .unwrap();
+    assert_eq!(
+        settings_json(response, StatusCode::SERVICE_UNAVAILABLE).await["code"],
+        "vault_ciphertext_unreadable"
+    );
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Verify the original key and the Vault backup."));
+    assert_eq!(
+        submit(&new_session, &pending, complete())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    chat_reply(call, &mut reply, "Credential Vault protection failed.").await;
     daemon.stop().await;
 }
 

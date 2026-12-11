@@ -17,6 +17,7 @@ pub(crate) mod reply_images;
 mod scheduled_tasks;
 mod staged_reply;
 mod subagent_reports;
+pub(crate) mod tool_errors;
 mod tool_observability;
 mod web_fetch;
 mod work_control;

@@ -769,7 +769,7 @@ pub(super) fn answer(
         match work.await.unwrap_or(Err(INTERNAL)) {
             Ok(value) => ToolResult::success(value.to_string().into()),
             Err(failure) => ToolResult::failed(match &failure.guard {
-                Some(error) => error.tool_error().with_source(failure),
+                Some(error) => ToolExecutionError::from(error).with_source(failure),
                 None => ToolExecutionError::other(failure.diagnostic.message).with_source(failure),
             }),
         }

@@ -5,11 +5,8 @@ use std::fmt;
 use std::sync::Mutex;
 
 use chrono::Utc;
-use rig_core::effect::Answered;
-use rig_core::serve::Reply;
-use rig_core::tool::{ToolExecutionError, ToolResult};
 use rusqlite::{Connection, Transaction, params};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
@@ -64,25 +61,13 @@ impl DispatchError {
         Self::Storage(cause)
     }
 
-    pub(crate) fn tool_error(&self) -> ToolExecutionError {
-        let code = match self {
+    pub(crate) const fn code(&self) -> &'static str {
+        match self {
             Self::AlreadyRunning => "already_running",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Stale => "effect_approval_stale",
             Self::Storage(_) => "effect_storage_unavailable",
-        };
-        let message = self.to_string();
-        ToolExecutionError::refused(message.clone())
-            .with_code(code)
-            .with_model_feedback(
-                json!({"status": "refused", "code": code, "message": message}).to_string(),
-            )
-    }
-
-    pub(crate) fn reply(self) -> Reply {
-        Reply::Outcome(Ok(Answered::ToolResult {
-            result: ToolResult::failed(self.tool_error()),
-        }))
+        }
     }
 }
 

@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
 use metheus_protocol::{Problem, ProblemBody};
-use rig_core::tool::ToolExecutionError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Diagnostic {
@@ -35,8 +34,8 @@ pub(crate) const DESKTOP_CREDENTIAL_APPROVAL_REQUIRED: &str =
     "desktop_credential_approval_required";
 pub(crate) const CREDENTIAL_REQUEST_UNATTENDED: &str = "credential_request_unattended";
 
-pub(crate) fn credential_problem_code(error: &ToolExecutionError) -> Option<Problem> {
-    Some(match error.code()? {
+pub(crate) fn credential_problem_code(code: &str) -> Option<Problem> {
+    Some(match code {
         MISSING_CREDENTIAL => Problem::ToolVaultCredentialMissing,
         APPROVAL_REQUIRED => Problem::ToolVaultApprovalRequired,
         APPROVAL_DENIED => Problem::ToolApprovalDenied,

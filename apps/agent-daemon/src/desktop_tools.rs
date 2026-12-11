@@ -33,6 +33,7 @@ use crate::agent::credential_scopes::CredentialScopes;
 use crate::agent::effect_owners::EffectOwners;
 use crate::agent::execution_permissions::ExecutionScopes;
 use crate::agent::reply_images::NAME as ATTACH_IMAGES;
+use crate::agent::tool_errors::dispatch_reply;
 use crate::ephemeral_credentials::{CredentialScope, ephemeral_handles_current};
 use crate::host_tools::{NAMES, WorkspaceRoot};
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
@@ -1461,7 +1462,7 @@ impl Serve for DesktopCall {
                 .unwrap_or_else(|cause| Err(DispatchError::storage(cause.into())))
             {
                 Ok(effect) => Some(effect),
-                Err(error) => return error.reply(),
+                Err(error) => return dispatch_reply(error),
             }
         };
         let credentials = if self.tool == Shell::NAME {
@@ -1548,10 +1549,10 @@ impl Serve for DesktopCall {
                 )))
             }
             Err(DispatchFailure::OutcomeUnknown) => {
-                ToolResult::failed(DispatchError::OutcomeUnknown.tool_error())
+                ToolResult::failed(DispatchError::OutcomeUnknown.into())
             }
-            Err(DispatchFailure::VaultProtection(error)) => ToolResult::failed(error.tool_error()),
-            Err(DispatchFailure::Guard(error)) => ToolResult::failed(error.tool_error()),
+            Err(DispatchFailure::VaultProtection(error)) => ToolResult::failed(error.into()),
+            Err(DispatchFailure::Guard(error)) => ToolResult::failed(error.into()),
         };
         Reply::Outcome(Ok(Answered::ToolResult { result }))
     }

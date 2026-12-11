@@ -6,7 +6,7 @@ use crate::store::History;
 use crate::store::scheduled_tasks::Report;
 
 #[tokio::test]
-async fn effect_storage_errors_preserve_the_cause_and_hide_it_from_tool_feedback() {
+async fn effect_storage_errors_preserve_the_cause_and_hide_it_from_diagnostics() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
     let private = "private storage diagnostic";
@@ -16,10 +16,9 @@ async fn effect_storage_errors_preserve_the_cause_and_hide_it_from_tool_feedback
         .unwrap_err();
     use std::error::Error;
     assert_eq!(error.source().unwrap().to_string(), private);
+    assert_eq!(error.code(), "effect_storage_unavailable");
     assert!(!format!("{error:?}").contains(private));
-    let tool_error = error.tool_error();
-    assert!(!format!("{tool_error:?}").contains(private));
-    assert!(!tool_error.to_string().contains(private));
+    assert!(!error.to_string().contains(private));
 }
 
 #[tokio::test]

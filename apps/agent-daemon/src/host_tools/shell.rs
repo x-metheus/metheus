@@ -157,8 +157,7 @@ impl Tool for CredentialShell {
                     Shell::NAME.into(),
                     approved.arguments.clone(),
                 )
-                .await
-                .map_err(|error| error.tool_error())?;
+                .await?;
             approved
                 .authorize(
                     references,
@@ -245,17 +244,11 @@ impl Tool for CredentialShell {
                 .await
         });
         let _abort = AbortOnDrop(record.abort_handle());
-        let reservation = record
-            .await
-            .map_err(|_| approval_unavailable())?
-            .map_err(|error| error.tool_error())?;
+        let reservation = record.await.map_err(|_| approval_unavailable())??;
         if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
             let settle = self.runtime.spawn(reservation.settle(Settlement::Rejected));
-            settle
-                .await
-                .map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
-                .map_err(|error| error.tool_error())?;
-            return Err(DispatchError::Stale.tool_error());
+            settle.await.map_err(|_| DispatchError::OutcomeUnknown)??;
+            return Err(DispatchError::Stale.into());
         }
         let output = shell.call(context, args).await;
         drop(lease);
@@ -279,10 +272,7 @@ impl Tool for CredentialShell {
             _ => Settlement::Unknown,
         };
         let settle = self.runtime.spawn(reservation.settle(settlement));
-        settle
-            .await
-            .map_err(|_| DispatchError::OutcomeUnknown.tool_error())?
-            .map_err(|error| error.tool_error())?;
+        settle.await.map_err(|_| DispatchError::OutcomeUnknown)??;
         output.map_err(|_| {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
         })
@@ -393,7 +383,7 @@ fn resolution_error(error: ResolutionError) -> ToolExecutionError {
         ResolutionError::SavedMissing => ToolExecutionError::refused(
             "A saved Vault Credential or field is unavailable. Ask the user to review the Credential Vault in Desktop Settings.",
         ).with_code(MISSING_CREDENTIAL),
-        ResolutionError::Protection(error) => error.tool_error(),
+        ResolutionError::Protection(error) => error.into(),
         ResolutionError::Vault => approval_unavailable(),
     }
 }

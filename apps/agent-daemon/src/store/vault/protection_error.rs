@@ -1,7 +1,6 @@
 use std::fmt;
 
 use metheus_protocol::Problem;
-use rig_core::tool::ToolExecutionError;
 
 /// Remediable Vault failures safe to report without raw paths or key-store diagnostics.
 #[derive(Clone, Copy, Debug)]
@@ -64,13 +63,6 @@ impl ProtectionError {
             let (candidate, problem, _) = error.diagnostic();
             (candidate == code).then_some(problem)
         })
-    }
-
-    pub(crate) fn tool_error(self) -> ToolExecutionError {
-        let (code, _, message) = self.diagnostic();
-        ToolExecutionError::other(message)
-            .with_code(code)
-            .with_model_feedback(message)
     }
 }
 

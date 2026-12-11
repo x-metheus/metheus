@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use metheus_protocol::{Problem, ProblemKind};
 use rig_core::effect::{Answered, Disposition, EffectId};
 use rig_core::error::ErrorKind;
-use rig_core::tool::{ToolErrorKind, ToolResult};
+use rig_core::tool::{ToolErrorKind, ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
@@ -182,6 +182,7 @@ fn tool_result(name: &str, result: &ToolResult) -> (TerminalStatus, Option<Probl
     let error = result.error().or_else(|| result.refusal());
     let kind = error.map_or(ToolErrorKind::Other, |error| error.kind());
     let problem = error
+        .and_then(ToolExecutionError::code)
         .and_then(activity_problems::credential_problem_code)
         .unwrap_or_else(|| tool_problem(kind));
     (status, Some(problem))

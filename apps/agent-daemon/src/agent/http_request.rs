@@ -719,7 +719,7 @@ impl Failure {
 
     fn result(self, unattended: bool) -> ToolResult {
         if let Self::Effect(error) = self {
-            return ToolResult::failed(error.tool_error());
+            return ToolResult::failed(error.into());
         }
         let (code, message) = match &self {
             Self::InvalidUrl => (
