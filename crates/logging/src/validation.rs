@@ -75,6 +75,8 @@ pub(crate) fn panic_location(value: &str) -> String {
     let is_source = [
         "apps/agent-daemon/",
         "apps/metheus/src-tauri/",
+        // Renamed to private-fs; panic records from earlier builds keep this path.
+        "crates/credential-files/",
         "crates/credential-redaction/",
         "crates/daemon-instance/",
         "crates/logging/",
