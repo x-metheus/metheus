@@ -7,6 +7,7 @@ on:
       - 'crates/credential-redaction/**'
       - 'crates/logging/**'
       - 'crates/daemon-instance/**'
+      - 'crates/egress/**'
       - 'crates/private-fs/**'
       - 'crates/protocol/**'
       - 'tools/release/**'
@@ -39,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v3
-      - run: cargo test --locked -p metheus-protocol -p metheus-daemon-instance
+      - run: cargo test --locked -p metheus-protocol -p metheus-daemon-instance -p metheus-egress -p metheus-private-fs
       - run: cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging
   windows-check:
     runs-on: windows-latest

@@ -1,19 +1,21 @@
 use std::collections::HashSet;
-use std::net::IpAddr;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
 
+use metheus_egress::AddressSelection;
 use oauth2::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use oauth2::http::{Method, Response, StatusCode};
 use reqwest::{Client, Url};
 use rmcp::transport::auth::{OAuthHttpClient, OAuthHttpClientFuture, OAuthHttpRequest};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use tokio::net::lookup_host;
 use tokio::time::timeout;
 use url::{Host, Origin, form_urlencoded};
 
 use super::Error;
 use crate::network::{
-    CONNECT_TIMEOUT, REQUEST_TIMEOUT, egress_client_builder, public_ip, trusted_local_ip,
+    CONNECT_TIMEOUT, PinError, REQUEST_TIMEOUT, egress_client_builder, pinned_client, public_ip,
+    system_lookup, trusted_local_ip,
 };
 
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -91,30 +93,34 @@ impl Network {
     }
 
     async fn client(&self, url: &Url) -> Result<Client, Error> {
+        self.client_with_lookup(url, system_lookup).await
+    }
+
+    async fn client_with_lookup(
+        &self,
+        url: &Url,
+        lookup: impl AsyncFnOnce(&str, u16) -> io::Result<Vec<SocketAddr>>,
+    ) -> Result<Client, Error> {
         self.validate_url(url)?;
-        let mut builder = egress_client_builder();
-        if let Some(Host::Domain(host)) = url.host() {
-            let port = url.port_or_known_default().ok_or(Error::InvalidSetup)?;
-            let trusted = self.trusted_origins.contains(&url.origin());
-            let addresses: Vec<_> = lookup_host((host, port))
-                .await
-                .map_err(|_| Error::DiscoveryFailed)?
-                .filter(|address| {
-                    if url.scheme() == "http" {
-                        address.ip().is_loopback()
-                    } else {
-                        allows_ip(address.ip(), trusted)
-                    }
-                })
-                .collect();
-            if addresses.is_empty() {
-                return Err(Error::DiscoveryFailed);
-            }
-            // Pin the checked lookup for the actual connection. Keep the URL's
-            // hostname for HTTP routing and TLS certificate verification.
-            builder = builder.resolve_to_addrs(host, &addresses);
-        }
-        builder.build().map_err(|_| Error::DiscoveryFailed)
+        let trusted = self.trusted_origins.contains(&url.origin());
+        pinned_client(
+            egress_client_builder(),
+            url,
+            AddressSelection::KeepAllowed,
+            lookup,
+            |ip| {
+                if url.scheme() == "http" {
+                    ip.is_loopback()
+                } else {
+                    allows_ip(ip, trusted)
+                }
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            PinError::InvalidUrl => Error::InvalidSetup,
+            _ => Error::DiscoveryFailed,
+        })
     }
 }
 
@@ -272,4 +278,61 @@ struct Redirects {
 #[derive(Deserialize)]
 struct OAuthErrorResponse {
     error: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_oauth_endpoint_with_a_long_query() {
+        let url = Url::parse(&format!(
+            "https://auth.example.org/token?resource={}",
+            "a".repeat(9 * 1024),
+        ))
+        .expect("valid fixture URL");
+        Network::default()
+            .validate_url(&url)
+            .expect("accept a valid token endpoint with a long query");
+    }
+
+    #[tokio::test]
+    async fn keeps_public_dns_addresses_for_untrusted_https_origins() {
+        let network = Network::default();
+        let url = Url::parse("https://api.example.org").expect("valid fixture URL");
+        let public = "8.8.8.8:443".parse().expect("public fixture address");
+        let private = "10.0.0.1:443".parse().expect("private fixture address");
+        network
+            .client_with_lookup(&url, async |host, port| {
+                assert_eq!((host, port), ("api.example.org", 443));
+                Ok(vec![private, public])
+            })
+            .await
+            .expect("pin a client using the public address");
+        let result = network
+            .client_with_lookup(&url, async |_, _| Ok(vec![private]))
+            .await;
+        assert!(matches!(result, Err(Error::DiscoveryFailed)));
+    }
+
+    #[tokio::test]
+    async fn keeps_only_loopback_dns_addresses_for_http_origins() {
+        let mut network = Network::default();
+        let url = Url::parse("http://localhost").expect("valid fixture URL");
+        network.trust_origin(&url).expect("trust loopback origin");
+        let loopback = "127.0.0.1:80".parse().expect("loopback fixture address");
+        let private = "10.0.0.1:80".parse().expect("private fixture address");
+        let public = "8.8.8.8:80".parse().expect("public fixture address");
+        network
+            .client_with_lookup(&url, async |host, port| {
+                assert_eq!((host, port), ("localhost", 80));
+                Ok(vec![private, loopback, public])
+            })
+            .await
+            .expect("pin a client using the loopback address");
+        let result = network
+            .client_with_lookup(&url, async |_, _| Ok(vec![private, public]))
+            .await;
+        assert!(matches!(result, Err(Error::DiscoveryFailed)));
+    }
 }

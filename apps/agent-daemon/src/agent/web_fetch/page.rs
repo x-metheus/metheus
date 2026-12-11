@@ -3,14 +3,15 @@
 use std::sync::LazyLock;
 
 use ego_tree::iter::Edge;
-use encoding_rs::{Encoding, UTF_8};
-use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, LOCATION};
+use mime::Mime;
+use reqwest::header::LOCATION;
 use reqwest::{Response, StatusCode};
 use scraper::{Html, Node, Selector};
 use serde::Serialize;
 use url::Url;
 
-use super::{BODY_LIMIT, Failure, TEXT_LIMIT, network};
+use super::{Failure, network};
+use crate::network::read_text;
 
 const MAX_REDIRECTS: usize = 5;
 
@@ -54,41 +55,19 @@ where
     }
 }
 
-async fn read_page(url: Url, mut response: Response) -> Result<Page, Failure> {
-    let mime = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<mime::Mime>().ok())
-        .ok_or(Failure::UnsupportedContent)?;
-    let is_html = matches!(mime.essence_str(), "text/html" | "application/xhtml+xml");
-    if !(is_html || mime.type_() == mime::TEXT)
-        || response
-            .headers()
-            .get_all(CONTENT_ENCODING)
-            .iter()
-            .any(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
-    {
-        return Err(Failure::UnsupportedContent);
-    }
-    let encoding = mime
-        .get_param(mime::CHARSET)
-        .and_then(|charset| Encoding::for_label(charset.as_str().as_bytes()))
-        .unwrap_or(UTF_8);
-    let (body, mut truncated) = crate::network::read_truncated(&mut response, BODY_LIMIT)
+async fn read_page(url: Url, response: Response) -> Result<Page, Failure> {
+    let body = read_text(response, |mime| is_html(mime) || mime.type_() == mime::TEXT)
         .await
-        .map_err(|error| Failure::transport(&error))?;
+        .map_err(|error| Failure::transport(&error))?
+        .ok_or(Failure::UnsupportedContent)?;
 
-    let mut text = if is_html {
-        tokio::task::spawn_blocking(move || html_text(&encoding.decode(&body).0))
+    let (text, truncated) = if is_html(body.mime()) {
+        tokio::task::spawn_blocking(move || body.finish(|html| strip_controls(html_text(&html))))
             .await
             .map_err(|_| Failure::Unavailable)?
     } else {
-        encoding.decode(&body).0.into_owned()
+        body.finish(|text| strip_controls(text.into_owned()))
     };
-    text.retain(|ch| !ch.is_control() || matches!(ch, '\t' | '\n' | '\r'));
-    truncated |= text.len() > TEXT_LIMIT;
-    text.truncate(text.floor_char_boundary(TEXT_LIMIT));
     if text.trim().is_empty() {
         return Err(Failure::EmptyPage);
     }
@@ -97,6 +76,15 @@ async fn read_page(url: Url, mut response: Response) -> Result<Page, Failure> {
         untrusted_content: text,
         truncated,
     })
+}
+
+fn is_html(mime: &Mime) -> bool {
+    matches!(mime.essence_str(), "text/html" | "application/xhtml+xml")
+}
+
+fn strip_controls(mut text: String) -> String {
+    text.retain(|ch| !ch.is_control() || matches!(ch, '\t' | '\n' | '\r'));
+    text
 }
 
 fn html_text(html: &str) -> String {

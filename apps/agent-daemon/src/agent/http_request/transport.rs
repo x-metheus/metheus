@@ -1,23 +1,22 @@
 //! Canonical destination validation, per-hop DNS pinning, and bounded responses.
 
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use encoding_rs::{Encoding, UTF_8};
 use metheus_credential_redaction::Scrubber;
-use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderName};
+use metheus_egress::AddressSelection;
+use reqwest::header::{HeaderMap, HeaderName};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use url::{Host, Url};
 
 use super::Failure;
 use crate::agent::read_retry::{transient_io, transient_status};
-use crate::agent::web_fetch::{BODY_LIMIT, TEXT_LIMIT};
-use crate::network;
+use crate::network::{self, PinError, URL_LIMIT};
 use crate::store::vault::{AddressPolicy, normalize_host_binding};
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
-const URL_LIMIT: usize = 8 * 1024;
 const HEADER_LIMIT: usize = 8 * 1024;
 
 pub(super) struct Destination(pub(super) Url);
@@ -128,35 +127,42 @@ impl Destination {
     }
 
     pub(super) async fn client(&self) -> Result<Client, Failure> {
-        let mut client = network::uncompressed_egress_client_builder();
-        if let Some(domain) = self.0.domain() {
-            let absolute;
-            let name = if domain == "localhost" {
-                // The system hosts file can provide the special-use loopback name.
-                domain
-            } else {
-                absolute = format!("{domain}.");
-                &absolute
-            };
-            let port = self.0.port_or_known_default().ok_or(Failure::InvalidUrl)?;
-            let addresses =
-                tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((name, port)))
-                    .await
-                    .map_err(|_| Failure::TransientTransport)?
-                    .map_err(|error| {
-                        if transient_io(&error) {
-                            Failure::TransientTransport
-                        } else {
-                            Failure::Transport
-                        }
-                    })?;
-            let checked = validate_addresses(self, addresses.collect())?;
-            client = client.resolve_to_addrs(domain, &checked);
-        } else if !self.ip().is_some_and(|ip| self.allows_ip(ip)) {
-            return Err(Failure::NetworkClass);
-        }
-        client.build().map_err(|_| Failure::Transport)
+        self.client_with_lookup(lookup_bound_host).await
     }
+
+    async fn client_with_lookup(
+        &self,
+        lookup: impl AsyncFnOnce(&str, u16) -> io::Result<Vec<SocketAddr>>,
+    ) -> Result<Client, Failure> {
+        network::pinned_client(
+            network::uncompressed_egress_client_builder(),
+            &self.0,
+            AddressSelection::RequireAll,
+            lookup,
+            |ip| self.allows_ip(ip),
+        )
+        .await
+        .map_err(|error| match error {
+            PinError::InvalidUrl => Failure::InvalidUrl,
+            PinError::DisallowedAddress => Failure::NetworkClass,
+            PinError::Lookup(error) if transient_io(&error) => Failure::TransientTransport,
+            PinError::Lookup(_) | PinError::Build => Failure::Transport,
+        })
+    }
+}
+
+async fn lookup_bound_host(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    let absolute;
+    let name = if host == "localhost" {
+        // The system hosts file can provide the special-use loopback name.
+        host
+    } else {
+        absolute = format!("{host}.");
+        &absolute
+    };
+    tokio::time::timeout(DNS_TIMEOUT, network::system_lookup(name, port))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS lookup timed out"))?
 }
 
 fn check_url_text(raw: &str) -> Result<(), Failure> {
@@ -178,81 +184,52 @@ fn check_authority(rest: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-pub(super) fn validate_addresses(
-    destination: &Destination,
-    addresses: Vec<SocketAddr>,
-) -> Result<Vec<SocketAddr>, Failure> {
-    if addresses.is_empty()
-        || addresses
-            .iter()
-            .any(|address| !destination.allows_ip(address.ip()))
-    {
-        return Err(Failure::NetworkClass);
-    }
-    Ok(addresses)
-}
-
 pub(super) async fn read_response(
     method: reqwest::Method,
-    mut response: Response,
+    response: Response,
     request: Value,
     scrubber: &Scrubber,
     sensitive: impl Fn(&HeaderName) -> bool,
 ) -> Result<Value, Failure> {
-    let status = response.status().as_u16();
+    let status = response.status();
     let (headers, mut truncated) = response_headers(response.headers(), scrubber, sensitive);
-    let mime = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<mime::Mime>().ok());
-    let text = mime.as_ref().is_some_and(|mime| {
-        mime.type_() == mime::TEXT
-            || [mime::JSON, mime::XML].contains(&mime.subtype())
-            || mime
-                .suffix()
-                .is_some_and(|suffix| [mime::JSON, mime::XML].contains(&suffix))
-    }) && response
-        .headers()
-        .get_all(CONTENT_ENCODING)
-        .iter()
-        .all(|value| value.as_bytes().eq_ignore_ascii_case(b"identity"));
     let empty = method == reqwest::Method::HEAD
-        || matches!(status, 204 | 205 | 304)
+        || matches!(status.as_u16(), 204 | 205 | 304)
         || response.content_length() == Some(0);
-    let mut omitted = None;
-    let content = if empty {
-        String::new()
-    } else if text {
-        let encoding = mime
-            .as_ref()
-            .and_then(|mime| mime.get_param(mime::CHARSET))
-            .and_then(|charset| Encoding::for_label(charset.as_str().as_bytes()))
-            .unwrap_or(UTF_8);
-        let (body, body_truncated) = crate::network::read_truncated(&mut response, BODY_LIMIT)
-            .await
-            .map_err(|error| {
-                let status = response.status();
-                if status.is_success() {
-                    Failure::transport(&error)
-                } else if transient_status(status) {
-                    Failure::TransientTransport
-                } else {
-                    Failure::Transport
-                }
-            })?;
-        truncated |= body_truncated;
-        let mut content = scrubber.redact(&encoding.decode(&body).0);
-        truncated |= content.len() > TEXT_LIMIT;
-        content.truncate(content.floor_char_boundary(TEXT_LIMIT));
-        content
+    let (content, omitted) = if empty {
+        (String::new(), None)
     } else {
-        truncated = true;
-        omitted = Some("Response content type or encoding is not supported as text.");
-        String::new()
+        let body = network::read_text(response, |mime| {
+            mime.type_() == mime::TEXT
+                || [mime::JSON, mime::XML].contains(&mime.subtype())
+                || mime
+                    .suffix()
+                    .is_some_and(|suffix| [mime::JSON, mime::XML].contains(&suffix))
+        })
+        .await
+        .map_err(|error| {
+            if status.is_success() {
+                Failure::transport(&error)
+            } else if transient_status(status) {
+                Failure::TransientTransport
+            } else {
+                Failure::Transport
+            }
+        })?;
+        if let Some(body) = body {
+            let (content, body_truncated) = body.finish(|text| scrubber.redact(&text));
+            truncated |= body_truncated;
+            (content, None)
+        } else {
+            truncated = true;
+            (
+                String::new(),
+                Some("Response content type or encoding is not supported as text."),
+            )
+        }
     };
     Ok(
-        json!({"status": status, "request": request, "untrusted_content": {
+        json!({"status": status.as_u16(), "request": request, "untrusted_content": {
         "headers": headers, "text": content, "omitted": omitted,
     }, "truncated": truncated}),
     )
@@ -286,4 +263,62 @@ fn response_headers(
         headers.push(header);
     }
     (headers, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_mixed_or_empty_dns_answers() {
+        let destination = destination("https://api.example.org").expect("valid fixture URL");
+        let public = "8.8.8.8:443".parse().expect("public fixture address");
+        let private = "10.0.0.1:443".parse().expect("private fixture address");
+        for addresses in [vec![public, private], vec![]] {
+            let result = destination
+                .client_with_lookup(async |host, port| {
+                    assert_eq!((host, port), ("api.example.org", 443));
+                    Ok(addresses)
+                })
+                .await;
+            assert!(matches!(result, Err(Failure::NetworkClass)));
+        }
+    }
+
+    #[tokio::test]
+    async fn private_http_rejects_any_disallowed_dns_address() {
+        let destination = destination("http://local.internal/v1").expect("valid fixture URL");
+        let addr = |address: &str| {
+            address
+                .parse::<SocketAddr>()
+                .expect("valid fixture address")
+        };
+        let loopback = addr("127.0.0.1:80");
+        destination
+            .client_with_lookup(async |host, port| {
+                assert_eq!((host, port), ("local.internal", 80));
+                Ok(vec![loopback, addr("10.0.0.1:80"), addr("[fd00::1]:80")])
+            })
+            .await
+            .expect("pin a client using private and loopback addresses");
+        for denied in [
+            "8.8.8.8:80",
+            "169.254.169.254:80",
+            "100.64.0.1:80",
+            "0.0.0.0:80",
+            "224.0.0.1:80",
+            "[fe80::1]:80",
+            "[ff00::1]:80",
+            "[::]:80",
+            "[::ffff:169.254.1.2]:80",
+        ] {
+            let result = destination
+                .client_with_lookup(async |_, _| Ok(vec![loopback, addr(denied)]))
+                .await;
+            assert!(
+                matches!(result, Err(Failure::NetworkClass)),
+                "expected a network class failure for a DNS answer containing {denied}"
+            );
+        }
+    }
 }

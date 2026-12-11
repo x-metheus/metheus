@@ -35,6 +35,7 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
+metheus-egress.workspace = true
 metheus-logging.workspace = true
 metheus-private-fs.workspace = true
 metheus-protocol.workspace = true

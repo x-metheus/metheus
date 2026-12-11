@@ -29,6 +29,7 @@ cap-fs-ext.workspace = true
 cap-std.workspace = true
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
+metheus-egress.workspace = true
 metheus-private-fs.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rig-core.workspace = true
