@@ -7,6 +7,7 @@ use specta::Type;
 use uuid::Uuid;
 
 pub mod diagnostics;
+pub mod target_device;
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
 pub const PROTOCOL_VERSION: u32 = 8;
