@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlink
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Health, PairedDevices, PairingCode, PairingExchange, RecallAvailability } from "../../apps/metheus/src/lib/generated/daemonApi.ts";
 
 const nativeScript = path.join(import.meta.dirname, "windows-app/native.ps1");
 const archive = process.env.METHEUS_SMOKE_AGENT_ARCHIVE;
@@ -98,6 +97,18 @@ function command(args: string[], env = process.env) {
   assert.equal(child.exitCode, 0, child.stderr.toString());
   return child.stdout.toString();
 }
+// Only the wire fields used by this standalone smoke script.
+type Health = { service: string; instanceId: string; protocolVersion: number };
+type PairingCode = { code: string };
+type PairingExchange = { token: string };
+type PairedDevices = { devices: unknown[] };
+type RecallAvailability = { status: "loading" | "ready" | "unavailable" };
+type ConversationSnapshot = {
+  items: (
+    | { kind: "message"; message: { text: string } }
+    | { kind: "approval" | "credential_request" }
+  )[];
+};
 type DeviceAuthorization = { token: string; protocolVersion: number };
 
 async function request(origin: string, route: string, authorization?: string | DeviceAuthorization, body?: object, method = body ? "POST" : "GET") {
@@ -271,8 +282,8 @@ try {
   assert.match(await turn("Read the host fixture"), /The host file contains cobalt/);
   await request(origin, "/settings/bot-permissions", operator, { ...rules, mode: "automatic_review" }, "PUT");
   assert.match(await turn("Recall QN-731"), /Recalled cobalt from QN-731/);
-  const history = await (await request(origin, `/bots/${id}`, device)).json();
-  assert.equal(history.messages[0].text, marker);
+  const history: ConversationSnapshot = await (await request(origin, `/bots/${id}`, device)).json();
+  assert.equal(history.items.find(item => item.kind === "message")?.message.text, marker);
   pass("Standalone archive launches, pairs, configures a provider, persists Conversation and attachments, runs a host tool, and recalls offline");
 
   await stopStandalone();

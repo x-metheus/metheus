@@ -18,7 +18,7 @@ const custom: McpApp = {
 };
 const official: McpApp = {
   ...custom, id: "official-fixture", name: "Asana", description: "Asana tasks from the daemon’s older catalog.",
-  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable", connectionCount: 0,
+  endpoint: "https://mcp.asana.com/v2/mcp", authentication: "oauth", status: "unavailable", connectionCount: 0, connections: [],
   official: {
     serviceId: "asana", category: "Project management",
     documentationUrl: "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
@@ -171,7 +171,7 @@ test("the MCP App Store renders unreadable list responses as coded problems", as
 
 test("the MCP App Store renders denied authorization and can start a new attempt", async () => {
   const app: McpApp = {
-    ...official, status: "not_connected", connections: [],
+    ...official, status: "not_connected",
     official: { serviceId: "asana", category: "Project management", documentationUrl: "https://example.test/docs", authorizationMode: "direct" },
   };
   const start = () => Response.json({ id: "attempt", authorizationUrl: "https://mcp.example/authorize" });
