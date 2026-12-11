@@ -56,7 +56,6 @@ use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 
 pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation};
 
-use crate::desktop_tools::DesktopSource;
 use work::UserMessageSource;
 
 /// Wire type for flags that Serde omits when false.
@@ -256,7 +255,7 @@ pub(crate) enum Admission {
         text: String,
         card_response: Option<CardResponse>,
         attachments: Vec<Stored>,
-        desktop: Option<DesktopSource>,
+        desktop: Option<Uuid>,
         model: RigConnection,
         execution: ActiveExecution,
     },
@@ -589,7 +588,7 @@ impl Store {
         &self,
         bot: Uuid,
         input: MessageInput,
-        desktop: Option<DesktopSource>,
+        desktop: Option<Uuid>,
         history: History,
     ) -> Result<Admission> {
         let admission = self
@@ -693,7 +692,7 @@ impl Store {
                 };
                 timeline::close_cards(&transaction, bot, None)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
-                if let Some(DesktopSource(sender)) = desktop {
+                if let Some(sender) = desktop {
                     transaction.execute(
                         "INSERT INTO desktop_work (message_id, sender) VALUES (?1, ?2)",
                         params![message_id, sender.as_bytes()],

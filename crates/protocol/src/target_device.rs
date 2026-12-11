@@ -142,6 +142,15 @@ pub enum Request {
 impl Request {
     /// SSE event name for a new call.
     pub const EVENT: &str = "request";
+
+    /// Call ID used for cancellation or result submission.
+    #[must_use]
+    pub const fn id(&self) -> Uuid {
+        match self {
+            Self::Call(call) => call.id,
+            Self::Refused { id, .. } => *id,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -328,6 +337,17 @@ pub enum Approval {
         /// Challenge that must accompany the authorization request.
         confirmation: Uuid,
     },
+}
+
+impl Approval {
+    /// Confirmation challenge to send when authorizing this call.
+    #[must_use]
+    pub const fn confirmation(self) -> Option<Uuid> {
+        match self {
+            Self::Ordinary => None,
+            Self::OutcomeUnknown { confirmation } => Some(confirmation),
+        }
+    }
 }
 
 #[derive(Serialize)]

@@ -20,12 +20,12 @@ use super::AbortOnDrop;
 
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::credential_scopes::CredentialScopes;
+use super::desktop_tools::Target;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_errors::dispatch_reply;
 use crate::approvals::{self, Proposal, ReviewArguments, Source};
-use crate::desktop_tools::Target;
 use crate::host_tools::{
     CredentialFiles, CredentialShell, NAMES, READ, WorkspaceRoot, credential_attempt,
 };

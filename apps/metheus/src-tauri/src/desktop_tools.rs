@@ -11,12 +11,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use metheus_local_tools::Seen;
+use metheus_protocol::target_device::{
+    Call, Cancel, Execution, Operation, Platform, Presence, Ready, Request, CHANNEL_PATH,
+    MAX_CREDENTIAL_PAYLOAD_BYTES, NATIVE_CONFIRMATION_HEADER, NATIVE_CREDENTIAL_HEADER,
+};
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Method, Response, StatusCode};
-use rig_core::tool::{ExitStatus, ToolContext, ToolErrorKind, ToolOutput};
-use rig_tools::Seen;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -27,8 +29,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use self::credentials::{CredentialFiles, Detail, Payload, MAX_PAYLOAD_BYTES};
-use self::executor::Name;
+use self::credentials::{CredentialFiles, Payload};
+use self::executor::ScopedOperation;
 use crate::agent_daemon::{supports_protocol, LocalDaemon};
 use crate::connection_ipc::ConnectionGeneration;
 use crate::daemon_proxy::{require_main, CurrentProxy};
@@ -42,7 +44,6 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_APPROVAL_BYTES: usize = 4096;
 const UNAVAILABLE: &str = "The paired desktop tool connection is unavailable.";
-const CHANNEL_PATH: &str = "/api/desktop-tools";
 
 #[derive(Default)]
 pub(super) struct DesktopTools {
@@ -193,73 +194,6 @@ impl DesktopTools {
     }
 }
 
-#[derive(Deserialize)]
-struct Ready {
-    device: Uuid,
-    session: Uuid,
-}
-
-#[derive(Deserialize)]
-struct Request {
-    id: Uuid,
-    name: Name,
-    arguments: Value,
-    #[serde(rename = "credentialDetail")]
-    credential_detail: Option<Detail>,
-    #[serde(flatten)]
-    approval: ApprovalRequirement,
-}
-
-#[derive(Deserialize)]
-#[serde(try_from = "WireApproval")]
-enum ApprovalRequirement {
-    Ordinary,
-    OutcomeUnknown { confirmation: Uuid },
-}
-
-impl ApprovalRequirement {
-    fn confirmation(&self) -> Option<Uuid> {
-        match self {
-            Self::Ordinary => None,
-            Self::OutcomeUnknown { confirmation } => Some(*confirmation),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireApproval {
-    #[serde(default)]
-    outcome_unknown: bool,
-    confirmation: Option<Uuid>,
-}
-
-impl TryFrom<WireApproval> for ApprovalRequirement {
-    type Error = &'static str;
-
-    fn try_from(wire: WireApproval) -> Result<Self, Self::Error> {
-        match (wire.outcome_unknown, wire.confirmation) {
-            (false, None) => Ok(Self::Ordinary),
-            (true, Some(confirmation)) => Ok(Self::OutcomeUnknown { confirmation }),
-            _ => Err("invalid desktop approval challenge"),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct Cancel {
-    id: Uuid,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum Execution {
-    Completed { output: ToolOutput },
-    Denied,
-    Refused { message: String },
-    Failed { message: String },
-}
-
 struct Peer {
     client: Client,
     session_path: String,
@@ -281,13 +215,16 @@ impl Peer {
         connection: &Connection,
         approval: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<(Self, Events), ConnectError> {
-        let platform = std::env::consts::OS;
         let proof = credential_proof(connection);
-        let mut path = format!("{CHANNEL_PATH}?credentials={}", proof.is_some());
-        if matches!(platform, "linux" | "macos" | "windows") {
-            path.push_str("&platform=");
-            path.push_str(platform);
-        }
+        let presence = Presence {
+            platform: match std::env::consts::OS {
+                "linux" => Some(Platform::Linux),
+                "macos" => Some(Platform::MacOs),
+                "windows" => Some(Platform::Windows),
+                _ => None,
+            },
+            credentials: proof.is_some(),
+        };
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {
             if connection.local_instance_id.is_none()
                 && !supports_protocol(client, &connection.base_url).await
@@ -299,11 +236,12 @@ impl Peer {
                 local,
                 connection,
                 Method::GET,
-                &path,
+                CHANNEL_PATH,
                 None,
-                ApprovalHeaders {
+                RequestOptions {
                     native_proof: proof,
-                    confirmation: None,
+                    presence: Some(presence),
+                    ..Default::default()
                 },
             )
             .await?;
@@ -316,7 +254,7 @@ impl Peer {
             }
             let mut events = Events::new(response);
             let (name, data) = events.next().await.ok_or(ConnectError::Unavailable)?;
-            if name != "ready" {
+            if name != Ready::EVENT {
                 return Err(ConnectError::Unavailable);
             }
             let ready =
@@ -356,8 +294,11 @@ impl Peer {
                     biased;
                     _ = stopped.cancelled() => false,
                     submitted = async {
-                        let id = request.id;
-                        let result = peer.execute(request, &app, enabled, &stopped).await;
+                        let id = request.id();
+                        let result = match request {
+                            Request::Call(call) => peer.execute(call, &app, enabled, &stopped).await,
+                            Request::Refused { message, .. } => Execution::Refused { message },
+                        };
                         if stopped.is_cancelled() { return false; }
                         peer.submit(&app.state::<LocalDaemon>(), id, &result).await
                     } => submitted,
@@ -398,13 +339,13 @@ impl Peer {
                 event = tokio::time::timeout(IDLE_TIMEOUT, events.next()) => {
                     let Ok(Some((name, data))) = event else { break; };
                     match name.as_str() {
-                        "request" => {
+                        Request::EVENT => {
                             if !accepting { continue; }
                             let Ok(request) = serde_json::from_str::<Request>(&data) else { break; };
-                            if requests.contains_key(&request.id) || requests.len() >= 16 { break; }
-                            requests.insert(request.id, jobs.spawn(handle(request)));
+                            if requests.contains_key(&request.id()) || requests.len() >= 16 { break; }
+                            requests.insert(request.id(), jobs.spawn(handle(request)));
                         }
-                        "cancel" => {
+                        Cancel::EVENT => {
                             let Ok(Cancel { id }) = serde_json::from_str(&data) else { break; };
                             if let Some(job) = requests.remove(&id) { job.abort(); }
                         }
@@ -441,9 +382,10 @@ impl Peer {
                 Method::POST,
                 &path,
                 None,
-                ApprovalHeaders {
+                RequestOptions {
                     native_proof: Some(proof),
                     confirmation,
+                    ..Default::default()
                 },
             )
             .await
@@ -452,10 +394,10 @@ impl Peer {
                 return None;
             }
             let mut payload = Zeroizing::new(Vec::new());
-            read_bounded_into(&mut response, &mut payload, MAX_PAYLOAD_BYTES)
+            read_bounded_into(&mut response, &mut payload, MAX_CREDENTIAL_PAYLOAD_BYTES)
                 .await
                 .ok()?;
-            Payload::parse(payload, fields)
+            Payload::parse(&payload, fields)
         })
         .await
         .ok()?
@@ -493,9 +435,10 @@ impl Peer {
                 method,
                 path,
                 result,
-                ApprovalHeaders {
+                RequestOptions {
                     native_proof: None,
                     confirmation,
+                    ..Default::default()
                 },
             ),
         )
@@ -507,7 +450,7 @@ impl Peer {
 
     async fn execute<R: Runtime>(
         &self,
-        request: Request,
+        request: Call,
         app: &AppHandle<R>,
         mut enabled: watch::Receiver<bool>,
         stopped: &CancellationToken,
@@ -517,9 +460,9 @@ impl Peer {
         };
         let files = app.state::<CredentialFiles>();
         let confirmation = request.approval.confirmation();
+        let is_shell = matches!(request.operation, Operation::Shell(_));
         let mut warning = if let Some(detail) = &request.credential_detail {
-            if !matches!(request.name, Name::Shell) || credential_proof(&self.connection).is_none()
-            {
+            if credential_proof(&self.connection).is_none() {
                 return refused(
                     "Credential delivery requires a Desktop App paired over trusted HTTPS.",
                 );
@@ -527,10 +470,7 @@ impl Peer {
             if !files.available() {
                 return refused("The private desktop credential directory is unavailable.");
             }
-            let Some(warning) = detail.warning() else {
-                return refused("The credential attachment is missing its approval details.");
-            };
-            warning
+            credentials::warning(detail)
         } else {
             String::new()
         };
@@ -543,12 +483,17 @@ impl Peer {
             warning.push_str("\n\n");
             warning.push_str(language.outcome_unknown_warning());
         }
-        let operation = match request.name.decode(&request.arguments) {
-            Ok(operation) => operation,
-            Err(error) => return refused(error),
+        let (label, arguments) = match &request.operation {
+            Operation::Read(args) => ("Read a file", serde_json::to_string_pretty(args)),
+            Operation::Edit(args) => ("Edit a file", serde_json::to_string_pretty(args)),
+            Operation::Write(args) => ("Write a file", serde_json::to_string_pretty(args)),
+            Operation::Shell(args) => ("Run a shell command", serde_json::to_string_pretty(args)),
         };
-        let arguments =
-            serde_json::to_string_pretty(&request.arguments).expect("serialize tool arguments");
+        let arguments = arguments.expect("typed desktop arguments serialize");
+        let operation = match ScopedOperation::new(request.operation) {
+            Ok(operation) => operation,
+            Err(message) => return refused(message),
+        };
         if arguments.len() + warning.len() > MAX_APPROVAL_BYTES {
             return refused(
                 "The desktop tool arguments are too long to review. Request a smaller operation.",
@@ -563,9 +508,9 @@ impl Peer {
             self.ready.device,
             self.connection.base_url,
             operation.scope(),
-            request.name.label(),
+            label,
             arguments,
-            if matches!(request.name, Name::Shell) {
+            if is_shell {
                 "\n\nThe command runs with your desktop account’s permissions."
             } else {
                 ""
@@ -578,10 +523,10 @@ impl Peer {
             gate = self.approval.clone().lock_owned() => gate,
         };
         if stopped.is_cancelled() {
-            return Execution::Denied;
+            return Execution::Denied {};
         }
         let Some(window) = app.get_webview_window("main") else {
-            return Execution::Denied;
+            return Execution::Denied {};
         };
         let (decision, approved) = oneshot::channel();
         // rfd 0.17.2 passes the description to GTK as a printf format string.
@@ -611,12 +556,12 @@ impl Peer {
             approved = approved => approved,
         };
         if stopped.is_cancelled() || approved != Ok(true) {
-            return Execution::Denied;
+            return Execution::Denied {};
         }
         let local = app.state::<LocalDaemon>();
         let payload = if let Some(detail) = request.credential_detail {
             let Some(payload) = self
-                .authorize_credentials(&local, request.id, detail.fields(), confirmation)
+                .authorize_credentials(&local, request.id, detail.field_names.len(), confirmation)
                 .await
             else {
                 return refused(UNAVAILABLE);
@@ -628,37 +573,15 @@ impl Peer {
             }
             None
         };
-        let mut context = ToolContext::new();
-        match operation
-            .execute(&self.seen, &files, payload, &mut context)
-            .await
-        {
-            Ok(output)
-                if matches!(request.name, Name::Shell)
-                    && !matches!(
-                        context.result::<ExitStatus>(),
-                        Ok(Some(ExitStatus::Exited(_)))
-                    ) =>
-            {
-                Execution::Failed {
-                    message: output.as_text().unwrap_or(UNAVAILABLE).to_owned(),
-                }
-            }
-            Ok(output) => Execution::Completed { output },
-            Err(error) if error.kind() == ToolErrorKind::PermissionDenied => {
-                refused(&error.to_string())
-            }
-            Err(error) => Execution::Failed {
-                message: error.to_string(),
-            },
-        }
+        operation.execute(&self.seen, &files, payload).await
     }
 }
 
 #[derive(Default)]
-struct ApprovalHeaders<'a> {
+struct RequestOptions<'a> {
     native_proof: Option<&'a str>,
     confirmation: Option<Uuid>,
+    presence: Option<Presence>,
 }
 
 async fn send(
@@ -668,7 +591,7 @@ async fn send(
     method: Method,
     path: &str,
     result: Option<&Execution>,
-    approval: ApprovalHeaders<'_>,
+    approval: RequestOptions<'_>,
 ) -> Result<Response, ConnectError> {
     let mut request = connection
         .daemon_request(local, method, path, std::future::ready(Ok(client)))
@@ -678,13 +601,16 @@ async fn send(
         let mut value =
             HeaderValue::from_str(native_proof).map_err(|_| ConnectError::Unavailable)?;
         value.set_sensitive(true);
-        request = request.header("x-metheus-native-credential", value);
+        request = request.header(NATIVE_CREDENTIAL_HEADER, value);
     }
     if let Some(confirmation) = approval.confirmation {
         let mut value = HeaderValue::from_str(&confirmation.to_string())
             .expect("UUID is an ASCII header value");
         value.set_sensitive(true);
-        request = request.header("x-metheus-native-confirmation", value);
+        request = request.header(NATIVE_CONFIRMATION_HEADER, value);
+    }
+    if let Some(presence) = approval.presence {
+        request = request.query(&presence);
     }
     if let Some(result) = result {
         request = request.json(result);

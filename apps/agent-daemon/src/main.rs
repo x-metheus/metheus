@@ -267,7 +267,7 @@ fn serve(
     agent::recall::register(&mut app, recall.clone());
     agent::mcp::register(&mut app, mcp.clone());
     web_search::register(&mut app, &store)?;
-    let desktops = desktop_tools::Desktops::new(store.clone());
+    let desktops = desktop_tools::TargetDevices::new(store.clone());
     match host_tools::CredentialFiles::prepare(
         &home,
         &instance.workspace,
@@ -286,7 +286,7 @@ fn serve(
     let watched_workspace = workspace.as_ref().map(|root| root.0.clone());
     host_tools::register(&mut app, workspace);
     agent::host_approval::install(&mut app, instance.id);
-    desktop_tools::install(&mut app, desktops.clone());
+    agent::desktop_tools::install(&mut app, desktops.clone(), store.clone());
     let mut router = api::router(
         store.clone(),
         conversations.clone(),

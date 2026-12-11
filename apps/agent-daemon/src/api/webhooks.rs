@@ -208,7 +208,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::desktop_tools::Desktops;
+    use crate::desktop_tools::TargetDevices;
     use crate::instance::Instance;
     use crate::recall::Recall;
     use crate::store::Store;
@@ -262,7 +262,7 @@ mod tests {
             token_digest(operator),
             instance.id,
             Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
-            Desktops::new(store.clone()),
+            TargetDevices::new(store.clone()),
             crate::api::StatusSources {
                 diagnostics: crate::api::DiagnosticsSource {
                     started_at: std::time::Instant::now(),

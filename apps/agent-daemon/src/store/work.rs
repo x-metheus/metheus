@@ -13,7 +13,6 @@ use super::recovery::{self, ReceiptOwner};
 use super::{Admission, ConversationEvent, Store, events, notifications, restore_conversation};
 use crate::activity_problems::INCOMPLETE_CONTEXT;
 use crate::attachments;
-use crate::desktop_tools::DesktopSource;
 
 #[cfg(test)]
 mod tests;
@@ -276,7 +275,7 @@ impl Store {
             |row| {
                 let desktop = row
                     .get::<_, bool>(1)?
-                    .then(|| row.get(2).map(|id| DesktopSource(Uuid::from_bytes(id))))
+                    .then(|| row.get(2).map(Uuid::from_bytes))
                     .transpose()?;
                 Ok((
                     row.get(0)?,

@@ -6,6 +6,7 @@ mod bot_questions;
 pub(crate) mod conversation;
 mod credential_requests;
 pub(crate) mod credential_scopes;
+pub(crate) mod desktop_tools;
 pub(crate) mod effect_owners;
 pub(crate) mod execution_permissions;
 pub(crate) mod host_approval;

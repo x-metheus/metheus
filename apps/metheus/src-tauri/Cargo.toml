@@ -30,10 +30,9 @@ cap-std.workspace = true
 metheus-credential-redaction.workspace = true
 metheus-daemon-instance.workspace = true
 metheus-egress.workspace = true
+metheus-local-tools.workspace = true
 metheus-private-fs.workspace = true
-reqwest = { workspace = true, features = ["json"] }
-rig-core.workspace = true
-rig-tools = "=0.47.1"
+reqwest = { workspace = true, features = ["json", "query"] }
 ring = "0.17"
 metheus-logging.workspace = true
 metheus-protocol.workspace = true

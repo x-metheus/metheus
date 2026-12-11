@@ -15,7 +15,6 @@ use uuid::Uuid;
 
 use crate::agent::autonomous_tasks;
 use crate::agent::{AgentCommand, ReplySink, TurnRequest};
-use crate::desktop_tools::DesktopSource;
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
 use crate::logging::agent_wait;
@@ -483,7 +482,7 @@ impl ConversationWriter {
         &self,
         bot: Uuid,
         input: MessageInput,
-        desktop: Option<DesktopSource>,
+        desktop: Option<Uuid>,
         stream: Option<ReplySink>,
     ) -> Result<MessageOutcome, WriterError> {
         self.request(|accepted| ConversationCommand::Message {
@@ -607,7 +606,7 @@ pub(crate) enum ConversationCommand {
     Message {
         bot: Uuid,
         input: MessageInput,
-        desktop: Option<DesktopSource>,
+        desktop: Option<Uuid>,
         stream: Option<ReplySink>,
         accepted: oneshot::Sender<Result<MessageOutcome, WriterError>>,
     },

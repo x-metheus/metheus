@@ -41,7 +41,7 @@ import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const daemonScope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
 
-const protocol = { version: 8, minDaemonVersion: 8 };
+const protocol = { version: 9, minDaemonVersion: 9 };
 const service = "metheus-agent-daemon";
 const daemonHealth = { service, protocolVersion: protocol.version, instanceId: fixtureDaemonInstanceId };
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };

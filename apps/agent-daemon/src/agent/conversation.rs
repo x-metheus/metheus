@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::activity_status::SET_STATUS;
 use super::attachments::inbox_part;
+use super::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use super::execution_permissions::ExecutionScopes;
 use super::memory::{ContextRefusal, LiveSources};
 use super::model_failure::{StreamProgress, classify_model_error};
@@ -21,7 +22,6 @@ use super::staged_reply::StagedReply;
 use crate::attachments::Stored as StoredAttachment;
 use crate::cards::CardResponse;
 use crate::conversation_writer::{ConversationWriter, SettledTurn, WriterError};
-use crate::desktop_tools::{DESKTOP_SHELL, DesktopSource};
 use crate::duties::{self, DutyTurn};
 use crate::host_tools::WorkspaceRoot;
 use crate::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
@@ -102,7 +102,7 @@ pub(crate) struct TurnRequest {
     pub(crate) text: String,
     pub(crate) card_response: Option<Box<CardResponse>>,
     pub(crate) attachments: Vec<StoredAttachment>,
-    pub(crate) desktop: Option<DesktopSource>,
+    pub(crate) desktop: Option<Uuid>,
     pub(crate) model: Connection,
     pub(crate) stream: Option<ReplySink>,
     pub(crate) execution: ActiveExecution,
@@ -581,7 +581,7 @@ fn deliver(world: &mut World) {
                 delivery.insert(ContinueWork(*continuation));
             }
             if let Some(desktop) = desktop {
-                delivery.insert(desktop);
+                delivery.insert(DesktopSource(desktop));
             }
             if let Some(stream) = stream {
                 delivery.insert(stream);

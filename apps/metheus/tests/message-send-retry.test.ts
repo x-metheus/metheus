@@ -6,7 +6,7 @@ const scope = { expectedOrigin: "https://daemon.example", connectionGeneration: 
 
 test("a failed send keeps one request ID through retries and reports the unconfirmed submission", async () => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 8, minDaemonVersion: 8 },
+    protocol: { version: 9, minDaemonVersion: 9 },
     baseUrl: "https://daemon.example",
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => new Response(null, { status: 504 })) as typeof fetch);

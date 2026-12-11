@@ -36,7 +36,7 @@ use uuid::Uuid;
 use crate::agent::ReplySink;
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
 use crate::conversation_writer::{ConversationWriter, MessageOutcome, WriterError, event};
-use crate::desktop_tools::{DesktopSource, Desktops};
+use crate::desktop_tools::TargetDevices;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::Error as ProviderError;
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
@@ -66,7 +66,7 @@ struct Daemon {
     store: Store,
     conversations: ConversationWriter,
     recall: Recall,
-    desktops: Desktops,
+    desktops: TargetDevices,
     pairing: Pairing,
     webhook_signer: webhooks::Signer,
 }
@@ -88,7 +88,7 @@ pub(crate) fn router(
     settings_token: Digest,
     instance_id: Uuid,
     recall: Recall,
-    desktops: Desktops,
+    desktops: TargetDevices,
     status: StatusSources,
 ) -> Router {
     let shutdown = store.shutdown().clone();
@@ -437,7 +437,7 @@ async fn admit_message(
     input: MessageInput,
     stream: Option<ReplySink>,
 ) -> Result<Option<Message>, ApiError> {
-    let desktop = device.map(|Extension(PairedDevice(id))| DesktopSource(id));
+    let desktop = device.map(|Extension(PairedDevice(id))| id);
     match daemon
         .conversations
         .admit_message(bot, input, desktop, stream)
