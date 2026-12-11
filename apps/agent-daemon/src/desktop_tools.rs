@@ -48,6 +48,11 @@ const DESKTOP_TOOLS: [(&str, &str); 4] = [
     (DESKTOP_SHELL, Shell::NAME),
 ];
 
+/// Names of the desktop file and shell tools.
+pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+    DESKTOP_TOOLS.into_iter().map(|(name, _)| name)
+}
+
 const GUIDANCE: &str = "Route each file or shell operation using the request and Conversation. \
     For a named desktop use desktop_read, desktop_edit, desktop_write or desktop_shell. Set device \
     to its name or alias, or 'this computer' ('这台电脑') for the sender. '在 Mac mini 上读取合同' \

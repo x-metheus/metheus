@@ -13,34 +13,20 @@ try {
   if ($LASTEXITCODE) { throw 'Release tool dependency install failed' }
   & bun install --cwd apps/metheus --frozen-lockfile
   if ($LASTEXITCODE) { throw 'Desktop dependency install failed' }
-  $version = (Get-Content apps/metheus/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-  $overlay = @{ bundle = @{
-    createUpdaterArtifacts = $false
-    shortDescription = 'Metheus Windows unsigned preview'
-    externalBin = @('binaries/metheus-agent-daemon')
-    resources = @{ 'binaries/recall-model/' = 'recall-model/' }
-  } }
+  $mode = if ($Release) { '--windows-release' } else { '--windows-preview' }
+  $overlay = & bun --no-env-file tools/release/build-config.ts $mode
+  if ($LASTEXITCODE) { throw 'Tauri build config generation failed' }
   if ($Release) {
-    if ($env:APP_VERSION -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'APP_VERSION must match app-vX.Y.Z.' }
-    foreach ($name in @('TAURI_SIGNING_PRIVATE_KEY','TAURI_UPDATER_PUBKEY','TAURI_UPDATER_ENDPOINT')) {
-      if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing release variable $name" }
-    }
     if (-not (Select-String -Path apps/metheus/src-tauri/Cargo.toml -Pattern '^tauri-plugin-updater\s*=' -Quiet)) { throw 'The desktop app must include tauri-plugin-updater to build a release.' }
-    $version = $env:APP_VERSION
-    $overlay.version = $version
-    $overlay.bundle.createUpdaterArtifacts = $true
-    $overlay.plugins = @{ updater = @{ pubkey = $env:TAURI_UPDATER_PUBKEY; endpoints = @($env:TAURI_UPDATER_ENDPOINT) } }
-  }
-  # Authenticode is independent of the updater signature. No certificate means preview.
-  if ($env:WINDOWS_CERTIFICATE_THUMBPRINT) {
-    $overlay.bundle.shortDescription = 'Metheus Windows signed build'
-    $overlay.bundle.windows = @{ certificateThumbprint = $env:WINDOWS_CERTIFICATE_THUMBPRINT; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com' }
+    $version = ($overlay | ConvertFrom-Json).version
+  } else {
+    $version = (Get-Content apps/metheus/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
   }
   $env:APP_VERSION = $version
   & bun tools/release/build-agent-daemon.ts
   if ($LASTEXITCODE) { throw 'Agent Daemon build failed' }
   $config = "$lane/build-config.json"
-  $overlay | ConvertTo-Json -Depth 10 | Set-Content $config -Encoding utf8
+  $overlay | Set-Content $config -Encoding utf8
   Push-Location apps/metheus
   try {
     & bun ../../tools/release/release-rustflags.ts bun run tauri build --bundles nsis --config $config -- --locked

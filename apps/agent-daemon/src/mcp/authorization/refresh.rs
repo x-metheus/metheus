@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
 
 use rig_core::wire::Secret;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -69,13 +68,7 @@ impl Registry {
         {
             return Err(Error::Authorization);
         }
-        let now = SystemTime::UNIX_EPOCH
-            .elapsed()
-            .map_err(|_| Error::Unavailable)?
-            .as_secs();
-        if current.metadata.oauth_token_rejected
-            || grant.expires_at().is_some_and(|expiry| expiry <= now)
-        {
+        if grant.is_expired()? || current.metadata.oauth_token_rejected {
             let endpoint = Url::parse(app.endpoint()).map_err(|_| Error::Unavailable)?;
             let network = network(config, &endpoint).map_err(|_| Error::Unavailable)?;
             grant = refresh(&grant, &network)

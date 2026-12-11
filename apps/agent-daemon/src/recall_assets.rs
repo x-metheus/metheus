@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use metheus_daemon_instance::LockedDaemonHome;
-use ring::digest::{self, SHA256};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
@@ -110,13 +109,7 @@ impl Asset {
             .filter_map(|line| line.split_once("  "))
             .find_map(|(hash, file)| (file == self.name).then_some(hash))
             .expect("every Recall asset has a pinned digest");
-        let hash = digest::digest(&SHA256, &bytes);
-        let hex = b"0123456789abcdef";
-        let actual = hash
-            .as_ref()
-            .iter()
-            .flat_map(|byte| [hex[(byte >> 4) as usize], hex[(byte & 15) as usize]]);
-        if bytes.len() as u64 != self.size || !actual.eq(expected.bytes()) {
+        if bytes.len() as u64 != self.size || crate::precheck::sha256_hex(&bytes) != expected {
             return Err(Unavailable::VerificationFailed);
         }
         Ok(bytes)

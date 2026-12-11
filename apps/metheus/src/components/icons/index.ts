@@ -19,7 +19,6 @@ export { RefreshCwIcon } from "./refresh-cw";
 export { ServerIcon } from "./server";
 export { SettingsIcon } from "./settings";
 export { SunIcon } from "./sun";
-export { WrenchIcon } from "./wrench";
 export { XIcon } from "./x";
 export {
   CircleAlertIcon, EllipsisIcon, FileIcon, ImageIcon, KeyRoundIcon, MonitorIcon,

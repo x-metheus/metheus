@@ -35,7 +35,7 @@ import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeDaemonProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
 
-export type ConversationConnection = "connecting" | "connected" | "offline";
+type ConversationConnection = "connecting" | "connected" | "offline";
 
 export interface ConversationCard<T extends ReplyCard = ReplyCard> {
   card: T;

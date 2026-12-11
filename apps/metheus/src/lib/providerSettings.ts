@@ -26,13 +26,13 @@ export function providerConfigurationsKey({ expectedOrigin, connectionGeneration
   return ["provider-configurations", expectedOrigin, connectionGeneration] as const;
 }
 
-export interface ProviderWriteFailure {
+interface ProviderWriteFailure {
   problem: DisplayProblem;
   retry: () => void;
   confirm?: () => void;
 }
 
-export function providerWriteFailure(error: unknown, confirmed: boolean, retry: (confirmed: boolean) => void): ProviderWriteFailure {
+function providerWriteFailure(error: unknown, confirmed: boolean, retry: (confirmed: boolean) => void): ProviderWriteFailure {
   const requiresConfirmation = !confirmed && error instanceof DaemonError && error.code === "provider_switch_confirmation_required";
   return {
     problem: problemFromError(error),
@@ -73,7 +73,7 @@ export function useProviderWrites(scope: ConnectionScope) {
   };
 }
 
-export type ProviderSaveFeedback<Success> =
+type ProviderSaveFeedback<Success> =
   | { status: "success"; value: Success }
   | ({ status: "error" } & ProviderWriteFailure);
 

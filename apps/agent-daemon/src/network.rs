@@ -4,11 +4,10 @@
 //! proxies and reqwest's default retries. Rig follows redirects itself and only forwards
 //! allowlisted headers across origins.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::time::Duration;
 
 pub(crate) use metheus_daemon_instance::{ReadBoundedError, public_ip};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Response};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,16 +64,6 @@ pub(crate) fn uncompressed_egress_client_builder() -> reqwest::ClientBuilder {
         .no_deflate()
         .referer(false)
         .timeout(REQUEST_TIMEOUT)
-}
-
-/// DNS resolver that pins a single pre-validated address list while preserving hostname TLS checks.
-pub(crate) struct PinnedAddresses(pub(crate) Vec<SocketAddr>);
-
-impl Resolve for PinnedAddresses {
-    fn resolve(&self, _: Name) -> Resolving {
-        let addresses = Box::new(self.0.clone().into_iter()) as Addrs;
-        Box::pin(std::future::ready(Ok(addresses)))
-    }
 }
 
 /// Reads an HTTP response body up to `limit` bytes, rejecting any larger response.

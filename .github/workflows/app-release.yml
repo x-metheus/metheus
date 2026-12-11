@@ -46,9 +46,9 @@ jobs:
           set -euo pipefail
           : "${TAURI_UPDATER_PUBKEY:?Set the app-release TAURI_UPDATER_PUBKEY variable}"
           : "${TAURI_SIGNING_PRIVATE_KEY:?Set the app-release TAURI_SIGNING_PRIVATE_KEY secret}"
-          bash tools/release/build-linux-app.sh
+          bash tools/release/linux-app/build.sh
       - name: Smoke the release AppImage in private WebKitGTK
-        run: bash tools/release/smoke-linux-app.sh ".lane/dist/metheus_${APP_VERSION}_amd64.AppImage"
+        run: bash tools/release/linux-app/smoke.sh ".lane/dist/metheus_${APP_VERSION}_amd64.AppImage"
       - uses: actions/upload-artifact@v4
         with:
           name: app-release-linux

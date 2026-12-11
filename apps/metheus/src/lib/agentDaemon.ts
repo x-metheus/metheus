@@ -19,7 +19,7 @@ import { deviceRevoked, visibleConnectionScope } from "./pairing.ts";
 export type {
   ActivityStatus, Bot as AgentBot, BotApproval, CardOutcome, CardPart as ReplyCard, CardResponse, CardState,
   ConversationSnapshot, ConversationTimelinePage, Item as ConversationItem, Message as AgentMessage,
-  Question as BotQuestionPrompt, ScheduledRunFailure, ScheduledTaskSettingsShortcut, Work as AgentWork,
+  Question as BotQuestionPrompt, ScheduledRunFailure, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 // Future items still have positions and settlement state for paging and caching.
@@ -104,7 +104,7 @@ export interface McpApp {
   identity?: McpIdentity;
   connections?: McpConnection[];
 }
-export type McpAuthorization =
+type McpAuthorization =
   | { status: "pending" }
   | { status: "connected" }
   | { status: "failed" | "denied"; problem: ProblemBody };

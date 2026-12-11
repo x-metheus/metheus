@@ -138,7 +138,7 @@ impl DesktopTools {
     pub(super) fn start<R: Runtime>(&self, app: AppHandle<R>, connection: Connection) {
         let mut enabled = self.enabled.subscribe();
         let running = Running::spawn(move |stopped, approval| async move {
-            let Ok(client) = client() else {
+            let Ok(client) = https_client(CONNECT_TIMEOUT) else {
                 return;
             };
             let local = app.state::<LocalDaemon>();
@@ -724,10 +724,6 @@ impl Events {
             self.cursor = 0;
         }
     }
-}
-
-fn client() -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
-    https_client(CONNECT_TIMEOUT)
 }
 
 fn credential_proof(connection: &Connection) -> Option<&str> {
