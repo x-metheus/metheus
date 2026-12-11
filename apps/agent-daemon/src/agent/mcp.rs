@@ -8,7 +8,7 @@ use crate::mcp::registration::{Args as RegisterArgs, confirm};
 use crate::mcp::tools::{Call, CallArgs, Failure, INTERNAL, ListArgs};
 use crate::mcp::{CALL, LIST, Registry};
 
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
+use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::spawn_tool_answer;
@@ -61,7 +61,7 @@ fn list_called(
     called: On<ToolCalled<ListArgs>>,
     registry: Res<Connections>,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     scopes: ExecutionScopes,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -83,7 +83,7 @@ fn call_called(
     called: On<ToolCalled<CallArgs>>,
     registry: Res<Connections>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     (scopes, owners): (ExecutionScopes, EffectOwners),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -120,7 +120,7 @@ fn register_called(
     called: On<ToolCalled<RegisterArgs>>,
     registry: Res<Connections>,
     roots: Query<&BotAgent>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
     mut commands: Commands,
@@ -129,7 +129,7 @@ fn register_called(
     let Some(source) = sources
         .get(called.call)
         .ok()
-        .copied()
+        .map(|source| source.0)
         .filter(|source| roots.get(called.agent).is_ok_and(|bot| bot.0 == source.bot))
     else {
         call.insert(Outcome::refused(

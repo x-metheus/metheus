@@ -1,4 +1,4 @@
-//! Conversation attachment storage and conversion to Rig Inbox parts.
+//! Conversation attachment validation and storage.
 
 use std::io::Cursor;
 
@@ -6,9 +6,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
-use rig_core::catalog::ModelSpec;
-use rig_core::message::{ImageMediaType, UserContent};
-use rig_ecs::inbox::Attachment as RigAttachment;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -100,20 +97,12 @@ pub(crate) struct Stored {
     pub(crate) content: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Warning {
-    attachment_id: Uuid,
-    code: &'static str,
-    message: &'static str,
-}
-
 impl Stored {
     /// Validate and prepare the bytes of a Workspace image for reply settlement.
     pub(crate) fn reply_image(name: &str, bytes: Vec<u8>) -> Option<Self> {
         let format = image::guess_format(&bytes).ok()?;
         let media_type = format.to_mime_type();
-        image_type(media_type)?;
+        image_format(media_type)?;
         valid_image(format, &bytes).then(|| Self {
             metadata: Metadata {
                 id: Uuid::new_v4(),
@@ -122,52 +111,6 @@ impl Stored {
                 available: true,
             },
             content: Some(bytes),
-        })
-    }
-
-    pub(crate) fn into_part(self, model: &ModelSpec) -> Result<RigAttachment, Warning> {
-        let Metadata {
-            id,
-            name,
-            media_type,
-            ..
-        } = self.metadata;
-        let warning = |code, message| Warning {
-            attachment_id: id,
-            code,
-            message,
-        };
-        let unavailable = || {
-            warning(
-                "attachment_unavailable",
-                "attachment content is missing, invalid, or exceeds its limits",
-            )
-        };
-        let content = if media_type == "text/plain" {
-            let text = self
-                .content
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .ok_or_else(unavailable)?;
-            UserContent::text(text)
-        } else {
-            let Some((_, image_type)) = image_type(&media_type) else {
-                return Err(warning(
-                    "attachment_format_unsupported",
-                    "the daemon does not support this attachment format",
-                ));
-            };
-            let bytes = self.content.ok_or_else(unavailable)?;
-            if !model.input.image {
-                return Err(warning(
-                    "attachment_model_unsupported",
-                    "the selected model does not accept image attachments",
-                ));
-            }
-            UserContent::image_base64(STANDARD.encode(bytes), Some(image_type), None)
-        };
-        Ok(RigAttachment {
-            label: name,
-            content,
         })
     }
 }
@@ -274,12 +217,12 @@ fn metadata(row: &Row<'_>) -> rusqlite::Result<Metadata> {
     })
 }
 
-fn image_type(media_type: &str) -> Option<(ImageFormat, ImageMediaType)> {
+pub(crate) fn image_format(media_type: &str) -> Option<ImageFormat> {
     match media_type {
-        "image/png" => Some((ImageFormat::Png, ImageMediaType::PNG)),
-        "image/jpeg" => Some((ImageFormat::Jpeg, ImageMediaType::JPEG)),
-        "image/gif" => Some((ImageFormat::Gif, ImageMediaType::GIF)),
-        "image/webp" => Some((ImageFormat::WebP, ImageMediaType::WEBP)),
+        "image/png" => Some(ImageFormat::Png),
+        "image/jpeg" => Some(ImageFormat::Jpeg),
+        "image/gif" => Some(ImageFormat::Gif),
+        "image/webp" => Some(ImageFormat::WebP),
         _ => None,
     }
 }
@@ -291,7 +234,7 @@ fn validated_content(media_type: &str, content: String) -> Option<Vec<u8>> {
             && !content.contains('\0'))
         .then(|| content.into_bytes());
     }
-    let (format, _) = image_type(media_type)?;
+    let format = image_format(media_type)?;
     if content.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
         return None;
     }

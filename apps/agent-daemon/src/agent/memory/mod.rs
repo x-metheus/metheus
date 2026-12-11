@@ -18,17 +18,17 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::activity_problems::INCOMPLETE_CONTEXT;
+use crate::reply_entry_id::ReplyEntryId;
 use crate::store::{MemorySnapshot, Store};
 
 use super::AbortOnDrop;
-use super::conversation::{BotAgent, ContinueWork};
+use super::conversation::{BotAgent, ContinueWork, reply_entry_id};
 use super::redirect::SupersededEntries;
 use super::subagent_reports::CommittedReport;
 use budget::{input_limit, message_tokens, output_reserve};
 use context::{Memory, Preparation, ReportSets, RequestHistory, WorkWait, observation_section};
 use job::{Job, JobState};
-
-pub(crate) const INCOMPLETE_CONTEXT: &str = "The Conversation and current Turn do not fit the model context. Choose a model with a larger context window, shorten the input, or retry after observation finishes.";
 
 #[derive(Component, Clone, Copy)]
 pub(crate) enum ContextRefusal {
@@ -38,15 +38,19 @@ pub(crate) enum ContextRefusal {
 
 #[derive(Component, Default)]
 pub(super) struct LiveSources {
-    committed: HashMap<MessageId, i64>,
+    committed: HashMap<ReplyEntryId, i64>,
     retired: HashSet<MessageId>,
     observation: Job,
     reflection: Job,
 }
 
 impl LiveSources {
-    pub(super) fn committed(&mut self, entry: MessageId, message_id: i64) {
+    pub(super) fn committed(&mut self, entry: ReplyEntryId, message_id: i64) {
         self.committed.insert(entry, message_id);
+    }
+
+    fn committed_message(&self, entry: MessageId) -> Option<i64> {
+        self.committed.get(&reply_entry_id(entry)).copied()
     }
 
     pub(super) fn retire(&mut self, entries: impl IntoIterator<Item = MessageId>) {
@@ -238,9 +242,8 @@ impl PrepareMemory<'_, '_> {
             .filter_map(|entry| {
                 let repeated = entry.index >= past
                     && sources
-                        .committed
-                        .get(&entry.id)
-                        .is_some_and(|id| !live.insert(*id));
+                        .committed_message(entry.id)
+                        .is_some_and(|id| !live.insert(id));
                 (sources.retired.contains(&entry.id) || repeated).then_some(entry.index)
             })
             .collect();
@@ -254,12 +257,12 @@ impl PrepareMemory<'_, '_> {
             .collect();
         reserved.extend(
             (past..history.messages().len())
-                .filter_map(|at| sources.committed.get(&history.id(at)?).copied()),
+                .filter_map(|at| sources.committed_message(history.id(at)?)),
         );
         let superseded = masked
             .into_iter()
             .flat_map(|masked| &masked.0)
-            .filter_map(|entry| sources.committed.get(entry).copied())
+            .filter_map(|&entry| sources.committed_message(entry))
             .collect::<HashSet<_>>();
 
         // A report-only turn can close several overlapping delegations. Keep the
@@ -277,7 +280,7 @@ impl PrepareMemory<'_, '_> {
                     && entry
                         .author
                         .is_some_and(|author| author.kind == AuthorKind::Agent)
-                    && !sources.committed.contains_key(&entry.id)
+                    && sources.committed_message(entry.id).is_none()
             })
             .filter_map(|entry| history.entry(entry.index))
             .collect();
@@ -311,7 +314,7 @@ impl PrepareMemory<'_, '_> {
         let compacted = (dispatched_tools && live > live_budget).then(|| {
             let mut projection = history.clone();
             tool_context::compact(&mut projection, past, live_budget, |id| {
-                sources.committed.contains_key(&id)
+                sources.committed_message(id).is_some()
             });
             live = live_tokens(&projection);
             projection
@@ -409,7 +412,7 @@ impl PrepareMemory<'_, '_> {
             let prior_replies: HashMap<_, _> = history
                 .entries()
                 .take(past)
-                .filter_map(|entry| Some((*sources.committed.get(&entry.id)?, entry.index)))
+                .filter_map(|entry| Some((sources.committed_message(entry.id)?, entry.index)))
                 .collect();
             let mut remaining = context.remaining;
             let entries: Vec<_> = context
@@ -449,7 +452,7 @@ impl PrepareMemory<'_, '_> {
                     prompt,
                     tools.as_deref(),
                     input,
-                    |id| sources.committed.contains_key(&id),
+                    |id| sources.committed_message(id).is_some(),
                 )
             {
                 return;

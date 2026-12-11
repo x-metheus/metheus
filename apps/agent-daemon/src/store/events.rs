@@ -535,10 +535,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::agent::conversation::UserMessageSource;
+    use crate::reply_entry_id::ReplyEntryId;
     use crate::store::{
         Role, timeline,
-        work::{Report, Settlement},
+        work::{Report, Settlement, UserMessageSource},
     };
 
     #[tokio::test]
@@ -707,7 +707,7 @@ mod tests {
             turn_id: Uuid::new_v4(),
             segment: 0,
         };
-        let entry = "m4".parse().unwrap();
+        let entry = ReplyEntryId(4);
         store.begin_activity(bot, position.turn_id, vec![1], ActivityStart::Message);
         assert!(store.publish_activity_status(bot, position.turn_id, "Working".into()));
         let fragment = |segment, text: &str| ReplyFragment {
@@ -721,6 +721,8 @@ mod tests {
             .commit_interim_reply(bot, position, entry, "Progress".into())
             .await
             .unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&event.data).unwrap();
+        assert_eq!(receipt["replyEntryId"], "m4");
         store.publish_fragment(bot, fragment(0, "Late fragment"));
         let live = store.live.snapshot(bot);
         assert_eq!(live.activity_status.unwrap().text, "Working");

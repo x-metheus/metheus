@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{CurrentMemory, MemoryStore, MemoryWrite, source_text, subject_matches_key};
-use crate::agent::conversation::{ConversationTools, UserMessageSource};
+use crate::agent::conversation::{ConversationTools, UserMessageOrigin};
 use crate::store::Role;
+use crate::store::work::UserMessageSource;
 
 const INSPECT_TOOL: &str = "inspect_user_memory";
 const FORGET_TOOL: &str = "forget_user_memory";
@@ -160,14 +161,14 @@ fn inspect_tool(
 
 fn forget_tool(
     called: On<ToolCalled<Forget>>,
-    inputs: Query<&UserMessageSource>,
+    inputs: Query<&UserMessageOrigin>,
     mut decisions: Query<&mut Decision>,
     store: Res<MemoryStore>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
     mut commands: Commands,
 ) {
-    let Ok(&source) = inputs.get(called.call) else {
+    let Ok(&UserMessageOrigin(source)) = inputs.get(called.call) else {
         if let Ok(mut decision) = decisions.get_mut(called.call) {
             decision.decide(
                 Decider::plugin(FORGET_TOOL),

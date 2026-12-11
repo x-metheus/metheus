@@ -20,10 +20,10 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::activity_problems::{self, Diagnostic};
-use crate::agent::execution_permissions::ExecutionScope;
 use crate::approvals::{self, Event, Status};
-use crate::host_tools::READ;
+use crate::execution_scope::ExecutionScope;
 use crate::store::{Store, scheduled_tasks::prechecks};
+use crate::tool_names::WORKSPACE_READ;
 use crate::workspace_path;
 
 /// A model-free observation or a coded problem with display-safe detail.
@@ -232,7 +232,7 @@ impl Definition {
             .map_err(|message| Failure::new(Problem::PrecheckDefinitionInvalid, message))?;
         scope
             .mode
-            .check_precheck(READ)
+            .check_precheck(WORKSPACE_READ)
             .map_err(|message| Failure::new(Problem::PrecheckReadDenied, message))?;
         let workspace = workspace.ok_or(Failure::new(
             Problem::PrecheckWorkspaceUnavailable,

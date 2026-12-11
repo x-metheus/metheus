@@ -1,6 +1,5 @@
 use anyhow::Result;
 use metheus_protocol::{Problem, ProblemBody};
-use rig_core::message::ToolFunction;
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -11,7 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
+use crate::execution_scope::{ExecutionScope, PermissionMode};
 use crate::store::recovery::{
     self, EffectScope, GuardId, GuardState, ScheduledRunFailure, SettingsShortcut,
 };
@@ -20,7 +19,6 @@ use crate::store::{Role, mcp};
 // Only the historical v3 migration reads this input. Serde ignores retired retry fields.
 #[derive(Deserialize)]
 struct LegacyToolInput {
-    function: ToolFunction,
     destination: LegacyToolDestination,
     source: Option<i64>,
     execution: Option<ExecutionScope>,
@@ -94,24 +92,29 @@ fn import_guard(
     else {
         return Ok(());
     };
-    let input: LegacyToolInput = serde_json::from_value(input.clone())?;
-    if input.function.invalid_arguments.is_some()
-        || input
-            .execution
-            .is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
+    let function = &input["function"];
+    let arguments = &function["arguments"];
+    let Some(name) = function["name"].as_str() else {
+        return Ok(());
+    };
+    if function.get("invalid_arguments").is_some() || !arguments.is_object() {
+        return Ok(());
+    }
+    let input = LegacyToolInput::deserialize(input)?;
+    if input
+        .execution
+        .is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
     {
         return Ok(());
     }
-    let name = input.function.name.as_str();
-    let arguments = Value::Object(input.function.arguments);
-    let (scope, operation, arguments) = match input.destination {
+    let scope = match input.destination {
         LegacyToolDestination::Desktop(device)
             if matches!(name, "desktop_edit" | "desktop_write" | "desktop_shell") =>
         {
-            (EffectScope::Desktop { device }, name, arguments)
+            EffectScope::Desktop { device }
         }
         LegacyToolDestination::Daemon if matches!(name, "shell" | "edit" | "write") => {
-            (EffectScope::Daemon, name, arguments)
+            EffectScope::Daemon
         }
         LegacyToolDestination::Daemon
             if name == "http_request"
@@ -138,14 +141,13 @@ fn import_guard(
             if handles.is_empty() || handles.len() != credentials.len() {
                 return Ok(());
             }
-            let scope = recovery::http_scope(tx, url, &handles)?;
-            (scope, name, arguments)
+            recovery::http_scope(tx, url, &handles)?
         }
         LegacyToolDestination::Mcp(binding) => {
             let Some(tool) = arguments["tool"].as_str() else {
                 return Ok(());
             };
-            if name != crate::mcp::CALL || !arguments["arguments"].is_object() {
+            if name != "mcp_call" || !arguments["arguments"].is_object() {
                 return Ok(());
             }
             let scope = EffectScope::Mcp {
@@ -157,7 +159,7 @@ fn import_guard(
         }
         _ => return Ok(()),
     };
-    let effect = recovery::effect_key(tx, scope, operation, arguments)?;
+    let effect = recovery::effect_key(tx, scope, name, arguments.clone())?;
     save_guard(tx, bot, event, &effect, input.source)
 }
 

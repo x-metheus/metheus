@@ -18,7 +18,7 @@ use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
+use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::spawn_tool_answer;
@@ -51,7 +51,7 @@ pub(super) fn register(app: &mut App) {
 fn called(
     called: On<ToolCalled<FetchArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     scopes: ExecutionScopes,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),

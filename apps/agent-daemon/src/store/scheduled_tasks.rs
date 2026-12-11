@@ -36,12 +36,12 @@ use super::{
     History, ReplyOrigin, RestoredConversation, Store, autonomous_tasks,
     events as conversation_events, notifications, restore_conversation, settle_reply,
 };
-use crate::agent::conversation::UserMessageSource;
-use crate::agent::execution_permissions::{ExecutionScope, PermissionMode};
+use crate::execution_scope::{ExecutionScope, PermissionMode, ReportingMode};
 use crate::logging::{ActivityKind, TerminalStatus};
 use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
 use crate::shutdown::Shutdown;
+use crate::store::work::UserMessageSource;
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -54,18 +54,6 @@ pub(crate) enum Action {
     Delete,
     Enable,
     Disable,
-}
-
-/// Controls when a successful Action publishes a report in the Conversation.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[cfg_attr(test, derive(specta::Type))]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ReportingMode {
-    /// Publish a report after every completed Action.
-    #[default]
-    EveryAction,
-    /// Publish only findings the task has not reported before.
-    NewFindings,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]

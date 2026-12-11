@@ -34,7 +34,6 @@ use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use crate::agent::ReplySink;
-use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
 use crate::conversation_writer::{ConversationWriter, MessageOutcome, WriterError, event};
 use crate::desktop_tools::{DesktopSource, Desktops};
@@ -42,6 +41,7 @@ use crate::recall::{Availability, Recall};
 use crate::settings::providers::Error as ProviderError;
 use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update};
 use crate::store::work::Retry;
+use crate::store::work::UserMessageSource;
 use crate::store::{
     Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot, ConversationTimelinePage,
     Message, MessageInput, Store,

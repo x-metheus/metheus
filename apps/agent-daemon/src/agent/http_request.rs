@@ -26,10 +26,10 @@ use zeroize::Zeroizing;
 
 use self::template::{Prepared, Template};
 use self::transport::Destination;
-use super::conversation::{BotAgent, ConversationTools, UserMessageSource, owning_bot};
+use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
-use super::execution_permissions::{ExecutionScopes, PermissionMode, READ_ONLY_REFUSAL};
+use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::spawn_tool_answer;
 use crate::activity_problems::{
@@ -40,6 +40,7 @@ use crate::approvals::{self, CredentialDetail};
 use crate::ephemeral_credentials::{
     CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
 };
+use crate::execution_scope::{PermissionMode, READ_ONLY_REFUSAL};
 use crate::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::store::Store;
 use crate::store::recovery::dispatch::{DispatchError, EffectPermit, Reservation, Settlement};
@@ -181,7 +182,7 @@ fn list_called(
 fn request_called(
     called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    sources: Query<&UserMessageSource>,
+    sources: Query<&UserMessageOrigin>,
     agent_ids: Query<&AgentId>,
     (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
@@ -208,7 +209,7 @@ fn request_called(
     let owner = owners.for_call(called.call, called.agent, scope);
     let args = called.args.clone();
     let arguments = Value::Object(called.tool_call.function.arguments.clone());
-    let source = source.map(|source| source.message_id);
+    let source = source.map(|source| source.0.message_id);
     let delegated = if scope.is_none() && source.is_none() && !args.credentials.is_empty() {
         let mut agent = called.agent;
         loop {

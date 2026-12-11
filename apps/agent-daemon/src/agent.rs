@@ -1,4 +1,5 @@
 mod activity_status;
+mod attachments;
 pub(crate) mod autonomous_tasks;
 mod bot_cards;
 mod bot_questions;
@@ -11,6 +12,7 @@ pub(crate) mod host_approval;
 pub(crate) mod http_request;
 pub(crate) mod mcp;
 pub(crate) mod memory;
+mod model_failure;
 pub(crate) mod providers;
 mod recovery;
 mod redirect;
@@ -23,9 +25,7 @@ mod tool_observability;
 mod web_fetch;
 mod work_control;
 
-pub(crate) use bot_questions::ASK_QUESTION;
 pub(crate) use conversation::{AgentCommand, ReplySink, TurnRequest};
-pub(crate) use scheduled_tasks::TOOL as SCHEDULED_TASKS;
 
 use std::future::Future;
 use std::path::Path;

@@ -80,6 +80,8 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
     .unwrap();
     let task = Uuid::from_u128(4);
     let run = Uuid::from_u128(5);
+    let mut invalid = tool_input("write", json!("Daemon"), json!({"content": SECRET}), true);
+    invalid["function"]["invalid_arguments"] = Value::Null;
     let cases = [
         (
             false,
@@ -120,6 +122,12 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
                 json!({"method":"POST","url":"https://example.com/data","credentials":["vault-handle"],"body":SECRET}),
                 true,
             ),
+        ),
+        (false, json!({"status":"running","name":"write"}), invalid),
+        (
+            false,
+            json!({"status":"running","name":"write"}),
+            tool_input("write", json!("Daemon"), Value::Null, true),
         ),
         (
             false,

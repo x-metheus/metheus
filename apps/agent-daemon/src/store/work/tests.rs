@@ -7,41 +7,6 @@ use crate::store::{Role, insert_message, timeline};
 
 #[test]
 fn only_typed_infrastructure_problems_admit_retry() {
-    for (status, code) in [
-        (401, Problem::TurnProviderAuthenticationFailed),
-        (403, Problem::TurnProviderAuthenticationFailed),
-        (429, Problem::TurnProviderRateLimited),
-        (500, Problem::TurnProviderUnavailable),
-        (503, Problem::TurnProviderUnavailable),
-        (400, Problem::TurnBotFailed),
-    ] {
-        let error =
-            ErrorReport::new(ErrorKind::ProviderResponse, "fixture").with_http_status(status);
-        let failure = TurnFailure::from_model_error(&error, StreamProgress::BeforeOutput);
-        assert_eq!(failure.problem().problem, ProblemKind::Daemon(code));
-    }
-    let network = ErrorReport::new(ErrorKind::Http, "fixture");
-    assert!(matches!(
-        TurnFailure::from_model_error(&network, StreamProgress::BeforeOutput),
-        TurnFailure::ProviderUnavailable
-    ));
-    assert!(matches!(
-        TurnFailure::from_model_error(&network, StreamProgress::AfterOutput),
-        TurnFailure::StreamTruncated
-    ));
-    assert!(matches!(
-        TurnFailure::from_model_error(
-            &rig_core::serve::stream_truncated(),
-            StreamProgress::AfterOutput
-        ),
-        TurnFailure::StreamTruncated
-    ));
-    let mut refusal = ErrorReport::new(ErrorKind::ProviderResponse, "fixture");
-    refusal.refusal = true;
-    assert!(matches!(
-        TurnFailure::from_model_error(&refusal, StreamProgress::AfterOutput),
-        TurnFailure::EmptyModelReply
-    ));
     assert!(retryable_work("interrupted", None));
     for (failure, eligible) in [
         (TurnFailure::ProviderAuthentication, true),

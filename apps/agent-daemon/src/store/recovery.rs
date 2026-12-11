@@ -10,6 +10,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::Store;
+use crate::tool_names::tool_name;
 
 pub(crate) mod dispatch;
 
@@ -99,7 +100,7 @@ fn fingerprint_effect(
     arguments.sort_all_objects();
     let label = match scope {
         EffectScope::Mcp { .. } => "mcp_call",
-        _ => crate::logging::tool_name(operation),
+        _ => tool_name(operation),
     };
     let canonical_arguments = Zeroizing::new(serde_json::to_vec(&arguments)?);
     Ok(EffectKey {
@@ -371,10 +372,7 @@ pub(crate) fn completed_effect_labels(receipts: Vec<EffectReceipt>) -> Vec<Strin
                 EffectScope::Mcp { .. } => "MCP connection",
                 EffectScope::Http { .. } => "HTTP destination",
             };
-            format!(
-                "{} ({scope})",
-                crate::logging::tool_name(&receipt.effect.operation)
-            )
+            format!("{} ({scope})", tool_name(&receipt.effect.operation))
         })
         .collect()
 }

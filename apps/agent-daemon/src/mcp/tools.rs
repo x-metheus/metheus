@@ -10,9 +10,9 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::activity_problems::{self, Diagnostic};
-use crate::agent::execution_permissions::{PermissionMode, READ_ONLY_REFUSAL};
 use crate::approvals::{self, Check, Event, Proposal, ReviewArguments, Source};
 use crate::ephemeral_credentials::SecretValue;
+use crate::execution_scope::{PermissionMode, READ_ONLY_REFUSAL};
 use crate::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use crate::read_retry::ReadRetry;
 use crate::store::mcp::{Dispatch, current_scope};

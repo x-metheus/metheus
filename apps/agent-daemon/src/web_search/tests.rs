@@ -16,7 +16,7 @@ use crate::store::web_search::{
     Provider::{Brave, Tavily},
     Update,
 };
-use crate::store::{Admission, History, MessageInput};
+use crate::store::{Admission, History, MessageInput, work::UserMessageSource};
 
 const BRAVE: &[u8] = br#"{
     "type": "search",

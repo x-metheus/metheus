@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::store::InvalidTimelineItem;
 use crate::store::schema::{BackupOperation, OpenError};
-use crate::{credential_requests, desktop_tools, host_tools, mcp, recall};
+use crate::tool_names::tool_name;
 
 pub(super) fn init(
     directory: Option<std::io::Result<PathBuf>>,
@@ -40,26 +40,6 @@ pub(super) fn init(
             "runtime log file unavailable"
         );
     }
-}
-
-/// Give dynamic tool names and user-authored titles a fixed label. Their contents can be secrets.
-pub(crate) fn tool_name(name: &str) -> &'static str {
-    use crate::agent::{ASK_QUESTION, SCHEDULED_TASKS, http_request, reply_images};
-    host_tools::NAMES
-        .into_iter()
-        .chain(desktop_tools::names())
-        .chain([
-            http_request::REQUEST,
-            http_request::LIST,
-            mcp::CALL,
-            reply_images::NAME,
-            ASK_QUESTION,
-            recall::TOOL_NAME,
-            SCHEDULED_TASKS,
-            credential_requests::TOOL,
-        ])
-        .find(|known| *known == name)
-        .unwrap_or("tool")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

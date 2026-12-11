@@ -18,7 +18,7 @@ use uuid::Uuid;
 use self::read_workspace::{Grant, ReadGrant, ReadWorkspace};
 use super::AbortOnDrop;
 
-use super::conversation::{BotAgent, UserMessageSource, owning_bot};
+use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
@@ -50,7 +50,7 @@ type Calls<'w, 's> = Query<
         &'static ForAgent,
         Option<&'static CallPlace>,
         Option<&'static CallHandler>,
-        Option<&'static UserMessageSource>,
+        Option<&'static UserMessageOrigin>,
     ),
     (ToolCalls, Added<Admitted>, Without<Target>),
 >;

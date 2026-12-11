@@ -36,7 +36,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use rig_core::conversation::MessageId;
 use rig_ecs::model::Connection as RigConnection;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -44,9 +43,9 @@ use serde::Serialize;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::agent::conversation::UserMessageSource;
 use crate::attachments::{self, Metadata, Stored, Submission};
 use crate::cards::{CardPart, CardResponse};
+use crate::reply_entry_id::ReplyEntryId;
 use crate::settings::providers::{
     self, DiscoveryInput, DiscoveryTarget, Error as ProviderError, Mutation, PreparedSave,
     SaveInput, Status as ProviderStatus,
@@ -58,6 +57,7 @@ use crate::user_memory::{self, CurrentMemory, MemoryWrite, Proposal};
 pub(crate) use observations::{HistoricalMessage, MemoryActivation, MemorySnapshot, Observation};
 
 use crate::desktop_tools::DesktopSource;
+use work::UserMessageSource;
 
 /// Wire type for flags that Serde omits when false.
 #[cfg(test)]
@@ -719,12 +719,12 @@ impl Store {
         Ok(admission)
     }
 
-    /// The committed event doubles as the durable receipt for this accepted Rig entry.
+    /// The committed event doubles as the durable receipt for this accepted assistant entry.
     pub(crate) async fn commit_interim_reply(
         &self,
         bot: Uuid,
         position: ReplySegment,
-        entry: MessageId,
+        entry: ReplyEntryId,
         text: String,
     ) -> Result<(ConversationEvent, i64)> {
         let live = self.live.clone();
@@ -987,7 +987,7 @@ fn finish_chat_work(
 
 enum ReplyOrigin {
     Chat(Uuid),
-    Interim(ReplySegment, MessageId),
+    Interim(ReplySegment, ReplyEntryId),
     DelegatedReport(Uuid),
     ScheduledTask,
 }

@@ -6,7 +6,7 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::conversation::ReplyTurn;
-use super::execution_permissions::ExecutionScope;
+use crate::execution_scope::ExecutionScope;
 use crate::store::recovery::ReceiptOwner;
 
 #[derive(Clone, Copy, Component)]
