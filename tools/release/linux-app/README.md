@@ -5,8 +5,8 @@ Dispatch the [Linux package workflow](../../../.github/workflows/linux-app.yml) 
 Run from a Linux x86_64 checkout with Docker available:
 
 ```sh
-bash tools/release/build-linux-app.sh
-bash tools/release/smoke-linux-app.sh .lane/dist/metheus_0.1.0_amd64.AppImage
+bash tools/release/linux-app/build.sh
+bash tools/release/linux-app/smoke.sh .lane/dist/metheus_0.1.0_amd64.AppImage
 ```
 
 The build container pins Rust 1.97.1 by image digest, Debian dependencies by snapshot, Bun 1.4.5 by checksum, and the locked Tauri tools. It builds the desktop and Agent Daemon with the native toolchain and verifies the pinned Recall files before bundling. `.lane/dist` receives the AppImage, standalone `metheus-agent-daemon_<version>_x86_64-unknown-linux-gnu.tar.gz`, and checksums. Toolchains stay in the image and caches stay inside `.lane/linux-app`.
