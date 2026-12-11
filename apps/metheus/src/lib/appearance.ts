@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { restoreAppearancePreference, setAppearanceMode, useAppUi, type ColorMode } from "./appUiStore.ts";
 
-export { isColorMode, type ColorMode } from "./appUiStore.ts";
-export type ResolvedColorMode = "light" | "dark";
+export { isColorMode } from "./appUiStore.ts";
+type ResolvedColorMode = "light" | "dark";
 
-export function resolveColorMode(mode: ColorMode, prefersDark: boolean): ResolvedColorMode {
+function resolveColorMode(mode: ColorMode, prefersDark: boolean): ResolvedColorMode {
   return mode === "system" ? (prefersDark ? "dark" : "light") : mode;
 }
 

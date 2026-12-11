@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::net::IpAddr;
-use std::sync::Arc;
 
 use oauth2::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use oauth2::http::{Method, Response, StatusCode};
@@ -14,8 +13,7 @@ use url::{Host, Origin, form_urlencoded};
 
 use super::Error;
 use crate::network::{
-    CONNECT_TIMEOUT, PinnedAddresses, REQUEST_TIMEOUT, egress_client_builder, public_ip,
-    trusted_local_ip,
+    CONNECT_TIMEOUT, REQUEST_TIMEOUT, egress_client_builder, public_ip, trusted_local_ip,
 };
 
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -114,7 +112,7 @@ impl Network {
             }
             // Pin the checked lookup for the actual connection. Keep the URL's
             // hostname for HTTP routing and TLS certificate verification.
-            builder = builder.dns_resolver(Arc::new(PinnedAddresses(addresses)));
+            builder = builder.resolve_to_addrs(host, &addresses);
         }
         builder.build().map_err(|_| Error::DiscoveryFailed)
     }
