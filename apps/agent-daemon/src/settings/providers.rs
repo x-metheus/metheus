@@ -1,16 +1,17 @@
 //! Saved OpenAI-compatible Responses configurations and discovery inputs.
 
+use std::sync::Arc;
+
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::agent::providers::connect_responses;
 use crate::ephemeral_credentials::SecretValue;
 
 use super::{
-    ConfiguredModel, ModelTokenLimits, Selection, Settings, Source, base_url,
-    deserialize_optional_secret, valid_header_token, valid_model,
+    AdmittedModel, ModelAdmissionSnapshot, ModelTokenLimits, ModelTransport, Selection, Settings,
+    Source, base_url, deserialize_optional_secret, valid_header_token, valid_model,
 };
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -197,16 +198,16 @@ impl Saved {
         .optional()
     }
 
-    fn connect(self, id: Uuid) -> anyhow::Result<ConfiguredModel> {
+    fn snapshot(self, id: Uuid) -> anyhow::Result<ModelAdmissionSnapshot> {
         let target = DiscoveryTarget::new(self.base_url, self.api_key)?;
-        responses_connection(
-            &target,
+        Ok(responses_snapshot(
+            target,
             self.name,
             self.model,
             id,
             self.revision,
             self.limits,
-        )
+        ))
     }
 }
 
@@ -219,12 +220,12 @@ fn current_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
     .optional()
 }
 
-pub(super) fn restore_current(db: &Connection) -> anyhow::Result<Option<ConfiguredModel>> {
+pub(super) fn restore_current(db: &Connection) -> anyhow::Result<Option<ModelAdmissionSnapshot>> {
     current_id(db)?
         .map(|id| {
             Saved::read(db, id)?
                 .context("saved Settings reference an unknown provider configuration")?
-                .connect(id)
+                .snapshot(id)
         })
         .transpose()
 }
@@ -406,16 +407,16 @@ impl Settings {
                     0
                 };
                 if current_id(&transaction)? == Some(id) {
-                    Some(responses_connection(
-                        &target, name, model, id, revision, limits,
-                    )?)
+                    Some(responses_snapshot(
+                        target, name, model, id, revision, limits,
+                    ))
                 } else {
                     None
                 }
             }
             Mutation::Activate(id) => {
                 let saved = Saved::read(&transaction, id)?.ok_or(Error::NotFound)?;
-                let active = saved.connect(id)?;
+                let active = saved.snapshot(id)?;
                 select(&transaction, id)?;
                 Some(active)
             }
@@ -425,7 +426,7 @@ impl Settings {
                 || self
                     .active
                     .as_ref()
-                    .is_none_or(|active| active.selection.model != next.selection.model);
+                    .is_none_or(|active| active.0.id() != next.0.id());
             if changes_selection
                 && confirmation.required(&transaction, self.active.is_some(), active_executions)?
             {
@@ -450,23 +451,28 @@ fn select(db: &Connection, id: Uuid) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn responses_connection(
-    target: &DiscoveryTarget,
+fn responses_snapshot(
+    target: DiscoveryTarget,
     name: String,
     model: String,
     id: Uuid,
     revision: i64,
     limits: ModelTokenLimits,
-) -> anyhow::Result<ConfiguredModel> {
-    Ok(ConfiguredModel {
-        connection: connect_responses(target, &model, id, revision, limits)?,
+) -> ModelAdmissionSnapshot {
+    ModelAdmissionSnapshot(Arc::new(AdmittedModel {
         selection: Selection {
             provider: "custom",
             name: Some(name),
             model,
             source: Source::Saved,
         },
-    })
+        transport: ModelTransport::Responses {
+            configuration: id,
+            revision,
+            target,
+        },
+        limits,
+    }))
 }
 
 #[cfg(test)]
@@ -481,16 +487,9 @@ mod tests {
     use uuid::Uuid;
 
     fn assert_limits(settings: &Settings, model: &str, limits: ModelTokenLimits) {
-        let spec = settings.connection().expect("active model").spec;
-        assert_eq!(spec.id, model);
-        assert_eq!(spec.context_window, limits.context_window);
-        assert_eq!(spec.max_input_tokens, limits.max_input_tokens);
-        assert_eq!(spec.max_output_tokens, limits.max_output_tokens);
-        assert_eq!(
-            spec.input_limit(),
-            limits.max_input_tokens.or(limits.context_window)
-        );
-        assert_eq!(spec.output_limit(), limits.max_output_tokens);
+        let snapshot = settings.admission_snapshot().expect("active model");
+        assert_eq!(snapshot.model().id(), model);
+        assert_eq!(snapshot.model().limits, limits);
     }
 
     #[tokio::test]

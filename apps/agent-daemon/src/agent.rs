@@ -11,6 +11,8 @@ pub(crate) mod host_approval;
 pub(crate) mod http_request;
 pub(crate) mod mcp;
 pub(crate) mod memory;
+#[cfg(test)]
+mod observation_snapshot_tests;
 pub(crate) mod providers;
 mod recovery;
 mod redirect;

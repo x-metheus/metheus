@@ -2,7 +2,6 @@
 
 use anyhow::Result;
 use metheus_protocol::ProblemBody;
-use rig_ecs::model::Connection as RigConnection;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -12,6 +11,7 @@ use super::{
     Release, Run, Stage, Task, action_stage, changed, find, record_interrupted_run, release_plan,
 };
 use crate::precheck::{Definition, Finding, Observation};
+use crate::settings::ModelAdmissionSnapshot;
 use crate::shutdown::Shutdown;
 use crate::store::recovery::{self, ReceiptOwner};
 use crate::store::{Database, History, Store};
@@ -61,7 +61,7 @@ pub(crate) struct Completion {
 
 pub(super) fn recover_detached(
     tx: &Transaction<'_>,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
 ) -> Result<Vec<Run>> {
     let interrupted = tx
         .prepare(
@@ -184,7 +184,7 @@ pub(super) fn resume(
     bot: Uuid,
     mut input: RunInput,
     task: &Task,
-    model: Option<RigConnection>,
+    model: Option<ModelAdmissionSnapshot>,
 ) -> Result<Stage> {
     input.check.task = task.clone();
     insert(db, run, bot, &input)?;
@@ -354,7 +354,7 @@ fn complete(
             bot,
             run,
             history,
-            db.settings.connection(),
+            db.settings.admission_snapshot(),
             Some(finding),
         )?;
         tx.commit()?;
@@ -380,7 +380,7 @@ fn complete(
     }
     clear(&tx, run)?;
     let release = plan
-        .map(|plan| release_plan(&tx, plan, db.settings.connection(), shutdown))
+        .map(|plan| release_plan(&tx, plan, db.settings.admission_snapshot(), shutdown))
         .transpose()?
         .unwrap_or_default();
     changed(&tx, bot)?;

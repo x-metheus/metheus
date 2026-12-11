@@ -1,9 +1,12 @@
 //! Rig transports and model connections for configured providers.
 
 mod responses;
+#[cfg(test)]
+mod tests;
 
+use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -31,7 +34,12 @@ use self::responses::ResponsesHandler;
 use crate::ephemeral_credentials::SecretValue;
 use crate::network;
 use crate::settings::providers::{DiscoveryTarget, Error, PreparedSave, ValidatedSave};
-use crate::settings::{ModelTokenLimits, Provider, valid_model};
+use crate::settings::{
+    AdmittedModel, ModelAdmissionSnapshot, ModelTokenLimits, ModelTransport, Provider, valid_model,
+};
+
+#[cfg(test)]
+pub(crate) use tests::override_model;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -301,8 +309,66 @@ fn discovery_error(error: &ProviderError, supplied_key: bool, duration_ms: u64) 
     failure
 }
 
+struct CachedConnection {
+    model: Weak<AdmittedModel>,
+    connection: RigConnection,
+}
+
+const MAX_CACHED_CONNECTIONS: usize = 8;
+static CONNECTIONS: Mutex<VecDeque<CachedConnection>> = Mutex::new(VecDeque::new());
+
+/// Resolve using the admitted metadata and credential, including on a cache miss.
+pub(crate) fn resolve(snapshot: &ModelAdmissionSnapshot) -> anyhow::Result<RigConnection> {
+    let model = snapshot.model();
+    let identity = Arc::downgrade(model);
+    #[cfg(test)]
+    if let Some(connection) = tests::overridden_connection(&identity) {
+        return Ok(connection);
+    }
+
+    let mut cache = CONNECTIONS
+        .lock()
+        .expect("model connection cache lock poisoned");
+    // Weak keys keep the cache from extending the lifetime of admission credentials.
+    cache.retain(|entry| entry.model.strong_count() != 0);
+    let entry = if let Some(index) = cache.iter().position(|entry| entry.model.ptr_eq(&identity)) {
+        cache
+            .remove(index)
+            .expect("cached connection at matching index")
+    } else {
+        let connection = match &model.transport {
+            ModelTransport::Builtin {
+                provider,
+                endpoint,
+                key,
+            } => connect_builtin(
+                *provider,
+                model.id(),
+                endpoint.as_deref(),
+                key,
+                model.limits,
+            ),
+            ModelTransport::Responses {
+                configuration,
+                revision,
+                target,
+            } => connect_responses(target, model.id(), *configuration, *revision, model.limits)?,
+        };
+        if cache.len() == MAX_CACHED_CONNECTIONS {
+            cache.pop_front();
+        }
+        CachedConnection {
+            model: identity,
+            connection,
+        }
+    };
+    let connection = entry.connection.clone();
+    cache.push_back(entry);
+    Ok(connection)
+}
+
 /// Construct a local Responses handler scoped to the saved configuration and revision.
-pub(crate) fn connect_responses(
+fn connect_responses(
     target: &DiscoveryTarget,
     model_id: &str,
     id: Uuid,
@@ -320,11 +386,12 @@ pub(crate) fn connect_responses(
     ))
 }
 
-pub(crate) fn connect_builtin(
+fn connect_builtin(
     provider: Provider,
     model_id: &str,
     endpoint: Option<&str>,
     key: &SecretValue,
+    limits: ModelTokenLimits,
 ) -> RigConnection {
     let (model, accepts): (DynModel<Completion>, Accepts) = match provider {
         Provider::OpenAi => {
@@ -348,16 +415,12 @@ pub(crate) fn connect_builtin(
             (Model::new(wire, rig_reqwest::shared()).into(), accepts)
         }
     };
-    model_connection(
-        provider,
-        model_id,
-        accepts,
-        ModelTokenLimits::default(),
-        |label| ModelAdapter::<Completion>::new(label, model),
-    )
+    model_connection(provider, model_id, accepts, limits, |label| {
+        ModelAdapter::<Completion>::new(label, model)
+    })
 }
 
-pub(crate) fn model_connection<H: Serve + 'static>(
+fn model_connection<H: Serve + 'static>(
     provider: Provider,
     model_id: &str,
     accepts: Accepts,

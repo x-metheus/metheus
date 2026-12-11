@@ -4,13 +4,13 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use metheus_protocol::{Problem, ProblemBody};
-use rig_ecs::model::Connection as Model;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{Store, card_responses, events, notifications};
 use crate::approvals::{Check, Decision, EVENT, Event, ReviewRequest, Settings, Source, Status};
+use crate::settings::ModelAdmissionSnapshot;
 
 use crate::activity_problems;
 
@@ -173,7 +173,13 @@ impl Store {
         &self,
         bot: Uuid,
         source: Option<crate::approvals::Source>,
-    ) -> Result<(i64, Settings, String, Option<Model>, Option<ReviewRequest>)> {
+    ) -> Result<(
+        i64,
+        Settings,
+        String,
+        Option<ModelAdmissionSnapshot>,
+        Option<ReviewRequest>,
+    )> {
         self.run(move |db| {
             let (revision, settings) = settings(&db.connection)?;
             let bot_name = db
@@ -194,7 +200,7 @@ impl Store {
                 revision,
                 settings,
                 bot_name,
-                db.settings.connection(),
+                db.settings.admission_snapshot(),
                 request,
             ))
         })

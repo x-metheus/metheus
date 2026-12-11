@@ -145,8 +145,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         .await
         .expect("create Bot")
         .id;
-    store
-        .install_test_model(Reviewer)
+    let _model = crate::agent::providers::override_model(&store, bot, Reviewer)
         .await
         .expect("install the simulated reviewer model");
     let Admission::Accepted { message_id, .. } = store

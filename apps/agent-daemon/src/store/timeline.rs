@@ -289,15 +289,8 @@ impl Store {
         bot: Uuid,
     ) -> Result<Option<ConversationSnapshot>> {
         let live = self.live.clone();
-        self.run(move |db| {
-            load(
-                &db.connection,
-                bot,
-                db.settings.connection().is_some(),
-                &live,
-            )
-        })
-        .await
+        self.run(move |db| load(&db.connection, bot, db.settings.is_configured(), &live))
+            .await
     }
 
     /// Read a bounded page strictly before a Conversation Timeline position.
@@ -311,7 +304,7 @@ impl Store {
             if restore_conversation(&db.connection, bot)?.is_none() {
                 return Ok(None);
             }
-            let configured = db.settings.connection().is_some();
+            let configured = db.settings.is_configured();
             let limit = limit.get().min(PAGE_SIZE);
             let page = read_page(
                 &db.connection,

@@ -1,18 +1,13 @@
 pub(crate) mod providers;
 
-use std::env;
+use std::{env, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, ensure};
-#[cfg(test)]
-use rig_core::{completion::Accepts, serve::Serve};
-use rig_ecs::model::Connection as RigConnection;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
+use uuid::Uuid;
 
-use crate::agent::providers::connect_builtin;
-#[cfg(test)]
-use crate::agent::providers::model_connection;
 use crate::env_or;
 use crate::ephemeral_credentials::SecretValue;
 
@@ -111,7 +106,7 @@ impl SwitchConfirmation {
         if active_executions != 0 {
             return Ok(true);
         }
-        // Queued messages can already have a connection before Rig records the Turn start.
+        // Queued messages can already have a model snapshot before the Turn starts.
         db.query_row(
             "SELECT EXISTS (SELECT 1 FROM conversation_work
                             WHERE status IN ('running', 'waiting') OR (?1 AND status = 'queued'))
@@ -123,9 +118,40 @@ impl SwitchConfirmation {
     }
 }
 
-struct ConfiguredModel {
+/// The active model and its credential as of admission. Cloning shares the
+/// immutable data, and the credential is zeroized when its last owner drops it.
+#[derive(Clone)]
+pub(crate) struct ModelAdmissionSnapshot(Arc<AdmittedModel>);
+
+impl ModelAdmissionSnapshot {
+    pub(crate) fn model(&self) -> &Arc<AdmittedModel> {
+        &self.0
+    }
+}
+
+pub(crate) struct AdmittedModel {
     selection: Selection,
-    connection: RigConnection,
+    pub(crate) transport: ModelTransport,
+    pub(crate) limits: ModelTokenLimits,
+}
+
+impl AdmittedModel {
+    pub(crate) fn id(&self) -> &str {
+        &self.selection.model
+    }
+}
+
+pub(crate) enum ModelTransport {
+    Builtin {
+        provider: Provider,
+        endpoint: Option<String>,
+        key: SecretValue,
+    },
+    Responses {
+        configuration: Uuid,
+        revision: i64,
+        target: providers::DiscoveryTarget,
+    },
 }
 
 struct Endpoints {
@@ -134,26 +160,31 @@ struct Endpoints {
 }
 
 impl Endpoints {
-    fn connect(
+    fn snapshot(
         &self,
         provider: Provider,
         model_id: String,
         source: Source,
         key: SecretValue,
-    ) -> ConfiguredModel {
+    ) -> ModelAdmissionSnapshot {
         let endpoint = match provider {
-            Provider::OpenAi => self.openai.as_deref(),
-            Provider::Anthropic => self.anthropic.as_deref(),
+            Provider::OpenAi => self.openai.clone(),
+            Provider::Anthropic => self.anthropic.clone(),
         };
-        ConfiguredModel {
-            connection: connect_builtin(provider, &model_id, endpoint, &key),
+        ModelAdmissionSnapshot(Arc::new(AdmittedModel {
             selection: Selection {
                 provider: provider.name(),
                 name: None,
                 model: model_id,
                 source,
             },
-        }
+            transport: ModelTransport::Builtin {
+                provider,
+                endpoint,
+                key,
+            },
+            limits: ModelTokenLimits::default(),
+        }))
     }
 }
 
@@ -166,7 +197,7 @@ pub(crate) struct ModelTokenLimits {
 
 pub(crate) struct Settings {
     endpoints: Endpoints,
-    active: Option<ConfiguredModel>,
+    active: Option<ModelAdmissionSnapshot>,
     stored_credentials: StoredCredentials,
 }
 
@@ -193,7 +224,7 @@ impl Settings {
             };
             let key =
                 read_key(db, provider)?.context("saved Settings have no provider credential")?;
-            Some(endpoints.connect(provider, model, Source::Saved, key))
+            Some(endpoints.snapshot(provider, model, Source::Saved, key))
         } else {
             bootstrap(&endpoints)?
         };
@@ -217,35 +248,21 @@ impl Settings {
 
     pub(crate) fn status(&self) -> SettingsStatus {
         SettingsStatus {
-            active: self.active.as_ref().map(|active| active.selection.clone()),
+            active: self
+                .active
+                .as_ref()
+                .map(|active| active.0.selection.clone()),
             stored_credentials: self.stored_credentials,
             writable: true,
         }
     }
 
-    pub(crate) fn connection(&self) -> Option<RigConnection> {
-        self.active.as_ref().map(|active| active.connection.clone())
+    pub(crate) fn is_configured(&self) -> bool {
+        self.active.is_some()
     }
 
-    #[cfg(test)]
-    pub(crate) fn install_test_model(&mut self, handler: impl Serve + 'static) {
-        let provider = Provider::OpenAi;
-        let model = "test-reviewer";
-        self.active = Some(ConfiguredModel {
-            selection: Selection {
-                provider: provider.name(),
-                name: None,
-                model: model.into(),
-                source: Source::Environment,
-            },
-            connection: model_connection(
-                provider,
-                model,
-                Accepts::TEXT,
-                ModelTokenLimits::default(),
-                |_| handler,
-            ),
-        });
+    pub(crate) fn admission_snapshot(&self) -> Option<ModelAdmissionSnapshot> {
+        self.active.clone()
     }
 
     pub(crate) fn update(
@@ -281,18 +298,18 @@ impl Settings {
             key
         };
         let changes_selection = self.active.as_ref().is_none_or(|active| {
-            active.selection.provider != provider.name() || active.selection.model != model
+            active.0.selection.provider != provider.name() || active.0.id() != model
         });
         if changes_selection
             && confirmation.required(&transaction, self.active.is_some(), active_executions)?
         {
             return Ok(Update::ConfirmationRequired);
         }
-        let active = self.endpoints.connect(provider, model, Source::Saved, key);
+        let active = self.endpoints.snapshot(provider, model, Source::Saved, key);
         transaction.execute(
             "INSERT INTO model_settings (id, provider, model) VALUES (1, ?1, ?2)
              ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, model = excluded.model",
-            params![provider.name(), active.selection.model],
+            params![provider.name(), active.0.id()],
         )?;
         transaction.execute("DELETE FROM current_provider_configuration", [])?;
         transaction.commit()?;
@@ -305,7 +322,7 @@ impl Settings {
     }
 }
 
-fn bootstrap(endpoints: &Endpoints) -> Result<Option<ConfiguredModel>> {
+fn bootstrap(endpoints: &Endpoints) -> Result<Option<ModelAdmissionSnapshot>> {
     let key = SecretValue::from(env_or("OPENAI_API_KEY", "")?);
     if key.expose().trim().is_empty() {
         return Ok(None);
@@ -319,7 +336,7 @@ fn bootstrap(endpoints: &Endpoints) -> Result<Option<ConfiguredModel>> {
         valid_model(&model),
         "METHEUS_AGENT_MODEL must be nonempty with no surrounding whitespace or control characters"
     );
-    Ok(Some(endpoints.connect(
+    Ok(Some(endpoints.snapshot(
         Provider::OpenAi,
         model,
         Source::Environment,
