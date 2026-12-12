@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import functionVectors from "../../agent-daemon/tests/fixtures/bot-card-functions.json";
 import renderError from "../../agent-daemon/tests/fixtures/bot-card-error.json";
+import renameProject from "../../agent-daemon/tests/fixtures/bot-card-action.json";
 import extension from "../../../crates/daemon-core/src/cards/metheus-v1.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
@@ -46,7 +47,7 @@ import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const daemonScope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
 
-const protocol = { version: 9, minDaemonVersion: 9 };
+const protocol = { version: 10, minDaemonVersion: 10 };
 const service = "metheus-agent-daemon";
 const daemonHealth = { service, protocolVersion: protocol.version, instanceId: fixtureDaemonInstanceId };
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
@@ -1619,10 +1620,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       };
       await act(async () => { edit(name, "Orion"); edit(description, "private draft"); });
       await act(async () => saveName.click());
-      expect(submitted[0]?.action?.action).toEqual({
-        sourceComponentId: "saveName", surfaceId, name: "rename", timestamp: expect.any(String),
-        context: { id: "p1" }, userMessage: "Save name",
-        metadata: { extensions: { metheus: { revision: 1, values: { name: "Orion" } } } },
+      expect(submitted[0]?.action).toEqual({
+        version: "1.0", action: { ...renameProject.action, timestamp: expect.any(String) },
       });
       expect(JSON.stringify(submitted)).not.toContain("private draft");
       await render();
@@ -1759,7 +1758,14 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         enteredValues: {}, botAuthored: { actionName: "poll", label: "Refresh" },
       } };
       await act(async () => receipt.resolve(refreshed));
+      applyConversationFrame(feed, messageFrame("23", "3", refreshed));
       await render();
+      const visibleAnswers = () => [...container.querySelectorAll('[aria-label="User message"]')].map(entry => entry.textContent);
+      expect(visibleAnswers()).toEqual(["Ship", "Refresh"]);
+      reconcileConversationSnapshot(feed, messageSnapshot([message, response, refreshed], "23"));
+      applyConversationFrame(feed, messageFrame("24", "2", response));
+      await render();
+      expect(visibleAnswers()).toEqual(["Ship", "Refresh"]);
       expect(refresh.disabled).toBe(false);
       expect(before!.querySelectorAll('[aria-label="Answered Bot Card"]')).toHaveLength(2);
       receipt = Promise.withResolvers<AgentMessage>();
@@ -2339,6 +2345,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     expect(before?.querySelector("strong")?.textContent).toBe("Build results");
     expect(before?.textContent).toContain("Preview chart");
     expect(before?.querySelector("img")).toBeNull();
+    expect(before?.querySelector('[role="separator"]')).not.toBeNull();
     expect(before?.textContent).toContain("Checks42Passing");
     const display = before?.innerHTML;
 

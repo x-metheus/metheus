@@ -1,0 +1,12 @@
+{
+  "version": "1.0",
+  "action": {
+    "surfaceId": "fixture-independent-forms",
+    "sourceComponentId": "saveName",
+    "name": "rename",
+    "timestamp": "2027-01-02T03:04:05Z",
+    "context": { "id": "p1" },
+    "userMessage": "Save name",
+    "metadata": { "extensions": { "metheus": { "revision": 1, "values": { "name": "Orion" } } } }
+  }
+}

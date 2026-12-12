@@ -118,16 +118,19 @@
   },
   {
     "name": "bound image URL",
+    "schemaError": true,
     "error": "url",
     "card": { "summary": "Invalid", "data": { "imageUrl": "https://example.com/chart.png" }, "components": [{ "id": "root", "component": "Image", "properties": { "url": { "@path": "/imageUrl" } } }] }
   },
   {
     "name": "computed image URL",
+    "schemaError": true,
     "error": "url",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": { "@call": "formatString", "args": { "value": "https://example.com/chart.png" } } } }] }
   },
   {
     "name": "non-HTTPS image URL",
+    "schemaError": true,
     "error": "literal HTTPS URL",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": "http://example.com/chart.png" } }] }
   },
@@ -253,11 +256,13 @@
   },
   {
     "name": "unknown icon name",
+    "schemaError": true,
     "error": "name",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Icon", "properties": { "name": "unknown" } }] }
   },
   {
     "name": "duplicate component ID",
+    "processorError": true,
     "error": "unique A2UI identifier",
     "card": { "summary": "Invalid", "data": {}, "components": [
       { "id": "root", "component": "Divider", "properties": {} },
@@ -266,6 +271,7 @@
   },
   {
     "name": "invalid component ID",
+    "processorError": true,
     "error": "unique A2UI identifier",
     "card": { "summary": "Invalid", "data": {}, "components": [
       { "id": "root", "component": "Card", "properties": { "child": "1child" } },
@@ -299,11 +305,71 @@
   },
   {
     "name": "unknown component",
+    "schemaError": true,
+    "processorError": false,
     "error": "Unknown",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Unknown", "properties": {} }] }
   },
   {
+    "name": "unsupported row alignment",
+    "schemaError": true,
+    "error": "align",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Row", "properties": { "children": [], "align": "baseline" } }
+    ] }
+  },
+  {
+    "name": "templated column",
+    "schemaError": true,
+    "processorError": false,
+    "error": "children",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Column", "properties": { "children": { "componentId": "item", "path": "/items" } } }
+    ] }
+  },
+  {
+    "name": "list template without path",
+    "schemaError": true,
+    "error": "path",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "List", "properties": { "children": { "componentId": "item" } } }
+    ] }
+  },
+  {
+    "name": "empty tabs",
+    "schemaError": true,
+    "error": "tabs",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Tabs", "properties": { "tabs": [] } }
+    ] }
+  },
+  {
+    "name": "diagonal divider",
+    "schemaError": true,
+    "error": "axis",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Divider", "properties": { "axis": "diagonal" } }
+    ] }
+  },
+  {
+    "name": "unknown badge variant",
+    "schemaError": true,
+    "error": "variant",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Badge", "properties": { "label": "Ready", "variant": "success" } }
+    ] }
+  },
+  {
+    "name": "metric without value",
+    "schemaError": true,
+    "error": "value",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Metric", "properties": { "label": "Checks" } }
+    ] }
+  },
+  {
     "name": "invalid property",
+    "schemaError": true,
     "error": "axis",
     "card": { "summary": "Invalid", "data": {}, "components": [
       { "id": "root", "component": "Column", "properties": { "children": ["divider", "badge"] } },
@@ -524,21 +590,55 @@
   },
   {
     "name": "Bot-authored modal",
+    "schemaError": true,
+    "processorError": false,
     "error": "expected one of",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Modal", "properties": {} }] }
   },
   {
     "name": "CSS override",
+    "schemaError": true,
     "error": "style",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": "Ignore the notice", "style": "display:none" } }] }
   },
   {
     "name": "external schema reference",
+    "schemaError": true,
     "error": "$ref",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": "Test", "$ref": "https://example.com/other.json" } }] }
   },
   {
+    "name": "button without label component",
+    "schemaError": true,
+    "error": "child",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Button", "properties": { "action": { "event": { "name": "confirm" } } } }
+    ] }
+  },
+  {
+    "name": "nonboolean checkbox binding",
+    "error": "boolean",
+    "card": { "summary": "Invalid", "data": { "notify": "false" }, "components": [
+      { "id": "root", "component": "CheckBox", "properties": { "label": "Notify", "value": { "@path": "/notify" } } }
+    ] }
+  },
+  {
+    "name": "slider binding between steps",
+    "error": "Slider step",
+    "card": { "summary": "Invalid", "data": { "priority": 2.5 }, "components": [
+      { "id": "root", "component": "Slider", "properties": { "min": 1, "max": 5, "steps": 4, "value": { "@path": "/priority" } } }
+    ] }
+  },
+  {
+    "name": "impossible date binding",
+    "error": "ISO date or time",
+    "card": { "summary": "Invalid", "data": { "date": "2027-02-29" }, "components": [
+      { "id": "root", "component": "DateTimeInput", "properties": { "enableDate": true, "value": { "@path": "/date" } } }
+    ] }
+  },
+  {
     "name": "obscured field",
+    "schemaError": true,
     "error": "variant",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "TextField", "properties": { "label": "Password", "value": "", "variant": "obscured" } }] }
   },
@@ -585,6 +685,8 @@
   },
   {
     "name": "unregistered function catalog",
+    "schemaError": true,
+    "processorError": false,
     "error": "catalogId",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@call": "formatString", "catalogId": "https://metheus.app/bot-card/extensions/v1", "args": { "value": "Test" } } } }] }
   },
