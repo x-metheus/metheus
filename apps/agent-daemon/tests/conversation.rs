@@ -31,6 +31,8 @@ mod bot_cards;
 mod bot_questions;
 #[path = "conversation/card_functions.rs"]
 mod card_functions;
+#[path = "conversation/card_recall.rs"]
+mod card_recall;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]
