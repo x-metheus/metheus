@@ -681,7 +681,8 @@ impl Store {
                         attachment.metadata.id,
                     )?;
                 }
-                let card_response = if let Some((request_id, response, revision, fingerprint)) = card {
+                let card_response = if let Some((request_id, resolved, revision, fingerprint)) = card {
+                    let response = &resolved.response;
                     transaction.execute(
                         "INSERT INTO card_responses (message_id, bot_id, request_id, response, displayed_revision, request_fingerprint)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -689,13 +690,13 @@ impl Store {
                             message_id,
                             bot.as_bytes(),
                             request_id.as_bytes(),
-                            serde_json::to_string(&response)?,
+                            serde_json::to_string(response)?,
                             revision,
                             fingerprint,
                         ],
                     )?;
-                    timeline::answer_card(&transaction, bot, &response, message_id)?;
-                    let message = Message::from_card_response(message_id, response);
+                    timeline::answer_card(&transaction, bot, &resolved, message_id)?;
+                    let message = Message::from_card_response(message_id, resolved.response);
                     events::append(
                         &transaction,
                         bot,

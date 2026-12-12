@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::{Message, Role, Store};
+use crate::cards::decisions::ActionLifetime;
 use crate::cards::response::ValidationError;
 use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
 
@@ -186,11 +187,17 @@ pub(super) fn work_is_current(db: &Connection, bot: Uuid, turn: Uuid) -> anyhow:
     Ok(true)
 }
 
+pub(super) struct Resolved {
+    pub response: CardResponse,
+    // A group-wide choice can still carry a selected record in the receipt.
+    pub request_key: String,
+}
+
 pub(super) fn resolve(
     db: &Connection,
     bot: Uuid,
     submitted: Submission,
-) -> rusqlite::Result<Result<CardResponse, Rejection>> {
+) -> rusqlite::Result<Result<Resolved, Rejection>> {
     let Some(mut card) = current_card(db, bot, submitted.card)? else {
         return Ok(Err(Rejection::NotFound));
     };
@@ -234,22 +241,28 @@ pub(super) fn resolve(
     };
     // Admission serializes this check with settling the selected request and recording work.
     // Single-use groups share the empty scope even when a keyed button is chosen.
-    let item_key = submitted
-        .action
-        .as_deref()
-        .and_then(actions::ActionSubmission::item_key);
+    let request_key = match &rule {
+        None => "",
+        Some(rule) if rule.lifetime == ActionLifetime::SingleUse => "",
+        Some(_) => submitted
+            .action
+            .as_deref()
+            .and_then(actions::ActionSubmission::item_key)
+            .unwrap_or_default(),
+    }
+    .to_owned();
     let available: Option<bool> = db
         .prepare_cached(
             "SELECT skipped = 0 AND (response_id IS NULL OR repeatable = 1)
              FROM card_requests WHERE message_id = ?1 AND card_id = ?2
-             AND group_id = ?3 AND item_key IN ('', ?4)",
+             AND group_id = ?3 AND item_key = ?4",
         )?
         .query_row(
             params![
                 submitted.card.message_id,
                 submitted.card.card_id.as_bytes(),
                 rule.as_ref().map_or("", |rule| rule.group_id.as_str()),
-                item_key
+                request_key
             ],
             |row| row.get(0),
         )
@@ -293,5 +306,10 @@ pub(super) fn resolve(
             "Provide the action offered by the Bot Card.",
         )),
     };
-    Ok(response.map_err(Rejection::InvalidSelection))
+    Ok(response
+        .map(|response| Resolved {
+            response,
+            request_key,
+        })
+        .map_err(Rejection::InvalidSelection))
 }

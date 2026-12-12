@@ -1040,6 +1040,113 @@ async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_res
 }
 
 #[tokio::test]
+async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_receipt() {
+    for (before, after) in [
+        ("repeatable", "single_use"),
+        ("single_use", "single_use_per_item"),
+    ] {
+        let mut provider = Provider::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("scope/.metheus/metheus.sqlite3");
+        let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+        let client = http_client();
+        let desktop = pair(&daemon, &client, "Desktop").await;
+        let laptop = pair(&daemon, &client, "Laptop").await;
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let builds = |lifetime: &str| {
+            let mut builds = optional_builds();
+            for rule in builds["responses"].as_array_mut().unwrap() {
+                rule["lifetime"] = json!(lifetime);
+            }
+            builds
+        };
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Failed builds").await);
+        provider
+            .next()
+            .await
+            .tools(&[("builds", "show_card", builds(before))])
+            .await;
+        provider.next().await.finish().await;
+        let committed = reply.expect("committed").await;
+        let first = retry_build(&committed, 1);
+        let submit =
+            |device: &str, input: &Value| answer(&client, &daemon, id, device, input).send();
+        let old = accepted(submit(&desktop, &first).await.unwrap()).await;
+        let call = provider.next().await;
+        assert_delivered(&call, &old);
+        call.text("Retried Beta.").await;
+        call.finish().await;
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Change retry policy").await);
+        provider.next().await.tools(&[("policy", "show_card", json!({
+            "card_id": committed["cards"][0]["id"], "base_revision":1, "summary":"Updated policy",
+            "responses":builds(after)["responses"],
+            "updates":[{"path":"/builds","value":optional_builds()["data"]["builds"]}]
+        }))]).await;
+        let next = provider.next().await;
+        super::bot_cards::expect_tool_result(&next, "policy", "staged");
+        next.finish().await;
+        reply.expect("committed").await;
+        if before == "repeatable" {
+            let mut recall =
+                ReplyStream::new(daemon.send(&client, id, "Compare both revisions").await);
+            let card = &committed["cards"][0]["id"];
+            provider
+                .next()
+                .await
+                .tools(&[
+                    ("current", "recall", json!({"card_id":card})),
+                    ("old", "recall", json!({"card_id":card,"revision":1})),
+                ])
+                .await;
+            let call = provider.next().await;
+            for (name, available) in [("old", true), ("current", false)] {
+                let evidence = super::card_recall::result(&call, name);
+                let beta = evidence["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["item_key"] == "b")
+                    .unwrap();
+                assert_eq!(beta["available"], available, "{beta}");
+                assert_eq!(beta["response"], old["cardResponse"]);
+            }
+            call.text("Policy checked.").await;
+            call.finish().await;
+            recall.expect("fragment").await;
+            recall.expect("committed").await;
+        }
+        let new = accepted(submit(&laptop, &retry_build(&committed, 2)).await.unwrap()).await;
+        let call = provider.next().await;
+        assert_delivered(&call, &new);
+        call.text("Done.").await;
+        call.finish().await;
+        assert_eq!(accepted(submit(&desktop, &first).await.unwrap()).await, old);
+        assert_eq!(
+            submit(&desktop, &retry_build(&committed, 2))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let snapshot = daemon.snapshot(&client, id).await;
+        let states = super::bot_cards::message_item(&snapshot, &committed)["cardStates"]
+            .as_array()
+            .unwrap();
+        for (lifetime, receipt) in [(before, old), (after, new)] {
+            let key = if lifetime == "single_use" {
+                Value::Null
+            } else {
+                json!("b")
+            };
+            let state = states.iter().find(|state| state["itemKey"] == key).unwrap();
+            assert_eq!(state["outcome"], receipt["cardResponse"]);
+        }
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn a_repeatable_build_becomes_settled_when_refreshed_as_single_use_per_item() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

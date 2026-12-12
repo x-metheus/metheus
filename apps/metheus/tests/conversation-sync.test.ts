@@ -2246,6 +2246,28 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       receipt = Promise.withResolvers<AgentMessage>();
       await act(async () => current.click());
       expect(submitted[3]?.action?.action.metadata.extensions.metheus).toMatchObject({ revision: 2, itemKey: "c" });
+      for (const lifetime of ["single_use", "single_use_per_item"] as const) {
+        const policy = { ...displayCard, revision: 3, responses: displayCard.responses!.map(rule => ({ ...rule, lifetime })) };
+        const source = { ...message, cards: [policy] };
+        const synced = messageSnapshot([source, response]);
+        const previous = lifetime === "single_use" ? { itemKey: "b", repeatRequestId: "previous" } : {};
+        const active = lifetime === "single_use" ? {} : { itemKey: "b" };
+        synced.items[0] = { ...synced.items[0]!, kind: "message", message: source, settled: false, cardStates: [
+          { cardId: displayCard.id, groupId: "build", ...previous, outcome: response.cardResponse! },
+          { cardId: displayCard.id, groupId: "build", ...active, outcome: "pending" },
+        ] };
+        reconcileConversationSnapshot(feed, synced);
+        await render();
+        const filter = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        await act(async () => {
+          filter.value = "Beta";
+          filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        });
+        const retry = [...container.querySelectorAll("button")].find(item => item.textContent === "Retry")!;
+        expect(retry.disabled).toBe(false);
+        await act(async () => retry.click());
+        expect(submitted.at(-1)?.action?.action.metadata.extensions.metheus).toMatchObject({ revision: 3, itemKey: "b" });
+      }
       return;
     }
     if (vector.name === "build table") {
