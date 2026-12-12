@@ -38,7 +38,7 @@ pub(in crate::agent) fn operation(name: &str) -> Option<&'static str> {
 pub(super) fn install(app: &mut App) {
     app.add_open_tool(
         SHELL,
-        "Run a short Bash command on the Bot Computer as the ordinary desktop user. Use a home-relative cwd. Python, uv and mise are installed. No sudo, display, credentials or background tasks. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
+        "Run a short Bash command on the Bot Computer as the ordinary desktop user. Use a home-relative cwd. Python, uv and mise are installed. No sudo, display or credentials. Shell children are cleaned up. For independent static HTTP, use the built-in command `http.server start PORT` in a dedicated public directory under projects/<name>, verify 127.0.0.1:PORT from a separate command, then `http.server stop PORT` when done. Port 1024-65535. Other Bots can read served files. Never serve secrets. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
         ToolOptions::default(),
         called::<Shell>,
     );
@@ -155,6 +155,36 @@ impl Operation for Shell {
             || (cwd != "." && workspace_path::validate(cwd).is_err())
         {
             return None;
+        }
+        if let Some((action @ ("start" | "stop"), number)) = self
+            .command
+            .strip_prefix("http.server ")
+            .and_then(|args| args.split_once(' '))
+        {
+            let port = number.parse::<u16>().ok()?;
+            if port < 1024 || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return match action {
+                "start" if project_directory(cwd) => Some((
+                    Work::Serve {
+                        cwd: cwd.to_owned(),
+                        port,
+                    },
+                    format!(
+                        "Serve files in {cwd:?} on 127.0.0.1:{port} to the shared desktop account until stopped ({})",
+                        self.command
+                    ),
+                )),
+                "stop" => Some((
+                    Work::Unserve { port },
+                    format!(
+                        "Stop this Bot's HTTP server on 127.0.0.1:{port} ({})",
+                        self.command
+                    ),
+                )),
+                _ => None,
+            };
         }
         if project_directory(cwd)
             && let Some(package) = package_spec(&self.command)

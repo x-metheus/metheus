@@ -197,7 +197,65 @@ class Screen:
         self.controlled = False
         self.fencing = False
         self.jobs = set()
+        self.listeners = {}
         self.cleanup_uncertain = False
+
+    @staticmethod
+    async def stop_listener(process):
+        process.stdin.close()
+        try:
+            async with asyncio.timeout(1):
+                await process.wait()
+        except TimeoutError:
+            # A suspended server must not hold the control lock indefinitely.
+            if process.returncode is None:
+                process.kill()
+            async with asyncio.timeout(1):
+                await process.wait()
+
+    async def loopback(self, message):
+        # Called under the Bot lock. Only this fixed, isolated file server can
+        # outlive a screen. No shell, executable, arguments or env from a job.
+        fields = {'version', 'bot', 'revision', 'op', 'port'}
+        if message['op'] == 'serve':
+            fields.add('cwd')
+        if message.keys() != fields:
+            return UNAVAILABLE
+        port = message['port']
+        if type(port) is not int or not 1024 <= port <= 65535:
+            return UNAVAILABLE
+        process = self.listeners.get(port)
+        if process and process.returncode is not None:
+            del self.listeners[port]
+            process = None
+        if message['op'] == 'unserve':
+            if not process:
+                return self.status(result=dict(kind='shell', exit_code=1, output='No such listener for this Bot'))
+            await self.stop_listener(process)
+            del self.listeners[port]
+            output = 'Stopped'
+        else:
+            if process:
+                return self.status(result=dict(kind='shell', exit_code=1, output='Already serving'))
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, '-I', '-S', str(Path(__file__).with_name('loopback.py')),
+                env={'LANG': 'C.UTF-8'}, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                if self.fencing:
+                    return UNAVAILABLE
+                process.stdin.write(json.dumps(dict(cwd=message['cwd'], port=port)).encode() + b'\n')
+                async with asyncio.timeout(3):
+                    if await process.stdout.readline() != b'ready\n':
+                        return self.status(result=dict(kind='shell', exit_code=1, output='Check project directory and port'))
+                if self.fencing:
+                    return UNAVAILABLE
+                self.listeners[port] = process
+            finally:
+                if port not in self.listeners:
+                    await self.stop_listener(process)
+            output = f'Serving on 127.0.0.1:{port}'
+        return UNAVAILABLE if self.fencing else self.status(result=dict(kind='shell', exit_code=0, output=output))
 
     async def work(self, message):
         async with self.lock:
@@ -411,6 +469,8 @@ class Screen:
                 if op == "open" and not self.desktop and await self.pool.reserve(self):
                     await self.open()
                 return self.status()
+            if op in ('serve', 'unserve'):
+                return await self.loopback(message)
             if op in ("thumbnail", "frame"):
                 if not self.desktop or self.state != "active":
                     return UNAVAILABLE

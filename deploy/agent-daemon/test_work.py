@@ -36,7 +36,7 @@ def conversation(name):
             try:
                 subprocess.run(['cargo', 'test', '--locked', '-p', 'metheus-agent-daemon',
                                 '--no-default-features', '--test', 'conversation', '--', '--ignored',
-                                '--exact', 'bot_computer::official::work::linux_executor_artifact'],
+                                'bot_computer::official::work::linux_executor_'],
                                env=dict(os.environ, METHEUS_TEST_WORK_SOCKET=path), check=True)
             finally:
                 server.shutdown()
@@ -94,7 +94,8 @@ while True:
             return result['result']
 
         if '--conversation' in sys.argv:
-            desktop('sh', '-c', 'printf "Invoice 14" > statement.txt')
+            desktop('sh', '-ec', 'printf "Invoice 14" > statement.txt; mkdir -p projects/public; '
+                    'printf "Friday report" > projects/public/index.html')
             conversation(name)
             assert desktop('cat', 'result.txt') == 'Friday'
             desktop('rm', 'result.txt', 'job.py')
@@ -142,19 +143,28 @@ while True:
         assert 'cpython-3.13.12' in desktop('readlink', '-f', interpreter)
         assert desktop('readlink', '-f', interpreter) == desktop('readlink', '-f', desktop('cat', 'interpreter'))
 
-        # A shell can start an independent process group. Takeover must wait
-        # for that descendant as well as the immediate Bash process.
+        # Give a detached test job real access to this disposable terminal.
+        # Its service name must not exempt it from the Takeover fence.
+        lease = str(uuid.uuid4())
+        assert request('retain', revision=revision, kind='work', lease=lease)['screen'] == 'active'
         other = str(uuid.uuid4())
         other_revision = request('probe', bot=other)['revision']
         with ThreadPoolExecutor(1) as jobs:
-            command = "echo hidden; setsid sh -c 'echo $$ > child; exec sleep 20' & wait"
+            command = (f"DISPLAY={terminal['DISPLAY']} XAUTHORITY={terminal['XAUTHORITY']} "
+                       "setsid bash -ec 'xdotool getactivewindow set_window --name Serving; "
+                       "echo $$ > child; sleep 20; xdotool type late' http.server & wait")
             pending = jobs.submit(request, 'shell', revision=revision, command=command)
             desktop('timeout', '5', 'sh', '-c', 'until test -s child; do sleep .05; done')
-            control = str(uuid.uuid4())
-            stopped = request('stop', revision=revision, next_revision=control)
-            assert stopped['status'] == 'stopped' and stopped['cleanup_complete'], stopped
+            assert 'Serving' in request('windows', revision=revision)['windows']
+            assert request('close', revision=revision)['status'] == 'temporarily_unavailable'
+            paused = str(uuid.uuid4())
+            assert request('stop', revision=revision, next_revision=paused)['status'] == 'temporarily_unavailable'
             assert 'result' not in pending.result()
             desktop('sh', '-c', 'test ! -e /proc/$(cat child)')
+            request('release', revision=paused, lease=lease)
+            control = str(uuid.uuid4())
+            stopped = request('stop', revision=paused, next_revision=control)
+            assert stopped['status'] == 'stopped' and stopped['cleanup_complete'], stopped
             assert 'result' not in request('read', revision=control, path='result.txt')
             assert 'result' not in request('shell', revision=revision, command='rm result.txt')
             assert request('read', bot=other, revision=other_revision,

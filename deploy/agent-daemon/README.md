@@ -89,6 +89,14 @@ Other commands run in a fresh Bash process with the requested working directory,
 
 The image pins mise 2026.3.10, uv 0.11.1 and uv-managed CPython 3.13.12 for Linux arm64 and amd64. Image builds require access to the upstream releases. Terminals and commands share the same offline interpreter in `/opt/desktop`. Try `mise exec -- uv run --offline --no-project python -V`. New tools and dependencies may require connectivity. Use `uv venv` in the project, `mise install` for additional runtimes and `~/.local/bin` for persistent user tools. To install additional Python versions, set `UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python"` for the relevant uv commands. The baked inventory is read-only. Account-wide settings such as `mise use -g` affect other Bots and require explicit approval. Leave system packages and administration to the deployer.
 
+### Serve project files on loopback
+
+Put only public files under a dedicated project directory, for example `projects/report/public/index.html`. Ask the Bot to run `http.server start 18080` with `cwd` set to `projects/report/public` on the Bot Computer. Approve the directory and port in Chat. Other work on the same computer can read these files, including later changes. Never serve credentials or private data.
+
+Verify from a separate approved command such as `python -c 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:18080/", timeout=2).status)'`. The listener stays up when viewers disconnect, the screen is reclaimed or the user takes control. During Takeover the paused Bot must wait for handback before issuing commands. Ask the same Bot to run `http.server stop 18080` and confirm the stop in Chat. Start again if needed after a container restart.
+
+These two commands are built into `bot_computer_shell` and accept a port from 1024 to 65535. The image's isolated HTTP server reads regular files under an existing `projects/<name>` tree. It serves `index.html` for a trailing slash, skips hidden paths and links, and runs no project code. Ordinary Bash commands, including programs named `http.server`, remain subject to command cleanup and Takeover.
+
 ## Bot Screens
 
 Open **Bot Screen and Scheduled Tasks** in the current Bot's toolbar to check its status. Choose **Open screen** to start or reuse that Bot's desktop and preview it every two seconds. If the request queues, the panel checks the status periodically. If an open times out, choose **Check again** to refresh the status. Once the desktop is active, choose **Open screen** again to begin previewing it. **Stop preview** leaves the desktop running until normal reclamation. Hiding the preview, switching Bots or changing the connection discards the image. A paused Bot supplies no preview.
@@ -152,7 +160,7 @@ Inspect again after input. An `uncertain` result can mean a button already submi
 
 ## Verify a build
 
-Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance of the image with networking disabled and checks user privileges, file operations, persistent tools, Python, control revisions and child cleanup. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies approval, execution after disconnect and download of the generated artifact.
+Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance of the image with networking disabled and checks user privileges, file operations, persistent tools, Python, control revisions and child cleanup. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies approval, execution after disconnect, download of the generated artifact and separate confirmations for starting, fetching from and stopping a loopback service.
 
 Run the application fixture in a disposable image with no personal data. It checks two real GTK sessions, screenshots, stale and obscured controls, a modal, interrupted typing and a lost input acknowledgement.
 
