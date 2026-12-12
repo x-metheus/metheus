@@ -266,6 +266,16 @@ docker run --rm --init --network none --user desktop -w /home/desktop \
   LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin python3 -B /tests/test_concurrency.py
 ```
 
+### Paired Takeover under load
+
+From the repository root, run `python3 deploy/agent-daemon/test_takeover.py IMAGE metheus-browser.json` with a local image, Docker, Python 3.9 or later, OpenSSL and the browser seccomp profile generated above. The test starts three disposable containers with external networking disabled, no published ports and fresh synthetic credentials. All clients pair through the image's HTTPS listener. A loopback Chat Completions server supplies tool calls and checks the actual model requests. The test uses real approvals, the image's sandboxed browser and a desktop script started from each paired terminal. It needs no local display or model subscription.
+
+The first run requests assistance on a cold verification page as soon as the Conversation offers it. The next two exchange the roles of the person and the automated Bot. A counted form submission, a pending account check, a Subagent command and a partially typed field establish the interruption points. While one screen is controlled, the other pastes, completes a popup and chooses a real file. The test checks the resulting page values, paired JPEGs, clipboard contents, model input, stale approvals and continued HTTP service. Both controllers then type at once and one disconnects. The script prints each confirmed Takeover and checked outcome. A timeout or unconfirmed stop fails the run.
+
+The image test races Takeover against screenshot delivery after the approval event. The paired protocol exposes no intermediate capture event. Run `cargo test --locked -p metheus-agent-daemon --no-default-features --test conversation only_current_screenshots_reach_an_image_model` for the complementary test that holds the executor reply until control has changed.
+
+### Browser and handback checks
+
 For an offline structured browser test run `python3 deploy/agent-daemon/test_browser_actions.py CONTAINER --conversation` from the repository root with a disposable graphical container. It uses the synthetic loopback site on port 8703 and a temporary Unix relay to exercise the paired Conversation against the Linux executor. Omit `--conversation` for the private protocol tests alone.
 
 On a fresh disposable container use `--handback` to drive a paired controller and the same site through a human submission, a rejection and a deliberately lost acknowledgement. The site counts actual POST requests, including rejected attempts. The test checks that the Bot reads each receipt after handback and that declining a repeat sends no further submission.
