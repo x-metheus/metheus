@@ -269,10 +269,17 @@ impl IndexState {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ListingTime {
-    pub(crate) generation: Option<u64>,
-    pub(crate) expires: Option<tokio::time::Instant>,
+pub(crate) enum Publication {
+    Connected {
+        tools: Vec<Definition>,
+        reviews: ReadReviews,
+        expires: Option<tokio::time::Instant>,
+    },
+    Unavailable,
+    AuthorizationRequired,
+    TokenRejected,
+    // A transient refresh failure must not make the rejected token reusable.
+    RefreshUnavailableAfterRejection,
 }
 
 pub(crate) enum Dispatch {
@@ -765,29 +772,18 @@ impl Store {
     pub(crate) async fn refresh_mcp(
         &self,
         binding: Binding,
-        status: Status,
-        definitions: Option<(Uuid, Vec<Definition>)>,
-        token_rejected: bool,
+        authorization: Uuid,
+        tools: Vec<Definition>,
     ) -> Result<Option<Entry>> {
-        let (authorization, tools) = match definitions {
-            Some((scope, tools)) => (scope, Some(tools)),
-            None => {
-                let Some(entry) = self.mcp_entry(binding.connection).await? else {
-                    return Ok(None);
-                };
-                let Some(scope) = self.mcp_directory_scope(binding, entry.revision).await? else {
-                    return Ok(None);
-                };
-                (scope.authorization, None)
-            }
-        };
         self.publish_mcp(
             binding,
             authorization,
-            status,
-            tools.map(|tools| (tools, ReadReviews::default())),
-            ListingTime::default(),
-            token_rejected,
+            None,
+            Publication::Connected {
+                tools,
+                reviews: ReadReviews::default(),
+                expires: None,
+            },
         )
         .await
     }
@@ -796,11 +792,24 @@ impl Store {
         &self,
         binding: Binding,
         authorization: Uuid,
-        status: Status,
-        definitions: Option<(Vec<Definition>, ReadReviews)>,
-        timing: ListingTime,
-        token_rejected: bool,
+        generation: Option<u64>,
+        publication: Publication,
     ) -> Result<Option<Entry>> {
+        let (status, token_rejected, definitions, expires) = match publication {
+            Publication::Connected {
+                tools,
+                reviews,
+                expires,
+            } => (Status::Connected, false, Some((tools, reviews)), expires),
+            Publication::Unavailable => (Status::Unavailable, false, None, None),
+            Publication::AuthorizationRequired => {
+                (Status::AuthorizationRequired, false, None, None)
+            }
+            Publication::TokenRejected => (Status::AuthorizationRequired, true, None, None),
+            Publication::RefreshUnavailableAfterRejection => {
+                (Status::Unavailable, true, None, None)
+            }
+        };
         let (refreshed, notify) = self
             .run(move |db| {
                 let Some(mut entry) = find(&db.connection, binding.connection)?
@@ -824,16 +833,16 @@ impl Store {
                         return Ok((None, false));
                     };
                 let state = db.mcp_indexes.entry(binding.connection).or_default();
-                if timing.generation.is_some_and(|expected| expected != state.generation) {
+                if generation.is_some_and(|expected| expected != state.generation) {
                     return Ok((None, false));
                 }
                 // Shortening a lease must invalidate queued read-only results via
                 // the directory update hook, even when no definition changed.
                 let shortened = state.expires(authorization).is_some_and(|old| {
-                    timing.expires.is_none_or(|expiry| expiry < old)
+                    expires.is_none_or(|expiry| expiry < old)
                 });
                 state.fresh = None;
-                let fresh = timing.expires.map(|expires| (authorization, expires));
+                let fresh = expires.map(|expires| (authorization, expires));
                 let unchanged = !shortened && definitions.as_ref().is_none_or(|(tools, _)| {
                     same_index && tools == &entry.metadata.tools
                 });
@@ -844,9 +853,7 @@ impl Store {
                     state.fresh = fresh;
                     return Ok((Some(entry), false));
                 }
-                let current = (status == Status::Connected).then(|| {
-                    definitions.as_ref().map_or(entry.metadata.tools.as_slice(), |(tools, _)| tools.as_slice())
-                });
+                let current = definitions.as_ref().map(|(tools, _)| tools.as_slice());
                 state.changed(&entry.metadata.tools, current);
                 entry.metadata.status = status;
                 entry.metadata.oauth_token_rejected = token_rejected;

@@ -404,7 +404,7 @@ impl Registry {
                 binding,
                 &session,
                 *error,
-                entry.configuration.authentication == Authentication::OAuth,
+                entry.configuration.authentication,
             )
             .await;
         }

@@ -8,7 +8,7 @@ use tempfile::NamedTempFile;
 
 use super::*;
 use crate::execution_scope::PermissionMode;
-use crate::store::{Store, schema, vault::KeySource};
+use crate::store::{Store, mcp::Publication, schema, vault::KeySource};
 
 // Count access to the source columns, even if SQLite extracts just part of their JSON.
 fn monitor(file: &NamedTempFile) -> (Registry, Arc<AtomicUsize>) {
@@ -48,7 +48,7 @@ async fn local_directory_distinguishes_unindexed_empty_and_last_successful_listi
     assert!(directory[0].tools.is_none());
     let scope = directory[0].authorization;
     store
-        .refresh_mcp(binding, Status::Connected, Some((scope, vec![])), false)
+        .refresh_mcp(binding, scope, vec![])
         .await
         .unwrap()
         .unwrap();
@@ -65,12 +65,12 @@ async fn local_directory_distinguishes_unindexed_empty_and_last_successful_listi
         input_schema: json!({"type":"object", "description":"x".repeat(2_000_000)}),
     };
     store
-        .refresh_mcp(binding, Status::Connected, Some((scope, vec![tool])), false)
+        .refresh_mcp(binding, scope, vec![tool])
         .await
         .unwrap()
         .unwrap();
     store
-        .refresh_mcp(binding, Status::Unavailable, None, false)
+        .publish_mcp(binding, scope, None, Publication::Unavailable)
         .await
         .unwrap()
         .unwrap();
@@ -87,7 +87,6 @@ async fn local_directory_distinguishes_unindexed_empty_and_last_successful_listi
 #[tokio::test(start_paused = true)]
 async fn reviewed_summaries_require_a_current_review_and_fresh_listing_without_schema_reads() {
     use crate::config::McpReadTool;
-    use crate::store::mcp::ListingTime;
     use std::time::Duration;
 
     let file = NamedTempFile::new().unwrap();
@@ -125,12 +124,7 @@ async fn reviewed_summaries_require_a_current_review_and_fresh_listing_without_s
     };
     // Retain the same definition across an upgrade from an unclassified index.
     store
-        .refresh_mcp(
-            entry.binding,
-            Status::Connected,
-            Some((scope, vec![lookup.clone()])),
-            false,
-        )
+        .refresh_mcp(entry.binding, scope, vec![lookup.clone()])
         .await
         .unwrap()
         .unwrap();
@@ -139,13 +133,12 @@ async fn reviewed_summaries_require_a_current_review_and_fresh_listing_without_s
         .publish_mcp(
             entry.binding,
             scope,
-            Status::Connected,
-            Some((vec![lookup], registry.reviews().clone())),
-            ListingTime {
+            None,
+            Publication::Connected {
+                tools: vec![lookup],
+                reviews: registry.reviews().clone(),
                 expires: Some(tokio::time::Instant::now() + ttl),
-                ..Default::default()
             },
-            false,
         )
         .await
         .unwrap()
@@ -202,7 +195,7 @@ async fn browsing_accounts_and_trigger_candidates_never_reads_definitions_or_cre
         let start = Instant::now();
         registry
             .store()
-            .refresh_mcp(binding, Status::Connected, Some((scope, vec![tool])), false)
+            .refresh_mcp(binding, scope, vec![tool])
             .await
             .unwrap()
             .unwrap();

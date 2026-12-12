@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::approvals::Source;
 use crate::config::{McpOAuthConfig, McpReadTool};
 use crate::ephemeral_credentials::SecretValue;
-use crate::store::{Store, mcp::ListingTime};
+use crate::store::{Store, mcp::Publication};
 
 use super::authorization::{AuthorizationAttempts, OAuthSettings, Refreshes};
 use super::catalog::{AuthorizationUnavailable, CatalogEntry, CatalogInfo, Identity, Official};
@@ -760,37 +760,29 @@ impl Registry {
             ),
             Err(error) => (Err(error), None),
         };
-        let (status, tools, session, expires, token_rejected) = match discovered {
+        let (publication, session) = match discovered {
             Ok((session, tools, expires)) => (
-                Status::Connected,
-                Some(tools),
+                Publication::Connected {
+                    tools,
+                    reviews: self.reviews().clone(),
+                    expires,
+                },
                 Some(session),
-                expires,
-                false,
             ),
-            Err(error) => {
-                let rejected = oauth
-                    && (error == HttpError::TokenRejected
-                        || (error == HttpError::Unavailable
-                            && credential.is_none()
-                            && entry.metadata.oauth_token_rejected));
-                (http_status(error, oauth), None, None, None, rejected)
+            Err(HttpError::Unavailable)
+                if oauth && credential.is_none() && entry.metadata.oauth_token_rejected =>
+            {
+                (Publication::RefreshUnavailableAfterRejection, None)
             }
+            Err(error) => (
+                failed_listing(error, entry.configuration.authentication),
+                None,
+            ),
         };
         let refreshed = self
             .0
             .store
-            .publish_mcp(
-                binding,
-                authorization,
-                status,
-                tools.map(|tools| (tools, self.reviews().clone())),
-                ListingTime {
-                    generation: Some(scope.generation),
-                    expires,
-                },
-                token_rejected,
-            )
+            .publish_mcp(binding, authorization, Some(scope.generation), publication)
             .await?;
         Ok(refreshed.map(|entry| Listing {
             entry,
@@ -987,8 +979,9 @@ impl Registry {
         binding: Binding,
         session: &Arc<Session>,
         error: HttpError,
-        oauth: bool,
+        authentication: Authentication,
     ) {
+        let oauth = authentication == Authentication::OAuth;
         if oauth && error == HttpError::ScopeDenied {
             return;
         }
@@ -1008,10 +1001,8 @@ impl Registry {
                 .publish_mcp(
                     binding,
                     authorization,
-                    http_status(error, oauth),
                     None,
-                    ListingTime::default(),
-                    oauth && error == HttpError::TokenRejected,
+                    failed_listing(error, authentication),
                 )
                 .await;
         }
@@ -1050,13 +1041,14 @@ fn redact_tools(tools: &mut Vec<Definition>, key: &str) {
     }
 }
 
-fn http_status(error: HttpError, oauth: bool) -> Status {
-    if matches!(error, HttpError::Authorization | HttpError::TokenRejected)
-        || (!oauth && error == HttpError::ScopeDenied)
-    {
-        Status::AuthorizationRequired
-    } else {
-        Status::Unavailable
+fn failed_listing(error: HttpError, authentication: Authentication) -> Publication {
+    match (error, authentication) {
+        (HttpError::TokenRejected, Authentication::OAuth) => Publication::TokenRejected,
+        (HttpError::ScopeDenied, Authentication::OAuth) => Publication::Unavailable,
+        (HttpError::Authorization | HttpError::TokenRejected | HttpError::ScopeDenied, _) => {
+            Publication::AuthorizationRequired
+        }
+        _ => Publication::Unavailable,
     }
 }
 
