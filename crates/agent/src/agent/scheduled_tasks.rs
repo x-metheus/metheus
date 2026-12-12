@@ -652,6 +652,7 @@ fn connect_spawned_run(
         let mut delegations = pending
             .map(|mut pending| std::mem::take(&mut *pending))
             .unwrap_or_default();
+        delegations.id = metheus_daemon_core::store::work::SubagentId::scheduled(run.0.id);
         if let (Ok(mut awaiting), Ok(id)) = (waiting.get_mut(root), agents.get(agent)) {
             delegations.resume(&mut awaiting, id);
         }
@@ -859,6 +860,9 @@ fn discard_report(commands: &mut Commands, recipient: Entity, report: Entity, se
         world.despawn(report);
     });
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod credential_scope_tests {

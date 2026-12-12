@@ -544,6 +544,7 @@ impl Store {
         id: Uuid,
         action: Action,
     ) -> Result<Option<Change>> {
+        let live = self.live.clone();
         let change = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -552,12 +553,11 @@ impl Store {
                 else {
                     return Ok(None);
                 };
-                if let Some(run) = plan.active_run {
-                    prechecks::clear(&tx, Uuid::from_bytes(run))?;
-                }
+                let finished = stop_action(&tx, bot, plan.active_run.map(Uuid::from_bytes))?;
                 tx.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [id.as_bytes()])?;
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 Ok(Some(plan.disarm()))
             })
             .await?;
@@ -573,6 +573,7 @@ impl Store {
         id: Uuid,
         enabled: bool,
     ) -> Result<Option<(serde_json::Value, Option<Change>)>> {
+        let live = self.live.clone();
         let result = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -583,9 +584,7 @@ impl Store {
                     return Ok(Some((plan.response(), None)));
                 }
                 let disarm = plan.disarm();
-                if let Some(run) = plan.active_run {
-                    prechecks::clear(&tx, Uuid::from_bytes(run))?;
-                }
+                let finished = stop_action(&tx, bot, plan.active_run.map(Uuid::from_bytes))?;
                 if !enabled {
                     pending::clear(&tx, id)?;
                 }
@@ -611,6 +610,7 @@ impl Store {
                 )?;
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 let output = plan.response();
                 let change = if enabled {
                     Change::Arm(Box::new(plan))
@@ -972,6 +972,7 @@ impl Store {
 
     pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<Option<Release>> {
         let shutdown = self.shutdown().clone();
+        let live = self.live.clone();
         let stopped = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -1001,7 +1002,7 @@ impl Store {
                         return Ok(None);
                     }
                 }
-                prechecks::clear(&tx, run)?;
+                let finished = stop_action(&tx, bot, Some(run))?;
                 let release = plan
                     .map(|plan| {
                         release_plan(&tx, plan, db.settings.admission_snapshot(), &shutdown)
@@ -1010,6 +1011,7 @@ impl Store {
                     .unwrap_or_default();
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 Ok(Some(release))
             })
             .await?;
@@ -1082,7 +1084,7 @@ impl Store {
                         Some(_) => Err(TurnFailure::BotFailed),
                         None => Ok(()),
                     };
-                    work::settle_report(&tx, bot, correction, outcome)?
+                    work::settle_run(&tx, bot, correction, outcome)?
                 } else {
                     Vec::new()
                 };
@@ -1314,6 +1316,15 @@ fn publish(
     let published = settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask)?
         .map(|(_, message)| Published::for_background_reply(message, &task.name, reply));
     Ok((published, None))
+}
+
+fn stop_action(tx: &rusqlite::Transaction<'_>, bot: Uuid, run: Option<Uuid>) -> Result<Vec<i64>> {
+    let Some(run) = run else {
+        return Ok(Vec::new());
+    };
+    prechecks::clear(tx, run)?;
+    recovery::clear_effect_receipts(tx, bot, ReceiptOwner::ScheduledRun(run))?;
+    work::stop_run(tx, bot, run)
 }
 
 fn release_plan(
