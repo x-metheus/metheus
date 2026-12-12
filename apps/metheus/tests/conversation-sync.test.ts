@@ -1237,6 +1237,7 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
 });
 
 test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" },
+  { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "per-item list drafts" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1312,6 +1313,11 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
       ],
     };
+    if (vector.name === "per-item list drafts") {
+      displayCard.responses = displayCard.responses!.map(rule => rule.componentId === "archive"
+        ? { ...rule, lifetime: "single_use_per_item", blocking: false }
+        : { ...rule, groupId: "finish", blocking: false });
+    }
     if (vector.name === "staged surface") {
       displayCard.id = stagedSurface[0]!.createSurface!.surfaceId;
       displayCard.messages = structuredClone(stagedSurface) as BotCardPart["messages"];
@@ -1537,6 +1543,46 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(bar?.getAttribute("aria-valuemax")).toBe("110");
       expect(bar?.getAttribute("aria-valuetext")).toContain("35 GB");
       expect(submitted).toHaveLength(0);
+      return;
+    }
+    if (vector.name === "per-item list drafts") {
+      const rows = () => [...before!.querySelectorAll("ul > li")];
+      const field = (index: number) => rows()[index]!.querySelector("input")!;
+      const archive = (index: number) => rows()[index]!.querySelector("button")!;
+      expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+      await act(async () => {
+        for (const [index, note] of ["Invoice draft", "Release draft"].entries()) {
+          field(index).value = note;
+          field(index).dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        }
+      });
+      const reordered = structuredClone(displayCard);
+      const update = reordered.messages.find(message => message.updateDataModel)?.updateDataModel;
+      const items = (update!.value as Record<string, unknown[]>)["mail/items"]!;
+      items.reverse();
+      reordered.revision++;
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [reordered] }]));
+      await render();
+      expect(archive(0).textContent).toBe("Archive release notes");
+      expect(field(0).value).toBe("Release draft");
+      await act(async () => archive(0).click());
+      expect(submitted[0]?.action?.action.metadata.extensions.metheus).toEqual({
+        revision: 2, itemKey: "msg-2", values: { note: "Release draft" },
+      });
+      await render();
+      expect(field(0).disabled).toBe(true);
+      expect(field(1).disabled).toBe(false);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id },
+        selection: { componentId: "archive", groupId: "archive", itemKey: "msg-2" },
+        enteredValues: { note: { text: "Release draft" } }, botAuthored: { actionName: "archive", label: "Archive release notes" },
+      } };
+      await act(async () => receipt.resolve(response));
+      await render();
+      expect(archive(0).disabled).toBe(true);
+      expect(field(0).value).toBe("");
+      expect(archive(1).disabled).toBe(false);
+      expect(field(1).value).toBe("Invoice draft");
       return;
     }
     if (vector.name === "empty templated list") {
@@ -1873,6 +1919,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Retry").disabled).toBe(true);
       expect(button("Ignore").disabled).toBe(true);
       expect(before!.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("b");
+      expect(before!.querySelector("tbody tr")?.textContent).toContain("Answered");
       // A paired client can reconnect with just the source item on its timeline page.
       const snapshot = messageSnapshot([message]);
       snapshot.items[0] = { ...snapshot.items[0]!, kind: "message", message, settled: false,

@@ -452,6 +452,17 @@
     ] }
   },
   {
+    "name": "shared writable slot across records",
+    "error": "literal",
+    "card": { "summary": "Invalid", "data": { "note": "", "items": [{ "id": "one" }, { "id": "two" }] }, "components": [
+      { "id": "root", "component": "List", "properties": { "rowKey": "id", "children": { "componentId": "row", "path": "/items" } } },
+      { "id": "row", "component": "Row", "properties": { "children": ["edit", "save"] } },
+      { "id": "edit", "component": "TextField", "properties": { "label": "Note", "value": { "@path": "/note" } } },
+      { "id": "save", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "save" } } } },
+      { "id": "label", "component": "Text", "properties": { "text": "Save" } }
+    ], "responses": [{ "componentId": "save", "groupId": "save", "blocking": false, "lifetime": "single_use_per_item" }] }
+  },
+  {
     "name": "writable template item",
     "error": "frozen List template collection",
     "card": { "summary": "Invalid", "data": { "items": [{ "id": "first", "picked": false }] }, "components": [

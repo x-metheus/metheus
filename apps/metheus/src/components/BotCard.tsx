@@ -162,6 +162,9 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
     && attempt.action?.action.sourceComponentId === id
     && attempt.action.action.metadata.extensions.metheus.itemKey === itemKey ? attempt.action : undefined;
   const pending = decision?.available;
+  const selection = typeof decision?.outcome === "object" ? decision.outcome.selection : undefined;
+  const answered = itemKey && selection && "componentId" in selection
+    && selection.componentId === id && selection.itemKey === itemKey;
   const errors = !form?.disabled && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
   // The Bot may name the action, but only the client can identify a retry.
   const retrying = retry && !disabled;
@@ -198,6 +201,7 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
   </Button>;
   return <>
     {actionButton}
+    {answered && <Badge variant="secondary">{translate(locale, "conversation.card.answered")}</Badge>}
     {help?.content}
     {errors.length > 0 && <FieldError id={errorId} errors={errors.map(message => ({ message }))} />}
   </>;

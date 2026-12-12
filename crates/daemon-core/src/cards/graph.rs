@@ -315,12 +315,20 @@ impl<'a> Graph<'a> {
     }
 
     pub(super) fn frozen_binding(&self, path: &str, placement: &Placement<'_>) -> bool {
-        // A relative write edits the current item. Replacing an ancestor can also replace a collection.
-        (placement.template.is_some() && !path.starts_with('/'))
+        // A repeated binding would either edit the committed record or give every row
+        // the same writable root slot. Literal inputs keep a separate draft per key.
+        placement.template.is_some()
             || self
                 .templates
                 .values()
                 .any(|template| overlaps(path, template.path))
+            || self.components.values().any(|component| {
+                component.component == "Table"
+                    && component.property("rowKey").is_string()
+                    && component.property("rows")["@path"]
+                        .as_str()
+                        .is_some_and(|rows| overlaps(path, rows))
+            })
     }
 
     pub(super) fn renders_button(&self, id: &str) -> bool {

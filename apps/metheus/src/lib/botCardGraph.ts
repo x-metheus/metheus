@@ -103,8 +103,11 @@ export function buildCardGraph(components: BotCardComponent[], data: Record<stri
     placements,
     templates,
     frozenBinding(path: string, placement: Placement) {
-      return (placement.template && !path.startsWith("/"))
-        || [...templates.values()].some(template => overlaps(path, template.path));
+      return Boolean(placement.template) || [...templates.values()].some(template => overlaps(path, template.path))
+        || components.some(component => {
+          const rows = record(component.rows)?.["@path"];
+          return component.component === "Table" && component.rowKey && typeof rows === "string" && overlaps(path, rows);
+        });
     },
     interactive: components.some(component => {
       const placement = placements.get(component.id)!;
