@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+
 const MAX_ID: usize = 64;
 const MAX_PROMPT: usize = 1024;
 const MAX_LABEL: usize = 256;

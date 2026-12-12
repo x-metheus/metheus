@@ -302,13 +302,13 @@ impl<'a> Graph<'a> {
                     let child = graph
                         .components
                         .get(component.property("child").as_str()?)?;
-                    labels.push(resolve_text(child.property("text"), data)?);
+                    labels.push(resolve_text(child.property("text"), data)?.to_owned());
                 }
                 "ChoicePicker" => {
-                    // Many options may reference the same long bound value. Check before copying it.
+                    // Many options can expand the same long value. Bound the accumulated labels.
                     let mut available = remaining;
                     for option in component.property("options").as_array()? {
-                        let label = resolve_text(&option["label"], data)?;
+                        let label = super::forms::field_label(&option["label"], data)?;
                         available = available.checked_sub(label.len() + 1)?;
                         labels.push(label);
                     }
