@@ -257,26 +257,27 @@ pub(super) fn searched(
             });
             let available = lookup.computer.filter(|a| current == Some((a.bot, a.control)));
             let blocked = lookup.scope.is_some() && available.is_none()
-                && state.eligible.iter().any(|d| {
-                    let name = d.native.name;
-                    is_computer_tool(name) && access.allows(name) && lookup.query.requests_computer(name)
-                });
+                && !matches!(lookup.query.select(
+                    state.builtins(access).filter(|c| is_computer_tool(c.name)), history,
+                ), super::Selection::NoMatch);
             state.update_computer(available);
-            if blocked {
-                let result = if current.is_none() {
-                    json!({"status":"paused","hint":PAUSED})
-                } else {
-                    json!({"status":"unavailable","hint":UNAVAILABLE})
-                };
-                return ToolResult::success(result.to_string().into()).into();
-            }
-            let result = match &lookup.directory {
+            let mut result = match &lookup.directory {
                 Ok(directory) => state.search(&lookup.query, access, history, directory.as_ref().filter(|_| eligible).map(|d| (d, &request.call.id))),
                 Err(DiscoveryError::Ambiguous) => json!({"status":"ambiguous", "hint":"Ask the user which account or workspace to use."}),
                 Err(DiscoveryError::Unavailable) => json!({"status":"unavailable", "hint":"Check the target ID and reconnect the requested account."}),
                 Err(DiscoveryError::Changed) => json!({"status":"changed", "hint":"MCP connections changed. Search again."}),
                 Err(DiscoveryError::Storage) => return Outcome::refused("MCP directory unavailable. Retry or specify source builtin."),
             };
+            // Keep the discovery contract and any matching non-computer results.
+            if blocked && result["status"] == "no_match" {
+                let (reason, hint) = if current.is_none() {
+                    ("paused", PAUSED)
+                } else {
+                    ("unavailable", UNAVAILABLE)
+                };
+                result["reason"] = reason.into();
+                result["hint"] = hint.into();
+            }
             ToolResult::success(result.to_string().into()).into()
         },
     );

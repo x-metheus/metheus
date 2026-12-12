@@ -382,14 +382,16 @@ async fn execute(
     }
     .map_err(|_| DENIED)?
     .ok_or(DENIED)?;
-    let valid = || async {
-        current().await
-            && store
-                .approval_is_current(Some(approval.revision()), Check::bot_exists(bot))
-                .await
-                .unwrap_or(false)
+    let approved = || async {
+        store
+            .approval_is_current(Some(approval.revision()), Check::bot_exists(bot))
+            .await
+            .unwrap_or(false)
     };
-    if !valid().await {
+    if !current().await {
+        return Err(UNAVAILABLE);
+    }
+    if !approved().await {
         return Err(DENIED);
     }
     let failure = if is_read(name) { UNAVAILABLE } else { UNKNOWN };
@@ -407,7 +409,7 @@ async fn execute(
         .browser(bot, revision, &action)
         .await
         .ok_or(failure)?;
-    if !valid().await {
+    if !current().await || !approved().await {
         return Err(failure);
     }
     if let Some(reservation) = reservation {

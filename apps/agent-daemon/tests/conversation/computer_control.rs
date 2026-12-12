@@ -870,7 +870,8 @@ async fn scheduled_run_reports_takeover_and_cannot_observe_the_paused_bot() {
     hook.accept(&daemon, &client, &json!({"build":1})).await;
     let first = provider.next().await;
     let (run, result) = search(&mut provider, first, "search", json!({"query":WINDOWS})).await;
-    assert_eq!(result["status"], "paused", "{result}");
+    assert_eq!(result["status"], "no_match");
+    assert_eq!(result["reason"], "paused", "{result}");
     assert!(super::scheduled_tasks::tool_definition(&run, WINDOWS).is_none());
     run.tools(&[("read", WINDOWS, json!({}))]).await;
     let run = provider.next().await;

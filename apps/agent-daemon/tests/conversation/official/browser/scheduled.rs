@@ -210,6 +210,53 @@ async fn read_only_run_can_inspect_existing_pages_but_cannot_write_or_navigate()
 }
 
 #[tokio::test]
+async fn executor_loss_during_manual_approval_is_reported_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("executor.sock");
+    let executor = Executor::start(&socket);
+    executor.reply.lock().unwrap()["browser_actions"] = json!(true);
+    let mut provider = Provider::start().await;
+    let daemon = text_browser(&dir, &provider, &socket).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = plan(&daemon, id, &mut provider, "normal").await;
+    let mut events = daemon.events(&client, id, 0).await;
+    hook.accept(&daemon, &client, &json!({})).await;
+    let first = provider.next().await;
+    let run = load_native(&mut provider, first, OPEN).await;
+    tool(run, 0, OPEN, json!({"url":NOTICE})).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["tool"], OPEN);
+    executor.reply.lock().unwrap()["status"] = json!("temporarily_unavailable");
+    let approval_id = pending["id"].as_str().unwrap();
+    client
+        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let run = provider.next().await;
+    assert!(
+        latest_result(&run).contains("Bot Computer unavailable"),
+        "{}",
+        latest_result(&run)
+    );
+    let (run, result) = search(&mut provider, run, "lost", json!({"query":OPEN})).await;
+    assert_eq!(result["status"], "no_match");
+    assert_eq!(result["reason"], "unavailable");
+    assert!(tool_definition(&run, OPEN).is_none());
+    assert!(executor.actions.lock().unwrap().is_empty());
+    run.text("The browser was unavailable before navigation.")
+        .await;
+    run.finish().await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_read_only_run_explains_its_limits_and_stops_for_human_verification() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("executor.sock");
