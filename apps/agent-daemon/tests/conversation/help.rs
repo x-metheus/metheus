@@ -113,6 +113,7 @@ async fn text_only_verification_needs_an_explicit_stop_grant_and_handback() {
         cancel(&daemon, bot, &token, &request).await,
         StatusCode::CONFLICT
     );
+    assert!(provider.calls.try_recv().is_err());
     control.handback(&mut executor, bot).await;
     drop(late);
     let call = provider.next().await;
@@ -137,6 +138,52 @@ async fn cancel(daemon: &Daemon, bot: &str, token: &str, request: &Value) -> Sta
         .await
         .unwrap()
         .status()
+}
+
+#[tokio::test]
+async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let bot = bot_id(&a);
+    let token = pair(&daemon, &client, "helper").await;
+    let (_stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
+    let control = Control::subscribe(&daemon, bot, &token, "controller").await;
+    for (screen, status) in [
+        ("lost", StatusCode::SERVICE_UNAVAILABLE),
+        ("active", StatusCode::CONFLICT),
+    ] {
+        executor.screens.lock().unwrap().insert(
+            bot.into(),
+            json!({"status":"available","screen":screen,"revision":super::Uuid::new_v4()}),
+        );
+        assert_eq!(assist(&control, &request).await, status);
+    }
+    assert_eq!(
+        Control::open(&daemon, bot, &token).await.state["status"],
+        "running"
+    );
+    daemon.stop().await;
+    let daemon = start(dir.path(), &provider).await;
+    let new = Control::open(&daemon, bot, &token).await;
+    assert_eq!(assist(&new, &request).await, StatusCode::CONFLICT);
+    assert_eq!(
+        cancel(&daemon, bot, &token, &request).await,
+        StatusCode::CONFLICT
+    );
+    assert!(
+        timeline_items(&daemon.snapshot(&client, bot).await)
+            .iter()
+            .any(|item| item["help"]["id"] == request
+                && item["help"]["status"] == "stale"
+                && item["settled"] == true)
+    );
+    assert!(provider.calls.try_recv().is_err());
+    assert!(executor.incoming.try_recv().is_err());
+    daemon.stop().await;
 }
 
 #[tokio::test]

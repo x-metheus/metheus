@@ -77,6 +77,7 @@ impl Request {
 }
 
 struct Executor {
+    screens: Screens,
     incoming: mpsc::Receiver<Request>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -91,7 +92,8 @@ impl Executor {
     fn start(path: &Path) -> Self {
         let listener = UnixListener::bind(path).unwrap();
         let (tx, incoming) = mpsc::channel(32);
-        let screens = Screens::default();
+        let registry = Screens::default();
+        let screens = registry.clone();
         let task = tokio::spawn(async move {
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
@@ -122,7 +124,11 @@ impl Executor {
                 }
             }
         });
-        Self { incoming, task }
+        Self {
+            screens: registry,
+            incoming,
+            task,
+        }
     }
 
     async fn expect(&mut self, bot: &str, op: &str) -> Request {
