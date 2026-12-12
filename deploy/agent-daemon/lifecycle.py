@@ -47,7 +47,7 @@ class ScreenPool:
 
     def activity(self, screen):
         self.protect(screen)
-        if screen.desktop and not screen.paused and not screen.fencing and not screen.leases:
+        if screen.desktop and not screen.paused and not screen.fencing and not screen.leases and not screen.web_work:
             def expire():
                 asyncio.create_task(self.reclaim(screen, timer))
 

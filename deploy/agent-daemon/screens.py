@@ -15,7 +15,8 @@ import uuid
 # Isolated mode (-I) excludes even the image's read-only script directory.
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from browser import BrowserView, Chromium
+from browser import BrowserView, Chromium, foreign_download
+import browser_actions
 from lifecycle import ScreenPool
 
 CHROMIUM = Chromium()
@@ -303,6 +304,7 @@ class Screen:
         self.desktop = None
         self.state = "idle"
         self.leases = {}
+        self.web_work = set()
         self.paused = False
         self.controlled = False
         self.fencing = False
@@ -310,6 +312,8 @@ class Screen:
         self.cleanup_uncertain = False
 
     async def work(self, message, reader):
+        if 'path' in message and foreign_download(self.bot, Path(message['path'])):
+            return UNAVAILABLE
         async with self.lock:
             if self.fencing or self.paused or message['revision'] != self.revision:
                 return UNAVAILABLE
@@ -435,13 +439,15 @@ class Screen:
             desktop.browser = None
         if not desktop.browser:
             desktop.browser = BrowserView(CHROMIUM, desktop, self.bot, lambda: self.pool.activity(self))
-        await desktop.browser.open(url)
+        return await desktop.browser.open(url)
 
     def status(self, **fields):
         if self.desktop and self.desktop.browser:
             fields['browser'] = self.desktop.browser.status
         result = dict(fields, status="paused" if self.paused else "available",
-                      revision=self.revision, screen=self.state, application=True)
+                      revision=self.revision, screen=self.state, application=True,
+                      browser_actions=not self.desktop or not self.desktop.browser or
+                      self.desktop.browser.status not in ('lost', 'unavailable'))
         if self in self.pool.waiting:
             result.update(screen="queued", reason="screen_limit")
         return result
@@ -454,10 +460,15 @@ class Screen:
             return UNAVAILABLE
         self.fencing = True
         self.pool.protect(self)
+        for task in self.web_work:
+            task.cancel()
         if self.desktop:
             self.desktop.cancel_application()
             if self.desktop.browser:
                 self.desktop.browser.blocked = True
+                for page in self.desktop.browser.pages.values():
+                    page.handle = str(uuid.uuid4())
+                    page.selection = None
         try:
             async with self.lock:
                 if message["revision"] != self.revision or (not stopping and self.leases):
@@ -527,6 +538,8 @@ class Screen:
             return UNAVAILABLE
         if op in ("stop", "resume"):
             return await self.transition(message)
+        if op in browser_actions.OPERATIONS:
+            return await browser_actions.dispatch(self, message, reader)
         if op in ('shell', 'install', 'read', 'write', 'edit', 'attach'):
             return await self.work(message, reader)
         async with self.lock:
@@ -605,7 +618,7 @@ class Screen:
                 self.pool.protect(self)
                 return self.status()
             if op == "close":
-                if self.leases:
+                if self.leases or self.web_work:
                     return UNAVAILABLE
                 await self.close("idle")
                 return self.status()
