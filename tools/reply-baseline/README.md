@@ -41,6 +41,24 @@ uv run --script tools/reply-baseline/capture.py --lookup-costs HEAD target/looku
 
 In each `report.json`, `profiles` records the visible tools and total definition cost. `initial_and_round_trips` measures the initial system and developer message array, the three reply tools and the `discover_*` definitions as separate subsets. `calls[1].tool_result` on `read-only-trend` measures the Table lookup. Extra round trips count every request after the first, including continuations after `ask_question` or `show_card`. A discovery call and a schema lookup count separately. The scripted sequence checks the cost of the current visibility policy. A change that hides a required tool needs a separately measured discovery step.
 
+### Measured costs
+
+The pinned #369 run and `2f47ea44` used identical scenario JSON and the same 22 initially visible tools. The candidate includes the 20-component catalogs from #384 and the compact tool descriptions from `1f37ea27`. Each row counts compact UTF-8 bytes and estimated `o200k_base` tokens. Subsets overlap with the totals.
+
+| Request content | #369 bytes | #369 tokens | #386 bytes | #386 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Initial system messages | 2,293 | 466 | 2,293 | 466 |
+| All initial tool definitions | 15,941 | 3,310 | 15,916 | 3,309 |
+| Three reply tools | 1,720 | 370 | 1,695 | 369 |
+| `card_components` definition | 333 | 67 | 325 | 70 |
+| Tool Discovery (`discover_scheduled_tasks`) | 287 | 62 | 287 | 62 |
+| Table lookup result | 6,322 | 1,605 | 498 | 128 |
+
+* `channels` took one extra round trip after `ask_question` on both revisions, with zero discovery or catalog calls. Total estimated input was 7,859 and 7,844 tokens, respectively, with 43 output tokens each.
+* `read-only-trend` took two extra round trips on both revisions, one after the Table lookup and one after `show_card`. Neither used discovery. Total estimated input fell from 15,517 to 12,140 tokens with 75 output tokens each. The lookup result appears in both follow-up requests.
+
+Generated IDs and timestamps can shift token counts between runs. For #362 and #364, the measured initial cost of exposing `card_components` is 70 tokens before any retrieval. Both replays leave Core Tool policy unchanged. They provide no estimate of how often a model would choose to discover or call the tool.
+
 ## Independent live replay
 
 Run this manually outside CI under an approved budget. **Finish and freeze the live baseline before comparing any candidate.** Use a disposable isolated environment without personal data, external tools, MCP servers or approval grants. Limit egress to the chosen Provider via a recording gateway. Never store keys, authorization headers, webhook tokens or raw personal prompts in results.

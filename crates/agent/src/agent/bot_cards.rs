@@ -176,7 +176,9 @@ pub(super) fn register(app: &mut App) {
     )
     .add_systems(
         AgentPass,
-        lookup::reuse_visible_definitions.in_set(Stage::Prepare).after(PrepareSystems::Fit),
+        lookup::reuse_visible_definitions
+            .in_set(Stage::Prepare)
+            .after(PrepareSystems::Fit),
     );
 }
 
