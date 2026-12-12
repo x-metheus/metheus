@@ -146,6 +146,10 @@ class Desktop:
                 raise OSError('Cannot verify display')
         if event is not None:
             helper = await self.launch('xdotool', *input_args(event))
+        elif (op == 'input' and not text.isascii() and self.emulator.returncode is None
+              and await self.display('foreground') == self.terminal_window):
+            helper = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'commit',
+                                       str(self.terminal_window), self.text_prefix, stdin=asyncio.subprocess.PIPE)
         elif op == "input":
             # Non-ASCII typing installs temporary X key mappings. Give GTK
             # time to consume each mapping before xdotool reuses it.
@@ -238,8 +242,16 @@ class Desktop:
         # supervisor owns the slave and its own private control pipes only.
         master, slave = os.openpty()
         try:
+            # Bind each possible non-NUL UTF-8 byte (up to F4) to xterm's
+            # literal string action. PropertyNotify stays ordered with key
+            # events even when xterm reads them after xdotool has restored
+            # the keyboard map. No keyboard shortcut invokes these actions.
+            self.text_prefix = 'METHEUS_' + secrets.token_hex(16) + '_'
+            actions = (f'<Prop>{self.text_prefix}{b}:string(0x{b:02x})' for b in range(1, 0xF5))
+            translation = '*VT100.translations: #override ' + r'\n'.join(actions)
             self.emulator = await asyncio.create_subprocess_exec(
                 'xterm', '-title', 'Terminal', '-geometry', '96x32', f'-S{os.ttyname(slave)}/{master}',
+                '-xrm', translation,
                 env=self.env, start_new_session=True, pass_fds=(master,), stderr=asyncio.subprocess.DEVNULL)
             self.terminal = await asyncio.create_subprocess_exec(
                 sys.executable, '-I', str(Path(__file__).with_name('work.py')), str(slave),
@@ -248,8 +260,10 @@ class Desktop:
         finally:
             os.close(master)
             os.close(slave)
-        if await self.terminal.stdout.readline() != b'ready\n':
+        ready = await self.terminal.stdout.readline()
+        if not ready.startswith(b'ready '):
             raise OSError('Shell unavailable')
+        self.terminal_window = int(ready.split()[1])
         local, child = socket.socketpair()
         with child:
             self.display_reader, self.display_writer = await asyncio.open_connection(sock=local, limit=1 << 20)

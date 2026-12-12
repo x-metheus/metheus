@@ -73,9 +73,8 @@ def terminal(fd):
     fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
     settings = termios.tcgetattr(fd)
     # xterm -S writes its window id to the slave on startup.
-    if not os.read(fd, 128).strip():
-        raise OSError('terminal unavailable')
-    token = b'ready\n'
+    window = int(os.read(fd, 128), 16)
+    token = f'ready {window}\n'.encode()
     with selectors.DefaultSelector() as selector:
         selector.register(sys.stdin, selectors.EVENT_READ)
         while not stopping:

@@ -68,7 +68,28 @@ def drain():
     return None
 
 
-if operation == "terminal":
+def commit_terminal_text(window, prefix, text):
+    from Xlib import Xatom
+    from Xlib.error import CatchError
+
+    top = connection.create_resource_object('window', window)
+    widget, = top.query_tree().children
+    atoms = {byte: connection.intern_atom(f'{prefix}{byte}') for byte in set(text)}
+    if foreground() != window:
+        raise OSError('Terminal unavailable')
+    # Each change sends a PropertyNotify, even for repeated bytes. The
+    # property has no payload and does not touch PRIMARY or CLIPBOARD.
+    errors = CatchError()
+    for byte in text:
+        widget.change_property(atoms[byte], Xatom.STRING, 8, b'', onerror=errors)
+    connection.sync()
+    if errors.get_error():
+        raise OSError('Terminal input failed')
+
+
+if operation == 'commit':
+    commit_terminal_text(int(sys.argv[2]), sys.argv[3], sys.stdin.buffer.read())
+elif operation == "terminal":
     import select
     import socket
 
