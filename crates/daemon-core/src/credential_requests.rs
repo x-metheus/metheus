@@ -116,7 +116,8 @@ pub struct Request {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Field {
     pub(crate) name: String,
-    pub(crate) label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     placeholder: Option<String>,
     secret: bool,
@@ -186,10 +187,11 @@ impl RequestDraft {
             .kind
             .required_fields()
             .iter()
-            .filter(|(name, _)| !names.contains(name))
-            .map(|&(name, label)| Field {
+            .copied()
+            .filter(|name| !names.contains(name))
+            .map(|name| Field {
                 name: name.to_owned(),
-                label: label.to_owned(),
+                label: None,
                 placeholder: None,
                 secret: self.kind.is_secret(name),
             })
@@ -206,7 +208,7 @@ impl RequestDraft {
             .map(|field| Field {
                 secret: self.kind.is_secret(&field.name),
                 name: field.name,
-                label: field.label,
+                label: Some(field.label),
                 placeholder: field.placeholder,
             })
             .chain(missing)

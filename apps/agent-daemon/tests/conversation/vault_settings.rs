@@ -124,7 +124,7 @@ async fn paired_settings_rotate_and_clear_vault_fields_across_daemon_restart() {
     assert_eq!(saved_token["allowedHosts"], json!(["api.github.com"]));
     assert_eq!(
         field(&saved_token, "token"),
-        &json!({"name":"token", "label":"token", "secret":true, "hasValue":true})
+        &json!({"name":"token", "secret":true, "hasValue":true})
     );
     assert_eq!(field(&saved_token, "header_name")["value"], "Authorization");
     let saved_login = api.create(login, StatusCode::CREATED).await;

@@ -52,6 +52,80 @@ async fn pair_exchange(
 }
 
 #[tokio::test]
+async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
+    let client = http_client();
+    let token = pair(&daemon, &client, "Mac mini").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut desktop = ReplyStream::new(
+        client
+            .get(&url)
+            .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+            .await
+            .unwrap(),
+    );
+    let ready: Ready = serde_json::from_value(desktop.expect(Ready::EVENT).await).unwrap();
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        client
+            .post(format!("{}/bots/{}/messages", daemon.url, bot_id(&bot)))
+            .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(&json!({"text":"Edit Documents/report.txt on Mac mini."}))
+            .send()
+            .await
+            .unwrap(),
+    );
+    let args =
+        |edits: Value| json!({"device":"Mac mini", "path":"Documents/report.txt", "edits":edits});
+    let mut call = provider.next().await;
+    for (id, edits) in [
+        (1, json!([])),
+        (2, json!([{"old_text":"", "new_text":"note"}])),
+        (
+            3,
+            json!([{"old_text":"old", "new_text":"new"}, {"old_text":"a\r\n", "new_text":"a\n"}]),
+        ),
+    ] {
+        tool(call, id, "desktop_edit", args(edits)).await;
+        call = tokio::select! {
+            request = desktop.expect("request") => panic!("invalid edit reached approval: {request}"),
+            next = provider.next() => next,
+        };
+        assert!(!latest_result(&call).is_empty());
+    }
+    tool(
+        call,
+        4,
+        "desktop_edit",
+        args(json!([{"old_text":"old", "new_text":"new"}])),
+    )
+    .await;
+    let request: Call = serde_json::from_value(desktop.expect("request").await).unwrap();
+    let Operation::Edit(edit) = request.operation else {
+        panic!("expected an edit")
+    };
+    assert_eq!(edit.edits[0].old_text, "old");
+    assert!(!edit.edits[0].replace_all);
+    client
+        .post(format!("{url}/{}/{}", ready.session, request.id))
+        .bearer_auth(&token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .json(&Execution::Denied {})
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    chat_reply(provider.next().await, &mut reply, "Edit declined.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let directory = tempfile::tempdir().unwrap();
     let mac_files = directory.path().join("mac-documents");

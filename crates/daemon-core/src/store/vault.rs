@@ -60,10 +60,10 @@ impl CredentialKind {
         self != Self::Custom
     }
 
-    pub(crate) fn required_fields(self) -> &'static [(&'static str, &'static str)] {
+    pub(crate) fn required_fields(self) -> &'static [&'static str] {
         match self {
-            Self::ApiToken => &[("token", "Token")],
-            Self::Login => &[("username", "Username"), ("password", "Password")],
+            Self::ApiToken => &["token"],
+            Self::Login => &["username", "password"],
             Self::Custom => &[],
         }
     }
@@ -110,7 +110,8 @@ struct Metadata {
 #[serde(rename = "VaultField", rename_all = "camelCase")]
 struct Field {
     name: String,
-    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
     secret: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     has_value: Option<bool>,
@@ -316,7 +317,7 @@ impl VaultStore {
             allow_in_query: false,
         };
         input.apply(&mut metadata)?;
-        for &(name, _) in kind.required_fields() {
+        for &name in kind.required_fields() {
             if !input
                 .fields
                 .iter()
@@ -476,7 +477,7 @@ fn write_fields(
         .transpose()?;
     let mut stmt = tx.prepare_cached(
         "INSERT INTO vault_fields (handle, name, label, secret, public_value, secret_ciphertext)
-         VALUES (?1, ?2, coalesce(?3, ?2), ?4, ?5, ?6)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(handle, name) DO UPDATE SET
             label = coalesce(?3, label),
             public_value = CASE WHEN ?7 THEN excluded.public_value ELSE public_value END,

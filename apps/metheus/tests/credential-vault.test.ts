@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, type VaultCredential } from "../src/lib/agentDaemon.ts";
-import { filterVaultCredentials, vaultCredentialUpdate } from "../src/lib/vaultCredentials.ts";
+import { credentialFieldLabel, filterVaultCredentials, vaultCredentialUpdate } from "../src/lib/vaultCredentials.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 
 const saved: VaultCredential = {
@@ -30,6 +30,22 @@ test("the Credential Vault searches names, descriptions, kinds, and bound hosts"
     expect(filterVaultCredentials([saved], query)).toEqual([saved]);
   }
   expect(filterVaultCredentials([saved], "lumen")).toEqual([]);
+});
+
+test("the vault editor keeps template labels local when updating captured credentials", () => {
+  const credential: VaultCredential = { ...saved, fields: [
+    { name: "username", label: "Username", secret: false, value: "old" },
+    { name: "password", secret: true, hasValue: true },
+  ] };
+  expect(credential.fields.map(field => credentialFieldLabel("ja", credential.kind, field)))
+    .toEqual(["Username", "パスワード"]);
+  const form = loginForm();
+  form.set("field:password", "new");
+  const { update } = vaultCredentialUpdate(form, credential.kind, credential.fields, credential)!;
+  expect(update.fields).toStrictEqual([
+    { name: "username", label: "Username", value: "lumen" },
+    { name: "password", value: "new" },
+  ]);
 });
 
 test("the vault editor preserves omitted secrets, rotates only entered values, and sends explicit clears", async () => {

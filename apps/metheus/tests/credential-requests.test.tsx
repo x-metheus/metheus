@@ -15,6 +15,27 @@ const pending: CredentialRequest = {
   fields: [{ name: "username", label: "Username", secret: false }, { name: "password", label: "Password", secret: true }],
 };
 
+test.each([
+  ["en", "Username", "Password", "API token"],
+  ["ja", "ユーザー名", "パスワード", "API トークン"],
+  ["zh-Hans", "用户名", "密码", "API 令牌"],
+  ["zh-Hant", "使用者名稱", "密碼", "API 權杖"],
+] as const)("%s localizes only daemon-supplied Credential Request fields", (locale, username, password, token) => {
+  const render = (request: CredentialRequest) => renderToStaticMarkup(
+    <DisplayLanguageProvider preferredLanguages={[locale]}>
+      <QueryClientProvider client={new QueryClient()}>
+        <CredentialRequestCard request={request} scope={{ expectedOrigin: "https://daemon.example", connectionGeneration: "0" }} disabled={false} />
+      </QueryClientProvider>
+    </DisplayLanguageProvider>,
+  );
+  const login = render({ ...pending, fields: [{ name: "username", secret: false }, { name: "password", secret: true }] });
+  expect(login).toContain(`>${username}<`);
+  expect(login).toContain(`>${password}<`);
+  expect(render({ ...pending, kind: "api_token", fields: [{ name: "token", secret: true }] })).toContain(`>${token}<`);
+  expect(render(pending)).toContain(">Username<");
+  expect(render(pending)).toContain(">Password<");
+});
+
 test("a terminal credential event closes the native card and later pending replay cannot revive it", () => {
   const feed = createConversationFeed();
   const query = new QueryClient();

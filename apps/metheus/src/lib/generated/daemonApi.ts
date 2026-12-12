@@ -228,7 +228,7 @@ uri: string; scope_revision?: number };
 
 export type Field = {
 	name: string,
-	label: string,
+	label?: string,
 	placeholder?: string,
 	secret: boolean,
 };
@@ -616,7 +616,7 @@ export type VaultCredentialMetadata = {
 
 export type VaultField = {
 	name: string,
-	label: string,
+	label?: string,
 	secret: boolean,
 	hasValue?: boolean,
 	value?: string,

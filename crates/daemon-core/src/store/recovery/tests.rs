@@ -729,6 +729,48 @@ async fn http_receipts_keep_the_request_and_credential_bindings_private() {
 }
 
 #[tokio::test]
+async fn invalid_target_device_edits_cannot_obtain_a_reservation() {
+    use metheus_protocol::target_device::{EditArgs, Operation, Replacement};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let device = Uuid::new_v4();
+    let replacement = |old: &str, new: &str| Replacement {
+        old_text: old.into(),
+        new_text: new.into(),
+        replace_all: false,
+    };
+    for edits in [
+        vec![],
+        vec![replacement("", "note")],
+        vec![replacement("old", "new"), replacement("a\r\n", "a\n")],
+    ] {
+        let args = EditArgs {
+            path: "Documents/report.txt".into(),
+            edits,
+        };
+        let result = store
+            .prepare_desktop_effect(bot, None, device, &Operation::Edit(args.clone()), &[])
+            .await;
+        assert_eq!(result.unwrap_err().code(), "invalid_arguments");
+        store
+            .with_connection(move |db| {
+                let key = effect_key(
+                    db,
+                    EffectScope::Desktop { device },
+                    "desktop_edit",
+                    serde_json::json!(args),
+                )?;
+                assert!(guards_for(db, &key)?.is_empty());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn target_device_shell_guards_isolate_device_and_ordered_field_bindings() {
     use super::dispatch::{DispatchError, Settlement};
     use crate::credential_attachments::Attachment;

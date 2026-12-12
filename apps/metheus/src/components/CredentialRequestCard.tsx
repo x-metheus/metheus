@@ -16,7 +16,8 @@ import { problemField, problemFromError, shellNotice } from "../lib/problems.ts"
 import { daemonQueries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands, type ConnectionScope } from "../lib/generated/bindings.ts";
-import { vaultKindLabels } from "../lib/vaultCredentials.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { credentialFieldLabel, vaultKindLabels } from "../lib/vaultCredentials.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 const terminalLabel = {
@@ -42,6 +43,7 @@ export function CredentialRequestCard(props: Props) {
 
 function CredentialCaptureForm({ request, scope, disabled }: Props) {
   const id = useId();
+  const { locale } = useDisplayLanguage();
   const submitLock = useRef(false);
   const [sending, setSending] = useState(false);
   const [selection, setSelection] = useState<VaultCredential>();
@@ -170,7 +172,7 @@ function CredentialCaptureForm({ request, scope, disabled }: Props) {
               const fieldProblem = problemField(error, `fields.${field.name}`, inputId);
               return <Field key={field.name} data-invalid={fieldProblem.control["aria-invalid"]}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <FieldLabel htmlFor={inputId} className="whitespace-pre-wrap">{field.label}</FieldLabel>
+                  <FieldLabel htmlFor={inputId} className="whitespace-pre-wrap">{credentialFieldLabel(locale, request.kind, field)}</FieldLabel>
                   {!field.secret && <Badge variant="secondary">Visible to Bot</Badge>}
                 </div>
                 <Input id={inputId} name={field.name} data-credential-field type={field.secret ? "password" : "text"}
@@ -192,7 +194,7 @@ function CredentialCaptureForm({ request, scope, disabled }: Props) {
                 actions={{ retry: () => void bindingsPreview.refetch() }} busy={!enabled || bindingsPreview.isFetching} />}
             </Field>
           </> : request.fields.filter(field => !field.secret).map(field => <div key={field.name} className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="whitespace-pre-wrap">{field.label}</span><Badge variant="secondary">Visible to Bot</Badge>
+            <span className="whitespace-pre-wrap">{credentialFieldLabel(locale, request.kind, field)}</span><Badge variant="secondary">Visible to Bot</Badge>
           </div>)}
           {canChangePersistence && <Field orientation="horizontal" data-disabled={!enabled || undefined} data-invalid={persistenceProblem.control["aria-invalid"]}>
             <Switch id={`${id}-one-time`} checked={oneTime} disabled={!enabled} {...persistenceProblem.control}

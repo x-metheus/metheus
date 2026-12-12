@@ -5,7 +5,10 @@ use super::{
 
 enum Action {
     Quiet,
+    Stopped,
     InvalidAfterRetry,
+    FailedBeforeAcknowledgement,
+    Offline,
     ProviderUnavailable,
     RefusedCredential,
 }
@@ -16,8 +19,23 @@ async fn a_quiet_success_completes_the_users_correction() {
 }
 
 #[tokio::test]
+async fn stopping_a_corrected_run_releases_the_correction_without_failure_or_retry() {
+    corrected_run(Action::Stopped).await;
+}
+
+#[tokio::test]
 async fn a_terminal_failure_keeps_the_run_problem_and_fails_only_the_correction() {
     corrected_run(Action::InvalidAfterRetry).await;
+}
+
+#[tokio::test]
+async fn a_terminal_failure_before_acknowledgement_still_fails_the_correction() {
+    corrected_run(Action::FailedBeforeAcknowledgement).await;
+}
+
+#[tokio::test]
+async fn reconnect_after_failure_restores_the_run_without_reissuing_its_notification() {
+    corrected_run(Action::Offline).await;
 }
 
 #[tokio::test]
@@ -72,7 +90,12 @@ async fn corrected_run(action: Action) {
     .await;
     let root = provider.next().await;
     assert!(root.last_message().to_string().contains("Correction sent"));
-    chat_reply(root, &mut stream, "Updated.").await;
+    let pending = if matches!(action, Action::FailedBeforeAcknowledgement) {
+        Some(root)
+    } else {
+        chat_reply(root, &mut stream, "Updated.").await;
+        None
+    };
     let history = daemon.read(&client, id).await;
     let source = history["messages"]
         .as_array()
@@ -82,13 +105,44 @@ async fn corrected_run(action: Action) {
         .unwrap()["id"]
         .as_i64()
         .unwrap();
-    let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
+    let cursor = if pending.is_some() {
+        daemon.snapshot(&client, id).await["cursor"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    } else {
+        stream.cursor.unwrap()
+    };
+    let mut events = daemon.events(&client, id, cursor).await;
     let token = super::super::host_tools::pair(&daemon, &client, "Run desktop").await;
     let mut alerts = daemon.notifications(&client, &token).await;
     reply(active, r#"{"findings":[]}"#).await;
     let revised = provider.next().await;
     assert!(revised.last_message().to_string().contains(correction));
     let problem = match action {
+        Action::Stopped => {
+            let stop = "Stop only this Run.";
+            let mut stream = ReplyStream::new(daemon.send(&client, id, stop).await);
+            provider
+                .next()
+                .await
+                .tools(&[(
+                    "stop",
+                    "stop_work",
+                    json!({"agent":work[0]["agent"], "evidence":stop}),
+                )])
+                .await;
+            let root = provider.next().await;
+            assert!(
+                root.last_message()
+                    .to_string()
+                    .contains("Stopped the current Run")
+            );
+            chat_reply(root, &mut stream, "Stopped.").await;
+            assert_eq!(daemon.snapshot(&client, id).await["work"], json!([]));
+            None
+        }
         Action::Quiet => {
             reply(revised, r#"{"findings":[]}"#).await;
             None
@@ -119,20 +173,34 @@ async fn corrected_run(action: Action) {
             attempt.server_error().await;
             Some("turn_provider_unavailable")
         }
-        Action::InvalidAfterRetry => {
+        Action::InvalidAfterRetry | Action::FailedBeforeAcknowledgement | Action::Offline => {
             reply(revised, "Invalid findings.").await;
             let replacement = provider.next().await;
             assert!(replacement.last_message().to_string().contains(correction));
             assert_eq!(
                 daemon.snapshot(&client, id).await["work"][0]["status"],
-                "waiting"
+                if pending.is_some() {
+                    "running"
+                } else {
+                    "waiting"
+                }
             );
-            reply(replacement, "Still invalid.").await;
+            if matches!(action, Action::Offline) {
+                drop(alerts);
+                reply(replacement, "Still invalid.").await;
+                super::wait_for_failures(&daemon, &client, id, 1).await;
+                alerts = daemon.notifications(&client, &token).await;
+            } else {
+                reply(replacement, "Still invalid.").await;
+            }
             Some("scheduled_action_invalid_findings")
         }
     };
     if problem.is_some() {
         super::wait_for_failures(&daemon, &client, id, 1).await;
+        if let Some(root) = pending {
+            chat_reply(root, &mut stream, "Updated.").await;
+        }
         assert_eq!(daemon.snapshot(&client, id).await["work"], json!([]));
     }
     let mut states = Vec::new();
@@ -155,7 +223,11 @@ async fn corrected_run(action: Action) {
             assert_eq!(list["failures"], json!([]));
         }
         Some(problem) => {
-            assert_eq!(states, ["waiting", "failed"]);
+            if matches!(action, Action::FailedBeforeAcknowledgement) {
+                assert_eq!(states, ["failed"]);
+            } else {
+                assert_eq!(states, ["waiting", "failed"]);
+            }
             assert_eq!(terminal["work"]["problem"]["code"], "turn_bot_failed");
             assert_eq!(list["failures"].as_array().unwrap().len(), 1);
             assert_eq!(list["failures"][0]["problem"]["code"], problem);
@@ -166,16 +238,33 @@ async fn corrected_run(action: Action) {
         daemon.retry_work(&client, id, source).await,
         StatusCode::CONFLICT
     );
-    assert_eq!(
-        transcript(&daemon.read(&client, id).await),
-        [
-            ("user", request),
-            ("assistant", "Saved."),
-            ("user", correction),
-            ("assistant", "Updated.")
-        ]
-    );
-    if problem.is_none() {
+    let mut expected = vec![
+        ("user", request),
+        ("assistant", "Saved."),
+        ("user", correction),
+        ("assistant", "Updated."),
+    ];
+    if matches!(action, Action::Stopped) {
+        expected.extend([("user", "Stop only this Run."), ("assistant", "Stopped.")]);
+    }
+    assert_eq!(transcript(&daemon.read(&client, id).await), expected);
+    if matches!(action, Action::Offline) {
+        // Paired devices restore the drawer over HTTP. Conversation Sync starts
+        // live at caught_up, even though the original notification is durable.
+        let restored: serde_json::Value = client
+            .get(format!("{}/bots/{id}/scheduled-tasks", daemon.url))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(restored["failures"], list["failures"]);
+    }
+    if problem.is_none() || matches!(action, Action::Offline) {
         // The next published finding bounds the quiet interval without a timing assertion.
         let after_quiet = daemon.snapshot(&client, id).await["cursor"]
             .as_str()
@@ -199,6 +288,37 @@ async fn corrected_run(action: Action) {
         assert_eq!(notice["bot"], id);
     }
     daemon.stop().await;
+    if matches!(action, Action::Offline) {
+        use metheus_daemon_core::store::{Store, notifications::LiveEvent};
+        let saved = async || {
+            let store = Store::open(&db).unwrap();
+            let events = store.live_events_after(cursor).await.unwrap();
+            let [
+                LiveEvent::Notification(failure),
+                LiveEvent::Notification(next),
+            ] = events.as_slice()
+            else {
+                panic!("expected exactly one failure and the subsequent finding");
+            };
+            assert_eq!(json!(next)["kind"], "background_result");
+            json!(failure)
+        };
+        let original = saved().await;
+        assert_eq!(original["bot"], id);
+        assert_eq!(original["kind"], "actionable_failure");
+        assert_eq!(original["destination"], "scheduled_tasks");
+        assert!(
+            original["sequence"]
+                .as_str()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap()
+                > cursor
+        );
+        let daemon = Daemon::start(&db, &provider).await;
+        daemon.stop().await;
+        assert_eq!(saved().await, original);
+    }
     if matches!(action, Action::ProviderUnavailable) {
         let daemon = Daemon::start(&db, &provider).await;
         let restored = scheduled_tasks_list(&daemon, &client, id).await;

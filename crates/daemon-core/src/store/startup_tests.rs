@@ -60,7 +60,7 @@ async fn requests_without_a_live_scope_stay_vault_only_through_restart() {
         expected["fields"],
         json!([
             {"name":"custom", "label":"Custom", "secret":true},
-            {"name":"token", "label":"Token", "secret":true}
+            {"name":"token", "secret":true}
         ])
     );
     drop(store);

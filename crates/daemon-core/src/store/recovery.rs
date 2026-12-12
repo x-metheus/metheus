@@ -422,7 +422,11 @@ pub(crate) fn transfer_effect_receipts(
 ) -> Result<()> {
     if previous != replacement {
         copy_effect_receipts(tx, bot, previous, replacement)?;
-        clear_effect_receipts(tx, bot, previous)?;
+        // A retry takes its in-flight reservations with it, but coalesced
+        // messages still waiting on the old Turn keep their completed effects.
+        if !matches!(previous, ReceiptOwner::Turn(turn) if super::work::needs_receipts(tx, turn)?) {
+            clear_effect_receipts(tx, bot, previous)?;
+        }
         if let (ReceiptOwner::Turn(previous), ReceiptOwner::Turn(replacement)) =
             (previous, replacement)
         {

@@ -35,6 +35,13 @@ pub struct Settlement {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 pub struct SubagentId(pub Uuid);
 
+impl SubagentId {
+    /// All attempts of a Scheduled Task Run share its logical Subagent.
+    pub fn scheduled(run: Uuid) -> Self {
+        Self(run)
+    }
+}
+
 /// A single request to a Subagent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 pub struct DelegationId(pub Uuid);
@@ -55,10 +62,19 @@ pub struct ReportCoverage {
 }
 
 struct CoveredWork {
-    request: DelegationId,
+    row_id: i64,
     message: i64,
     turn: Uuid,
     waiting: bool,
+}
+
+fn read_covered(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoveredWork> {
+    Ok(CoveredWork {
+        row_id: row.get(0)?,
+        message: row.get(1)?,
+        turn: Uuid::from_bytes(row.get(2)?),
+        waiting: row.get(3)?,
+    })
 }
 
 /// Recheck ownership in each transaction. A retired or mismatched named request
@@ -69,7 +85,7 @@ fn covered_work(
     reports: &[ReportCoverage],
 ) -> Result<Vec<CoveredWork>> {
     let mut select = db.prepare_cached(
-        "SELECT w.message_id, w.turn_id, w.status = 'waiting'
+        "SELECT d.id, w.message_id, w.turn_id, w.status = 'waiting'
          FROM conversation_delegations d JOIN conversation_work w ON w.message_id = d.message_id
          JOIN messages m ON m.id = w.message_id AND m.bot_id = d.bot_id
          WHERE d.bot_id = ?1 AND d.agent = ?2 AND d.request = ?3
@@ -81,14 +97,7 @@ fn covered_work(
             select
                 .query_row(
                     params![bot.as_bytes(), report.named.agent, request],
-                    |row| {
-                        Ok(CoveredWork {
-                            request,
-                            message: row.get(0)?,
-                            turn: Uuid::from_bytes(row.get(1)?),
-                            waiting: row.get(2)?,
-                        })
-                    },
+                    read_covered,
                 )
                 .optional()
         };
@@ -487,16 +496,16 @@ impl Store {
                     [source.message_id],
                     |row| Ok((read_turn(row, 0)?, row.get::<_, Option<i64>>(1)?)),
                 )?;
-                if let (Some(previous), Some(leader)) = (previous, leader) {
-                    ensure!(leader == source.message_id, "only the continuation leader can start work");
-                    recovery::transfer_effect_receipts(&tx, source.bot, ReceiptOwner::Turn(previous), ReceiptOwner::Turn(turn))?;
-                }
                 let mut update = tx.prepare_cached(
                     "UPDATE conversation_work SET status = 'running', turn_id = ?2
                      WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id",
                 )?;
                 let ids = update.query_map(params![source.message_id, turn.as_bytes()], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
+                if let (Some(previous), Some(leader)) = (previous, leader) {
+                    ensure!(leader == source.message_id, "only the continuation leader can start work");
+                    recovery::transfer_effect_receipts(&tx, source.bot, ReceiptOwner::Turn(previous), ReceiptOwner::Turn(turn))?;
+                }
                 started.extend(ids);
             }
             for &message_id in &started {
@@ -518,7 +527,7 @@ impl Store {
             for previous in previous_turns {
                 let from = ReceiptOwner::Turn(previous);
                 let to = ReceiptOwner::Turn(turn);
-                if has_active_work(&tx, previous)? {
+                if needs_receipts(&tx, previous)? {
                     // Coalesced inputs can be waiting for reports from different Subagents.
                     recovery::copy_effect_receipts(&tx, bot, from, to)?;
                 } else {
@@ -600,13 +609,21 @@ struct FailedTurn {
     message_id: Option<i64>,
 }
 
-pub(super) fn has_active_work(db: &Connection, turn: Uuid) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM conversation_work
-         WHERE turn_id = ?1 AND status IN ('running', 'waiting'))",
-        [turn.as_bytes()],
-        |row| row.get(0),
-    )
+/// A Turn can own several messages at different stages of recovery.
+pub(super) fn needs_receipts(db: &Connection, turn: Uuid) -> rusqlite::Result<bool> {
+    let mut query = db.prepare_cached(
+        "SELECT status, problem FROM conversation_work WHERE turn_id = ?1 AND status != 'completed'",
+    )?;
+    let mut rows = query.query([turn.as_bytes()])?;
+    while let Some(row) = rows.next()? {
+        let status = row.get_ref(0)?.as_str()?;
+        if matches!(status, "queued" | "running" | "waiting" | "interrupted")
+            || retryable_work(status, row.get_ref(1)?.as_str_or_null()?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn has_partial_progress(db: &Connection, bot: Uuid, turn: Uuid) -> Result<bool> {
@@ -639,12 +656,63 @@ pub(super) fn settle_report(
     )
 }
 
+/// Unlike a Subagent failure the Bot can handle, a terminal Run failure is
+/// final for its corrections. Record it even if the Bot is still acknowledging
+/// the change or the same message is waiting on other Delegations.
+pub(super) fn settle_run(
+    db: &rusqlite::Transaction<'_>,
+    bot: Uuid,
+    correction: ReportCoverage,
+    outcome: Result<(), TurnFailure>,
+) -> Result<Vec<i64>> {
+    let covered = covered_work(db, bot, &[correction])?;
+    if let Err(failure) = outcome {
+        let problem = serde_json::to_string(&failure.problem())?;
+        for work in &covered {
+            db.execute(
+                "UPDATE conversation_work SET problem = ?2 WHERE message_id = ?1",
+                params![work.message, problem],
+            )?;
+        }
+    }
+    settle_covered(db, bot, Settlement::default(), None, outcome, covered)
+}
+
+/// A user stop retires every request to this Run. There is no report to deliver
+/// and no failure to retry. Other Subagents can still owe the same message work.
+pub(super) fn stop_run(db: &rusqlite::Transaction<'_>, bot: Uuid, run: Uuid) -> Result<Vec<i64>> {
+    let mut query = db.prepare_cached(
+        "SELECT d.id, w.message_id, w.turn_id, w.status = 'waiting'
+         FROM conversation_delegations d JOIN conversation_work w ON w.message_id = d.message_id
+         WHERE d.bot_id = ?1 AND d.agent = ?2 AND w.status IN ('waiting', 'running')",
+    )?;
+    let covered = query
+        .query_map(
+            params![bot.as_bytes(), SubagentId::scheduled(run)],
+            read_covered,
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    settle_covered(db, bot, Settlement::default(), None, Ok(()), covered)
+}
+
 pub(super) fn settle(
+    db: &rusqlite::Transaction<'_>,
+    bot: Uuid,
+    work: Settlement,
+    turn_id: Option<Uuid>,
+    outcome: Result<(), TurnFailure>,
+) -> Result<Vec<i64>> {
+    let covered = covered_work(db, bot, &work.reports)?;
+    settle_covered(db, bot, work, turn_id, outcome, covered)
+}
+
+fn settle_covered(
     db: &rusqlite::Transaction<'_>,
     bot: Uuid,
     mut work: Settlement,
     turn_id: Option<Uuid>,
     outcome: Result<(), TurnFailure>,
+    covered: Vec<CoveredWork>,
 ) -> Result<Vec<i64>> {
     if let Some(turn) = turn_id {
         let mut query = db.prepare_cached(
@@ -663,14 +731,14 @@ pub(super) fn settle(
             Some(serde_json::to_string(&failure.problem())?),
         ),
     };
-    let mut direct_turns = BTreeSet::new();
-    for covered in covered_work(db, bot, &work.reports)? {
+    let mut owners = BTreeSet::from_iter(turn_id);
+    for covered in covered {
         if turn_id.is_some_and(|turn| turn != covered.turn) {
             continue;
         }
         db.execute(
-            "DELETE FROM conversation_delegations WHERE bot_id = ?1 AND request = ?2",
-            params![bot.as_bytes(), covered.request],
+            "DELETE FROM conversation_delegations WHERE bot_id = ?1 AND id = ?2",
+            params![bot.as_bytes(), covered.row_id],
         )?;
         if turn_id.is_none() {
             // A result can arrive while the Bot is still answering the user.
@@ -678,7 +746,7 @@ pub(super) fn settle(
             if !covered.waiting {
                 continue;
             }
-            direct_turns.insert(covered.turn);
+            owners.insert(covered.turn);
         }
         work.started.push(covered.message);
     }
@@ -689,8 +757,10 @@ pub(super) fn settle(
         let state: Option<String> = db
             .query_row(
                 "UPDATE conversation_work SET (status, problem) = (
-                    SELECT CASE WHEN waiting THEN 'waiting' ELSE ?2 END,
-                           CASE WHEN waiting THEN NULL ELSE ?3 END
+                    SELECT CASE WHEN waiting THEN 'waiting'
+                                WHEN ?2 = 'completed' AND problem IS NOT NULL THEN 'failed'
+                                ELSE ?2 END,
+                           CASE WHEN waiting THEN problem ELSE COALESCE(?3, problem) END
                     FROM (SELECT (?2 = 'completed' OR ?4) AND EXISTS (
                         SELECT 1 FROM conversation_delegations WHERE message_id = ?1
                     ) AS waiting)
@@ -724,11 +794,6 @@ pub(super) fn settle(
             )?;
         }
     }
-    for turn in direct_turns {
-        if !has_active_work(db, turn)? {
-            recovery::clear_effect_receipts(db, bot, ReceiptOwner::Turn(turn))?;
-        }
-    }
     if let Some(id) = work.undelivered {
         let status = if terminal == "interrupted" {
             "interrupted"
@@ -737,14 +802,22 @@ pub(super) fn settle(
         };
         let mut update = db.prepare_cached(
             "UPDATE conversation_work SET status = ?2, problem = ?3
-             WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id",
+             WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id, turn_id",
         )?;
         let ids = update
-            .query_map(params![id, status, problem], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<i64>>>()?;
-        for message_id in ids {
+            .query_map(params![id, status, problem], |row| {
+                Ok((row.get(0)?, read_turn(row, 1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (message_id, previous) in ids {
+            owners.extend(previous);
             status_event(db, UserMessageSource { bot, message_id }, status, true)?;
             finished.push(message_id);
+        }
+    }
+    for owner in owners {
+        if !needs_receipts(db, owner)? {
+            recovery::clear_effect_receipts(db, bot, ReceiptOwner::Turn(owner))?;
         }
     }
     Ok(finished)

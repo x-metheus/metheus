@@ -17,6 +17,7 @@ use crate::credential_attachments::Attachment;
 use crate::host_tools::{EDIT, SHELL, WRITE, WorkspaceEdit, WorkspaceShell, WorkspaceWrite};
 
 pub enum DispatchError {
+    InvalidArguments,
     AlreadyRunning,
     OutcomeUnknown,
     Stale,
@@ -26,6 +27,7 @@ pub enum DispatchError {
 impl fmt::Debug for DispatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InvalidArguments => "InvalidArguments",
             Self::AlreadyRunning => "AlreadyRunning",
             Self::OutcomeUnknown => "OutcomeUnknown",
             Self::Stale => "Stale",
@@ -37,6 +39,7 @@ impl fmt::Debug for DispatchError {
 impl fmt::Display for DispatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InvalidArguments => "Invalid desktop edit. Supply nonempty matches and replacements that change the text.",
             Self::AlreadyRunning => "An identical operation is already running. Wait for it to settle.",
             Self::OutcomeUnknown => "The operation may already have taken effect. Verify external state or consult the user in chat. Invoking the same operation again requires fresh manual approval.",
             Self::Stale => "The operation's approval or credential binding changed before dispatch. Review the Credential Vault in Desktop Settings or make a fresh Credential Request if needed.",
@@ -66,6 +69,7 @@ impl DispatchError {
 
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::InvalidArguments => "invalid_arguments",
             Self::AlreadyRunning => "already_running",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Stale => "effect_approval_stale",
@@ -216,7 +220,25 @@ impl Store {
     ) -> Result<Option<EffectPermit>, DispatchError> {
         let (name, arguments) = match operation {
             Operation::Read(_) => return Ok(None),
-            Operation::Edit(args) => ("desktop_edit", serde_json::json!(args)),
+            Operation::Edit(args) => {
+                // Validate text exactly as the native executor will, without applying
+                // the daemon's filesystem policy to a path on another device.
+                metheus_local_tools::EditArgs {
+                    path: args.path.clone().into(),
+                    edits: args
+                        .edits
+                        .iter()
+                        .map(|edit| metheus_local_tools::Replacement {
+                            old_text: edit.old_text.clone(),
+                            new_text: edit.new_text.clone(),
+                            replace_all: edit.replace_all,
+                        })
+                        .collect(),
+                }
+                .validate_replacements()
+                .map_err(|_| DispatchError::InvalidArguments)?;
+                ("desktop_edit", serde_json::json!(args))
+            }
             Operation::Write(args) => ("desktop_write", serde_json::json!(args)),
             Operation::Shell(args) => {
                 let mut arguments = serde_json::json!(args);
@@ -404,6 +426,7 @@ impl EffectPermit {
                 call,
             }),
             replaced_unknown,
+            tracked_turn: self.tracked_turn.is_some(),
             owner: self.owner,
             effect: self.effect,
             store,
@@ -467,6 +490,7 @@ pub enum Settlement {
 pub struct Reservation {
     id: Option<GuardId>,
     replaced_unknown: bool,
+    tracked_turn: bool,
     owner: Option<ReceiptOwner>,
     effect: EffectKey,
     store: Store,
@@ -477,6 +501,7 @@ impl Reservation {
     pub async fn settle(mut self, settlement: Settlement) -> Result<(), DispatchError> {
         let id = self.id.expect("reservation is live until settled");
         let owner = self.owner;
+        let tracked_turn = self.tracked_turn;
         let effect = self.effect.clone();
         // A rejected repeat cannot establish what happened during the original attempt.
         let settlement = match settlement {
@@ -492,11 +517,17 @@ impl Reservation {
                 Settlement::Completed | Settlement::Rejected => {
                     if let (Settlement::Completed, Some(owner)) = (settlement, owner) {
                         let current = match owner {
-                            ReceiptOwner::Turn(_) => tx.query_row(
-                                "SELECT receipt_turn_id FROM external_effect_guards WHERE bot_id = ?1 AND call_id = ?2",
-                                params![id.bot.as_bytes(), id.call.as_bytes()],
-                                |row| row.get::<_, Option<[u8; 16]>>(0),
-                            )?.map_or(Some(owner), |turn| Some(ReceiptOwner::Turn(Uuid::from_bytes(turn)))),
+                            ReceiptOwner::Turn(original) => {
+                                let turn = tx.query_row(
+                                    "SELECT receipt_turn_id FROM external_effect_guards WHERE bot_id = ?1 AND call_id = ?2",
+                                    params![id.bot.as_bytes(), id.call.as_bytes()],
+                                    |row| row.get::<_, Option<[u8; 16]>>(0),
+                                )?.map_or(original, Uuid::from_bytes);
+                                // A late effect must follow a handoff without recreating a
+                                // receipt after the last message has settled.
+                                (!tracked_turn || crate::store::work::needs_receipts(&tx, turn)?)
+                                    .then_some(ReceiptOwner::Turn(turn))
+                            }
                             // An Action can settle late after its Run has already ended.
                             ReceiptOwner::ScheduledRun(run) => {
                                 super::super::scheduled_tasks::run_is_active(&tx, id.bot, run)?.then_some(owner)
