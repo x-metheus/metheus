@@ -196,7 +196,9 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Compose UI from root. Unique IDs. Pair Icons with Text. Refresh via card_id, base_revision, updates, components [], data {}.",
+        "Visualize trends, compare records/images or coordinate inputs. Prefer ask_question for simple choices. \
+         Card alone or with complementary text. Unique IDs from root. Pair Icons with Text. \
+         Refresh via card_id, base_revision, updates, components [], data {}.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -205,7 +207,7 @@ pub(super) fn register(app: &mut App) {
     ).add_observer(refresh::stage_refresh);
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Fetch only missing show_card schemas or a reply example. Reuse visible results.",
+        "Fetch only missing show_card schemas or a reply example.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },

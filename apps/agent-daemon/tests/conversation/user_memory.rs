@@ -603,7 +603,7 @@ fn assert_tool_result(call: &ProviderCall, expected: &str) {
     );
 }
 
-fn system_prompt(call: &ProviderCall) -> &str {
+pub(super) fn system_prompt(call: &ProviderCall) -> &str {
     call.body["messages"]
         .as_array()
         .and_then(|messages| messages.iter().find(|message| message["role"] == "system"))
