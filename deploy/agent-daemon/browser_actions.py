@@ -26,7 +26,9 @@ HUMAN = '''
         /captcha|verify you are human|人机验证|验证码/i.test(text) ||
         (!text.trim() && root.querySelector('canvas, video, img:not([alt]), iframe'));
     const body = document.body?.innerText || '';
-    const needsHuman = challenge(document, body) || document.querySelector(':modal, [aria-modal=true]');
+    const modal = '[aria-modal="true" i]';
+    const needsHuman = challenge(document, body) || document.querySelector(':modal') ||
+        Array.from(document.querySelectorAll(modal)).some(n => n.checkVisibility({visibilityProperty:true}));
 '''
 
 # One cancellable deadline for all probes. A controlling service worker could
@@ -116,14 +118,21 @@ READ = '''function(snapshot) {''' + CONTROLS + '''
     const nodes = Array.from(document.querySelectorAll('input, textarea, button, a[href], select'))
         .filter(available).slice(0,64);
     // Closing a dialog does not restore the authority of an earlier read.
-    // Observe the open attribute even if it changed twice in one script turn.
+    // A custom dialog may be mounted but hidden between uses. Invalidate
+    // handles even if the dialog appeared and closed in a single script turn.
+    const containsModal = n => n.nodeType === 1 && (n.matches(modal) || n.querySelector(modal));
+    const changedModal = r => r.type === 'childList'
+        ? Array.from(r.addedNodes).some(containsModal) || Array.from(r.removedNodes).some(containsModal)
+        : r.attributeName === 'aria-modal' || (r.target.localName === 'dialog' && r.attributeName === 'open') ||
+            containsModal(r.target);
     const observer = new MutationObserver(records => {
-        if (records.some(r => r.target.localName === 'dialog' || r.attributeName === 'aria-modal')) {
+        if (records.some(changedModal)) {
             observer.disconnect();
             self.metheus = null;
         }
     });
-    observer.observe(document, {subtree:true, attributeFilter:['open','aria-modal']});
+    observer.observe(document, {subtree:true, childList:true,
+        attributeFilter:['open','aria-modal','hidden','class','style']});
     self.metheus = {snapshot, nodes, observer, html:nodes.map(n => n.outerHTML)};
     return {text:body.slice(0,8000), elements:nodes.map(n => ({
         kind:n.type || n.localName, href:n.localName === 'a' ? n.href : '',

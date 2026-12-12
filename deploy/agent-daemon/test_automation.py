@@ -9,8 +9,9 @@ import subprocess
 import sys
 import unittest
 
+from test_application import GTK
 from test_lifecycle import SessionTest, identifier
-from test_screens import TERMINALS
+from test_screens import CRASH, TERMINALS
 
 
 # A synthetic coding task. The launcher exits, the agent leads its own session
@@ -74,6 +75,68 @@ for path in [{self.path!r}, os.environ['XDG_RUNTIME_DIR'] + '/bus', '/home/daemo
 PY'''
         response = await self.request(bot, 'shell', revision, command=script)
         self.assertEqual(response['result']['output'], 'True\nblocked\nblocked\nblocked\n')
+
+    async def held_readback(self, bot, lease=None):
+        await self.start(limit=1)
+        before = terminals()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        if lease:
+            await self.request(bot, 'retain', revision, kind='viewer', lease=lease)
+        state = Path(self.path).with_name('A')
+        gtk = await asyncio.create_subprocess_exec(sys.executable, '-I', '-c', GTK, 'A', state,
+                                                   env=os.environ | env)
+
+        async def cleanup():
+            if gtk.returncode is None:
+                gtk.kill()
+            await gtk.wait()
+
+        self.addAsyncCleanup(cleanup)
+        async with asyncio.timeout(8):
+            while not state.exists():
+                await asyncio.sleep(.02)
+            while True:
+                reply = await self.request(bot, 'controls', revision)
+                note = next((item for item in reply['controls'] if item['name'] == 'Note A'), None)
+                if note:
+                    break
+                await asyncio.sleep(.02)
+            # The fixture records the edit and stops before answering AT-SPI.
+            state.with_suffix('.block').touch()
+            typing = asyncio.create_task(self.request(bot, 'type_text', revision,
+                                                       element=note['element'], text='甲'))
+            while json.loads(state.read_text())[0] != '甲':
+                await asyncio.sleep(.01)
+        self.assertFalse(typing.done())
+        return revision, env, gtk, typing
+
+    async def test_display_lost_during_readback_stays_lost_under_pressure(self):
+        bot = identifier()
+        _, env, _, typing = await self.held_readback(bot)
+        crash = await asyncio.create_subprocess_exec(sys.executable, '-I', '-c', CRASH, env=os.environ | env)
+        self.assertEqual(await crash.wait(), 0)
+        await typing
+        await self.wait_screen(bot, 'lost')
+        # Loss is visible while the old display is still being torn down.
+        second = identifier()
+        await self.request(second, 'open', (await self.request(second))['revision'])
+        await self.wait_screen(second, 'active')
+        await self.open(identifier())
+        self.clock.advance(901)
+        self.assertEqual((await self.request(bot))['screen'], 'lost')
+
+    async def test_readback_after_viewer_release_admits_waiting_screen(self):
+        bot, waiting, lease = identifier(), identifier(), identifier()
+        revision, _, gtk, typing = await self.held_readback(bot, lease)
+        other = (await self.request(waiting))['revision']
+        self.assertEqual((await self.request(waiting, 'open', other))['screen'], 'queued')
+        await self.request(bot, 'release', revision, lease=lease)
+        self.assertEqual((await self.request(waiting))['screen'], 'queued')
+        gtk.send_signal(signal.SIGCONT)
+        self.assertEqual((await typing).get('effect'), 'verified')
+        await self.wait_screen(waiting, 'active')
+        self.assertEqual((await self.request(bot))['screen'], 'idle')
 
     async def test_exiting_the_terminal_does_not_lose_the_desktop(self):
         await self.start()
