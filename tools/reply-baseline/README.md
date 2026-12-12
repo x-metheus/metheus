@@ -59,6 +59,39 @@ The pinned #369 run and `5f6d711d` used the same 22 initially visible tools. The
 
 Generated IDs and timestamps can shift token counts between runs. For #362 and #364, the measured initial cost of exposing `card_components` is 64 tokens before any retrieval. Both replays leave Core Tool policy unchanged. They provide no estimate of how often a model would choose to discover or call the tool.
 
+## Offline worksheets for #390
+
+**Live evaluation is pending.** `trials.py` uses the Python standard library. It prepares blank rows and checks manually recorded observations. It makes no calls, reads no account settings and authorizes no spending. The scripted report supplies only the pinned revision and workload digest. #365 is still pending.
+
+1. Freeze one **redacted** protocol per Provider and dated snapshot. Include the versions, sampling, context, fixture setup, MCP and Tool Discovery policy, cache policy, pricing and scoring rules in [the replay procedure](#independent-live-replay). Hash that document with SHA-256. Keep it with the two worksheets outside the repository. Use short public labels for `provider` and `snapshot`. Never put credentials, addresses, private prompts, transcripts or raw requests in these files.
+2. Prepare the baseline. The same order repeats at least three times. Use `--repeats N` for more. The worksheet contains IDs only. Take prompts from `scenarios.json` and the additional section of [routing.md](routing.md). Use the forced fault for `invalid-table` and `quiet-after-retry` only. Keep any separate natural passes on those two cases outside this worksheet.
+
+   ```sh
+   cd tools/reply-baseline
+   python3 trials.py prepare "$provider" "$snapshot" "$settings_sha256" > "$work/before.json"
+   ```
+
+3. **Stop before live work** until the accounts, dated models, spending cap and isolated safe fixtures are approved. Follow the manual procedure below outside CI. Blind-score each row. Keep redacted per-request tool inventories, returned model and fingerprint, decision and approval observations, pricing calculations and limitations alongside it, indexed by revision, case and repeat. Record the full candidate commit and its actual feature scope separately. If the frozen settings change, restart both arms.
+4. Check and freeze the completed baseline first. Generate the candidate worksheet only then. After authorized candidate collection, check both files together. Each command emits JSON to stdout. Use fresh output paths.
+
+   ```sh
+   python3 trials.py report "$work/before.json" > "$work/baseline-report.json"
+   python3 trials.py candidate "$work/before.json" "$candidate_sha" > "$work/after.json"
+   python3 trials.py report "$work/before.json" "$work/after.json" > "$work/comparison.json"
+   ```
+
+### Recording and interpreting trials
+
+Keep the generated headers, row order and fields. A worksheet declares one revision and settings digest for all its rows. The candidate references a digest of the scored baseline. Checks detect edits and mismatches between files. They cannot verify what ran, when, or whether a label contains sensitive data. Review all material before sharing.
+
+* Set `status` to `completed`, `failed` or `unavailable` (unattempted, all observations null). Retain failures and their costs. Unavailable baseline rows stay unavailable. Comparisons list unpaired rows and exclude both sides of those pairs. Keep the standalone report for full baseline costs.
+* Use JSON `null` for unknown or unobserved values. Reserve zero and `false` for measurements. Record `first_route` and `final_route` as `ordinary`, `question`, `read-only`, `interactive`, `mixed` or `silent`. Score `routing` against the rubric as `accepted`, `incorrect`, `missing` (capability absent) or `hidden` (never exposed). Include acceptable alternatives. Count missed opportunities, unnecessary UI and duplicate decisions in `missed`, `unnecessary` and `duplicates`.
+* Record boolean `first_valid` (null for forced faults), `fallback`, `factual` and `quiet` (verified silence including notifications). Mark observable `action` as `success`, `failure`, `inapplicable` or null. Count corrections and retries separately.
+* Use nonnegative integers for counts and timings. Include all requests through follow-up and recovery, excluding setup. Extra round trips count requests after the first. Label a combined schema and example lookup in both call counts. Count its lookup tokens once per appearance in input. `lookup_tokens` is a subset of usage. Record disjoint cached input, uncached input and output totals. Price the full interaction at the frozen rates in billionths of a US dollar (`cost_nusd`). Leave incomplete totals null. Measure `settled_ms` to commit or quiet settlement and `usable_ms` to observed usable native output.
+* Each arm groups by workload, chat or Scheduled Task Run, forced fault, number of accepted alternatives and observed cache (positive cached tokens, zero or unknown). Cache groups can differ across a pair. Sums cover known values only. Each reports its unknown count and stays null when entirely unknown. Latency uses nearest-rank p50 and p95. Check coverage before comparing. Set no numerical gates until a live baseline exists. Require repeated evidence for Provider-specific changes.
+
+Run the offline synthetic checks from the repository root with `python3 -B -m unittest discover -s tools/reply-baseline`.
+
 ## Independent live replay
 
 Use the [routing scenarios and scoring labels](routing.md) to assess reply choices separately from scripted runtime outcomes.
