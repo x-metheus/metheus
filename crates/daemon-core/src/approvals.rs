@@ -224,6 +224,8 @@ pub enum ReviewArguments {
     BotComputerExplicit,
     BotComputerControls,
     BotComputerApplication(Value),
+    /// A Run may navigate or inspect only with a matching rule or confirmation.
+    ScheduledBrowser(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),

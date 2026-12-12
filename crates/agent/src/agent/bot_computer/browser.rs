@@ -21,6 +21,10 @@ const UPLOAD: &str = "bot_computer_browser_upload";
 const UNKNOWN: &str = "Browser effect uncertain. Inspect the page and verify the account and previous effects. Ask before repeating a submission. Do not change targets.";
 const DENIED: &str = "Browser operation denied or approval expired. Do not change targets.";
 
+pub(in crate::agent) fn is_read(name: &str) -> bool {
+    matches!(name, PAGES | READ)
+}
+
 pub(in crate::agent) fn sends(name: &str) -> bool {
     matches!(name, OPEN | CLICK | FILL | UPLOAD | DOWNLOAD | READ)
 }
@@ -337,7 +341,15 @@ async fn execute(
         target: "bot_computer".into(),
         tool: name.into(),
         operation: description.to_string(),
-        arguments: ReviewArguments::BotComputerExplicit,
+        arguments: match (&owner, &action) {
+            // A Run is not consent. Only navigation and anonymous inspection
+            // can use a saved rule. All other browser steps still ask once.
+            (
+                Some(ReceiptOwner::ScheduledRun(_)),
+                Action::WebOpen { .. } | Action::WebRead(Inspection::Anonymous { .. }),
+            ) => ReviewArguments::ScheduledBrowser(description),
+            _ => ReviewArguments::BotComputerExplicit,
+        },
     };
     let approval = if effect
         .as_ref()
@@ -360,11 +372,7 @@ async fn execute(
     if !valid().await {
         return Err(DENIED);
     }
-    let failure = if matches!(name, PAGES | READ) {
-        UNAVAILABLE
-    } else {
-        UNKNOWN
-    };
+    let failure = if is_read(name) { UNAVAILABLE } else { UNKNOWN };
     let reservation = if let Some(effect) = effect {
         Some(
             effect
