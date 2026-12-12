@@ -15,7 +15,7 @@ import type { BotCardPart, BotCardValue, CardResponse, ReplyCard } from "../lib/
 import { bindingResolver, initialFieldValue, isFormField, record, resolveA2uiPointer, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { clearCardDraft, draftKey, onDraftAccepted, useCardDraft, type DraftField } from "../lib/botCardDrafts.ts";
 import { validCardContent } from "../lib/botCardContent.ts";
-import { localFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
+import { localizedFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
 import { buildCardGraph, fieldOwners, instanceKey, readCardSurface, supportsBotCardCatalog } from "../lib/botCardGraph.ts";
 import { decisionKey } from "../lib/conversationCards.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
@@ -323,7 +323,11 @@ const implementations = [
       className={cn("rounded-lg", imageVariants[variant], size, imageFits[fit ?? "fill"])} />;
   }),
 ];
-const catalog = schema.withEntries(implementations.filter(entry => schema.components.has(entry.name)), localFunctions);
+function localizedCatalog(locale: Locale) {
+  const { functions, setLocale } = localizedFunctions(locale);
+  const catalog = schema.withEntries(implementations.filter(entry => schema.components.has(entry.name)), functions);
+  return { catalog, setLocale };
+}
 const metheusCatalog = extensionSchema.withEntries(implementations.filter(entry => extensionSchema.components.has(entry.name)), []);
 
 function withinDataDepth(value: unknown, remaining: number): boolean {
@@ -331,7 +335,7 @@ function withinDataDepth(value: unknown, remaining: number): boolean {
   return remaining > 0 && Object.values(value).every(child => withinDataDepth(child, remaining - 1));
 }
 
-function cardSurface(card: BotCardPart) {
+function cardSurface(card: BotCardPart, catalog: ReturnType<typeof localizedCatalog>["catalog"]) {
   const state = readCardSurface(card);
   if (!state || !withinDataDepth(state.dataModel, 8)) return;
   const { surfaceId, components, dataModel, batches } = state;
@@ -544,7 +548,9 @@ export function BotCard({ card, scope, botId, ...props }: Omit<BotCardProps, "ca
 function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: React.ReactNode; processor: React.RefObject<MessageProcessor | undefined> }) {
   const { locale } = useDisplayLanguage();
   const { card, outcome, processor } = props;
-  const model = useMemo(() => cardSurface(card), [card]);
+  const [{ catalog, setLocale }] = useState(() => localizedCatalog(locale));
+  useLayoutEffect(() => setLocale(locale), [locale, setLocale]);
+  const model = useMemo(() => cardSurface(card, catalog), [card, catalog]);
   useLayoutEffect(() => { processor.current = model?.processor; }, [processor, model]);
   const failed = useRendererFailed(model?.errors);
   const descriptionId = useId();

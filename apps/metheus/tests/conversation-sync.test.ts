@@ -90,8 +90,12 @@ function messageFrame(id: string, position: string, message: AgentMessage, work?
   return itemFrame(id, { kind: "message", position, message, settled, ...(work && { work }) });
 }
 
+function inLanguage(content: ReactNode, language: string) {
+  return createElement(DisplayLanguageProvider, { preferredLanguages: [language], children: content });
+}
+
 function inEnglish(content: ReactNode) {
-  return createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children: content });
+  return inLanguage(content, "en");
 }
 
 function conversationMarkup(feed: ConversationFeed, language = "en") {
@@ -1244,6 +1248,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft submission during navigation" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "dynamic draft labels" },
+  { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "localized functions" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1340,8 +1345,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
-    const render = async (scope = daemonScope, botId = bot.id) => {
-      await act(async () => root.render(inEnglish(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
+    const render = async (scope = daemonScope, botId = bot.id, language = "en") => {
+      await act(async () => root.render(inLanguage(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind !== "question" && createElement(BotCard, {
@@ -1349,7 +1354,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
             ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             respond: (input, onAccepted) => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }, onAccepted),
           })));
-      })))));
+      })), language)));
       return container.querySelector(`[aria-label="${summary}"]`);
     };
     const before = await render();
@@ -1441,6 +1446,39 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
+    async function checkLocalizedFunctions() {
+      const revised = structuredClone(displayCard);
+      const components = revised.messages[1]!.updateComponents!.components;
+      const children = components.find(component => component.id === "root")!.children as string[];
+      children.push("month", "count");
+      components.push(
+        { id: "month", component: "Text", text: { "@call": "formatDate", args: { value: "2027-03-15T12:00:00Z", format: "MMMM" } } },
+        // The SDK gives exact 0/1/2 forms priority. -1 exercises locale plural rules.
+        { id: "count", component: "Text", text: { "@call": "pluralize", args: { value: -1, one: "Singular", other: "Other" } } },
+      );
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
+      await render();
+      expect(container.textContent).toContain("March");
+      expect(container.textContent).toContain("Singular");
+      const note = container.querySelector("input")!;
+      await act(async () => {
+        note.focus();
+        note.value = "Draft for later";
+        note.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await render(daemonScope, bot.id, "ja");
+      expect(container.textContent).not.toContain("March");
+      expect(container.textContent).toContain("3月");
+      expect(container.textContent).toContain("Other");
+      const current = container.querySelector("input")!;
+      expect(current.value).toBe("Draft for later");
+      expect(current === note && container.ownerDocument.activeElement === note).toBe(true);
+      await render();
+      expect(container.textContent).toContain("March");
+      expect(container.textContent).toContain("Singular");
+      expect(submitted).toHaveLength(0);
+    }
+    if (vector.name === "localized functions") return await checkLocalizedFunctions();
     async function checkDraftLabels() {
       const revised = structuredClone(displayCard);
       const components = revised.messages[1]!.updateComponents!.components;

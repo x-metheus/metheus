@@ -1,6 +1,7 @@
-import { A2uiExpressionError, Catalog, ExpressionParser, computed, getValue, isSignal, type FunctionImplementation } from "@a2ui/web_core";
+import { A2uiExpressionError, Catalog, ExpressionParser, computed, getValue, isSignal, setValue, signal, type FunctionImplementation } from "@a2ui/web_core";
 import { ValidationResultSchema } from "@a2ui/web_core/v1_0";
-import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
+import { createBasicCatalogFunctions } from "@a2ui/web_core/catalogs/basic/v1";
+import type { Locale } from "./i18n/locale.ts";
 import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import { record, type ResolveBinding } from "./botCardActions.ts";
 import { validPointer } from "./botCardGraph.ts";
@@ -23,7 +24,7 @@ function resolvedSlots(value: unknown): unknown {
 const resolvedSchema = Catalog.fromJson({ ...definition, functions: resolvedSlots(definition.functions) });
 
 // Gesture actions are handled exclusively by CardButton through the native bridge.
-export const localFunctions: FunctionImplementation[] = BASIC_FUNCTIONS.flatMap(fn => {
+function localImplementation(fn: FunctionImplementation): FunctionImplementation[] {
   const declared = resolvedSchema.functions.get(fn.name);
   if (!declared || declared.returnType !== fn.returnType || declared.allowedCallers === "agentOnly"
     || fn.allowedCallers === "agentOnly" || declared.requiresUserActivation || fn.requiresUserActivation) return [];
@@ -38,7 +39,34 @@ export const localFunctions: FunctionImplementation[] = BASIC_FUNCTIONS.flatMap(
     const result = fn.execute(args, context, signal);
     return isSignal(result) ? computed(() => checked(getValue(result))) : checked(result);
   } }];
-});
+}
+
+function functionsForLocale(locale: Locale) {
+  return createBasicCatalogFunctions({ locale }).flatMap(localImplementation);
+}
+
+// The allowed signatures are identical across languages.
+export const localFunctions = functionsForLocale("en");
+
+// Replacing an A2uiSurface remounts its root, losing focus and local navigation.
+// Keep the catalog mounted and let the SDK invalidate only localized expressions.
+export function localizedFunctions(initial: Locale) {
+  const build = (locale: Locale) => new Map(functionsForLocale(locale).map(fn => [fn.name, fn]));
+  const current = signal(build(initial));
+  const functions = localFunctions.map((fn): FunctionImplementation => {
+    if (!["formatNumber", "formatCurrency", "formatDate", "pluralize"].includes(fn.name)) return fn;
+    return { ...fn, execute: (args, context, abort) => computed(() => {
+      const result = getValue(current).get(fn.name)!.execute(args, context, abort);
+      return isSignal(result) ? getValue(result) : result;
+    }) };
+  });
+  let active = initial;
+  return { functions, setLocale(locale: Locale) {
+    if (locale === active) return;
+    active = locale;
+    setValue(current, build(locale));
+  } };
+}
 
 // Check the receiving schema against each nested call's declared result without
 // executing any expression. A2UI coerces validation results to their valid flag.
