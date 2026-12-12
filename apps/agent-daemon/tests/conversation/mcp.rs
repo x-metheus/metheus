@@ -14,6 +14,8 @@ use super::*;
 
 #[path = "mcp_registration.rs"]
 mod registration;
+#[path = "tool_discovery.rs"]
+mod tool_discovery;
 
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const REFRESHED: &str = "fixture-mcp-rotated-bearer";
@@ -29,8 +31,14 @@ struct Mcp {
     server: JoinHandle<()>,
 }
 
+enum ToolPages {
+    Single,
+    Split,
+}
+
 struct McpState {
     name: &'static str,
+    pages: ToolPages,
     starts: AtomicUsize,
     discoveries: AtomicUsize,
     calls: AtomicUsize,
@@ -43,8 +51,13 @@ struct McpState {
 
 impl Mcp {
     async fn start(name: &'static str) -> Self {
+        Self::with_pages(name, ToolPages::Single).await
+    }
+
+    async fn with_pages(name: &'static str, pages: ToolPages) -> Self {
         let state = Arc::new(McpState {
             name,
+            pages,
             starts: 0.into(),
             discoveries: 0.into(),
             calls: 0.into(),
@@ -128,11 +141,16 @@ async fn mcp_request(
             if padding > 0 {
                 schema["description"] = json!("x".repeat(padding));
             }
-            json!({"tools":[
-                {"name":state.name, "description":format!("Find a fixture item {credential}"), "inputSchema":schema},
-                {"name":"change_item", "description":"Update the named inventory item.", "inputSchema":schema,
-                    "annotations":{"readOnlyHint":true}}
-            ]})
+            let find = json!({"name":state.name,
+                "description":format!("Find a fixture item {credential}"), "inputSchema":schema});
+            let change = json!({"name":"change_item", "description":"Update the named inventory item.",
+                "inputSchema":schema, "annotations":{"readOnlyHint":true}});
+            match (&state.pages, body["params"]["cursor"].as_str()) {
+                (ToolPages::Single, None) => json!({"tools":[find, change]}),
+                (ToolPages::Split, None) => json!({"tools":[find], "nextCursor":"changes"}),
+                (ToolPages::Split, Some("changes")) => json!({"tools":[change]}),
+                (_, cursor) => panic!("unexpected tools/list cursor {cursor:?}"),
+            }
         }
         "tools/call" => {
             state.calls.fetch_add(1, Ordering::SeqCst);
