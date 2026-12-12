@@ -25,6 +25,8 @@ use tokio_stream::wrappers::ReceiverStream;
 
 #[path = "conversation/activity_status.rs"]
 mod activity_status;
+#[path = "conversation/bot_card_lookup.rs"]
+mod bot_card_lookup;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
 #[path = "conversation/bot_questions.rs"]

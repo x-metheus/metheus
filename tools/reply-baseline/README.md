@@ -30,6 +30,17 @@ Inputs are compact, sorted UTF-8 JSON reserialized from the captured Provider bo
 
 `commit_us` runs from sending the message or webhook to observing the committed Conversation event. `quiet_settlement_us` ends when the plan stops running without a failure, polled every 10 ms, with history checked for silence. These local elapsed times include harness work, capture overhead and any retry delay. Native rendering, real network latency, notifications, successful control activation and model quality require separate observation.
 
+## Catalog lookup comparison (#386)
+
+Replay `channels` and `read-only-trend` with the same prompts, tool arguments and expected replies from #369. Both commands archive a commit, so commit any local changes you want to measure first.
+
+```sh
+uv run --script tools/reply-baseline/capture.py --lookup-costs 9dcb80b762467bb927aaa493520beda6353cbad3 target/lookup-before
+uv run --script tools/reply-baseline/capture.py --lookup-costs HEAD target/lookup-after
+```
+
+In each `report.json`, `profiles` records the visible tools and total definition cost. `initial_and_round_trips` measures the initial system and developer message array, the three reply tools and the `discover_*` definitions as separate subsets. `calls[1].tool_result` on `read-only-trend` measures the Table lookup. Extra round trips count every request after the first, including continuations after `ask_question` or `show_card`. A discovery call and a schema lookup count separately. The scripted sequence checks the cost of the current visibility policy. A change that hides a required tool needs a separately measured discovery step.
+
 ## Independent live replay
 
 Run this manually outside CI under an approved budget. **Finish and freeze the live baseline before comparing any candidate.** Use a disposable isolated environment without personal data, external tools, MCP servers or approval grants. Limit egress to the chosen Provider via a recording gateway. Never store keys, authorization headers, webhook tokens or raw personal prompts in results.

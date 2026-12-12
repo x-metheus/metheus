@@ -19,6 +19,8 @@ use metheus_daemon_core::cards::{
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
 };
 
+mod lookup;
+
 pub(super) const SHOW_CARD: &str = "show_card";
 pub(super) const CARD_COMPONENTS: &str = "card_components";
 const MAX_COMPONENTS: usize = 200;
@@ -47,6 +49,17 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         .expect("catalog definitions");
     defs.remove("anyComponent");
     defs.remove("anyFunction");
+    // Local references can share the projected namespace only when they agree.
+    for (name, definition) in METHEUS
+        .definitions
+        .as_object()
+        .expect("extension definitions")
+    {
+        if !matches!(name.as_str(), "anyComponent" | "anyFunction") {
+            let shared = defs.entry(name).or_insert_with(|| definition.clone());
+            assert_eq!(shared, definition, "conflicting catalog definition {name}");
+        }
+    }
     for (name, schema) in &mut catalog.components {
         let fields = if schema.get("allOf").is_some() {
             &mut schema["allOf"][0]
@@ -64,7 +77,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .unwrap()
             .retain(|field| field != "component");
         fields["additionalProperties"] = json!(false);
-        schema["$defs"] = catalog.definitions.clone();
+        schema["$defs"] = lookup::references(schema, &catalog.definitions);
     }
     // openUrl is handled only by the trusted Button gesture path.
     catalog.functions.remove("openUrl");
@@ -72,7 +85,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         let mut args = schema["properties"]["args"].take();
         args["description"] = schema["description"].take();
         args["returnType"] = schema["returnType"].take();
-        args["$defs"] = catalog.definitions.clone();
+        args["$defs"] = lookup::references(&args, &catalog.definitions);
         *schema = args;
     }
     catalog
@@ -131,8 +144,10 @@ fn component_names(_: &mut schemars::SchemaGenerator) -> Schema {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentReference {
-    /// Component names to look up.
+    #[serde(default)]
     components: Vec<String>,
+    #[serde(default)]
+    functions: Vec<String>,
 }
 
 pub(super) fn register(app: &mut App) {
@@ -142,7 +157,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a Bot Card with a 'root' component. See card_components. Pair Icons with Text.",
+        "Stage a visual or interactive Bot Card rooted at 'root'. Pair Icon with Text. Use ask_question for simple choices or short answers.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -151,16 +166,22 @@ pub(super) fn register(app: &mut App) {
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Look up Bot Card schemas, examples, and display functions.",
+        "Look up unfamiliar show_card properties or @call arguments by name. Reuse earlier definitions. No lookup for ask_question.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
         card_components,
+    )
+    .add_systems(
+        AgentPass,
+        lookup::reuse_visible_definitions.in_set(Stage::Prepare).after(PrepareSystems::Fit),
     );
 }
 
 fn card_components(
     called: On<ToolCalled<ComponentReference>>,
+    calls: Query<&CallOf>,
+    turns: Query<&TurnOf, Without<TurnOutcome>>,
     access: ReplyAccess,
     mut decisions: Query<&mut Decision>,
 ) {
@@ -171,30 +192,14 @@ fn card_components(
         return;
     }
     let result = (|| {
-        if !access.allows(called.agent) {
+        let owner = calls
+            .get(called.call)
+            .ok()
+            .and_then(|call| turns.get(call.0).ok());
+        if !access.allows(called.agent) || owner.is_none_or(|owner| owner.0 != called.agent) {
             return Err("Bot Cards need an active Conversation reply.".into());
         }
-        let mut components = HashMap::with_capacity(called.args.components.len());
-        for name in &called.args.components {
-            let schema = CATALOG
-                .components
-                .get(name)
-                .ok_or_else(|| unknown_component(name))?;
-            components.insert(name, property_reference(schema));
-        }
-        let functions: HashMap<_, _> = CATALOG
-            .functions
-            .iter()
-            .map(|(name, schema)| (name, property_reference(schema)))
-            .collect();
-        Ok(ToolResult::success(
-            json!({
-                "components": components,
-                "$defs": CATALOG.definitions,
-                "functionArguments": functions,
-            })
-            .into(),
-        ))
+        Ok(ToolResult::success(called.args.lookup()?.into()))
     })();
     decision.decide(Decider::plugin(CARD_COMPONENTS), tool_outcome(result));
 }
