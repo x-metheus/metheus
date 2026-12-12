@@ -178,10 +178,10 @@ mod tests {
         let vault = Store::open(database.path()).unwrap().vault();
         let request: Request = serde_json::from_value(json!({
             "kind":"api_token", "persistence":"ephemeral", "label":"Sample fixture",
-            "reason":"Exercise scoped desktop approval", "fields":[]
+            "reason":"Exercise scoped desktop approval", "allowedHosts":[],
+            "fields":[{"name":"token", "label":"Token", "secret":true}]
         }))
         .unwrap();
-        let request = request.validate().unwrap();
         for expire in [false, true] {
             let scope = CredentialScope::new();
             let (capture, fulfillment) = OneTimeCapture::prepare(

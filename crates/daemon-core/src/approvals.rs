@@ -1,5 +1,7 @@
 //! Bot approval for authenticated Daemon operations.
 
+pub mod credentials;
+
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -274,26 +276,62 @@ impl Authorization {
     }
 }
 
-pub enum ReviewDecision {
+enum ReviewDecision {
     Automatic(ProblemBody),
     Manual(ProblemBody),
 }
 
-pub fn run_all_decision(settings: &Settings, proposal: &Proposal) -> Option<ReviewDecision> {
-    (settings.mode == Mode::RunAll
+pub fn bypasses_review(settings: &Settings, proposal: &Proposal) -> bool {
+    settings.mode == Mode::RunAll
         && matches!(
             &proposal.arguments,
             ReviewArguments::DaemonHost(_) | ReviewArguments::WorkspaceEdit(_)
-        ))
-    .then(|| {
-        ReviewDecision::Automatic(activity_problems::problem(
-            Problem::ApprovalRunAll,
-            "Bot permissions are set to Run all.",
-        ))
-    })
+        )
 }
 
-pub fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
+/// The reviewer reports matches. The daemon decides whether they authorize this operation.
+pub struct Review<'a> {
+    pub settings: &'a Settings,
+    pub request: Option<&'a ReviewRequest>,
+    pub matches: Option<Matches>,
+}
+
+impl Review<'_> {
+    fn decision(self, proposal: &Proposal) -> ReviewDecision {
+        if bypasses_review(self.settings, proposal) {
+            return ReviewDecision::Automatic(activity_problems::problem(
+                Problem::ApprovalRunAll,
+                "Bot permissions are set to Run all.",
+            ));
+        }
+        let Some(mut matches) = self.matches.filter(|report| {
+            self.request.is_some()
+                && report.request_authorization.is_some()
+                    == matches!(proposal.arguments, ReviewArguments::Mcp { .. })
+                && (!self.settings.always_ask.is_empty()
+                    || matches!(report.always_ask, RuleMatch::NoMatch))
+                && (!self.settings.allow_without_asking.is_empty()
+                    || matches!(report.allow_without_asking, RuleMatch::NoMatch))
+        }) else {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalReviewUnavailable,
+                "Automatic review could not reach a decision.",
+            ));
+        };
+        // Fixed card content cannot grant permission on behalf of the user.
+        if matches!(self.request, Some(ReviewRequest::Card(response)) if !response.is_text_only())
+            && matches!(
+                matches.request_authorization,
+                Some(RequestAuthorization::Authorized)
+            )
+        {
+            matches.request_authorization = Some(RequestAuthorization::OutOfScope);
+        }
+        rule_decision(proposal, matches)
+    }
+}
+
+fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
     let verified_read = matches!(&proposal.arguments, ReviewArguments::PublicWeb(_))
         || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
             && proposal.tool == WORKSPACE_READ);
@@ -369,9 +407,9 @@ pub async fn settle_review(
     check: Check,
     revision: i64,
     bot_name: String,
-    decision: ReviewDecision,
+    review: Review<'_>,
 ) -> Result<Option<Authorization>> {
-    let (status, reason) = match decision {
+    let (status, reason) = match review.decision(&proposal) {
         ReviewDecision::Automatic(reason) => (Status::Allowed, reason),
         ReviewDecision::Manual(reason) => (Status::Pending, reason),
     };
@@ -429,7 +467,12 @@ pub async fn authorize_repeat(
         .then_some(Authorization::Once(revision)))
 }
 
-pub async fn ask(store: &Store, event: Event, revision: Option<i64>, check: Check) -> Result<bool> {
+pub(crate) async fn ask(
+    store: &Store,
+    event: Event,
+    revision: Option<i64>,
+    check: Check,
+) -> Result<bool> {
     let (send, receive) = oneshot::channel();
     let mut pending = Pending {
         id: Some(event.id),
@@ -485,10 +528,79 @@ pub enum RequestAuthorization {
     Uncertain,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Matches {
     pub always_ask: RuleMatch,
     pub allow_without_asking: RuleMatch,
     pub request_authorization: Option<RequestAuthorization>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn an_empty_allow_list_cannot_authorize_a_write_or_publish_review_arguments() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let bot = store.create_bot("Review Bot".to_owned()).await.unwrap();
+        let (revision, settings, name, _, _) = store.approval_context(bot.id, None).await.unwrap();
+        assert!(settings.allow_without_asking.is_empty());
+        let proposal = Proposal {
+            bot: bot.id,
+            source: None,
+            target: Target::daemon_host(Uuid::new_v4()),
+            tool: "write".into(),
+            operation: "report.txt".into(),
+            arguments: ReviewArguments::DaemonHost(json!({"content":"private review text"})),
+        };
+        let matches = Matches {
+            always_ask: RuleMatch::NoMatch,
+            allow_without_asking: RuleMatch::Match,
+            request_authorization: None,
+        };
+        let request = ReviewRequest::Text("Write a report".to_owned());
+        let review = Review {
+            settings: &settings,
+            request: Some(&request),
+            matches: Some(matches),
+        };
+        let mut changes = store.watch_events();
+        let deny = async {
+            changes.changed().await.unwrap();
+            let events = store.events_after(bot.id, 0).await.unwrap();
+            let event = events.iter().find(|event| event.name == EVENT).unwrap();
+            let approval: Value = serde_json::from_str(&event.data).unwrap();
+            assert_eq!(approval["status"], "pending");
+            assert_eq!(approval["reason"]["code"], "approval_review_unavailable");
+            let id = serde_json::from_value(approval["id"].clone()).unwrap();
+            assert!(
+                store
+                    .resolve_approval(bot.id, id, Decision::Deny, None)
+                    .await
+                    .unwrap()
+            );
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                settle_review(
+                    &store,
+                    proposal,
+                    Check::bot_exists(bot.id),
+                    revision,
+                    name,
+                    review
+                ),
+                deny
+            )
+        })
+        .await
+        .unwrap();
+        assert!(result.unwrap().is_none());
+        for event in store.events_after(bot.id, 0).await.unwrap() {
+            assert!(!event.data.contains("private review text"));
+            assert!(!event.data.contains("allow_without_asking"));
+        }
+    }
 }
