@@ -34,7 +34,7 @@ def windows():
             yield pid[0], bytes(title).decode(errors='replace'), window
 
 
-def controls(revision):
+def controls(revision, generation):
     clients = list(windows())
     for app in at.Registry.getDesktop(0):
         pid = app.get_process_id()
@@ -64,7 +64,7 @@ def controls(revision):
                             editable=editable, clickable=clickable, checked=state.contains(at.STATE_CHECKED))
                 if editable:
                     item['text'] = node.queryText().getText(0, 1024)
-                identity = [revision, pid, window.id, app.app.bus_name, frame.path, node.path, item]
+                identity = [revision, generation, pid, window.id, app.app.bus_name, frame.path, node.path, item]
                 item['element'] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
                 yield item, window, node
 
@@ -73,9 +73,10 @@ def allowed(window, node):
     node.clear_cache()
     state = node.getState()
     modal = connection.intern_atom('_NET_WM_STATE_MODAL')
-    return (state.contains(at.STATE_SENSITIVE) and state.contains(at.STATE_SHOWING)
+    clients = [other for _, _, other in windows()]
+    return (window in clients and state.contains(at.STATE_SENSITIVE) and state.contains(at.STATE_SHOWING)
             and not any(other != window and modal in prop(other, '_NET_WM_STATE', 64)
-                        for _, _, other in windows()))
+                        for other in clients))
 
 
 def insert(window, node, expected, text):
@@ -165,7 +166,7 @@ def main(message):
         buffer = BytesIO()
         image.save(buffer, 'PNG')
         return dict(screenshot=base64.b64encode(buffer.getvalue()).decode('ascii'))
-    items = islice(controls(message['revision']), 64)
+    items = islice(controls(message['revision'], message['generation']), 64)
     if message['op'] == 'controls':
         return dict(controls=[item for item, _, _ in items])
     for item, window, node in items:

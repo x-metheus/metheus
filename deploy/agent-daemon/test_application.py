@@ -18,7 +18,7 @@ from test_screens import TERMINALS
 
 
 GTK = '''
-import gi, json, sys
+import gi, json, os, signal, sys
 from pathlib import Path
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GLib
@@ -31,7 +31,7 @@ window.add(box)
 field = Gtk.Entry()
 field.get_accessible().set_name('Note ' + side)
 box.pack_start(field, False, False, 0)
-count = Gtk.CheckButton(label='Count ' + side)
+count = Gtk.ToggleButton(label='Count ' + side)
 box.pack_start(count, False, False, 0)
 show = Gtk.Button(label='Confirm')
 box.pack_start(show, False, False, 0)
@@ -42,20 +42,25 @@ color = '#bb3311' if side == 'A' else '#1177aa'
 css.load_from_data(('* { background-color: ' + color + ' }').encode())
 swatch.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
 
-def modal(*args):
-    dialog = Gtk.Dialog(title='Decision', transient_for=window, modal=True)
-    dialog.add_button('Accept', Gtk.ResponseType.OK)
-    dialog.connect('response', lambda *args: dialog.destroy())
-    dialog.show_all()
-show.connect('clicked', modal)
+dialog = Gtk.Dialog(title='Decision', transient_for=window, modal=True)
+comment = Gtk.Entry()
+comment.get_accessible().set_name('Comment')
+comment.connect('changed', lambda field: Path(path + '.comment').write_text(field.get_text()))
+dialog.get_content_area().add(comment)
+dialog.add_button('Accept', Gtk.ResponseType.OK)
+dialog.connect('response', lambda *args: dialog.hide())
+show.connect('clicked', lambda *args: dialog.show_all())
 cover = Gtk.Window(title='Cover')
 cover.set_default_size(850, 660)
 
 def command():
     order = Path(path + '.action')
     if order.exists():
-        if order.read_text() == 'cover':
+        action = order.read_text()
+        if action == 'cover':
             cover.show_all()
+        elif action == 'dismiss':
+            dialog.response(Gtk.ResponseType.OK)
         else:
             cover.hide()
             window.present()
@@ -67,6 +72,8 @@ def report(*args):
     temp = Path(path + '.tmp')
     temp.write_text(json.dumps([field.get_text(), count.get_active()]))
     temp.replace(path)
+    if Path(path + '.block').exists():
+        os.kill(os.getpid(), signal.SIGSTOP)
 
 field.connect('changed', report)
 count.connect('toggled', report)
@@ -104,11 +111,11 @@ def exercise(directory, path):
         assert request(bot, 'open', revision=revision)['screen'] == 'active'
         env, = [env for env in terminals() if env not in before]
         state = directory / side
-        subprocess.Popen([sys.executable, '-I', '-c', GTK, side, state], env=dict(os.environ, **env))
+        app = subprocess.Popen([sys.executable, '-I', '-c', GTK, side, state], env=dict(os.environ, **env))
         until(state.exists)
-        return (lambda op, **args: request(bot, op, revision=revision, **args)), env
+        return (lambda op, **args: request(bot, op, revision=revision, **args)), env, app
 
-    (a, env), (b, _) = open_app('A'), open_app('B')
+    (a, env, _), (b, _, second) = open_app('A'), open_app('B')
 
     def find(peer, name):
         def poll():
@@ -133,7 +140,8 @@ def exercise(directory, path):
     assert type_into(a, first, 'replay') == 'stale'
     assert state('A') == ['你好 A', False] and state('B') == ['', False]
     button = find(b, 'Count B')
-    assert b('click', element=button['element'])['effect'] == 'verified'
+    result = b('click', element=button['element'])
+    assert result.get('effect') == 'verified', (result, state('B'))
     assert state('B') == ['', True] and state('A') == ['你好 A', False]
 
     def colors(peer):
@@ -158,18 +166,26 @@ def exercise(directory, path):
     (directory / 'A.action').write_text('uncover')
     until(lambda: foreground() == 'Ledger')
     # A button that opens a dialog has no check state to confirm the action.
-    assert a('click', element=find(a, 'Confirm')['element'])['effect'] == 'uncertain'
+    confirm = find(a, 'Confirm')['element']
+    assert a('click', element=confirm)['effect'] == 'uncertain'
     assert find(a, 'Accept')['window'] == 'Decision'
     assert type_into(a, find(a, 'Note A'), 'blocked') == 'stale'
     assert state('A') == ['你好 A', False]
-    subprocess.run(['xdotool', 'key', 'Escape'], env=dict(os.environ, **env), check=True)
+    assert type_into(a, find(a, 'Comment'), 'modal') == 'verified'
+    assert (directory / 'A.comment').read_text() == 'modal'
+    (directory / 'A.action').write_text('dismiss')
     until(lambda: foreground() == 'Ledger')
 
+    assert a('click', element=confirm)['effect'] == 'stale'
     note = find(a, 'Note A')
     with ThreadPoolExecutor() as pool:
         pending = pool.submit(a, 'type_text', element=note['element'], text='x' * 1024)
         until(lambda: state('A')[0].endswith('x'))
-        subprocess.run(['xdotool', 'keydown', 'Shift_L'], env=dict(os.environ, **env), check=True)
+        (directory / 'A.action').write_text('cover')
+        until(lambda: foreground() == 'Cover')
+        subprocess.run(['xdotool', 'getactivewindow', 'mousemove', '--window', '%1', '80', '80',
+                        'keydown', 'Shift_L', 'mousedown', '1'],
+                       env=dict(os.environ, **env), check=True)
         stopped = a('stop', next_revision=str(uuid.uuid4()))
         assert stopped['status'] == 'stopped', stopped
         assert pending.result()['status'] != 'available'
@@ -178,10 +194,27 @@ def exercise(directory, path):
         assert 'screenshot' not in a('screenshot')
         assert type_into(b, find(b, 'Note B'), 'other screen') == 'verified'
         assert state('B') == ['other screen', True]
-        assert foreground() == 'Ledger' and state('A')[0] == partial
+        assert foreground() == 'Cover', foreground()
+        assert state('A')[0] == partial, (len(partial), len(state('A')[0]))
         subprocess.run([sys.executable, '-I', '-c',
-                        'from Xlib import display; assert not any(display.Display().query_keymap())'],
+                        'from Xlib import X, display; c = display.Display(); '
+                        'assert not any(c.query_keymap()) and not c.screen().root.query_pointer().mask & X.Button1Mask'],
                        env=dict(os.environ, **env), check=True)
+
+        # Lose the application response after dispatch. Reaping the helper
+        # cannot establish that the toolkit finished processing the input.
+        note_b = find(b, 'Note B')
+        (directory / 'B.block').touch()
+        pending = pool.submit(b, 'type_text', element=note_b['element'], text='!')
+        until(lambda: state('B')[0].endswith('!'))
+        try:
+            failed = b('stop', next_revision=str(uuid.uuid4()))
+            assert failed['status'] == 'temporarily_unavailable', failed
+            assert b('probe')['status'] == 'paused'
+            assert pending.result()['status'] != 'available'
+        finally:
+            second.kill()
+            second.wait()
 
 
 if __name__ == '__main__':

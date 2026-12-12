@@ -269,11 +269,18 @@ async fn observe(
     action: Option<metheus_daemon_core::bot_computer::ApplicationAction>,
 ) -> Result<ToolResultContent, &'static str> {
     let Access { bot, revision, .. } = access;
-    if computer.probe(bot).await != Ok(revision) {
+    let (tool, operation, arguments) = application::review(action.as_ref());
+    let mutating = matches!(tool, TYPE_TEXT | CLICK);
+    let current = || async {
+        computer
+            .probe_application(bot)
+            .await
+            .is_ok_and(|(live, supported)| live == revision && (tool == WINDOWS || supported))
+    };
+    if !current().await {
         return Err(UNAVAILABLE);
     }
     let check = Check::bot_exists(bot);
-    let (tool, operation, arguments) = application::review(action.as_ref());
     let proposal = Proposal {
         bot,
         source,
@@ -282,11 +289,16 @@ async fn observe(
         operation: operation.into(),
         arguments,
     };
+    let denied = if mutating {
+        "Bot Computer input refused. Do not retry on another computer."
+    } else {
+        DENIED
+    };
     let authorization = authorize_attempt(&store, proposal, check.clone())
         .await
-        .map_err(|_| DENIED)?
-        .ok_or(DENIED)?;
-    if computer.probe(bot).await != Ok(revision) {
+        .map_err(|_| denied)?
+        .ok_or(denied)?;
+    if !current().await {
         return Err(UNAVAILABLE);
     }
     let approved = Some(authorization.revision());
@@ -295,18 +307,26 @@ async fn observe(
         .await
         .unwrap_or(false)
     {
-        return Err(DENIED);
+        return Err(denied);
     }
     let content = application::execute(computer, access, action).await?;
-    if computer.probe(bot).await != Ok(revision) {
-        return Err(UNAVAILABLE);
+    if !current().await {
+        return Err(if mutating {
+            application::UNCERTAIN
+        } else {
+            UNAVAILABLE
+        });
     }
     if !store
         .approval_is_current(approved, check)
         .await
         .unwrap_or(false)
     {
-        return Err(DENIED);
+        return Err(if mutating {
+            application::UNCERTAIN
+        } else {
+            denied
+        });
     }
     Ok(content)
 }

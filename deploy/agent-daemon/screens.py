@@ -36,6 +36,7 @@ class Desktop:
         self.services = []
         self.application_worker = None
         self.input_unsettled = False
+        self.elements = secrets.token_hex(16)
 
     async def launch(self, *args, output=False, stdin=None):
         return await asyncio.create_subprocess_exec(
@@ -82,7 +83,7 @@ class Desktop:
             mutating = message['op'] in ('type_text', 'click')
             if mutating:
                 self.input_unsettled = True
-            helper.stdin.write(json.dumps(message).encode() + b'\n')
+            helper.stdin.write(json.dumps(dict(message, generation=self.elements)).encode() + b'\n')
             async with asyncio.timeout(4):
                 done, _ = await asyncio.wait((output, disconnected), return_when=asyncio.FIRST_COMPLETED)
                 if disconnected in done:
@@ -92,6 +93,10 @@ class Desktop:
                     raise OSError('Desktop operation failed')
                 result = json.loads(data)
                 if mutating:
+                    # A reopened dialog can have the same complete control tree.
+                    # A prior input token must never replay that submission.
+                    if result['effect'] != 'stale':
+                        self.elements = secrets.token_hex(16)
                     self.input_unsettled = False
                 return result
         finally:
@@ -305,7 +310,8 @@ class Screen:
                     if self.desktop.input_unsettled:
                         return UNAVAILABLE
                     result = await self.desktop.application(message, reader, lambda: self.fencing)
-                    if self.fencing or result == UNAVAILABLE:
+                    if (self.fencing or result == UNAVAILABLE or
+                            any(s.returncode is not None for s in self.desktop.services)):
                         return UNAVAILABLE
                     return self.status(**result)
                 if op == "windows" and not self.fencing:
