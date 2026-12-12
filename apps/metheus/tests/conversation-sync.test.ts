@@ -16,6 +16,7 @@ import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
+import { removeCardDrafts } from "../src/lib/botCardDrafts.ts";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
@@ -1631,6 +1632,26 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(description().value).toBe("A newer local description");
       expect(description().disabled).toBe(false);
       expect(submitted).toHaveLength(4);
+
+      // The native generation resets at bootstrap. A refresh can also replace
+      // the button while retaining its decision and original receipt.
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      await act(async () => root.render(null));
+      const paired = { ...daemonScope, connectionGeneration: "after-launch" };
+      removeCardDrafts(origin => origin !== paired.expectedOrigin, paired.connectionGeneration);
+      await restart(undefined, paired);
+      expect(description().disabled).toBe(true);
+      expect(description().value).toBe("A newer local description");
+      displayCard.revision++;
+      const components = displayCard.messages[1]!.updateComponents!.components;
+      components.find(component => component.id === "saveDescription")!.id = "replaceDescription";
+      components.find(component => component.id === "root")!.children = ["name", "saveName", "description", "replaceDescription"];
+      displayCard.responses = displayCard.responses!.map(rule => rule.groupId === "details" ? { ...rule, componentId: "replaceDescription" } : rule);
+      await restart(submitted[4]!.requestId, paired);
+      expect(description().value).toBe("");
+      expect(description().disabled).toBe(false);
+      expect(submitted).toHaveLength(5);
     }
     async function checkNavigationDuringSubmission() {
       const input = () => container.querySelectorAll("input")[1]!;

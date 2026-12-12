@@ -325,7 +325,7 @@ function placeTimelineItem(
     case "message": {
       const id = item.message.id;
       feed.messages.set(id, item.message);
-      restoreCardSubmissions(feed, item.message);
+      restoreCardSubmissions(feed, item.message, item.cardStates);
       if (item.work) feed.work.set(id, item.work);
       if (!item.cardStates) feed.cardOutcomes.delete(id);
       else {

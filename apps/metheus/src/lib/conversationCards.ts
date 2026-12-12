@@ -86,7 +86,7 @@ function localKey(feed: ConversationFeed, messageId: number, cardId: string) {
 
 // Restore before reconciling the first receipt, including when the card is
 // loaded by paging. Restoration never sends a request.
-export function restoreCardSubmissions(feed: ConversationFeed, message: AgentMessage) {
+export function restoreCardSubmissions(feed: ConversationFeed, message: AgentMessage, states?: CardState[]) {
   for (const card of message.cards ?? []) {
     const storageKey = localKey(feed, message.id, card.id);
     if (!storageKey || card.kind === "question") continue;
@@ -97,8 +97,12 @@ export function restoreCardSubmissions(feed: ConversationFeed, message: AgentMes
     }
     for (const { id, request, editIds } of pending.read()) {
       if (feed.cardSubmissions.has(id) || request.card.messageId !== message.id || request.card.cardId !== card.id) continue;
+      // A receipt describes the original scope even if a refresh has since
+      // replaced the button. Only a still-matching live rule can offer a retry.
+      const accepted = states?.some(state => state.outcome !== "pending" && state.repeatRequestId === request.requestId
+        && key(state.cardId, state.groupId, state.itemKey) === id);
       const rule = ruleFor(feed, request);
-      if (!rule || submissionId(request, rule) !== id) continue;
+      if (!accepted && (!rule || submissionId(request, rule) !== id)) continue;
       feed.cardSubmissions.set(id, { request, submitting: false, onAccepted: onDraftAccepted(storageKey, editIds) });
       feed.cardResponseFeedback.set(id, { input: request, problem: { code: "desktop_card_response_unconfirmed" } });
     }
