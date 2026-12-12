@@ -59,6 +59,8 @@ mod scheduled_tasks;
 mod source_recall;
 #[path = "conversation/subagent_reports.rs"]
 mod subagent_reports;
+#[path = "conversation/tool_discovery_search.rs"]
+mod tool_discovery_search;
 #[path = "conversation/user_memory.rs"]
 mod user_memory;
 #[path = "conversation/vault_http.rs"]

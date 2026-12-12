@@ -2,7 +2,7 @@
 #[path = "backup_restore.rs"]
 mod backup_restore;
 #[path = "scheduled_tasks/discovery.rs"]
-mod discovery;
+pub(super) mod discovery;
 #[path = "scheduled_tasks/precheck_failures.rs"]
 mod precheck_failures;
 #[path = "scheduled_tasks/questions.rs"]
