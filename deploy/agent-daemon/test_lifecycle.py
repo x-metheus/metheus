@@ -439,8 +439,8 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         self.clock.advance(12)
         await self.wait_screen(bot, 'idle')
 
-    async def test_pressure_and_cancellation(self):
-        await self.start(limit=2)
+    async def test_default_limit_reclaims_idle_and_queues_a_third_open_until_release(self):
+        await self.start()
         a, b, c, d = (identifier() for _ in range(4))
         ra, rb = await self.open(a), await self.open(b)
         lease = identifier()
