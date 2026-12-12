@@ -109,7 +109,7 @@ impl Executor {
                     .lock()
                     .unwrap()
                     .entry(bot)
-                    .or_insert_with(|| json!({"status":"available","revision":Uuid::new_v4()}))
+                    .or_insert_with(|| json!({"status":"available","revision":Uuid::new_v4(),"screen":"active"}))
                     .clone();
                 if request.0["op"] == "probe" {
                     let mut capabilities = current;
@@ -209,6 +209,169 @@ impl Control {
         self.state = self.events.until("control").await;
         assert_eq!(self.state["status"], status, "{}", self.state);
     }
+}
+
+#[tokio::test]
+async fn screen_open_requires_a_paired_device_and_only_targets_the_requested_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "viewer").await;
+    let url = format!("{}/bots/{id}/computer/open", daemon.url);
+    assert_eq!(
+        client.post(&url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let missing = format!("{}/bots/{}/computer/open", daemon.url, Uuid::new_v4());
+    assert_eq!(
+        client
+            .post(missing)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let (response, ()) = tokio::join!(client.post(url).bearer_auth(&token).send(), async {
+        let open = executor.expect(id, "open").await;
+        let revision = open.0["revision"].clone();
+        open.reply(json!({"status":"available","revision":revision,"screen":"active"}))
+            .await;
+    });
+    assert_eq!(
+        response.unwrap().json::<Value>().await.unwrap(),
+        json!({"botComputer":"available","screen":"active"})
+    );
+    daemon.stop().await;
+}
+
+fn test_thumbnail() -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+        .encode_image(&image::RgbImage::new(320, 200))
+        .unwrap();
+    STANDARD.encode(bytes)
+}
+
+#[tokio::test]
+async fn screen_thumbnail_requires_the_current_owner_and_is_discarded_on_takeover() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "viewer").await;
+    let url = format!("{}/bots/{id}/computer/thumbnail", daemon.url);
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut control = Control::open(&daemon, id, &token).await;
+    let thumbnail = || client.get(&url).bearer_auth(&token).send();
+    let jpeg = test_thumbnail();
+    for change in [
+        json!({}),
+        json!({"bot":Uuid::new_v4()}),
+        json!({"revision":Uuid::new_v4()}),
+        json!({"screen":"lost"}),
+        json!({"jpeg":"invalid"}),
+        json!({"jpeg":"A".repeat(62 * 1024)}),
+    ] {
+        let (response, ()) = tokio::join!(thumbnail(), async {
+            let frame = executor.expect(id, "thumbnail").await;
+            let mut result = json!({"status":"available", "screen":"active", "revision":frame.0["revision"], "jpeg":jpeg});
+            result
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            frame.reply(result).await;
+        });
+        let body = response.unwrap().json::<Value>().await.unwrap();
+        if change == json!({}) {
+            assert_eq!(body, json!({"botComputer":"available","jpeg":jpeg}));
+        } else {
+            assert_eq!(body, json!({"botComputer":"temporarily_unavailable"}));
+        }
+    }
+    let (late, ()) = tokio::join!(thumbnail(), async {
+        let frame = executor.expect(id, "thumbnail").await;
+        let revision = frame.0["revision"].clone();
+        control.takeover(&mut executor, id).await;
+        frame
+            .reply(json!({"status":"available","screen":"active","revision":revision,"jpeg":jpeg}))
+            .await;
+    });
+    for response in [
+        late,
+        thumbnail().await,
+        client
+            .post(format!("{}/bots/{id}/computer/open", daemon.url))
+            .bearer_auth(&token)
+            .send()
+            .await,
+    ] {
+        assert_eq!(
+            response.unwrap().json::<Value>().await.unwrap(),
+            json!({"botComputer":"paused"})
+        );
+    }
+    let timeline = client
+        .get(format!("{}/bots/{id}", daemon.url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(timeline["items"], json!([]));
+    control.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn revocation_during_a_thumbnail_discards_the_in_flight_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "viewer").await;
+    let devices = format!("{}/api/devices/paired", daemon.url);
+    let paired: Value = client
+        .get(&devices)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device = paired["devices"][0]["id"].as_str().unwrap();
+    let url = format!("{}/bots/{id}/computer/thumbnail", daemon.url);
+    let (response, ()) = tokio::join!(client.get(url).bearer_auth(token).send(), async {
+        let frame = executor.expect(id, "thumbnail").await;
+        let revision = frame.0["revision"].clone();
+        client
+            .post(format!("{devices}/{device}/revoke"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        frame.reply(json!({"status":"available", "screen":"active", "revision":revision, "jpeg":test_thumbnail()})).await;
+    });
+    assert_eq!(response.unwrap().status(), StatusCode::UNAUTHORIZED);
+    daemon.stop().await;
 }
 
 #[tokio::test]

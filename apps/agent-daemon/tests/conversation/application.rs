@@ -52,7 +52,7 @@ async fn only_current_screenshots_reach_an_image_model() {
             session.takeover(&mut executor, id).await;
         }
         capture
-            .reply(json!({"status":"available", "revision":revision, "screenshot":PNG}))
+            .reply(json!({"status":"available", "revision":revision, "screen":"active", "screenshot":PNG}))
             .await;
         if attempt == "late" {
             session.handback(&mut executor, id).await;

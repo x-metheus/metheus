@@ -16,6 +16,7 @@ async fn inspecting_controls_cannot_authorize_input_or_a_screenshot() {
     let mut provider = Provider::start().await;
     let executor = Executor::start(&socket);
     executor.reply.lock().unwrap()["application"] = json!(true);
+    executor.reply.lock().unwrap()["screen"] = json!("active");
     executor.reply.lock().unwrap()["controls"] =
         json!([{"window":"Ledger","name":"New memo","element":"field"}]);
     let daemon = start(&db, &provider, &socket).await;

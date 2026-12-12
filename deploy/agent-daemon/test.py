@@ -189,6 +189,7 @@ def exercise(image, replacement, directory):
                 change(expect("running"), "takeover")
                 controlled = expect("controlled")
                 assert request(path + "/capabilities", token=token) == {"botComputer": "paused"}
+                assert request(path + "/computer/thumbnail", token=token) == {"botComputer": "paused"}
                 change(controlled, "input", text="echo paired > checked")
                 change(controlled, "handback")
                 expect("running")
@@ -205,9 +206,13 @@ def exercise(image, replacement, directory):
         health = ready()
         verify_health(health)
         assert health["instanceId"] == initial["instanceId"]
-        assert request(path + "/capabilities", token=token) == {"botComputer": "available"}
+        assert request(path + "/capabilities", token=token) == {"botComputer": "available", "screen": "idle"}
         other = request("/bots", 201, method="POST", token=token, body={"name": "Other"})
-        test_screens.exercise(name, bot["id"], other["id"], chat, control)
+        def screen(identifier, operation):
+            return request(f"/bots/{identifier}/computer/{operation}", token=token,
+                           method="POST" if operation == "open" else "GET")
+
+        test_screens.exercise(name, bot["id"], other["id"], chat, control, screen)
 
         def verify_conversation():
             items = request(path, token=token)["items"]
@@ -241,7 +246,7 @@ def exercise(image, replacement, directory):
             verify_conversation()
             if current["protocolVersion"] >= 10:
                 assert request(path + "/capabilities", token=token, protocol=10) == {
-                    "botComputer": "available",
+                    "botComputer": "available", "screen": "idle",
                 }
             assert request(vault, token=token) == [saved]
             assert docker("exec", "-u", "metheus", name, "sha256sum", key_path) == fingerprint

@@ -1,4 +1,5 @@
-use super::{BotComputer, BotComputerStatus, State, VERSION};
+use super::{BotComputer, BotComputerStatus, ScreenState, VERSION};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -34,7 +35,7 @@ impl BotComputer {
         let request = json!({"version":VERSION,"op":"probe","bot":bot});
         self.request(bot, request)
             .await
-            .map(|(revision, _, supported)| (revision, supported))
+            .map(|(revision, observation)| (revision, observation.application))
     }
 
     pub async fn application(
@@ -43,31 +44,28 @@ impl BotComputer {
         revision: Uuid,
         action: ApplicationAction,
     ) -> Option<ApplicationResult> {
-        let control = self.automation_revision(bot)?;
         let mut request = serde_json::to_value(&action).ok()?;
         request["version"] = json!(VERSION);
         request["bot"] = json!(bot);
         request["revision"] = json!(revision);
-        let State::Available {
-            revision: actual,
-            controls,
-            screenshot,
-            effect,
-            ..
-        } = self
-            .while_running(bot, control, self.exchange(bot, request))
-            .await??
-        else {
-            return None;
-        };
-        if actual != revision {
+        let (actual, observation) = self.request(bot, request).await.ok()?;
+        if actual != revision || observation.screen != Some(ScreenState::Active) {
             return None;
         }
         match action {
-            ApplicationAction::Controls => controls.map(ApplicationResult::Controls),
-            ApplicationAction::Screenshot => screenshot.map(ApplicationResult::Screenshot),
+            ApplicationAction::Controls => observation.controls.map(ApplicationResult::Controls),
+            ApplicationAction::Screenshot => {
+                let png = observation.screenshot?;
+                let bytes = STANDARD.decode(&png).ok()?;
+                let reader = image::ImageReader::with_format(
+                    std::io::Cursor::new(bytes),
+                    image::ImageFormat::Png,
+                );
+                let (width, height) = reader.into_dimensions().ok()?;
+                (width <= 1280 && height <= 800).then_some(ApplicationResult::Screenshot(png))
+            }
             ApplicationAction::TypeText { .. } | ApplicationAction::Click { .. } => {
-                effect.map(ApplicationResult::Input)
+                observation.effect.map(ApplicationResult::Input)
             }
         }
     }

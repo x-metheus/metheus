@@ -57,5 +57,19 @@ elif sys.argv[1] == "drain":
     target = foreground()
     if not target or list(held()) or target != foreground():
         sys.exit(1)
+elif sys.argv[1] == "thumbnail":
+    import base64
+    import io
+    from PIL import Image
+
+    # Only the fixed Xvfb screen is sampled. No full-resolution pixels leave this process.
+    pixels = root.get_image(0, 0, 1280, 800, X.ZPixmap, 0xffffffff)
+    image = Image.frombytes("RGB", (1280, 800), pixels.data, "raw", "BGRX")
+    preview = image.resize((320, 200), Image.Resampling.BOX)
+    with io.BytesIO() as output:
+        preview.save(output, format="JPEG", quality=70)
+        if output.tell() > 45 * 1024:
+            sys.exit(1)
+        print(json.dumps(base64.b64encode(output.getvalue()).decode("ascii")))
 elif sys.argv[1] == "windows":
     print(json.dumps(list(titles())))

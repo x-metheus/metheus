@@ -51,7 +51,7 @@ use crate::store::{
     Message, MessageInput, Store,
 };
 use crate::updates::Updates;
-use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus};
+use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
 
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
@@ -61,6 +61,7 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
         .register::<BotCapabilities>()
+        .register::<computer::BotScreenPreview>()
         .register::<crate::store::web_search::Status>()
         .register::<providers::Models>()
         .register::<update::InstallVersion>()
@@ -257,6 +258,8 @@ async fn update_bot(
 #[serde(rename_all = "camelCase")]
 struct BotCapabilities {
     bot_computer: BotComputerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen: Option<ScreenState>,
 }
 
 async fn bot_capabilities(
@@ -266,11 +269,13 @@ async fn bot_capabilities(
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
+    let (bot_computer, screen) = match daemon.computer.screen_state(bot).await {
+        Ok((_, screen)) => (BotComputerStatus::Available, screen),
+        Err(status) => (status, None),
+    };
     Ok(Json(BotCapabilities {
-        bot_computer: match daemon.computer.probe(bot).await {
-            Ok(_) => BotComputerStatus::Available,
-            Err(status) => status,
-        },
+        bot_computer,
+        screen,
     }))
 }
 

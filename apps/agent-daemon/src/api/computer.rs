@@ -4,26 +4,70 @@
 use std::time::Duration;
 
 use axum::{
-    Extension, Router,
+    Extension, Json, Router,
     extract::State,
     http::StatusCode,
     response::{
         IntoResponse, Response,
         sse::{KeepAlive, Sse},
     },
-    routing::get,
+    routing::{get, post},
 };
 use futures::StreamExt;
-use metheus_daemon_core::bot_computer::{Action, ControlError};
-use serde::Deserialize;
+use metheus_daemon_core::bot_computer::{Action, BotComputerStatus, ControlError};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    ApiError, BOT_NOT_FOUND, Daemon, PairedDevice, RequestJson, RequestPath, sse_event, store_error,
+    ApiError, BOT_NOT_FOUND, BotCapabilities, Daemon, PairedDevice, RequestJson, RequestPath,
+    sse_event, store_error,
 };
 
 pub(super) fn routes() -> Router<Daemon> {
-    Router::new().route("/bots/{bot}/computer/control", get(connect).post(change))
+    Router::new()
+        .route("/bots/{bot}/computer/control", get(connect).post(change))
+        .route("/bots/{bot}/computer/open", post(open))
+        .route("/bots/{bot}/computer/thumbnail", get(thumbnail))
+}
+
+async fn open(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+) -> Result<Json<BotCapabilities>, ApiError> {
+    if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
+        return Err(BOT_NOT_FOUND);
+    }
+    let (bot_computer, screen) = match daemon.computer.open_screen(bot).await {
+        Ok(screen) => (BotComputerStatus::Available, Some(screen)),
+        Err(status) => (status, None),
+    };
+    Ok(Json(BotCapabilities {
+        bot_computer,
+        screen,
+    }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BotScreenPreview {
+    bot_computer: BotComputerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jpeg: Option<String>,
+}
+
+async fn thumbnail(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+) -> Result<Json<BotScreenPreview>, ApiError> {
+    if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
+        return Err(BOT_NOT_FOUND);
+    }
+    let (bot_computer, jpeg) = match daemon.computer.thumbnail(bot).await {
+        Ok(jpeg) => (BotComputerStatus::Available, Some(jpeg)),
+        Err(status) => (status, None),
+    };
+    Ok(Json(BotScreenPreview { bot_computer, jpeg }))
 }
 
 async fn connect(

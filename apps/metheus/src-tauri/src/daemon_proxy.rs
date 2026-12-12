@@ -30,6 +30,7 @@ pub(super) mod sse;
 
 const MAX_PROBLEM_BYTES: usize = 64 * 1024;
 const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
+const MAX_SCREEN_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// In-flight commands keep the exact proxy they started with, even after publication.
 pub(super) struct CurrentProxy(RwLock<Arc<Proxy>>);
@@ -347,7 +348,10 @@ impl JsonRequest {
     fn validate(&self) -> Result<Method, ShellError> {
         let method =
             Method::from_bytes(self.method.as_bytes()).map_err(|_| request_denied("method"))?;
-        if self.body.is_some() && !matches!(method, Method::POST | Method::PUT | Method::PATCH) {
+        if self.body.is_some()
+            && (!matches!(method, Method::POST | Method::PUT | Method::PATCH)
+                || self.path.ends_with("/computer/open"))
+        {
             return Err(request_denied("body"));
         }
         if is_daemon_update_request(&method, &self.path) {
@@ -412,6 +416,8 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("GET", ["diagnostics"], None)
         | ("POST", ["credential-requests", "host-bindings"], None)
         | ("GET", ["bots", _, "scheduled-tasks" | "capabilities"], None)
+        | ("POST", ["bots", _, "computer", "open"], None)
+        | ("GET", ["bots", _, "computer", "thumbnail"], None)
         | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)
         | ("GET", ["bots", _, "scheduled-tasks", _, "webhook"], None)
         | ("DELETE", ["bots", _, "scheduled-tasks", "failures", _], None)
@@ -487,6 +493,16 @@ async fn json_outcome(
     let status = response.status();
     if let Some(outcome) = immediate_outcome(status, message_submission)? {
         return Ok(outcome);
+    }
+    if path.ends_with("/computer/thumbnail") || path.ends_with("/computer/open") {
+        let bytes = read_body(response, MAX_SCREEN_RESPONSE_BYTES, || {
+            ShellError::new(
+                ShellProblem::ShellDaemonResponseInvalid,
+                "Bot Screen response is too large",
+            )
+        })
+        .await?;
+        return Ok(decode_json_outcome(status, &bytes));
     }
     if status.is_success() && path == "/diagnostics" {
         let bytes = read_body(response, MAX_DIAGNOSTICS_BYTES, || {
