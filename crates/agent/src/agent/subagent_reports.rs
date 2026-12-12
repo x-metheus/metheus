@@ -390,17 +390,23 @@ fn on_spawn_settled(
     .finish(TerminalStatus::Failed, Some(&problem));
 }
 
+type ReportingAgents<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static AgentId,
+        &'static SpawnedBy,
+        &'static Conversation,
+        &'static mut Work,
+        Option<&'static mut StagedReply>,
+        Option<&'static mut Delegations>,
+    ),
+>;
+
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
-    mut agents: Query<(
-        &AgentId,
-        &SpawnedBy,
-        &Conversation,
-        &mut Work,
-        Option<&mut StagedReply>,
-        Option<&mut Delegations>,
-    )>,
+    mut agents: ReportingAgents,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     writer: Res<Writer>,
     mut commands: Commands,

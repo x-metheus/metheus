@@ -112,12 +112,32 @@ async fn a_run_retry_keeps_the_delegated_correction_for_this_occurrence_only() {
     let retry = provider.next().await;
     assert!(run_brief(&retry).contains("Retry this Action"));
     assert!(run_brief(&retry).contains(CORRECTION));
+    let correction_status = |snapshot: &Value| {
+        super::super::timeline_items(snapshot)
+            .iter()
+            .find(|item| item["message"]["text"] == CORRECTION)
+            .expect("the correction remains on the timeline")["work"]["status"]
+            .as_str()
+            .expect("the correction has a work status")
+            .to_owned()
+    };
+    assert_eq!(
+        correction_status(&daemon.snapshot(&client, id).await),
+        "waiting"
+    );
     let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
     reply(retry, "The parser suite failed.").await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
         "The parser suite failed."
     );
+    timeout(DEADLINE, async {
+        while correction_status(&daemon.snapshot(&client, id).await) == "waiting" {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the replacement's report reaches the original correction");
     webhook.accept(&daemon, &client, &json!({"build":2})).await;
     let next = provider.next().await;
     assert!(!run_brief(&next).contains(CORRECTION));

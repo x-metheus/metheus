@@ -625,17 +625,23 @@ fn gate_action(
     }
 }
 
+type SpawnedRuns<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SpawnedAgent,
+        &'static Connection,
+        &'static ScheduledSpawn,
+        &'static RunScope,
+        &'static ActionAttempt,
+        &'static ForAgent,
+        Option<&'static mut Delegations>,
+    ),
+>;
+
 fn connect_spawned_run(
     spawned: On<Add<SpawnedAgent>>,
-    mut runs: Query<(
-        &SpawnedAgent,
-        &Connection,
-        &ScheduledSpawn,
-        &RunScope,
-        &ActionAttempt,
-        &ForAgent,
-        Option<&mut Delegations>,
-    )>,
+    mut runs: SpawnedRuns,
     agents: Query<&AgentId>,
     mut waiting: Query<&mut Awaiting>,
     mut commands: Commands,
