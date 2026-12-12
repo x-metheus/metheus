@@ -9,7 +9,7 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::Writer;
-use super::autonomous_tasks::BUDGET_EXHAUSTED;
+use super::autonomous_tasks::{BUDGET_EXHAUSTED, BUDGET_EXHAUSTED_CODE};
 use super::conversation::{BotAgent, owning_bot, reply_entry_id};
 use super::desktop_tools::DESKTOP_SHELL;
 use super::execution_permissions::RunScope;
@@ -290,6 +290,8 @@ fn on_model_failure(
 
 impl ModelFailure {
     fn classify(turn_index: u64, error: &ErrorReport) -> Self {
+        // Subagent output is private until the Run publishes a result. A streamed call
+        // can exhaust Rig retries without truncating a user-visible Bot reply.
         let (action_problem, transient) =
             match classify_model_error(error, StreamProgress::BeforeOutput) {
                 TurnFailure::ProviderAuthentication => {
@@ -298,7 +300,9 @@ impl ModelFailure {
                 TurnFailure::ProviderRateLimit => (Problem::TurnProviderRateLimited, true),
                 TurnFailure::ProviderUnavailable => (Problem::TurnProviderUnavailable, true),
                 TurnFailure::StreamTruncated => (Problem::TurnStreamTruncated, true),
-                _ if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED => {
+                _ if error.kind == ErrorKind::Denied
+                    && error.code.as_deref() == Some(BUDGET_EXHAUSTED_CODE) =>
+                {
                     (Problem::ScheduledActionBudgetExceeded, false)
                 }
                 _ => (Problem::ScheduledActionFailed, false),
@@ -334,6 +338,26 @@ fn scheduled_action_model_failure_uses_one_classification_for_retry_and_notice()
         assert_eq!(failure.transient, transient);
         assert!(!failure.reason.contains("private provider diagnostic"));
     }
+}
+
+#[test]
+fn scheduled_action_budget_refusals_are_identified_by_code() {
+    let refusal = ErrorReport::new(ErrorKind::Denied, "private diagnostic")
+        .refused()
+        .with_code("scheduled_action_budget_exceeded");
+    let failure = ModelFailure::classify(3, &refusal);
+    assert_eq!(
+        failure.action_problem,
+        Problem::ScheduledActionBudgetExceeded
+    );
+    assert!(!failure.transient);
+    assert_eq!(failure.reason, BUDGET_EXHAUSTED);
+
+    let other = ErrorReport::new(ErrorKind::Denied, BUDGET_EXHAUSTED).refused();
+    assert_eq!(
+        ModelFailure::classify(3, &other).action_problem,
+        Problem::ScheduledActionFailed
+    );
 }
 
 fn model_failure_reason(error: &ErrorReport, problem: &Problem) -> String {

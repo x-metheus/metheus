@@ -2,6 +2,7 @@
 
 use bevy_ecs::system::SystemParam;
 use rig_basics::subagents::{MESSAGE, SpawnedAgent, TASK, WAIT};
+use rig_core::error::{ErrorKind, ErrorReport};
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
@@ -141,7 +142,9 @@ fn reserve_model(
         } else {
             decision.decide(
                 Decider::plugin("scheduled_tasks"),
-                Outcome::refused(BUDGET_EXHAUSTED),
+                Outcome(Err(ErrorReport::new(ErrorKind::Denied, BUDGET_EXHAUSTED)
+                    .refused()
+                    .with_code(autonomous_tasks::BUDGET_EXHAUSTED_CODE))),
             );
         }
     }

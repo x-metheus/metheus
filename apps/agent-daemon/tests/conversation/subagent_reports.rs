@@ -313,10 +313,16 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
         fs::read_to_string(workspace.join("receipt.txt")).unwrap(),
         "fixture receipt"
     );
+    let token = super::host_tools::pair(&daemon, &client, "Report desktop").await;
+    let mut alerts = daemon.notifications(&client, &token).await;
     let mut reports = daemon.events(&client, id, correction.cursor.unwrap()).await;
-    receipt.finish().await;
+    receipt.text("Unpublished receipt details").await;
+    receipt.server_error().await;
     let report = provider.next().await;
-    assert!(report.body["messages"].to_string().contains("Failed:"));
+    let messages = report.body["messages"].to_string();
+    assert!(messages.contains("Failed:"));
+    assert!(!messages.contains("Unpublished receipt details"));
+    super::assert_secret_free(messages.as_bytes());
     answer(report, "The receipt check failed.").await;
     assert_eq!(
         reports.until("committed").await["text"],
@@ -331,6 +337,15 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
         .unwrap();
     assert_eq!(handled["work"]["status"], "completed");
     assert!(handled["work"]["problem"].is_null());
+    let message = handled["work"]["messageId"].as_i64().unwrap();
+    assert_eq!(
+        daemon.retry_work(&client, id, message).await,
+        StatusCode::CONFLICT
+    );
+    let notice = alerts.expect("device_notification").await;
+    assert_eq!(notice["kind"], "background_result");
+    assert_eq!(notice["bot"], id);
+    assert_eq!(notice["destination"], "conversation");
     crates.expect("Crates Subagent started").finish().await;
     let report = provider.next().await;
     assert_eq!(
@@ -360,6 +375,16 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
         .find(|item| item["message"]["text"] == "Delegate both depot checks.")
         .expect("the original delegation request is in the timeline");
     assert_eq!(original["work"]["status"], "completed");
+    assert!(original["work"]["problem"].is_null());
+    let message = original["work"]["messageId"].as_i64().unwrap();
+    assert_eq!(
+        daemon.retry_work(&client, id, message).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        alerts.expect("device_notification").await["kind"],
+        "background_result"
+    );
     let latest = items
         .last()
         .expect("the Bot's explanation is in the timeline");
@@ -370,6 +395,7 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
     let mut replay = daemon.events(&client, id, 0).await;
     loop {
         let (event, data) = replay.next().await.expect("Conversation replay");
+        assert_ne!(event, "error");
         if event == "item" {
             assert!(matches!(
                 data["kind"].as_str(),
