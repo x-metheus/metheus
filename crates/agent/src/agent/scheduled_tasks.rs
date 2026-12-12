@@ -890,10 +890,11 @@ mod credential_scope_tests {
         let owner = scopes.for_capture(call, agent).unwrap();
         let unrelated = scopes.for_capture(other_call, other).unwrap();
         let request: Request = serde_json::from_value(serde_json::json!({
-            "kind":"api_token", "persistence":"ephemeral", "label":"Reports", "reason":"Read reports", "fields":[]
+            "kind":"api_token", "persistence":"ephemeral", "label":"Reports", "reason":"Read reports",
+            "allowedHosts":[], "fields":[{"name":"token", "label":"Token", "secret":true}]
         })).unwrap();
         let (capture, fulfilled) = OneTimeCapture::prepare(
-            &request.validate().unwrap(),
+            &request,
             vec!["reports.example.test".into()],
             serde_json::from_value(serde_json::json!({"token":"run-fixture-secret"})).unwrap(),
             tokio::time::Instant::now(),

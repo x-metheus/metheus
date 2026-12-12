@@ -306,10 +306,10 @@ mod tests {
         time::advance(Duration::from_secs(30)).await;
         let request: Request = serde_json::from_value(serde_json::json!({
             "kind": "api_token", "persistence": "ephemeral", "label": "API token", "reason": "Read reports",
-            "fields": []
+            "allowedHosts": [], "fields": [{"name":"token", "label":"Token", "secret":true}]
         })).unwrap();
         let (capture, fulfilled) = OneTimeCapture::prepare(
-            &request.validate().unwrap(),
+            &request,
             vec!["api.example.test".into()],
             BTreeMap::from([(
                 "token".into(),

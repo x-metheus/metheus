@@ -151,9 +151,21 @@ async fn one_time_http_is_scoped_to_live_work() {
     let mut mixed = request_args.clone();
     mixed["credentials"] = json!([handle, saved]);
     mixed["headers"]["x-report-client"] = json!(format!("{{{{secret:{saved}.token}}}}"));
+    mixed["headers"]["x-private-input"] = json!("fixture-model-only-header");
     root.tools(&[("mixed", HTTP, mixed)]).await;
     let approval = super::super::host_tools::approval(&mut events).await;
     assert_eq!(approval["status"], "pending");
+    assert_eq!(approval["reason"]["code"], "approval_credential_required");
+    let published = approval.to_string();
+    assert_secret_free(published.as_bytes());
+    for private in [
+        handle,
+        saved,
+        "fixture-model-only-header",
+        "x-report-client",
+    ] {
+        assert!(!published.contains(private));
+    }
     assert_eq!(
         approval["credentialDetail"]["credentialLabels"],
         json!(["**Sign in**", "Reports API"])

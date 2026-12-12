@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
-use crate::ephemeral_credentials::SecretValue;
+use crate::ephemeral_credentials::{CredentialScope, SecretValue};
 use crate::store::vault::{
     CredentialKind, normalize_allowed_hosts, normalize_host_binding, valid_field_name,
 };
@@ -70,9 +70,32 @@ pub enum Persistence {
     Ephemeral,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+/// Facts supplied by the Agent before admission. Only the daemon can open a request.
+pub struct RequestDraft {
+    pub id: Uuid,
+    pub bot: Uuid,
+    pub kind: CredentialKind,
+    pub persistence: Persistence,
+    pub label: String,
+    pub reason: String,
+    pub url: Option<String>,
+    pub suggested_name: Option<String>,
+    pub allowed_hosts: Vec<String>,
+    pub fields: Vec<RequestedField>,
+}
+
+/// A request for visibility cannot override the credential template.
+pub struct RequestedField {
+    pub name: String,
+    pub label: String,
+    pub placeholder: Option<String>,
+    pub requested_public: bool,
+}
+
+/// Validated metadata shared by storage and paired clients.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub(crate) kind: CredentialKind,
     pub(crate) persistence: Persistence,
@@ -80,21 +103,15 @@ pub struct Request {
     reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
-    #[serde(
-        rename(serialize = "suggestedName"),
-        alias = "suggestedName",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     suggested_name: Option<String>,
-    #[serde(rename(serialize = "allowedHosts"), alias = "allowedHosts", default)]
     allowed_hosts: Vec<String>,
     pub(crate) fields: Vec<Field>,
-    #[schemars(skip)]
-    #[serde(rename = "vaultOnly", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     vault_only: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Field {
@@ -102,12 +119,14 @@ pub(crate) struct Field {
     pub(crate) label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     placeholder: Option<String>,
-    secret: Option<bool>,
+    secret: bool,
 }
 
-impl Request {
-    /// Classify fields and canonicalize the metadata before opening a card.
-    pub fn validate(mut self) -> Result<Self, RequestValidationError> {
+impl RequestDraft {
+    pub(crate) fn into_pending(
+        self,
+        scope: Option<&CredentialScope>,
+    ) -> Result<Event, RequestValidationError> {
         if self.label.trim().is_empty()
             || self.label.chars().count() > LABEL_LIMIT
             || self.reason.trim().is_empty()
@@ -122,13 +141,16 @@ impl Request {
                 "Provide a label up to 120 characters, a reason up to 400, and an optional suggested name up to 120.",
             ));
         }
-        self.allowed_hosts = normalize_allowed_hosts(self.allowed_hosts)
+        let allowed_hosts = normalize_allowed_hosts(self.allowed_hosts)
             .map_err(|error| RequestValidationError("invalid_vault_host", error.message()))?;
-        if let Some(url) = &mut self.url {
-            *url = https_url(url)?.into();
-        }
+        let url = self
+            .url
+            .as_deref()
+            .map(https_url)
+            .transpose()?
+            .map(Into::into);
         let mut names = HashSet::new();
-        for field in &mut self.fields {
+        for field in &self.fields {
             if !valid_field_name(&field.name) || !names.insert(field.name.as_str()) {
                 return Err(RequestValidationError(
                     "invalid_credential_request_field",
@@ -147,7 +169,7 @@ impl Request {
                     "Field labels and placeholders can have up to 120 characters.",
                 ));
             }
-            if field.secret == Some(false)
+            if field.requested_public
                 && matches!(
                     (self.kind, field.name.as_str()),
                     (CredentialKind::ApiToken, "token")
@@ -159,7 +181,6 @@ impl Request {
                     "This template field must be secret.",
                 ));
             }
-            field.secret = Some(self.kind.is_secret(&field.name));
         }
         let missing: Vec<_> = self
             .kind
@@ -170,7 +191,7 @@ impl Request {
                 name: name.to_owned(),
                 label: label.to_owned(),
                 placeholder: None,
-                secret: Some(self.kind.is_secret(name)),
+                secret: self.kind.is_secret(name),
             })
             .collect();
         if self.fields.len() + missing.len() > MAX_FIELDS {
@@ -179,16 +200,42 @@ impl Request {
                 "Request at most eight fields, including required template fields.",
             ));
         }
-        self.fields.extend(missing);
-        self.vault_only = None;
-        Ok(self)
+        let fields = self
+            .fields
+            .into_iter()
+            .map(|field| Field {
+                secret: self.kind.is_secret(&field.name),
+                name: field.name,
+                label: field.label,
+                placeholder: field.placeholder,
+            })
+            .chain(missing)
+            .collect();
+        Ok(Event {
+            id: self.id,
+            bot: self.bot,
+            status: Status::Pending,
+            request: Request {
+                kind: self.kind,
+                persistence: if scope.is_some() {
+                    self.persistence
+                } else {
+                    Persistence::Vault
+                },
+                label: self.label,
+                reason: self.reason,
+                url,
+                suggested_name: self.suggested_name,
+                allowed_hosts,
+                fields,
+                vault_only: scope.is_none().then_some(true),
+            },
+            fulfillment: None,
+        })
     }
+}
 
-    pub fn limit_to_vault(&mut self) {
-        self.persistence = Persistence::Vault;
-        self.vault_only = Some(true);
-    }
-
+impl Request {
     pub(crate) fn validate_capture_fields(
         &self,
         values: &BTreeMap<String, SecretValue>,
@@ -298,6 +345,7 @@ pub struct Fulfillment {
 }
 
 pub enum Admission {
+    Invalid(RequestValidationError),
     Started,
     Busy,
     Declined,
