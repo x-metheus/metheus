@@ -3,20 +3,14 @@ use base64::engine::general_purpose::STANDARD;
 use rig_core::catalog::ModelSpec;
 use rig_core::message::{ImageMediaType, MimeType, UserContent};
 use rig_ecs::inbox::Attachment;
-use serde::Serialize;
-use uuid::Uuid;
 
 use metheus_daemon_core::attachments::{Metadata, Stored, image_format};
+use metheus_protocol::conversation::{AttachmentWarning, AttachmentWarningCode};
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Warning {
-    attachment_id: Uuid,
-    code: &'static str,
-    message: &'static str,
-}
-
-pub(super) fn inbox_part(attachment: Stored, model: &ModelSpec) -> Result<Attachment, Warning> {
+pub(super) fn inbox_part(
+    attachment: Stored,
+    model: &ModelSpec,
+) -> Result<Attachment, AttachmentWarning> {
     let Stored {
         metadata:
             Metadata {
@@ -27,17 +21,8 @@ pub(super) fn inbox_part(attachment: Stored, model: &ModelSpec) -> Result<Attach
             },
         content,
     } = attachment;
-    let warning = |code, message| Warning {
-        attachment_id: id,
-        code,
-        message,
-    };
-    let unavailable = || {
-        warning(
-            "attachment_unavailable",
-            "attachment content is missing, invalid, or exceeds its limits",
-        )
-    };
+    let warning = |code| AttachmentWarning::new(id, code);
+    let unavailable = || warning(AttachmentWarningCode::Unavailable);
     let content = if media_type == "text/plain" {
         let text = content
             .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -47,17 +32,11 @@ pub(super) fn inbox_part(attachment: Stored, model: &ModelSpec) -> Result<Attach
         let Some(image_type) =
             image_format(&media_type).and_then(|_| ImageMediaType::from_mime_type(&media_type))
         else {
-            return Err(warning(
-                "attachment_format_unsupported",
-                "the daemon does not support this attachment format",
-            ));
+            return Err(warning(AttachmentWarningCode::FormatUnsupported));
         };
         let bytes = content.ok_or_else(unavailable)?;
         if !model.input.image {
-            return Err(warning(
-                "attachment_model_unsupported",
-                "the selected model does not accept image attachments",
-            ));
+            return Err(warning(AttachmentWarningCode::ModelUnsupported));
         }
         UserContent::image_base64(STANDARD.encode(bytes), Some(image_type), None)
     };

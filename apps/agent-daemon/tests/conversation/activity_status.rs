@@ -130,6 +130,7 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     let snapshot = daemon.snapshot(&client, bot).await;
     let fragment = reply.expect("fragment").await;
     let interim = reply.expect("committed").await;
+    let interim_id = reply.cursor.expect("Interim Reply has a durable event ID");
     assert_eq!(interim["interim"], true);
     assert_eq!(interim["segment"], fragment["segment"]);
     assert_eq!(turn_id(&interim), turn_id(&status));
@@ -172,6 +173,8 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     assert_eq!(suppressed["segment"], 1);
     assert_eq!(turn_id(&suppressed), turn_id(&interim));
     let discarded = reply.expect("fragment_discarded").await;
+    assert_eq!(joined.expect_reply("fragment").await, suppressed);
+    assert_eq!(joined.expect_reply("fragment_discarded").await, discarded);
     assert_eq!(
         discarded,
         json!({"turnId": turn_id(&interim), "segment": 1})
@@ -204,6 +207,10 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     daemon.stop().await;
 
     let daemon = Daemon::start(&db, &provider).await;
+    let mut replay = daemon.events(&client, bot, 0).await;
+    assert!(status_frame(&mut replay).await.is_null());
+    assert_eq!(replay.expect_reply("committed").await, interim);
+    assert_eq!(replay.cursor, Some(interim_id));
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "What did you find?").await);
     let call = provider.next().await;
     assert_eq!(
