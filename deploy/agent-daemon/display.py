@@ -1,10 +1,11 @@
-"""Read a single X session in a bounded, disposable desktop process."""
+"""Handle one X session's input checks, shortcuts or bounded capture."""
 
 import json
 import sys
 import time
 
 from Xlib import X, display
+from Xlib.error import BadWindow, XError
 from Xlib.ext import xtest
 
 
@@ -20,7 +21,11 @@ def property_value(window, name, length=1):
 def titles():
     for identifier in property_value(root, "_NET_CLIENT_LIST", 128):
         window = connection.create_resource_object("window", identifier)
-        title = property_value(window, "_NET_WM_NAME", 256) or property_value(window, "WM_NAME", 256)
+        try:
+            title = property_value(window, "_NET_WM_NAME", 256) or property_value(window, "WM_NAME", 256)
+        except BadWindow:
+            # A terminal can close after the window manager listed it.
+            continue
         if title:
             yield bytes(title).decode(errors="replace")
 
@@ -59,6 +64,9 @@ def drain():
 
 operation = sys.argv[1] if __name__ == '__main__' else None
 if operation == "terminal":
+    import select
+    import socket
+
     while not foreground() or not list(titles()):
         time.sleep(0.01)
     for mask in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
@@ -66,15 +74,33 @@ if operation == "terminal":
                       False, X.GrabModeAsync, X.GrabModeAsync)
     connection.sync()
     print('ready', flush=True)
-    while True:
-        if connection.next_event().type == X.KeyPress:
-            print('browser', flush=True)
+    # Use a separate duplex channel for checks. A shortcut can itself be
+    # waiting for the screen lock held by the caller of drain().
+    with socket.socket(fileno=0) as control, control.makefile('rb', buffering=0) as requests:
+        while True:
+            while connection.pending_events():
+                if connection.next_event().type == X.KeyPress:
+                    print('browser', flush=True)
+            if control in select.select([connection, control], [], [])[0]:
+                line = requests.readline().decode('ascii')
+                if not line:
+                    break
+                nonce, op = line.split()
+                try:
+                    if op == 'windows':
+                        result = list(titles())
+                    elif op == 'foreground':
+                        result = foreground()
+                    elif op == 'drain':
+                        result = drain()
+                    else:
+                        result = None
+                except XError:
+                    result = None
+                control.sendall(json.dumps([nonce, result]).encode() + b'\n')
 elif operation == 'browser-unavailable':
     from tkinter import messagebox
     messagebox.showerror('Chromium', 'Browser unavailable. Check the container sandbox and profile.')
-elif operation == "drain":
-    if not drain():
-        sys.exit(1)
 elif operation in ("thumbnail", "frame"):
     import base64
     import io
@@ -99,5 +125,3 @@ elif operation in ("thumbnail", "frame"):
     else:
         while sys.stdin.readline() == "frame\n":
             capture(True)
-elif operation == "windows":
-    print(json.dumps(list(titles())))

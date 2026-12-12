@@ -37,7 +37,7 @@ class Clock:
                     callback(*args)
 
 
-class Sessions(unittest.IsolatedAsyncioTestCase):
+class SessionTest(unittest.IsolatedAsyncioTestCase):
     async def start(self, idle_seconds=None, limit=None):
         self.clock = Clock()
         directory = tempfile.TemporaryDirectory()
@@ -96,6 +96,8 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.get('screen'), 'active', result)
         return revision
 
+
+class Sessions(SessionTest):
     async def test_project_install_uses_the_image_uv_and_a_fresh_local_target(self):
         await self.start()
         bot = identifier()
