@@ -299,6 +299,56 @@ async fn linux_browser_download() {
     scheduled::unattended(Path::new(&socket), None).await;
 }
 
+#[tokio::test]
+#[ignore = "run test_browser_actions.py CONTAINER --conversation against the offline fixture"]
+async fn linux_browser_verification() {
+    let socket = std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let daemon = text_browser(&directory, &provider, Path::new(&socket)).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(
+                &client,
+                id,
+                "Open the supplier verification page on the Bot Computer.",
+            )
+            .await,
+    );
+    let url = "http://127.0.0.1:8703/verify";
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, OPEN).await;
+    call.tools(&[("open", OPEN, json!({"url":url}))]).await;
+    decide(&daemon, id, &mut events, OPEN, "approve").await;
+    let call = provider.next().await;
+    let page: Value = serde_json::from_str(latest_result(&call)).unwrap();
+    let call = load_native(&mut provider, call, READ).await;
+    call.tools(&[("inspect", READ, json!({"page":page["page"],"url":url}))])
+        .await;
+    decide(&daemon, id, &mut events, READ, "approve").await;
+    let help = pending_verification(&mut events, &mut provider).await;
+    crate::computer_control::help::complete_linux_verification(&daemon, id, &help["id"]).await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("handback"));
+    let call = load_native(&mut provider, call, "bot_computer_windows").await;
+    call.tools(&[("fresh", "bot_computer_windows", json!({}))])
+        .await;
+    review(
+        &mut provider,
+        r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
+    )
+    .await;
+    let call = provider.next().await;
+    let titles = latest_result(&call);
+    assert!(titles.contains("Checked-synthetic"), "{titles}");
+    chat_reply(call, &mut stream, "Checked the current window.").await;
+    daemon.stop().await;
+}
+
 async fn text_browser(directory: &tempfile::TempDir, provider: &Provider, socket: &Path) -> Daemon {
     let db = directory
         .path()
@@ -420,6 +470,18 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
     daemon.stop().await;
 }
 
+async fn pending_verification(events: &mut ReplyStream, provider: &mut Provider) -> Value {
+    let help = loop {
+        tokio::select! {
+            item = events.until("item") => if item["kind"] == "computer_help" { break item["help"].clone() },
+            _ = provider.next() => panic!("verification must pause before the next model request"),
+        }
+    };
+    assert_eq!(help["reason"]["kind"], "verification");
+    assert_eq!(help["status"], "pending");
+    help
+}
+
 #[tokio::test]
 async fn browser_steps_need_separate_approval_and_explain_human_verification() {
     let directory = tempfile::tempdir().unwrap();
@@ -454,29 +516,33 @@ async fn browser_steps_need_separate_approval_and_explain_human_verification() {
     let call = provider.next().await;
     assert!(latest_result(&call).contains(&page.to_string()));
     let args = json!({"page":page,"url":URL,"account":"demo","identity_path":"/identity"});
-    executor.reply.lock().unwrap()["web"] = json!({"effect":"human"});
-    let call = load_native(&mut provider, call, READ).await;
-    call.tools(&[("inspect", READ, args.clone())]).await;
-    decide(&daemon, id, &mut events, READ, "approve").await;
-    let call = provider.next().await;
-    assert!(latest_result(&call).contains("Takeover"));
-    let mut click = args;
+    let mut click = args.clone();
     click["element"] = json!(Uuid::new_v4());
     let call = load_native(&mut provider, call, CLICK).await;
     call.tools(&[("submit", CLICK, click)]).await;
     decide(&daemon, id, &mut events, CLICK, "deny").await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("denied"));
+    executor.reply.lock().unwrap()["web"] = json!({"effect":"human"});
+    let call = load_native(&mut provider, call, READ).await;
+    call.tools(&[("inspect", READ, args)]).await;
+    decide(&daemon, id, &mut events, READ, "approve").await;
+    let help = pending_verification(&mut events, &mut provider).await;
+    let token = crate::host_tools::pair(&daemon, &client, "helper").await;
+    let cancelled = client
+        .post(format!("{}/bots/{id}/computer/cancel", daemon.url))
+        .bearer_auth(token)
+        .json(&json!({"request":help["id"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status(), reqwest::StatusCode::NO_CONTENT);
+    stream.until("settled").await;
     assert_eq!(executor.actions.lock().unwrap().len(), 2);
     assert_eq!(
         executor.actions.lock().unwrap()[0],
         json!({"op":"web_open","url":URL,"bot":id,"revision":revision,"version":1})
     );
-    chat_reply(
-        call,
-        &mut stream,
-        "Please take over for verification or cancel.",
-    )
-    .await;
+    assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }

@@ -337,6 +337,7 @@ impl Store {
             .context("begin startup recovery")?;
         approvals::expire_on_restart(&tx).context("recover Bot approval requests")?;
         credential_requests::expire_on_restart(&tx).context("recover Credential Requests")?;
+        timeline::expire_help(&tx).context("expire interrupted Bot Computer requests")?;
         recovery::recover_guards(&tx).context("recover external effect guards")?;
         tx.commit().context("commit startup recovery")
     }

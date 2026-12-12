@@ -284,10 +284,35 @@ fn called<T: Operation>(
             .while_running(access.bot, access.control, work)
             .await
         {
-            Some(result) => result,
+            // The attempted effect is settled before asking. Leave while_running
+            // first so the requested Takeover cannot cancel its own waiter.
+            Some(Ok(Output::Result {
+                effect: effect @ (Effect::Human | Effect::IdentityChanged),
+            })) => {
+                let reason = match effect {
+                    Effect::Human => HelpReason::Verification,
+                    _ => HelpReason::IdentityChanged,
+                };
+                Observation::Help(
+                    computer
+                        .request_help(access.bot, access.control, access.revision, reason)
+                        .await,
+                )
+            }
+            Some(result) => Observation::tool(
+                access,
+                result.and_then(|output| {
+                    Ok(Observed {
+                        content: ToolResultContent::text(
+                            serde_json::to_string(&output).map_err(|_| UNKNOWN)?,
+                        ),
+                        attachment: None,
+                    })
+                }),
+            ),
             None => {
                 computer.wait_for_handback(access.bot).await;
-                Err(INTERRUPTED)
+                Observation::tool(access, Err(INTERRUPTED))
             }
         }
     });
@@ -297,13 +322,8 @@ fn called<T: Operation>(
         &wake,
         async move {
             let _abort = abort;
-            Observation {
-                access,
-                result: job.await.unwrap_or(Err(UNKNOWN)).map(|content| Observed {
-                    content,
-                    attachment: None,
-                }),
-            }
+            job.await
+                .unwrap_or_else(|_| Observation::tool(access, Err(UNKNOWN)))
         },
     ));
 }
@@ -316,7 +336,7 @@ async fn execute(
     action: Action,
     owner: Option<ReceiptOwner>,
     source: Option<Source>,
-) -> Result<ToolResultContent, &'static str> {
+) -> Result<Output, &'static str> {
     let Access { bot, revision, .. } = access;
     let current =
         || async { matches!(computer.probe_tools(bot).await, Ok((r, _, true)) if r == revision) };
@@ -410,20 +430,8 @@ async fn execute(
                     "Stale browser control. Inspect again and reconcile previous effects before acting.",
                 );
             }
-            Effect::Human => {
-                return Err(
-                    "This step needs visual or human verification. Stop here and offer Takeover or cancellation.",
-                );
-            }
-            Effect::IdentityChanged => {
-                return Err(
-                    "Signed-in identity changed or could not be verified. Stop and ask the user for Takeover or cancellation.",
-                );
-            }
-            Effect::Verified => (),
+            Effect::Human | Effect::IdentityChanged | Effect::Verified => (),
         }
     }
-    Ok(ToolResultContent::text(
-        serde_json::to_string(&result).map_err(|_| failure)?,
-    ))
+    Ok(result)
 }
