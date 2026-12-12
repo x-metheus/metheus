@@ -24,6 +24,8 @@
 //! and requires the stopped revision. Return `delivered` with the same revision.
 //! On resume drain human input before replying `available` with the new revision.
 
+mod application;
+pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 mod viewer;
 pub use control::{Action, ControlError, Controls};
@@ -68,6 +70,11 @@ struct Observation {
     jpeg: Option<String>,
     screen: Option<ScreenState>,
     windows: Option<Vec<String>>,
+    #[serde(default)]
+    application: bool,
+    controls: Option<Vec<serde_json::Value>>,
+    screenshot: Option<String>,
+    effect: Option<InputEffect>,
 }
 
 #[derive(Deserialize)]
@@ -240,10 +247,12 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
 
     // Bound the entire exchange, including connect and partial or unterminated responses.
     // Desktop startup has its own five-second deadline. Keep short observations bounded.
-    let seconds = match request["op"].as_str() {
-        Some("open") => 6,
-        Some("thumbnail") => 2,
-        _ => 1,
+    let (seconds, limit) = match request["op"].as_str() {
+        Some("screenshot") => (10, 5 * 1024 * 1024),
+        Some("controls" | "type_text" | "click") => (10, 1024 * 1024),
+        Some("open") => (6, 64 * 1024),
+        Some("thumbnail") => (2, 64 * 1024),
+        _ => (1, 64 * 1024),
     };
     tokio::time::timeout(Duration::from_secs(seconds), async {
         let mut stream = UnixStream::connect(socket).await.ok()?;
@@ -252,7 +261,7 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
             .await
             .ok()?;
         let mut bytes = Vec::new();
-        BufReader::new(stream.take(64 * 1024))
+        BufReader::new(stream.take(limit))
             .read_until(b'\n', &mut bytes)
             .await
             .ok()?;

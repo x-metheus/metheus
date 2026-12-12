@@ -36,6 +36,9 @@ class Desktop:
                         XAUTHORITY=self.runtime.name + "/Xauthority")
         self.services = []
         self.capture = None
+        self.application_worker = None
+        self.input_unsettled = False
+        self.elements = secrets.token_hex(16)
         self.browser = None
 
     async def launch(self, *args, output=False, stdin=None):
@@ -91,6 +94,49 @@ class Desktop:
             if helper.returncode is None:
                 helper.kill()
                 await helper.wait()
+
+    def cancel_application(self):
+        if self.application_worker:
+            self.application_worker.stdin.close()
+
+    async def application(self, message, reader, fenced):
+        # EOF is a cooperative fence. Never acknowledge stop until the helper
+        # exits, including the final readback of any already dispatched input.
+        helper = await self.launch(sys.executable, '-I', str(Path(__file__).with_name('application.py')),
+                                   output=True, stdin=asyncio.subprocess.PIPE)
+        self.application_worker = helper
+        disconnected = asyncio.create_task(reader.read(1))
+        output = asyncio.create_task(helper.stdout.read())
+        try:
+            if fenced() or reader.at_eof():
+                return UNAVAILABLE
+            mutating = message['op'] in ('type_text', 'click')
+            if mutating:
+                self.input_unsettled = True
+            helper.stdin.write(json.dumps(dict(message, generation=self.elements)).encode() + b'\n')
+            async with asyncio.timeout(4):
+                done, _ = await asyncio.wait((output, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                if disconnected in done:
+                    self.cancel_application()
+                data = await output
+                if await helper.wait():
+                    raise OSError('Desktop operation failed')
+                result = json.loads(data)
+                if mutating:
+                    # A reopened dialog can have the same complete control tree.
+                    # A prior input token must never replay that submission.
+                    if result['effect'] != 'stale':
+                        self.elements = secrets.token_hex(16)
+                    self.input_unsettled = False
+                return result
+        finally:
+            self.cancel_application()
+            self.application_worker = None
+            disconnected.cancel()
+            if helper.returncode is None:
+                helper.kill()
+                await helper.wait()
+            await asyncio.gather(output, disconnected, return_exceptions=True)
 
     async def start(self):
         auth = Path(self.env["XAUTHORITY"])
@@ -224,7 +270,7 @@ class Screen:
         if self.desktop and self.desktop.browser:
             fields['browser'] = self.desktop.browser.status
         result = dict(fields, status="paused" if self.paused else "available",
-                      revision=self.revision, screen=self.state)
+                      revision=self.revision, screen=self.state, application=True)
         if self in self.pool.waiting:
             result.update(screen="queued", reason="screen_limit")
         return result
@@ -237,8 +283,10 @@ class Screen:
             return UNAVAILABLE
         self.fencing = True
         self.pool.protect(self)
-        if self.desktop and self.desktop.browser:
-            self.desktop.browser.blocked = True
+        if self.desktop:
+            self.desktop.cancel_application()
+            if self.desktop.browser:
+                self.desktop.browser.blocked = True
         try:
             async with self.lock:
                 if message["revision"] != self.revision or (not stopping and self.leases):
@@ -250,7 +298,7 @@ class Screen:
                 self.controlled = False
                 self.revision = revision
                 # A work lease needs independent confirmation from its owner.
-                if not self.desktop:
+                if not self.desktop or self.desktop.input_unsettled:
                     return UNAVAILABLE
                 browser = self.desktop.browser
                 if browser and browser.writer:
@@ -278,7 +326,7 @@ class Screen:
             self.fencing = False
             self.pool.released(self)
 
-    async def dispatch(self, message):
+    async def dispatch(self, message, reader):
         op = message["op"]
         if op == "probe":
             return self.status()
@@ -340,13 +388,22 @@ class Screen:
                     return UNAVAILABLE
                 await self.close("idle")
                 return self.status()
-            if op not in ("open", "windows", "browser") or (op != "open" and self.state == "lost"):
+            application = op in ('controls', 'type_text', 'click', 'screenshot')
+            if (not application and op not in ('open', 'windows', 'browser')) or (op != 'open' and self.state == 'lost'):
                 return UNAVAILABLE
             if not self.desktop:
                 if not await self.pool.reserve(self):
                     return UNAVAILABLE if self.fencing else self.status()
                 await self.open()
             try:
+                if application and not self.fencing:
+                    if self.desktop.input_unsettled:
+                        return UNAVAILABLE
+                    result = await self.desktop.application(message, reader, lambda: self.fencing)
+                    if (self.fencing or result == UNAVAILABLE or
+                            any(s.returncode is not None for s in self.desktop.services)):
+                        return UNAVAILABLE
+                    return self.status(**result)
                 if op == 'browser' and not self.fencing:
                     try:
                         await self.open_browser(message.get('url', 'about:blank'))
@@ -365,7 +422,7 @@ async def watch_screen(screen, message, reader, writer):
     # in flight. EOF, an invalid command or a stalled consumer ends the lease.
     lease = str(uuid.UUID(message["lease"]))
     frame = dict(version=1, bot=message["bot"], revision=message["revision"], lease=lease, op="frame")
-    reply = await screen.dispatch(message)
+    reply = await screen.dispatch(message, reader)
     if reply.get("status") != "available":
         writer.write(json.dumps(dict(reply, version=1, bot=message["bot"])).encode() + b"\n")
         return
@@ -376,7 +433,7 @@ async def watch_screen(screen, message, reader, writer):
                 await writer.drain()
                 if reply.get("status") != "available" or json.loads(await reader.readuntil(b"\n")) != frame:
                     return
-            reply = await screen.dispatch(frame)
+            reply = await screen.dispatch(frame, reader)
     finally:
         async with screen.lock:
             if screen.leases.get(lease) == "viewer":
@@ -400,7 +457,7 @@ async def serve(listener, *, clock=None):
                 await watch_screen(screens[bot], message, reader, writer)
                 return
             try:
-                reply = await screens[bot].dispatch(message)
+                reply = await screens[bot].dispatch(message, reader)
             except (OSError, ValueError):
                 reply = UNAVAILABLE
             writer.write(json.dumps(dict(reply, version=1, bot=bot)).encode() + b"\n")
