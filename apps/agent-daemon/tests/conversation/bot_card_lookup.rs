@@ -140,9 +140,32 @@ async fn bound_form_can_extend_a_lookup_without_repeating_visible_definitions() 
             "DynamicString",
             "FieldString",
             "FunctionCall",
+            "Metheus.DynamicString",
+            "Metheus.FunctionCall",
             "Weight",
         ])
     );
+    // Both catalogs define DynamicString, but only the default catalog permits
+    // the @index shorthand without args. Follow each component's own references.
+    for (label, required) in [
+        (
+            &result["components"]["TextField"]["allOf"][0]["properties"]["label"],
+            json!(["@call"]),
+        ),
+        (
+            &result["components"]["Metric"]["properties"]["label"],
+            json!(["@call", "args"]),
+        ),
+    ] {
+        let resolve = |value: &Value| {
+            result
+                .pointer(value["$ref"].as_str().unwrap().strip_prefix('#').unwrap())
+                .unwrap()
+        };
+        let dynamic = resolve(label);
+        let call = resolve(&dynamic["anyOf"][2]);
+        assert_eq!(call["required"], required);
+    }
     assert_eq!(
         keys(&result["functionArguments"]),
         BTreeSet::from(["numeric"])

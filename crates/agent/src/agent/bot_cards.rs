@@ -39,31 +39,13 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     assert_eq!(METHEUS.protocol_version, catalog.protocol_version);
     // Project the registered schemas onto the model's properties-only input.
     // Discriminators, catalog routing and the A2UI envelopes belong to the daemon.
-    for (name, schema) in &METHEUS.components {
-        assert!(
-            catalog
-                .components
-                .insert(name.clone(), schema.clone())
-                .is_none()
-        );
-    }
+    lookup::include_extension(&mut catalog, &METHEUS);
     let defs = catalog
         .definitions
         .as_object_mut()
         .expect("catalog definitions");
     defs.remove("anyComponent");
     defs.remove("anyFunction");
-    // Local references can share the projected namespace only when they agree.
-    for (name, definition) in METHEUS
-        .definitions
-        .as_object()
-        .expect("extension definitions")
-    {
-        if !matches!(name.as_str(), "anyComponent" | "anyFunction") {
-            let shared = defs.entry(name).or_insert_with(|| definition.clone());
-            assert_eq!(shared, definition, "conflicting catalog definition {name}");
-        }
-    }
     // Project the A2UI envelope onto show_card input without changing either
     // shipped catalog. The model can describe a component but cannot route it.
     defs.insert(

@@ -9,7 +9,71 @@ use rig_core::{
 use rig_harness::prelude::*;
 use serde_json::{Map, Value, json};
 
-use super::{CARD_COMPONENTS, CATALOG, ComponentReference, property_reference, unknown_component};
+use super::{
+    CARD_COMPONENTS, CATALOG, Catalog, ComponentReference, property_reference, unknown_component,
+};
+
+// A name is shareable only if its entire dependency graph agrees. For example,
+// the two DynamicString schemas look identical but reference different FunctionCalls.
+pub(super) fn include_extension(catalog: &mut Catalog, extension: &Catalog) {
+    let definitions = extension
+        .definitions
+        .as_object()
+        .expect("extension definitions");
+    let mut renamed = HashSet::new();
+    for (name, schema) in definitions {
+        if !matches!(name.as_str(), "anyComponent" | "anyFunction")
+            && let Some(base) = catalog.definitions.get(name)
+            && (base != schema
+                || references(base, &catalog.definitions)
+                    != references(schema, &extension.definitions))
+        {
+            renamed.insert(name.as_str());
+        }
+    }
+    for (name, schema) in definitions {
+        if !matches!(name.as_str(), "anyComponent" | "anyFunction") {
+            let key = if renamed.contains(name.as_str()) {
+                format!("Metheus.{name}")
+            } else {
+                name.clone()
+            };
+            let mut schema = schema.clone();
+            qualify(&mut schema, &renamed);
+            catalog.definitions[key] = schema;
+        }
+    }
+    for (name, schema) in &extension.components {
+        let mut schema = schema.clone();
+        qualify(&mut schema, &renamed);
+        assert!(
+            catalog.components.insert(name.clone(), schema).is_none(),
+            "duplicate component {name}"
+        );
+    }
+}
+
+fn qualify(schema: &mut Value, renamed: &HashSet<&str>) {
+    match schema {
+        Value::Object(fields) => {
+            if let Some(Value::String(reference)) = fields.get_mut("$ref")
+                && let Some(name) = reference.strip_prefix("#/$defs/")
+                && renamed.contains(name)
+            {
+                *reference = format!("#/$defs/Metheus.{name}");
+            }
+            for field in fields.values_mut() {
+                qualify(field, renamed);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                qualify(item, renamed);
+            }
+        }
+        _ => {}
+    }
+}
 
 pub(super) fn references(schema: &Value, definitions: &Value) -> Value {
     fn visit(schema: &Value, definitions: &Value, found: &mut Map<String, Value>) {
