@@ -1243,6 +1243,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "local draft recovery" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft submission during navigation" },
+  { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "dynamic draft labels" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1440,6 +1441,41 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
+    async function checkDraftLabels() {
+      const revised = structuredClone(displayCard);
+      const components = revised.messages[1]!.updateComponents!.components;
+      const items = components.find(component => component.id === "items")!;
+      const options = items.options as { label: unknown }[];
+      options[0]!.label = { "@call": "formatString", args: { value: "Washers for ${/destination}" } };
+      components.find(component => component.id === "note")!.label = { "@path": "/title" };
+      const refresh = async (destination: string, title: string) => {
+        revised.revision++;
+        revised.messages[2]!.updateDataModel!.value = { ...dataModel, destination, title, unrelated: revised.revision };
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [structuredClone(revised)] }]));
+        await render();
+      };
+      const note = () => container.querySelector("input")!;
+      const washers = () => container.querySelectorAll<HTMLElement>('[role="checkbox"]')[1]!;
+      const warnings = () => [...container.querySelectorAll('[role="status"]')].filter(status => status.textContent?.includes("changed"));
+      await refresh("Atlas", "Note");
+      expect(container.textContent).toContain("Washers for Atlas");
+      await act(async () => {
+        note().value = "Local edit";
+        note().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        washers().click();
+      });
+      await refresh("Atlas", "Note");
+      expect(warnings()).toHaveLength(0);
+      await refresh("Orion", "Note");
+      expect(container.textContent).toContain("Washers for Orion");
+      expect(warnings()).toHaveLength(1);
+      expect(washers().getAttribute("aria-checked")).toBe("false");
+      await refresh("Orion", "Delivery note");
+      expect(warnings()).toHaveLength(2);
+      expect(note().value).toBe("Local edit");
+      expect(submitted).toHaveLength(0);
+    }
+    if (vector.name === "dynamic draft labels") return await checkDraftLabels();
     if (vector.name === "draft submission during navigation") {
       const input = () => container.querySelectorAll("input")[1]!;
       const restart = async () => {

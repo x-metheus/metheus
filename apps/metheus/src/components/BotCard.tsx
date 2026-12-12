@@ -1,6 +1,6 @@
 import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { A2uiSurface, createComponentImplementation, type ReactA2uiComponentProps } from "@a2ui/react";
-import { Catalog, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
+import { Catalog, DataContext, getValue, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -394,15 +394,6 @@ function cardSurface(card: BotCardPart) {
         : component === "CheckBox" ? false
         : component === "Slider" ? (props.min as number | undefined) ?? 0 : undefined;
       fields.set(id, { kind: component, path: typeof path === "string" ? path : undefined, fallback });
-      const owner = owners.get(id)!;
-      for (const { key } of instances) {
-        draftFields.set(instanceKey(id, key), {
-          decision: decisionKey(owner, key),
-          identity: JSON.stringify([owner.groupId, key, id, component, path]),
-          baseline: JSON.stringify([props, initialFieldValue(props, dataModel)]),
-          label: [typeof props.label === "string" ? props.label : id, key].filter(Boolean).join(" · "),
-        });
-      }
     }
   }
   // This catalog checks v1.0 directives explicitly. The processor's legacy path scan
@@ -412,6 +403,31 @@ function cardSurface(card: BotCardPart) {
   const surface = processor.model.surfacesMap.get(surfaceId);
   if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
 
+  // Resolve only this field's visible text against the committed surface before
+  // applying edits. A row reorder or another record's changes must not conflict.
+  const context = new DataContext(surface, "");
+  for (const { id, component, ...props } of components) {
+    const field = fields.get(id);
+    if (!field) continue;
+    const owner = owners.get(id)!;
+    const template = graph.placements.get(id)!.template;
+    for (const [index, key] of (template?.keys ?? [undefined]).entries()) {
+      const row = template ? context.nested(`${template.path}/${index}`, index) : context;
+      const text = (value: unknown) => {
+        if (value === undefined) return;
+        const resolved = getValue(row.resolveSignal(value));
+        return typeof resolved === "string" ? resolved : undefined;
+      };
+      const label = text(props.label);
+      const choices = Array.isArray(props.options) ? props.options.map(option => text(record(option)?.label)) : undefined;
+      draftFields.set(instanceKey(id, key), {
+        decision: decisionKey(owner, key),
+        identity: JSON.stringify([owner.groupId, key, id, component, field.path]),
+        baseline: JSON.stringify([props, initialFieldValue(props, dataModel), label, choices]),
+        label: [label ?? id, key].filter(Boolean).join(" · "),
+      });
+    }
+  }
   return { processor, surface, buttons, data: dataModel, fields, draftFields, graph, owners, errors: trackRendererErrors(surface) };
 }
 
