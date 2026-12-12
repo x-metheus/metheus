@@ -56,7 +56,7 @@ export interface CardControls {
   attempt: CardResponseInput | undefined;
   feedback?: CardResponseFeedback | undefined;
   reload?: () => void;
-  respond: (input: CardResponseInput) => Promise<void>;
+  respond: (input: CardResponseInput, onAccepted?: () => void) => Promise<void>;
 }
 
 const timelinePageSize = 30;
@@ -94,7 +94,7 @@ export interface ConversationFeed {
   attachments: DraftAttachment[];
   failure: "" | DisplayProblem;
   submitting: boolean;
-  cardSubmissions: Map<string, { request: CardResponseRequest; submitting: boolean }>;
+  cardSubmissions: Map<string, { request: CardResponseRequest; submitting: boolean; onAccepted?: (() => void) | undefined }>;
   cardResponseFeedback: Map<string, CardResponseFeedback>;
   version: number;
   listeners: Set<() => void>;
@@ -456,6 +456,7 @@ export async function submitCardResponse(
   feed: ConversationFeed,
   input: CardResponseInput,
   submit: (request: CardResponseRequest) => Promise<AgentMessage>,
+  onAccepted?: () => void,
 ): Promise<void> {
   const id = submissionKey(feed, input);
   if (!id) return;
@@ -464,7 +465,7 @@ export async function submitCardResponse(
     previous.request.card.messageId !== input.card.messageId ||
     JSON.stringify(previous.request.answers ?? previous.request.selection ?? previous.request.action) !==
       JSON.stringify(input.answers ?? input.selection ?? input.action))) return;
-  const attempt = { request: previous?.request ?? { ...input, requestId: crypto.randomUUID() }, submitting: true };
+  const attempt = { request: previous?.request ?? { ...input, requestId: crypto.randomUUID() }, submitting: true, onAccepted };
   feed.cardSubmissions.set(id, attempt);
   feed.cardResponseFeedback.delete(id);
   notifyConversationFeed(feed);
@@ -472,6 +473,8 @@ export async function submitCardResponse(
     const message = await submit(attempt.request);
     if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
     if (feed.cardSubmissions.get(id) === attempt) feed.cardSubmissions.delete(id);
+    // A single-use decision can already be closed by the synced message.
+    attempt.onAccepted?.();
     reconcileCardSubmission(feed, message);
   } catch (error) {
     if (feed.cardSubmissions.get(id) !== attempt) return;
@@ -691,10 +694,10 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
-  const respondToCard = useCallback(async (input: CardResponseInput) => {
+  const respondToCard = useCallback(async (input: CardResponseInput, onAccepted?: () => void) => {
     const submit = activeTransport.respondToCard;
     if (connection !== "connected" || feed.submitting || !submit) return;
-    await submitCardResponse(feed, input, request => submit(botId, request));
+    await submitCardResponse(feed, input, request => submit(botId, request), onAccepted);
   }, [activeTransport, botId, connection, feed]);
 
   return {

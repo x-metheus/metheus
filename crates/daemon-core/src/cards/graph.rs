@@ -59,7 +59,7 @@ fn a2ui_pointer<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
     })
 }
 
-fn overlaps(left: &str, right: &str) -> bool {
+pub(super) fn overlaps(left: &str, right: &str) -> bool {
     segments(left)
         .zip(segments(right))
         .all(|(left, right)| left == right)

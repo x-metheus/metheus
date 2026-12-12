@@ -136,11 +136,11 @@ struct ShowCard {
     data: Map<String, Value>,
     // Avoid repeating the component schema and enum in every model request.
     // Serde still checks each update against SurfaceUpdate before staging.
-    /// Ordered {components} or {path, value} changes.
+    /// Ordered {components} or {path,value}.
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// Per event Button: {componentId, groupId, blocking, lifetime: single_use|repeatable}.
+    /// Event Button {componentId,groupId,blocking,lifetime:single_use|repeatable,fieldIds?:string[]}.
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
@@ -182,7 +182,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Compose UI with unique IDs, starting at root. Pair Icons with Text.",
+        "Compose UI from root. Unique IDs. Pair Icons with Text.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -191,7 +191,7 @@ pub(super) fn register(app: &mut App) {
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Get UI schemas, examples and functions.",
+        "UI schemas, examples and functions.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
@@ -232,6 +232,7 @@ fn card_components(
                 "components": components,
                 "$defs": CATALOG.definitions,
                 "functionArguments": functions,
+                "responses": "List input component IDs in each event Button's fieldIds (omit for none). Each field belongs to one decision and must be in the same record as its Button. Keep bindings and checks within that scope.",
             })
             .into(),
         ))
