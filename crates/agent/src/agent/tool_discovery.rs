@@ -259,16 +259,8 @@ impl Visibility {
         self.remaining = allowance.min(available.saturating_sub(cost));
     }
 
-    fn search(
-        &mut self,
-        query: &Search,
-        access: &ToolAccess,
-        history: &mut History,
-        lookup: Option<(&mcp::Directory, &CallId)>,
-    ) -> Value {
-        let directory = lookup.map(|(directory, _)| directory);
-        let eligible = self
-            .eligible
+    fn builtins<'a>(&self, access: &ToolAccess) -> impl Iterator<Item = Candidate<'a>> {
+        self.eligible
             .iter()
             .map(|d| d.native)
             .filter(|n| access.allows(n.name))
@@ -279,7 +271,18 @@ impl Visibility {
                 summary: native.summary,
                 aliases: native.aliases,
                 mcp: None,
-            });
+            })
+    }
+
+    fn search(
+        &mut self,
+        query: &Search,
+        access: &ToolAccess,
+        history: &mut History,
+        lookup: Option<(&mcp::Directory, &CallId)>,
+    ) -> Value {
+        let directory = lookup.map(|(directory, _)| directory);
+        let eligible = self.builtins(access);
         let entries: Vec<_> = directory
             .and_then(mcp::Directory::current)
             .unwrap_or_default()

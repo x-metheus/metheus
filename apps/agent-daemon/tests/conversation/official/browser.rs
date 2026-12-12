@@ -1,3 +1,5 @@
+mod scheduled;
+
 use super::*;
 use crate::host_tools::{approval, latest_result};
 
@@ -294,6 +296,7 @@ async fn linux_browser_download() {
     let socket = std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap();
     access(Path::new(&socket), None).await;
     download(Path::new(&socket), None).await;
+    scheduled::unattended(Path::new(&socket), None).await;
 }
 
 #[tokio::test]

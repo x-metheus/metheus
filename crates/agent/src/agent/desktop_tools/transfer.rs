@@ -116,12 +116,16 @@ type Sinks<'w, 's> = Query<
         Entity,
         &'static ToolRequest,
         &'static CallOf,
-        &'static UserMessageOrigin,
+        &'static ForAgent,
         Option<&'static Target>,
         &'static mut Decision,
         Option<&'static super::RoutingInput>,
     ),
-    (ReadyToStart, Without<Approved>),
+    (
+        ReadyToStart,
+        Without<Approved>,
+        Or<(With<UserMessageOrigin>, With<super::RoutingInput>)>,
+    ),
 >;
 
 // A failed read has no payload. Only accept a literal explicitly assigned to
@@ -165,14 +169,16 @@ fn independent_workspace_write(
 fn gate(
     mut calls: Sinks,
     turns: Query<&Sources>,
+    agents: Query<(
+        Option<&crate::agent::conversation::BotAgent>,
+        Option<&SpawnedBy>,
+    )>,
     desktops: Res<Desktops>,
     computer: Option<Res<super::Computer>>,
-    runtime: Res<TokioRuntime>,
-    wake: Res<Wake>,
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    for (call, request, &CallOf(turn), &UserMessageOrigin(origin), target, mut decision, input) in
-        &mut calls
+    for (call, request, &CallOf(turn), &ForAgent(agent), target, mut decision, input) in &mut calls
     {
         let function = &request.call.function;
         let name = function.name.as_str();
@@ -268,9 +274,17 @@ fn gate(
         } else {
             description
         };
+        // Scheduled Actions have a saved route but no interactive message.
+        let Some(bot) = crate::agent::conversation::owning_bot(agent, &agents) else {
+            decision.decide(
+                Decider::plugin("transfer"),
+                Outcome::refused("Cannot verify the Bot for this transfer."),
+            );
+            continue;
+        };
         let store = desktops.store.clone();
         let job = runtime.0.spawn(async move {
-            authorize_transfer(&store, origin.bot, route, description, devices)
+            authorize_transfer(&store, bot, route, description, devices)
                 .await
                 .unwrap_or(false)
         });

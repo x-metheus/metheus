@@ -181,6 +181,12 @@ Pages on one Bot Screen can work in parallel while another page waits for a resp
 
 A signed-in read provides up to 64 single-use controls in the main document. Read again after each input. Upload requires explicit approval for one home-relative regular file up to 1 MiB under `projects/<name>/` or directly in `Downloads/<Bot UUID>/` for this Bot. Hidden path components, symbolic links, hard links and other roots are rejected. A page can send the file as soon as it is selected. A same-origin link download reports the completed home-relative path. Inspect a downloaded text file with `bot_computer_read`, then request `bot_computer_attach` to include it in the Conversation reply. The attachment limits of those tools apply. A click alone cannot establish business success. Check the receipt on the site before requesting another submission. After handback list pages and inspect again. Unconfirmed submissions require reconciliation and fresh approval.
 
+### Scheduled browser work
+
+A Scheduled Task can use its Bot’s Chromium without an open viewer or a connected desktop client. Name the execution target in the saved instructions. For a normal Run that checks a public notice, a narrowly scoped **Allow without asking** rule could say “Allow Scheduled Tasks on the Bot Computer to open `https://example.org/notice` in shared Chromium and read that URL anonymously.” Opening the page can run scripts and send shared cookies. Use only a trusted site. The daemon reviews opening and anonymous reading separately. A missing, uncertain or conflicting rule requires confirmation. The plan, webhook data and **Run all** setting cannot grant this access on their own.
+
+Read-only Runs can list and inspect existing pages with approval. They cannot navigate, enter data, download, upload, write files or run commands. Listing pages, accessing signed-in content and acting on a form still require individual approval. Scheduled Tasks can never run shell commands on a paired desktop. If the Bot is paused, a verification step needs help or the executor is unavailable, check the original Bot Screen and the last confirmed result before continuing.
+
 ## Restart, replace and recover
 
 `docker restart -t 30 metheus` keeps all three volumes. Open applications and live screens are lost. Recheck `/health` and open the same connection in the desktop. The previous `instanceId`, device authorization and Conversations should still be present. Renew the PEM file before expiry and restart to reload it.

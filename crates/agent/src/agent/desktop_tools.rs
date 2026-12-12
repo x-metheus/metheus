@@ -58,6 +58,9 @@ const COMPUTER_GUIDANCE: &str = "For unqualified computer work use tool_search f
     Ask in Chat before acting if a device, file or account is ambiguous. Never change targets \
     after refusal, disconnect, unavailability or retry. Transfers need separate approval.";
 
+const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Bot Computer file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
+const SCHEDULED_COMPUTER: &str = "Use tool_search for Bot Computer operations, including structured browser tools. Keep each step on the target in the saved plan. Each operation and cross-environment transfer needs its own authorization. Never run commands on a paired desktop. Report unavailable, paused or uncertain steps without changing targets or assuming success. For verification, stop and request human help.";
+
 const GUIDANCE: &str = "Route each file or shell operation using the request and Conversation. \
     Use tool_search for paired desktop operations. If the requested desktop is offline, report it. Set device \
     to its name or alias, or 'this computer' ('这台电脑') for the sender. '在 Mac mini 上读取合同' \
@@ -275,7 +278,7 @@ fn guide(
     scopes: ExecutionScopes,
 ) {
     for (call, &ForAgent(agent), mut request, source, input) in &mut requests {
-        let scheduled = scopes.for_call(call, agent).is_some();
+        let scope = scopes.for_call(call, agent);
         let devices = source
             .map(|_| desktops.store.desktop_device_snapshot())
             .unwrap_or_default();
@@ -287,7 +290,12 @@ fn guide(
             (computer.is_some() && input.is_some()).then(|| Selection::new(text, &devices));
         if let (Some(selected), Some(prompt)) = (&selection, &mut request.prompt) {
             let guidance = if selected.allows(Environment::Computer) {
-                COMPUTER_GUIDANCE
+                use metheus_daemon_core::execution_scope::PermissionMode;
+                match scope.map(|s| s.mode) {
+                    Some(PermissionMode::ReadOnly) => READ_ONLY_COMPUTER,
+                    Some(PermissionMode::Normal) => SCHEDULED_COMPUTER,
+                    None => COMPUTER_GUIDANCE,
+                }
             } else if selected.allows(Environment::Workspace)
                 && selected.allows(Environment::Desktop)
             {
@@ -310,7 +318,7 @@ fn guide(
             if is_desktop_tool(name) {
                 // Scheduled desktop shell stays dispatchable for attachment recovery only.
                 return source.is_some()
-                    && !scheduled
+                    && scope.is_none()
                     && selection
                         .as_ref()
                         .is_none_or(|s| s.allows(Environment::Desktop));
@@ -956,9 +964,9 @@ type AdmittedToolCalls<'world, 'state> = Query<
 fn route(
     calls: AdmittedToolCalls,
     desktops: Res<Desktops>,
-    host: Option<Res<WorkspaceRoot>>,
-    computer: Option<Res<Computer>>,
+    (host, computer): (Option<Res<WorkspaceRoot>>, Option<Res<Computer>>),
     (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
+    agents: Query<(Option<&super::conversation::BotAgent>, Option<&SpawnedBy>)>,
     runtime: Res<TokioRuntime>,
     mut commands: Commands,
 ) {
@@ -976,6 +984,14 @@ fn route(
         let mut call = commands.entity(entity);
         let text = input.map(|input| input.normalized.as_ref());
         let devices = desktops.store.desktop_device_snapshot();
+        if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
+            call.insert(if credential_attempt(function) {
+                Outcome::from(unattended_result())
+            } else {
+                Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
+            });
+            continue;
+        }
         if computer.is_some()
             && let Some(text) = text
         {
@@ -1006,18 +1022,17 @@ fn route(
             }
         }
         if is_computer_tool(name) {
+            if scopes.for_call(entity, agent).is_some()
+                && let Some(service) = &computer
+                && let Some(bot) = super::conversation::owning_bot(agent, &agents)
+                && service.0.automation_revision(bot).is_none()
+            {
+                call.insert(Outcome::refused(super::bot_computer::PAUSED));
+            }
             continue;
         }
         if let Some(tool) = desktop_tool {
             let attaches_credentials = credential_attempt(function);
-            if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
-                call.insert(if attaches_credentials {
-                    Outcome::from(unattended_result())
-                } else {
-                    Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
-                });
-                continue;
-            }
             let path_argument = if tool == Shell::NAME { "cwd" } else { "path" };
             if function
                 .arguments

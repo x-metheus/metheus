@@ -17,6 +17,7 @@ use super::AbortOnDrop;
 use super::Writer;
 use super::conversation::{BotAgent, ModelUserInput, UserMessageOrigin};
 use super::credential_scopes::CredentialScopeOwner;
+use super::desktop_tools::RoutingInput;
 use super::execution_permissions::RunScope;
 use super::host_tools::WorkspaceRoot;
 use super::mcp::Connections;
@@ -68,6 +69,7 @@ struct ScheduledSpawn(ScheduledRun);
 #[derive(Clone, Component)]
 pub(super) struct ActionAttempt {
     request: SpawnSubagent,
+    routing: RoutingInput,
     prechecked: bool,
     transient_retries: u8,
     retried_findings: bool,
@@ -228,6 +230,8 @@ pub(super) fn install(app: &mut App) {
         manage,
     )
     .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
+    .add_observer(bind_run_route::<ModelRequest>)
+    .add_observer(bind_run_route::<ToolRequest>)
     .add_observer(connect_spawned_run)
     .add_observer(on_spawn_settled)
     .add_observer(on_report);
@@ -550,12 +554,40 @@ pub(super) fn spawn(
     let scope = action_scope(&task, id, finding.as_ref());
     let prechecked = finding.is_some();
     let attempt = ActionAttempt {
+        routing: RoutingInput::new(&task.saved_instructions),
         request: SpawnSubagent::task(task.name, brief(task.instructions, finding)),
         prechecked,
         transient_retries: 0,
         retried_findings: false,
     };
     world.spawn(attempt.spawn_bundle(root, run, scope, model, None, completed_effects));
+}
+
+// Only the saved instructions select destinations. A webhook payload, model
+// retry or delegated brief must not redirect a Run or become authored input.
+fn bind_run_route<T: Component>(
+    added: On<Add<T>>,
+    calls: Query<&ForAgent>,
+    attempts: Query<&ActionAttempt>,
+    parents: Query<&SpawnedBy>,
+    computer: Option<Res<super::bot_computer::Computer>>,
+    mut commands: Commands,
+) {
+    let Ok(&ForAgent(mut agent)) = calls.get(added.entity) else {
+        return;
+    };
+    if computer.is_none() {
+        return;
+    }
+    while let Ok(parent) = parents.get(agent) {
+        if let Ok(attempt) = attempts.get(agent) {
+            commands
+                .entity(added.entity)
+                .insert(attempt.routing.clone());
+            return;
+        }
+        agent = parent.parent();
+    }
 }
 
 fn gate_action(

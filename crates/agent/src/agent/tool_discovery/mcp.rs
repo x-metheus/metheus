@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{Candidate, Discovery, SEARCH, Search, Source};
 use crate::agent::{
     AbortOnDrop,
-    bot_computer::{Access, Computer},
+    bot_computer::{Access, Computer, PAUSED, UNAVAILABLE, is_computer_tool},
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     mcp::Connections,
@@ -197,6 +197,7 @@ pub(super) fn search(
         let (revision, application, browser) = computer.probe_tools(bot).await.ok()?;
         (computer.automation_revision(bot) == Some(control)).then_some(Access {
             bot,
+            scope,
             revision,
             control,
             application,
@@ -229,6 +230,8 @@ pub(super) fn searched(
     lookups: Query<(&Done<Lookup>, &ToolRequest), Without<Outcome>>,
     mut commands: Commands,
     scopes: ExecutionScopes,
+    computer: Option<Res<Computer>>,
+    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     mut discovery: Discovery,
 ) {
     let Ok((Done(lookup), request)) = lookups.get(ready.entity) else {
@@ -248,14 +251,33 @@ pub(super) fn searched(
             if lookup.query.targeted() && !eligible {
                 return Outcome::refused("MCP discovery unavailable.");
             }
-            state.update_computer(lookup.computer);
-            let result = match &lookup.directory {
+            let current = computer.as_ref().and_then(|service| {
+                let bot = owning_bot(lookup.agent, &owners)?;
+                service.0.automation_revision(bot).map(|control| (bot, control))
+            });
+            let available = lookup.computer.filter(|a| current == Some((a.bot, a.control)));
+            let blocked = lookup.scope.is_some() && available.is_none()
+                && !matches!(lookup.query.select(
+                    state.builtins(access).filter(|c| is_computer_tool(c.name)), history,
+                ), super::Selection::NoMatch);
+            state.update_computer(available);
+            let mut result = match &lookup.directory {
                 Ok(directory) => state.search(&lookup.query, access, history, directory.as_ref().filter(|_| eligible).map(|d| (d, &request.call.id))),
                 Err(DiscoveryError::Ambiguous) => json!({"status":"ambiguous", "hint":"Ask the user which account or workspace to use."}),
                 Err(DiscoveryError::Unavailable) => json!({"status":"unavailable", "hint":"Check the target ID and reconnect the requested account."}),
                 Err(DiscoveryError::Changed) => json!({"status":"changed", "hint":"MCP connections changed. Search again."}),
                 Err(DiscoveryError::Storage) => return Outcome::refused("MCP directory unavailable. Retry or specify source builtin."),
             };
+            // Keep the discovery contract and any matching non-computer results.
+            if blocked && result["status"] == "no_match" {
+                let (reason, hint) = if current.is_none() {
+                    ("paused", PAUSED)
+                } else {
+                    ("unavailable", UNAVAILABLE)
+                };
+                result["reason"] = reason.into();
+                result["hint"] = hint.into();
+            }
             ToolResult::success(result.to_string().into()).into()
         },
     );

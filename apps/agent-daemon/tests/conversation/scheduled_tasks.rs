@@ -158,7 +158,7 @@ fn assert_rerun_brief(call: &ProviderCall) {
     );
 }
 
-async fn scheduled_result(stream: &mut ReplyStream) -> Value {
+pub(super) async fn scheduled_result(stream: &mut ReplyStream) -> Value {
     timeout(DEADLINE, async {
         loop {
             let (kind, value) = stream
