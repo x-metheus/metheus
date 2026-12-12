@@ -134,12 +134,11 @@ impl Drop for Mcp {
 }
 
 async fn resource_updates(State(state): State<Arc<McpState>>) -> Response {
-    use futures::StreamExt;
-    let updates = futures::stream::once(async move {
+    let updates = futures::stream::unfold(state, |state| async move {
         state.release.notified().await;
         let update = json!({"jsonrpc":"2.0", "method":"notifications/resources/updated", "params":{"uri":"inventory://warehouse/status"}});
-        Ok::<_,io::Error>(format!("data: {update}\n\n"))
-    }).chain(futures::stream::pending());
+        Some((Ok::<_, io::Error>(format!("data: {update}\n\n")), state))
+    });
     (
         [("content-type", "text/event-stream")],
         Body::from_stream(updates),

@@ -28,6 +28,7 @@ use super::{
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     recovery::Journal,
+    scheduled_tasks::ActionAttempt,
     staged_reply::StagedReply,
     tool_discovery::{Loading, Native, Visibility},
 };
@@ -90,6 +91,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
             called::<Windows>,
         )
         .add_observer(observed)
+        .add_observer(on_turn)
         .register_required_components::<Turn, Observations>()
         .add_systems(AgentPass, protect_results.in_set(GateSystems::After));
     help::register(app);
@@ -249,6 +251,34 @@ struct Observed {
     attachment: Option<Stored>,
 }
 
+// The model can be in flight for an entire Takeover before discovering any tools.
+fn on_turn(
+    added: On<Add<TurnOf>>,
+    mut turns: Query<(&TurnOf, &mut Observations)>,
+    agents: Query<(
+        Option<&BotAgent>,
+        Option<&SpawnedBy>,
+        Option<&ActionAttempt>,
+    )>,
+    computer: Res<Computer>,
+) {
+    let Ok((&TurnOf(mut agent), mut observations)) = turns.get_mut(added.entity) else {
+        return;
+    };
+    while let Ok((bot, parent, attempt)) = agents.get(agent) {
+        if let Some(attempt) = attempt {
+            observations.control = attempt.control;
+            return;
+        }
+        if let Some(bot) = bot {
+            observations.control = computer.0.automation_revision(bot.0);
+            return;
+        }
+        let Some(parent) = parent else { return };
+        agent = parent.parent();
+    }
+}
+
 fn observed(
     ready: On<Add<Done<Observation>>>,
     mut calls: Query<(&CallOf, &mut Done<Observation>, &ToolRequest), Without<Outcome>>,
@@ -268,7 +298,7 @@ fn observed(
         Observation::Tool { access, result } => (*access, result),
         Observation::Help(status) => {
             if *status == HelpStatus::HandedBack {
-                observations.interrupted = true;
+                observations.control = None;
             }
             visibility.update_computer(None);
             help::answered(*status, agent, turn, ready.entity, &mut commands);
@@ -277,7 +307,7 @@ fn observed(
     };
     let interrupted = computer.0.automation_revision(access.bot) != Some(access.control);
     if interrupted {
-        observations.interrupted = true;
+        observations.control = None;
     }
     let outcome = if visibility.computer_access(request.call.function.name.as_str()) != Some(access)
     {
@@ -310,7 +340,7 @@ fn observed(
                 if !changes_state(request.call.function.name.as_str()) {
                     if observations.needs_inspection(access) {
                         observations.after_handback = Some(browser::Inspections::default());
-                        observations.interrupted = false;
+                        observations.control = Some(access.control);
                     }
                     if let Some(pages) = &mut observations.after_handback {
                         pages.record(request);
@@ -337,7 +367,8 @@ fn observed(
 #[derive(Component, Default)]
 struct Observations {
     calls: Vec<(CallId, Access)>,
-    interrupted: bool,
+    // Initial grant or the grant of the last successful inspection.
+    control: Option<Uuid>,
     after_handback: Option<browser::Inspections>,
 }
 
@@ -345,13 +376,9 @@ impl Observations {
     // A takeover can happen between calls without interrupting a running
     // tool. Rediscovering a tool alone provides no new observation.
     fn needs_inspection(&self, access: Access) -> bool {
-        self.interrupted
+        self.control != Some(access.control)
             || (self.after_handback.is_none()
                 && access.scope.is_some_and(|scope| scope.after_handback))
-            || self
-                .calls
-                .last()
-                .is_some_and(|(_, previous)| previous.control != access.control)
     }
 }
 

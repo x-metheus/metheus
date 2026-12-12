@@ -1,7 +1,8 @@
 use super::browser_control::{decide, pending};
 use super::*;
 use crate::{
-    chat_reply,
+    ProviderCall, chat_reply,
+    mcp::{Mcp, app},
     scheduled_tasks::{
         brief_data, chat_tool, create, interval, occurrence, plans, scheduled_result, time_trigger,
         webhooks::Webhook,
@@ -144,12 +145,38 @@ async fn only_an_accepted_uncancelled_one_time_trigger_survives_downtime() {
 
 #[tokio::test]
 async fn a_queued_resource_event_cannot_outlive_its_connection_authority() {
-    use crate::mcp::{Mcp, app};
+    resource_overlap(RevokeAt::Pause).await;
+}
+
+#[tokio::test]
+async fn a_revoked_resource_behind_an_interrupted_rerun_never_reaches_the_model() {
+    resource_overlap(RevokeAt::Rerun).await;
+}
+
+#[tokio::test]
+async fn a_reauthorized_resource_still_rechecks_access_at_delayed_browser_approval() {
+    resource_overlap(RevokeAt::Approval).await;
+}
+
+enum RevokeAt {
+    Pause,
+    Rerun,
+    Approval,
+}
+
+async fn block_inventory(daemon: &Daemon, server: &Mcp, path: &str) {
+    let mut draft = server.draft();
+    draft["permission"] = json!("blocked");
+    let blocked = app(daemon, reqwest::Method::PUT, path, Some(draft)).await;
+    assert_eq!(blocked["permission"], "blocked");
+}
+
+async fn resource_overlap(revoke: RevokeAt) {
     use reqwest::Method;
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
     let mut provider = Provider::start().await;
-    let daemon = start(dir.path(), &provider).await;
+    let mut daemon = start(dir.path(), &provider).await;
     let client = http_client();
     let a = daemon.create(&client).await;
     let b = daemon.create(&client).await;
@@ -158,6 +185,7 @@ async fn a_queued_resource_event_cannot_outlive_its_connection_authority() {
     let server = Mcp::start("find_item").await;
     let connection = app(&daemon, Method::POST, "", Some(server.draft())).await;
     let request = "Watch inventory://warehouse/status for stock changes.";
+    let mut active = None;
     for bot in [id, bot_id(&b)] {
         let (mut stream,call,saved) = chat_tool(&daemon,&client,bot,&mut provider,request,json!({
             "action":"create","name":"Stock","instructions":request,"evidence":request,
@@ -166,6 +194,12 @@ async fn a_queued_resource_event_cannot_outlive_its_connection_authority() {
         assert!(saved["plan"]["id"].is_string(), "{saved}");
         chat_reply(call, &mut stream, "Watching.").await;
         server.subscribed().await;
+        if bot == id && matches!(revoke, RevokeAt::Rerun) {
+            server.update_inventory();
+            let call = provider.next().await;
+            assert_eq!(brief_data(&call)["kind"], "mcp_resource");
+            active = Some(call);
+        }
     }
     let token = pair(&daemon, &client, "controller").await;
     let mut control = Control::open(&daemon, id, &token).await;
@@ -178,15 +212,77 @@ async fn a_queued_resource_event_cannot_outlive_its_connection_authority() {
     call.finish().await;
     scheduled_result(&mut events).await;
     let path = format!("/{}", connection["id"].as_str().unwrap());
-    let mut draft = server.draft();
-    draft["permission"] = json!("blocked");
-    let blocked = app(&daemon, Method::PUT, &path, Some(draft)).await;
-    assert_eq!(blocked["permission"], "blocked");
-    hook.accept(&daemon, &client, &json!(42)).await;
+    if matches!(revoke, RevokeAt::Approval) {
+        // Reconnect to the same account. Its accepted event is still eligible.
+        app(&daemon, Method::PUT, &path, Some(server.draft())).await;
+        let mut events = daemon.events(&client, id, 0).await;
+        control.handback(&mut executor, id).await;
+        let run = provider.next().await;
+        assert_eq!(brief_data(&run)["kind"], "mcp_resource");
+        let read = "bot_computer_browser_read";
+        load_native(&mut provider, run, read).await.tools(&[(
+            "inspect", read, json!({"page":Uuid::new_v4(), "url":"https://supplier.test/form", "account":"demo", "identity_path":"/account"}),
+        )]).await;
+        let approval = pending(&mut events).await;
+        assert_eq!(approval["tool"], read);
+        block_inventory(&daemon, &server, &path).await;
+        let response = client
+            .post(format!(
+                "{}/bots/{id}/approvals/{}",
+                daemon.url,
+                approval["id"].as_str().unwrap()
+            ))
+            .json(&json!({"decision":"approve"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let denied = tokio::select! {
+            _ = executor.incoming.recv() => panic!("revoked approval reached the browser"),
+            call = provider.next() => call,
+        };
+        assert!(denied.last_message().to_string().contains("denied"));
+        denied.text("No browser access.").await;
+        denied.finish().await;
+        scheduled_result(&mut events).await;
+        assert!(executor.incoming.try_recv().is_err());
+        assert!(provider.calls.try_recv().is_err());
+        daemon.stop().await;
+        return;
+    }
+    let expected = if let Some(active) = active {
+        daemon.stop().await;
+        drop(active);
+        daemon = start(dir.path(), &provider).await;
+        let stop = executor.expect(id, "stop").await;
+        control = Control::open(&daemon, id, &token).await;
+        stop.stopped().await;
+        control.expect("paused").await;
+        assert!(provider.calls.try_recv().is_err());
+        control.handback(&mut executor, id).await;
+        let rerun = provider.next().await;
+        assert_eq!(brief_data(&rerun)["kind"], "mcp_resource");
+        assert!(
+            rerun
+                .last_message()
+                .to_string()
+                .contains("rerun after an Agent Daemon restart")
+        );
+        block_inventory(&daemon, &server, &path).await;
+        daemon.stop().await;
+        drop(rerun);
+        daemon = start(dir.path(), &provider).await;
+        hook.accept(&daemon, &client, &json!(42)).await;
+        json!({"kind":"webhook","payload":42})
+    } else {
+        block_inventory(&daemon, &server, &path).await;
+        hook.accept(&daemon, &client, &json!(42)).await;
+        control.handback(&mut executor, id).await;
+        json!([42])
+    };
     let mut events = daemon.events(&client, id, 0).await;
-    control.handback(&mut executor, id).await;
     let run = provider.next().await;
-    assert_eq!(brief_data(&run), json!([42]));
+    assert_eq!(brief_data(&run), expected);
     assert_eq!(
         plans(&daemon, &client, id)
             .await
@@ -198,6 +294,7 @@ async fn a_queued_resource_event_cannot_outlive_its_connection_authority() {
     run.text("Webhook received.").await;
     run.finish().await;
     scheduled_result(&mut events).await;
+    assert!(executor.incoming.try_recv().is_err());
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
@@ -566,7 +663,97 @@ async fn handback_preserves_one_time_intent_and_only_the_latest_periodic_occurre
 }
 
 #[tokio::test]
+async fn a_run_already_in_the_model_must_inspect_before_its_first_click_after_handback() {
+    first_click_after_handback(ActionAttempt::Original).await;
+}
+
+#[tokio::test]
+async fn an_action_retry_in_the_same_live_run_still_requires_inspection() {
+    first_click_after_handback(ActionAttempt::Retry).await;
+}
+
+enum ActionAttempt {
+    Original,
+    Retry,
+}
+
+const CLICK: &str = "bot_computer_browser_click";
+
+async fn request_click(provider: &mut Provider, call: ProviderCall) {
+    load_native(provider, call, CLICK)
+        .await
+        .tools(&[(
+            "submit",
+            CLICK,
+            json!({
+                "page":Uuid::new_v4(), "element":Uuid::new_v4(), "url":"https://supplier.test/form",
+                "account":"demo", "identity_path":"/account"
+            }),
+        )])
+        .await;
+}
+
+async fn first_click_after_handback(attempt: ActionAttempt) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    hook.accept(&daemon, &client, &json!(1)).await;
+    let active = provider.next().await;
+    control.takeover(&mut executor, id).await;
+    control.handback(&mut executor, id).await;
+    let active = match attempt {
+        ActionAttempt::Original => active,
+        ActionAttempt::Retry => {
+            active.text("Partial Action output").await;
+            drop(active);
+            let retry = provider.next().await;
+            assert!(
+                retry
+                    .last_message()
+                    .to_string()
+                    .contains("Retry this Action")
+            );
+            retry
+        }
+    };
+
+    request_click(&mut provider, active).await;
+    let call = tokio::select! {
+        _ = pending(&mut events) => panic!("discovery alone cannot authorize the first click"),
+        call = provider.next() => call,
+    };
+    assert!(call.last_message().to_string().contains("Inspect"));
+    call.text("Waiting for inspection.").await;
+    call.finish().await;
+    scheduled_result(&mut events).await;
+    assert!(executor.incoming.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn paused_restarts_do_not_spend_the_rerun_or_admit_its_overlap() {
+    webhook_overlap(Rerun::Complete).await;
+}
+
+#[tokio::test]
+async fn a_batch_behind_an_interrupted_rerun_still_requires_inspection() {
+    webhook_overlap(Rerun::Interrupt).await;
+}
+
+enum Rerun {
+    Complete,
+    Interrupt,
+}
+
+async fn webhook_overlap(outcome: Rerun) {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
     let mut provider = Provider::start().await;
@@ -607,38 +794,53 @@ async fn paused_restarts_do_not_spend_the_rerun_or_admit_its_overlap() {
             .contains("rerun after an Agent Daemon restart")
     );
     assert_eq!(brief_data(&rerun), json!({"kind":"webhook","payload":1}));
-    rerun.text("First recovered.").await;
-    rerun.finish().await;
-    assert_eq!(
-        scheduled_result(&mut events).await["text"],
-        "First recovered."
-    );
+    match outcome {
+        Rerun::Complete => {
+            rerun.text("First recovered.").await;
+            rerun.finish().await;
+            assert_eq!(
+                scheduled_result(&mut events).await["text"],
+                "First recovered."
+            );
+        }
+        Rerun::Interrupt => {
+            daemon.stop().await;
+            drop(rerun);
+            daemon = start(dir.path(), &provider).await;
+            let failures = crate::scheduled_tasks::wait_for_failures(&daemon, &client, id, 1).await;
+            assert_eq!(failures[0]["problem"]["code"], "scheduled_run_interrupted");
+            events = daemon.events(&client, id, 0).await;
+        }
+    }
     let batch = provider.next().await;
     assert_eq!(brief_data(&batch), json!([2, 3, 4]));
     // This batch waited behind the recovered Run. It still crossed handback.
-    let click = "bot_computer_browser_click";
-    load_native(&mut provider, batch, click)
-        .await
-        .tools(&[(
-            "stale",
-            click,
-            json!({
-                "page":Uuid::new_v4(),"element":Uuid::new_v4(),"url":"https://supplier.test/form",
-                "account":"demo","identity_path":"/account"
-            }),
-        )])
-        .await;
+    request_click(&mut provider, batch).await;
     let batch = tokio::select! {
         _ = pending(&mut events) => panic!("a queued batch must inspect the current account too"),
         call = provider.next() => call,
     };
     assert!(batch.last_message().to_string().contains("Inspect"));
+    assert!(executor.incoming.try_recv().is_err());
+    // A new overlap accepted only after handback does not inherit the old batch's restriction.
+    hook.accept(&daemon, &client, &json!(5)).await;
     batch.text("Batch finished.").await;
     batch.finish().await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
         "Batch finished."
     );
+    let next = provider.next().await;
+    assert_eq!(brief_data(&next), json!([5]));
+    request_click(&mut provider, next).await;
+    let approval = pending(&mut events).await;
+    assert_eq!(approval["tool"], CLICK);
+    decide(&daemon, id, &approval, "deny").await;
+    let refused = provider.next().await;
+    refused.text("No submission.").await;
+    refused.finish().await;
+    scheduled_result(&mut events).await;
+    assert!(executor.incoming.try_recv().is_err());
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
