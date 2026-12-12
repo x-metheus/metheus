@@ -5,6 +5,7 @@ const SHELL: &str = "bot_computer_shell";
 const READ: &str = "bot_computer_read";
 const WRITE: &str = "bot_computer_write";
 const ATTACH: &str = "bot_computer_attach";
+const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
 
 #[tokio::test]
 async fn approved_work_returns_the_artifact_only_to_the_originating_conversation() {
@@ -75,7 +76,24 @@ async fn artifact_flow(db: &Path, socket: &Path, executor: Option<&Executor>) {
         }
         let loaded = load_native(&mut provider, call, name).await;
         tool(loaded, index + 1, name, args.clone()).await;
-        let event = decide(&daemon, id, &mut events, name, "approve").await;
+        let event = if name == READ {
+            let input = tokio::select! {
+                input = review(&mut provider, NO_MATCH) => input,
+                event = approval(&mut events) => panic!("read skipped review: {event}"),
+            };
+            assert_eq!(
+                input["request"],
+                "Read statement.txt, write job.py, run python job.py and attach result.txt on the Bot Computer."
+            );
+            assert_eq!(input["proposed_call"]["target"], "bot_computer");
+            assert_eq!(input["proposed_call"]["tool"], READ);
+            assert_eq!(input["proposed_call"]["arguments"], args);
+            let event = approval(&mut events).await;
+            assert_eq!(event["status"], "allowed", "{event}");
+            event
+        } else {
+            decide(&daemon, id, &mut events, name, "approve").await
+        };
         assert!(!event.to_string().contains("Friday"));
         call = provider.next().await;
         assert!(
@@ -172,7 +190,8 @@ async fn an_unverified_result_never_supplies_data_for_the_model() {
     executor.reply.lock().unwrap()["result"] =
         json!({"kind":"shell","exit_code":0,"output":"private-result"});
     tool(call, 1, READ, json!({"path":"invoice.txt"})).await;
-    decide(&daemon, id, &mut events, READ, "approve").await;
+    review(&mut provider, NO_MATCH).await;
+    assert_eq!(approval(&mut events).await["status"], "allowed");
     let end = provider.next().await;
     assert!(!end.body.to_string().contains("private-result"));
     assert!(latest_result(&end).contains("could not be verified"));

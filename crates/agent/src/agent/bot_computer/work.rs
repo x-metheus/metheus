@@ -149,7 +149,7 @@ fn called<A: Operation>(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, _)) = origin.resolve(called.call, called.agent, A::NAME) else {
+    let Some((access, source)) = origin.resolve(called.call, called.agent, A::NAME) else {
         call.insert(Outcome::refused(UNAVAILABLE));
         return;
     };
@@ -166,7 +166,15 @@ fn called<A: Operation>(
     let computer = computer.0.clone();
     let store = journal.store.clone();
     let job = runtime.0.spawn(async move {
-        let attempt = execute(&store, &computer, access, A::NAME, description, work);
+        let attempt = execute(
+            &store,
+            &computer,
+            access,
+            source,
+            A::NAME,
+            description,
+            work,
+        );
         match computer
             .while_running(access.bot, access.control, attempt)
             .await
@@ -196,6 +204,7 @@ async fn execute(
     store: &Store,
     computer: &BotComputer,
     access: Access,
+    source: Option<Source>,
     name: &str,
     description: String,
     work: Work,
@@ -204,10 +213,23 @@ async fn execute(
     if computer.probe(bot).await != Ok(revision) {
         return Err(UNAVAILABLE);
     }
-    let approval = authorize_computer_work(store, bot, name, description)
-        .await
-        .map_err(|_| REJECTED)?
-        .ok_or(REJECTED)?;
+    let approval = if let Work::Read(file) = &work
+        && !file.path.split('/').any(|part| part.starts_with('.'))
+    {
+        let proposal = Proposal {
+            bot,
+            source,
+            target: "bot_computer".into(),
+            tool: name.into(),
+            operation: description,
+            arguments: ReviewArguments::BotComputerRead(file.clone()),
+        };
+        authorize_attempt(store, proposal, Check::bot_exists(bot)).await
+    } else {
+        authorize_computer_work(store, bot, name, description).await
+    }
+    .map_err(|_| REJECTED)?
+    .ok_or(REJECTED)?;
     let verify = || async {
         if computer.probe(bot).await != Ok(revision) {
             return Err(UNAVAILABLE);
