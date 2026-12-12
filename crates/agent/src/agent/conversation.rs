@@ -21,7 +21,7 @@ use super::providers;
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
-use super::tool_discovery::{ConversationTools, Native};
+use super::tool_discovery::{ConversationTools, Loading, Native};
 use super::{ShutdownState, Writer};
 use metheus_daemon_core::conversation_writer::{ReplySink, SettledTurn, WriterError};
 use metheus_daemon_core::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
@@ -219,17 +219,14 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
         }
     }
     app.init_resource::<ConversationTools>();
-    Native::shared(TASK, "Delegate work to a Subagent")
+    Native::shared(Loading::Core, TASK, "Delegate work to a Subagent")
         .aliases(&["delegate work", "委派任务", "分派任务"])
-        .core()
         .register(app);
-    Native::shared(MESSAGE, "Message another Agent")
+    Native::shared(Loading::Core, MESSAGE, "Message another Agent")
         .aliases(&["send a message", "发消息"])
-        .core()
         .register(app);
-    Native::shared(WAIT, "Wait for delegated work")
+    Native::shared(Loading::Core, WAIT, "Wait for delegated work")
         .aliases(&["wait for results", "等待子代理", "等待结果"])
-        .core()
         .register(app);
     app.insert_resource(Conversations {
         roots: HashMap::new(),

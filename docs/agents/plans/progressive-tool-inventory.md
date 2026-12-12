@@ -1,6 +1,8 @@
 # Native tool inventory
 
-[Progressive Tool Discovery](progressive-tool-discovery.md) uses these registration policies. `Native::shared` and `Native::root_only` default to deferred loading. Rig access, device, configuration, reply and Run restrictions still apply to every row.
+[Progressive Tool Discovery](progressive-tool-discovery.md) uses these registration policies. `Native::shared` and `Native::root_only` require an explicit `Loading` policy. Use `Loading::Deferred` for a new tool unless its measured usage and serialized input cost justify updating the Core Tool fixtures below. Rig access, device, configuration, reply and Run restrictions still apply to every row.
+
+The migration inventory is empty. Runtime assembly compares every Rig definition against the declarations before applying access filters. A missing, duplicate or unmatched declaration fails startup and the daemon tests, including for per-call and device tools.
 
 | Policy | Scope | Names |
 | --- | --- | --- |
@@ -18,13 +20,17 @@ File, shell, credential and network operations depend on the requested task and 
 
 The [scripted provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) keep the original names and byte measurements separate from current expectations. Both `tool_search` and direct calls to `discover_scheduled_tasks` can load `scheduled_tasks`.
 
+### Discovery and ordinary chat
+
+The fixed task sequence makes two `tool_search` calls including a repeated load. Its Chat Completions definition costs 644 bytes excluding array punctuation. It provides the shared entry point for all deferred built-ins and targeted MCP discovery. The initial allowlists in the [provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) apply in Rig name order across the three providers. The configured case adds only `mcp_call` and `mcp_list`. Disabling the `http_request` registration leaves both serialized inputs unchanged. A subsequent search checks the difference in eligibility.
+
 ### MCP browsing and execution
 
-The [scripted MCP flows](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) use `mcp_list` twice and `mcp_call` once per configured provider. Keeping both available costs 1,713 bytes in Chat Completions including array punctuation. This allows local account browsing and direct invocation without an extra model request. Adding a Custom MCP is a separate setup task, so `mcp_register` loads on demand.
+The [scripted MCP flows](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) use `mcp_list` twice and `mcp_call` once in the fixed sequence per configured provider. The separate bilingual scenario makes one more `mcp_call` after a targeted load. Keeping both available costs 1,713 bytes in Chat Completions including array punctuation. This allows local account browsing and direct invocation without an extra model request. Adding a Custom MCP is a separate setup task, so `mcp_register` loads on demand.
 
 For a single schema, use `tool_search` with `intent` set to `load`, a tool name or capability in `query` and the app, connection or tool ID in `target`. Supply the account as named by the user. `discover` returns summaries from one resolved connection. Omitting intent or setting `summaries_only` keeps MCP searches local. A successful load returns the selected `inputSchema` and arguments for the stable `mcp_call` entry. The [50-tool fixture](../../../apps/agent-daemon/tests/conversation/mcp_discovery.rs) exercises one targeted listing, two live execution checks and one call.
 
-Initial serialized bytes from the ordinary-chat scripts after #359 include all native tools and system input. Deltas use the frozen #353 baseline.
+Initial serialized bytes from the #364 ordinary-chat scripts include all native tools and system input. Deltas use the frozen #353 baseline. See the [evaluation protocol](progressive-tool-evaluation.md) for reproduction and whole-task measurements.
 
 | Provider | MCP configured | Tools | System | Combined | Delta |
 | --- | --- | ---: | ---: | ---: | ---: |

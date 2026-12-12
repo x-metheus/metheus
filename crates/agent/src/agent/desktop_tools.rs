@@ -178,19 +178,35 @@ pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
             ToolOptions { footprint },
         );
     }
-    use super::tool_discovery::Native;
-    Native::root_only("desktop_read", "Read a paired device file")
-        .aliases(&["read desktop file", "读取电脑文件", "读取设备文件"])
-        .register(app);
-    Native::root_only("desktop_edit", "Edit a paired device file")
-        .aliases(&["edit desktop file", "修改电脑文件", "编辑设备文件"])
-        .register(app);
-    Native::root_only("desktop_write", "Write a paired device file")
-        .aliases(&["write desktop file", "写入电脑文件", "写入设备文件"])
-        .register(app);
-    Native::root_only(DESKTOP_SHELL, "Run a paired device shell command")
-        .aliases(&["run desktop command", "电脑上执行命令", "设备终端"])
-        .register(app);
+    use super::tool_discovery::{Loading, Native};
+    Native::root_only(
+        Loading::Deferred,
+        "desktop_read",
+        "Read a paired device file",
+    )
+    .aliases(&["read desktop file", "读取电脑文件", "读取设备文件"])
+    .register(app);
+    Native::root_only(
+        Loading::Deferred,
+        "desktop_edit",
+        "Edit a paired device file",
+    )
+    .aliases(&["edit desktop file", "修改电脑文件", "编辑设备文件"])
+    .register(app);
+    Native::root_only(
+        Loading::Deferred,
+        "desktop_write",
+        "Write a paired device file",
+    )
+    .aliases(&["write desktop file", "写入电脑文件", "写入设备文件"])
+    .register(app);
+    Native::root_only(
+        Loading::Deferred,
+        DESKTOP_SHELL,
+        "Run a paired device shell command",
+    )
+    .aliases(&["run desktop command", "电脑上执行命令", "设备终端"])
+    .register(app);
     app.insert_resource(desktops).add_systems(
         AgentPass,
         (guide, route).in_set(super::tool_discovery::Eligibility),

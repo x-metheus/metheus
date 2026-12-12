@@ -13,7 +13,7 @@ use unicode_ident::{is_xid_continue, is_xid_start};
 use uuid::Uuid;
 
 use super::staged_reply::{ReplyAccess, StagedReply};
-use super::tool_discovery::Native;
+use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::cards::{
     CATALOG_JSON, CardPart, actions, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
@@ -84,12 +84,16 @@ struct ComponentReference {
 }
 
 pub(super) fn register(app: &mut App) {
-    Native::shared(SHOW_CARD, "Show a Bot Card")
+    Native::shared(Loading::Deferred, SHOW_CARD, "Show a Bot Card")
         .aliases(&["display a card", "interactive card", "展示卡片", "交互卡片"])
         .register(app);
-    Native::shared(CARD_COMPONENTS, "List Bot Card components")
-        .aliases(&["card reference", "卡片组件"])
-        .register(app);
+    Native::shared(
+        Loading::Deferred,
+        CARD_COMPONENTS,
+        "List Bot Card components",
+    )
+    .aliases(&["card reference", "卡片组件"])
+    .register(app);
     app.add_open_tool(
         SHOW_CARD,
         "Stage a Bot Card with a 'root' component. See card_components. Pair Icons with Text.",

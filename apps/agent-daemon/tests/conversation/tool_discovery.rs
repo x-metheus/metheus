@@ -9,7 +9,7 @@ use super::*;
 const GREETING: &str = "What is 3 times 4?";
 const CLAUDE: &str = "claude-haiku-4-5";
 
-// Frozen #353 fixture. Track changes to the current migration set separately.
+// Frozen #353 names without MCP. Inventory also offered mcp_call and mcp_list.
 const BASELINE_TOOLS: &[&str] = &[
     "ask_question",
     "card_components",
@@ -35,6 +35,28 @@ const BASELINE_TOOLS: &[&str] = &[
     "work_status",
 ];
 
+// Additions need usage and serialized cost evidence in progressive-tool-inventory.md.
+const CORE: &[&str] = &[
+    "message",
+    "redirect_work",
+    "stop_work",
+    "task",
+    "tool_search",
+    "wait",
+    "work_status",
+];
+const CORE_WITH_INVENTORY: &[&str] = &[
+    "mcp_call",
+    "mcp_list",
+    "message",
+    "redirect_work",
+    "stop_work",
+    "task",
+    "tool_search",
+    "wait",
+    "work_status",
+];
+
 #[derive(Debug, Clone, Copy)]
 enum Api {
     Chat,
@@ -49,7 +71,7 @@ enum Connection {
 }
 
 fn native_names(call: &ProviderCall) -> Vec<&str> {
-    let mut names: Vec<_> = call.body["tools"]
+    call.body["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -58,9 +80,7 @@ fn native_names(call: &ProviderCall) -> Vec<&str> {
                 .as_str()
                 .unwrap()
         })
-        .collect();
-    names.sort_unstable();
-    names
+        .collect()
 }
 
 fn model_input(call: &ProviderCall) -> &[Value] {
@@ -69,6 +89,20 @@ fn model_input(call: &ProviderCall) -> &[Value] {
         .unwrap_or(&call.body["messages"])
         .as_array()
         .unwrap()
+}
+
+fn system_input(call: &ProviderCall) -> Vec<String> {
+    let body = &call.body;
+    [body.get("instructions"), body.get("system")]
+        .into_iter()
+        .flatten()
+        .chain(
+            model_input(call)
+                .iter()
+                .filter(|item| item["role"] == "system" || item["role"] == "developer"),
+        )
+        .map(Value::to_string)
+        .collect()
 }
 
 fn measure(call: &ProviderCall, api: Api, connection: Connection) {
@@ -83,19 +117,10 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
     // Compact JSON values, including every system/developer message and the entire
     // native tools array (descriptions, schemas and guidance). Exclude user history.
     let tools = body["tools"].to_string().len();
-    let system: usize = [body.get("instructions"), body.get("system")]
-        .into_iter()
-        .flatten()
-        .chain(
-            input
-                .iter()
-                .filter(|item| item["role"] == "system" || item["role"] == "developer"),
-        )
-        .map(|value| value.to_string().len())
-        .sum();
+    let instructions = system_input(call);
+    let system: usize = instructions.iter().map(String::len).sum();
     assert!(system > 0);
-    // Immutable ordinary-chat baseline at e943d7a5. Report changes during migration.
-    // The final combined-size gate is separate from these measurements.
+    // Immutable ordinary-chat baseline at e943d7a5, captured in #353.
     let baseline: [usize; 3] = match (api, connection) {
         (Api::Chat, Connection::Absent) => [15941, 2291, 18232],
         (Api::Chat, Connection::Inventory) => [17875, 2291, 20166],
@@ -110,31 +135,43 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
     eprintln!(
         "{api:?} {connection:?} bytes [tools, system, combined] {current:?}, delta {delta:+?}"
     );
-    let mut expected = BASELINE_TOOLS.to_vec();
-    expected.retain(|name| {
-        !matches!(
-            *name,
-            DISCOVER_TOOL
-                | "mcp_register"
-                | "web_fetch"
-                | "web_search"
-                | "http_request"
-                | "vault_list"
-                | "request_credential"
-                | "show_card"
-                | "card_components"
-                | "ask_question"
-                | "recall"
-                | "remember_user_memory"
-                | "inspect_user_memory"
-                | "forget_user_memory"
-                | "set_bot_duties"
-                | "set_status"
-        )
-    });
-    expected.push("tool_search");
+    assert!(
+        current[2] <= baseline[2],
+        "{api:?} {connection:?} {current:?} exceeds {baseline:?}"
+    );
+    let expected = match connection {
+        Connection::Absent => CORE,
+        Connection::Inventory => CORE_WITH_INVENTORY,
+    };
+    assert_eq!(native_names(call), expected, "{api:?} {connection:?}");
+    // Guidance can mention a deferred name in prose. No system message may carry
+    // a schema, including a definition serialized inside a text block.
+    let system_text = instructions.concat().replace("\\\"", "\"");
+    assert!(system_text.contains("tool_search"));
+    for key in [
+        "properties",
+        "parameters",
+        "inputSchema",
+        "input_schema",
+        "$schema",
+    ] {
+        assert!(
+            !system_text.contains(&format!("\"{key}\"")),
+            "schema in {api:?} system input: {key}"
+        );
+    }
+    for name in BASELINE_TOOLS
+        .iter()
+        .copied()
+        .chain([TOOL])
+        .filter(|name| !expected.contains(name))
+    {
+        assert!(
+            !system_text.contains(&format!("\"{name}\"")),
+            "embedded definition for {name}"
+        );
+    }
     if matches!(connection, Connection::Inventory) {
-        expected.extend(["mcp_call", "mcp_list"]);
         for name in ["mcp_call", "mcp_list"] {
             let definition = tool_definition(call, name).unwrap();
             assert!(
@@ -149,8 +186,6 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
             );
         }
     }
-    expected.sort_unstable();
-    assert_eq!(native_names(call), expected);
     if matches!(connection, Connection::Absent) {
         for tool in body["tools"].as_array().unwrap() {
             let name = tool.get("function").unwrap_or(tool)["name"]
@@ -166,6 +201,7 @@ struct Script {
     provider: Provider,
     requests: usize,
     discoveries: usize,
+    searches: usize,
 }
 
 impl Script {
@@ -198,6 +234,7 @@ impl Script {
             name != DISCOVER_TOOL,
             "{name}"
         );
+        let offered = call.serialized_tools.clone();
         match self.api {
             Api::Chat => call.tools(&[(id, name, args)]).await,
             Api::Responses => {
@@ -246,6 +283,15 @@ impl Script {
         ) {
             self.discoveries += 1;
         }
+        if name == "tool_search" {
+            self.searches += 1;
+        }
+        if !matches!(name, "tool_search" | DISCOVER_TOOL) {
+            assert_eq!(
+                next.serialized_tools, offered,
+                "visibility changed after {name}"
+            );
+        }
         (next, text)
     }
 
@@ -264,19 +310,21 @@ impl Script {
     }
 }
 
-async fn scenario(api: Api, connection: Connection) {
-    let dir = tempfile::tempdir().unwrap();
-    let peer = Mcp::with_pages("find_item", ToolPages::Split).await;
+async fn start_script(
+    api: Api,
+    connection: Connection,
+    db: &std::path::Path,
+    peer: &Mcp,
+) -> (Daemon, Script, Option<Value>) {
     let client = http_client();
-    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
     let (daemon, provider) = match api {
         Api::Responses => {
-            let (daemon, upstream) = provider_settings::start_responses(&db).await;
+            let (daemon, upstream) = provider_settings::start_responses(db).await;
             (daemon, upstream.provider)
         }
         Api::Chat | Api::Messages => {
             let provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
-            let daemon = Daemon::start(&db, &provider).await;
+            let daemon = Daemon::start(db, &provider).await;
             if matches!(api, Api::Messages) {
                 put_settings(
                     &client,
@@ -297,17 +345,31 @@ async fn scenario(api: Api, connection: Connection) {
             Some(app(&daemon, Method::POST, "", Some(draft)).await)
         }
     };
+    (
+        daemon,
+        Script {
+            api,
+            provider,
+            requests: 0,
+            discoveries: 0,
+            searches: 0,
+        },
+        inventory,
+    )
+}
+
+async fn scenario(api: Api, connection: Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Mcp::with_pages("find_item", ToolPages::Split).await;
+    let client = http_client();
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let (daemon, mut script, inventory) = start_script(api, connection, &db, &peer).await;
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), GREETING).await);
-    let mut script = Script {
-        api,
-        provider,
-        requests: 0,
-        discoveries: 0,
-    };
     let call = script.next().await;
     measure(&call, api, connection);
-    let initial = call.body["tools"].to_string();
+    let instructions = system_input(&call);
+    let initial = call.serialized_tools.clone();
     script.reply(call, &mut stream, "12").await;
     assert_eq!((script.requests, script.discoveries), (1, 0));
     assert_eq!(traffic(&peer), [0, 0, 0]);
@@ -320,7 +382,7 @@ async fn scenario(api: Api, connection: Connection) {
     )
     .await;
     let first = script.next().await;
-    assert_eq!(first.body["tools"].to_string(), initial);
+    assert_eq!(first.serialized_tools, initial);
     assert!(tool_definition(&first, TOOL).is_none());
     let (mut call, result) = script
         .invoke(first, "discover", DISCOVER_TOOL, json!({}))
@@ -334,13 +396,13 @@ async fn scenario(api: Api, connection: Connection) {
             .unwrap()
             .contains(&json!("action"))
     );
-    let loaded = call.body["tools"].to_string();
+    let loaded = call.serialized_tools.clone();
     for (id, zone) in [("paris", "Europe/Paris"), ("tokyo", "Asia/Tokyo")] {
         let (next, result) = script
             .invoke(call, id, TOOL, json!({"action":"list", "timeZone":zone}))
             .await;
         call = next;
-        assert_eq!(call.body["tools"].to_string(), loaded);
+        assert_eq!(call.serialized_tools, loaded);
         let listed: Value = serde_json::from_str(&result).unwrap();
         assert_eq!(listed["timeZone"], zone);
         assert_eq!(listed["plans"], json!([]));
@@ -351,18 +413,18 @@ async fn scenario(api: Api, connection: Connection) {
     for id in [bot_id(&bot), bot_id(&other)] {
         let mut stream = ReplyStream::new(daemon.send(&client, id, GREETING).await);
         let call = script.next().await;
-        assert_eq!(call.body["tools"].to_string(), initial);
+        assert_eq!(call.serialized_tools, initial);
         script.reply(call, &mut stream, "12").await;
     }
     assert_eq!((script.requests, script.discoveries), (7, 1));
     assert_eq!(traffic(&peer), [0, 0, 0]);
-    if let Some(app) = inventory {
-        exercise_mcp(&mut script, &daemon, bot_id(&bot), &app, &peer).await;
+    if let Some(app) = &inventory {
+        exercise_mcp(&mut script, &daemon, bot_id(&bot), app, &peer).await;
     }
     let request = "Schedule a parcel check at noon on 2099-02-03 in Europe/Paris.";
     let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, request).await;
     let first = script.next().await;
-    assert_eq!(first.body["tools"].to_string(), initial);
+    assert_eq!(first.serialized_tools, initial);
     let (call, result) = script
         .invoke(
             first,
@@ -371,12 +433,28 @@ async fn scenario(api: Api, connection: Connection) {
             json!({"query":"scheduled_tasks"}),
         )
         .await;
-    assert!(result.contains(TOOL), "{result}");
-    assert_eq!(call.body["tools"].to_string(), loaded);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["status"],
+        "loaded"
+    );
+    assert_eq!(call.serialized_tools, loaded);
+    let (call, result) = script
+        .invoke(
+            call,
+            "again",
+            "tool_search",
+            json!({"query":"scheduled_tasks"}),
+        )
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["status"],
+        "already_loaded"
+    );
+    assert_eq!(call.serialized_tools, loaded);
     let (call, _) = script
         .invoke(call, "repeat", DISCOVER_TOOL, json!({}))
         .await;
-    assert_eq!(call.body["tools"].to_string(), loaded);
+    assert_eq!(call.serialized_tools, loaded);
     assert!(
         scheduled_tasks::plans(&daemon, &client, bot_id(&bot))
             .await
@@ -400,18 +478,46 @@ async fn scenario(api: Api, connection: Connection) {
         [saved["plan"].clone()]
     );
     script.reply(call, &mut stream, "Scheduled.").await;
+    let counts = match connection {
+        Connection::Absent => (12, 4, 2),
+        Connection::Inventory => (18, 6, 2),
+    };
+    assert_eq!(
+        (script.requests, script.discoveries, script.searches),
+        counts
+    );
     eprintln!(
-        "{api:?} {connection:?} model requests {}, discovery calls {}, MCP [starts, list pages, call attempts] {:?}",
+        "{api:?} {connection:?} model requests {}, discovery calls {} ({} tool_search), MCP [starts, list pages, call attempts] {:?}",
         script.requests,
         script.discoveries,
+        script.searches,
         traffic(&peer)
     );
-    // Keep this separate from the fixed Scheduled Task and MCP request counts.
-    if matches!(connection, Connection::Absent) {
+    // Follow-up checks are separate from the fixed task counts above.
+    for (id, first) in [(bot_id(&bot), TOOL), (bot_id(&other), "ask_question")] {
+        let mut stream = send_text(&daemon, id, SETTINGS_TOKEN, "Which tools are available?").await;
+        let call = script.next().await;
+        assert_eq!(call.serialized_tools, initial);
+        let (next, result) = script
+            .invoke(
+                call,
+                "recent",
+                "tool_search",
+                json!({"source":"builtin", "query":"", "summaries_only":true}),
+            )
+            .await;
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["candidates"][0]["target"], first, "{result}");
+        assert_eq!(next.serialized_tools, initial);
+        script.reply(next, &mut stream, "Checked.").await;
+    }
+    if let Some(app) = inventory {
+        bilingual_mcp(&mut script, &daemon, bot_id(&bot), &app, &peer).await;
+    } else {
         let id = bot_id(&bot);
         let mut stream = ReplyStream::new(daemon.send(&client, id, "What do you remember?").await);
         let first = script.next().await;
-        assert_eq!(first.body["tools"].to_string(), initial);
+        assert_eq!(first.serialized_tools, initial);
         let (next, result) = script
             .invoke(
                 first,
@@ -422,12 +528,12 @@ async fn scenario(api: Api, connection: Connection) {
             .await;
         let found: Value = serde_json::from_str(&result).unwrap();
         assert_eq!(found["target"], "inspect_user_memory");
-        let loaded = next.body["tools"].to_string();
+        let loaded = next.serialized_tools.clone();
         let (next, result) = script
             .invoke(next, "inspect", "inspect_user_memory", json!({}))
             .await;
         assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), json!([]));
-        assert_eq!(next.body["tools"].to_string(), loaded);
+        assert_eq!(next.serialized_tools, loaded);
         script
             .reply(next, &mut stream, "No saved preferences.")
             .await;
@@ -436,8 +542,47 @@ async fn scenario(api: Api, connection: Connection) {
         assert!(!timeline.contains("查看记忆"));
         assert!(!timeline.contains("inspect_user_memory"));
     }
+    check_http_registration(&daemon, &mut script, bot_id(&bot), "loaded").await;
     assert!(script.provider.calls.try_recv().is_err());
     daemon.stop().await;
+
+    // Toggle one real registration, keeping the model, configuration and greeting fixed.
+    let db = dir.path().join("without-http/.metheus/metheus.sqlite3");
+    provision_settings(&db);
+    std::fs::write(
+        daemon_home(&db).join("config.toml"),
+        format!("listen_port = 0\nhttp_request_enabled = false\n{VAULT_FIXTURE_CONFIG}"),
+    )
+    .unwrap();
+    let (daemon, mut script, _) = start_script(api, connection, &db, &peer).await;
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), GREETING).await);
+    let call = script.next().await;
+    assert_eq!(call.serialized_tools, initial);
+    assert_eq!(system_input(&call), instructions);
+    script.reply(call, &mut stream, "12").await;
+    check_http_registration(&daemon, &mut script, bot_id(&bot), "no_match").await;
+    daemon.stop().await;
+}
+
+async fn check_http_registration(daemon: &Daemon, script: &mut Script, id: &str, expected: &str) {
+    let mut stream = send_text(daemon, id, SETTINGS_TOKEN, "Find the HTTP tool.").await;
+    let call = script.next().await;
+    let (call, result) = script
+        .invoke(
+            call,
+            "http",
+            "tool_search",
+            json!({"source":"builtin", "query":"http_request"}),
+        )
+        .await;
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["status"], expected, "{result}");
+    assert_eq!(
+        tool_definition(&call, "http_request").is_some(),
+        expected == "loaded"
+    );
+    script.reply(call, &mut stream, "Checked.").await;
 }
 
 /// Cumulative initialize requests, tools/list pages and tools/call attempts.
@@ -493,6 +638,81 @@ async fn exercise_mcp(script: &mut Script, daemon: &Daemon, id: &str, app: &Valu
         .await;
     assert_eq!(traffic(peer), [1, 6, 1]);
     assert_eq!((script.requests, script.discoveries), (13, 3));
+}
+
+async fn bilingual_mcp(script: &mut Script, daemon: &Daemon, id: &str, app: &Value, peer: &Mcp) {
+    let mut stream = send_text(
+        daemon,
+        id,
+        SETTINGS_TOKEN,
+        "请用Fixture inventory查一下 Warehouse A 的螺栓库存。",
+    )
+    .await;
+    let mut call = script.next().await;
+    let initial = call.serialized_tools.clone();
+    let target = app["id"].as_str().unwrap();
+    for (label, query, expected) in [
+        ("en_register", "add connection", "mcp_register"),
+        ("zh_register", "请添加连接", "mcp_register"),
+        ("en_list", "show my connected apps", "mcp_list"),
+        ("zh_list", "请列出账号", "mcp_list"),
+        ("en_call", "call a connected MCP tool", "mcp_call"),
+        ("zh_call", "帮我调用应用工具", "mcp_call"),
+        ("en_app", "look in Fixture inventory", target),
+        ("zh_app", "请用Fixture inventory查库存", target),
+    ] {
+        let (next, result) = script
+            .invoke(
+                call,
+                label,
+                "tool_search",
+                json!({"query":query, "summaries_only":true}),
+            )
+            .await;
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["status"], "summaries", "{label}: {result}");
+        assert!(
+            result["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .take(5)
+                .any(|c| c["target"] == expected),
+            "{label}: {result}"
+        );
+        assert!(!result.to_string().contains("inputSchema"));
+        assert_eq!(next.serialized_tools, initial);
+        assert_eq!(traffic(peer), [1, 6, 1]);
+        call = next;
+    }
+    let (call, result) = script
+        .invoke(
+            call,
+            "select",
+            "tool_search",
+            json!({"intent":"load", "target":target, "query":"find_item", "account":"Warehouse A"}),
+        )
+        .await;
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["status"], "loaded", "{result}");
+    assert_eq!(result["tool"], "find_item");
+    assert_eq!(
+        result["inputSchema"],
+        serde_json::from_str::<Value>(SCHEMA).unwrap()
+    );
+    assert_eq!(call.serialized_tools, initial);
+    assert_eq!(traffic(peer), [1, 8, 1]);
+    let (next, result) = script
+        .invoke(
+            call,
+            "selected",
+            "mcp_call",
+            args(app, "find_item", "bolts"),
+        )
+        .await;
+    assert!(result.contains("fixture done"), "{result}");
+    assert_eq!(traffic(peer), [1, 12, 2]);
+    script.reply(next, &mut stream, "查到了。").await;
 }
 
 #[tokio::test]

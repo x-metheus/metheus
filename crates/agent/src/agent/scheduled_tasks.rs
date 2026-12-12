@@ -23,7 +23,7 @@ use super::mcp::Connections;
 use super::recovery::{Delegations, Journal};
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
-use super::tool_discovery::{Discovery, Native};
+use super::tool_discovery::{Discovery, Loading, Native};
 use super::work_control::authored_evidence;
 use metheus_daemon_core::conversation_writer::WriterError;
 use metheus_daemon_core::execution_scope::ExecutionScope;
@@ -184,10 +184,15 @@ impl ScheduledRun {
 }
 
 pub(super) fn install(app: &mut App) {
-    Native::root_only(DISCOVER_TOOL, "Load the plan management tool")
-        .aliases(&["load plan management", "加载计划管理"])
-        .register(app);
     Native::root_only(
+        Loading::Deferred,
+        DISCOVER_TOOL,
+        "Load the plan management tool",
+    )
+    .aliases(&["load plan management", "加载计划管理"])
+    .register(app);
+    Native::root_only(
+        Loading::Deferred,
         TOOL,
         "List, create, edit or cancel scheduled tasks and reminders",
     )

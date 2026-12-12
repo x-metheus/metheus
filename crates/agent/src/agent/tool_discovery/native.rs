@@ -10,7 +10,7 @@ enum Scope {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Loading {
+pub(in crate::agent) enum Loading {
     Core,
     Deferred,
 }
@@ -25,31 +25,34 @@ pub(in crate::agent) struct Native {
 }
 
 impl Native {
-    pub(in crate::agent) fn shared(name: &'static str, summary: &'static str) -> Self {
+    pub(in crate::agent) fn shared(
+        loading: Loading,
+        name: &'static str,
+        summary: &'static str,
+    ) -> Self {
         Self {
             name,
             summary,
             aliases: &[],
             scope: Scope::Shared,
-            loading: Loading::Deferred,
+            loading,
         }
     }
 
-    pub(in crate::agent) fn root_only(name: &'static str, summary: &'static str) -> Self {
+    pub(in crate::agent) fn root_only(
+        loading: Loading,
+        name: &'static str,
+        summary: &'static str,
+    ) -> Self {
         Self {
             scope: Scope::RootOnly,
-            ..Self::shared(name, summary)
+            ..Self::shared(loading, name, summary)
         }
     }
 
     /// Keywords and multi-word aliases share the same lexical matching rules.
     pub(in crate::agent) fn aliases(mut self, aliases: &'static [&'static str]) -> Self {
         self.aliases = aliases;
-        self
-    }
-
-    pub(in crate::agent) fn core(mut self) -> Self {
-        self.loading = Loading::Core;
         self
     }
 
@@ -69,6 +72,24 @@ impl Native {
 pub(in crate::agent) struct ConversationTools(Vec<Native>);
 
 impl ConversationTools {
+    /// Check the complete Rig registry before Agent access or configuration filters
+    /// can hide a missing policy. There are no grandfathered registrations.
+    pub(in crate::agent) fn validate(world: &mut World) -> anyhow::Result<()> {
+        let mut definitions: Vec<_> = world
+            .query::<&ToolDef>()
+            .iter(world)
+            .map(|tool| tool.0.name.as_str())
+            .collect();
+        let mut classified: Vec<_> = world.resource::<Self>().all().collect();
+        definitions.sort_unstable();
+        classified.sort_unstable();
+        anyhow::ensure!(
+            definitions == classified,
+            "each Rig tool needs exactly one loading policy, registered {definitions:?}, classified {classified:?}"
+        );
+        Ok(())
+    }
+
     pub(in crate::agent) fn all(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.0.iter().map(|entry| entry.name)
     }

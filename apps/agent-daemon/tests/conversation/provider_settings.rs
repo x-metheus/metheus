@@ -165,7 +165,7 @@ async fn retry_budget_failure(
     state: State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
     uri: Uri,
     headers: HeaderMap,
-    body: Json<Value>,
+    body: Bytes,
 ) -> Response {
     // Record the request through the same fixture used for streamed replies.
     drop(completion(state, uri, headers, body).await);

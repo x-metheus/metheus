@@ -24,17 +24,19 @@ pub(crate) fn register(app: &mut App, registry: Registry) {
         AgentPass,
         omit_unconfigured_tools.in_set(super::tool_discovery::Eligibility),
     );
-    use super::tool_discovery::Native;
-    Native::root_only(REGISTER, "Propose adding a Custom MCP connection")
-        .aliases(&["add connection", "connect app", "添加连接", "连接应用"])
-        .register(app);
-    Native::shared(LIST, "List connected MCP apps and accounts")
+    use super::tool_discovery::{Loading, Native};
+    Native::root_only(
+        Loading::Deferred,
+        REGISTER,
+        "Propose adding a Custom MCP connection",
+    )
+    .aliases(&["add connection", "connect app", "添加连接", "连接应用"])
+    .register(app);
+    Native::shared(Loading::Core, LIST, "List connected MCP apps and accounts")
         .aliases(&["connected apps", "已连接应用", "列出账号"])
-        .core()
         .register(app);
-    Native::shared(CALL, "Call a connected MCP tool")
+    Native::shared(Loading::Core, CALL, "Call a connected MCP tool")
         .aliases(&["调用应用工具"])
-        .core()
         .register(app);
     app.add_open_tool(
         REGISTER,

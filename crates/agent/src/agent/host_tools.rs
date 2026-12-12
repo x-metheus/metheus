@@ -12,7 +12,7 @@ use rig_harness::prelude::{
     Agent, App, AppPerCallExt, CallPlace, Component, Resource, TokioRuntime, ToolOptions,
 };
 
-use super::tool_discovery::Native;
+use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::host_tools::{CredentialFiles, EDIT, READ, SHELL, WRITE};
 
 pub(super) use credentials::CredentialShell;
@@ -51,16 +51,16 @@ pub(super) fn register(
         .add_tool_per_call(files::Edit(files.clone()), ToolOptions::default())
         .add_tool_per_call(files::Write(files), ToolOptions::default())
         .add_tool_per_call(shell::HostShell::default(), ToolOptions::default());
-    Native::shared(READ, "Read a workspace file")
+    Native::shared(Loading::Deferred, READ, "Read a workspace file")
         .aliases(&["file contents", "读取文件", "查看文件"])
         .register(app);
-    Native::shared(EDIT, "Edit a workspace file")
+    Native::shared(Loading::Deferred, EDIT, "Edit a workspace file")
         .aliases(&["replace text", "修改文件", "编辑文件"])
         .register(app);
-    Native::shared(WRITE, "Write a workspace file")
+    Native::shared(Loading::Deferred, WRITE, "Write a workspace file")
         .aliases(&["create file", "写入文件", "创建文件"])
         .register(app);
-    Native::shared(SHELL, "Run a workspace shell command")
+    Native::shared(Loading::Deferred, SHELL, "Run a workspace shell command")
         .aliases(&["run command", "执行命令", "终端"])
         .register(app);
 }

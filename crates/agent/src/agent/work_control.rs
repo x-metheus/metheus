@@ -31,19 +31,17 @@ const SUBAGENT_GUIDANCE: &str = "Follow corrections from your parent Agent befor
     and update any conclusions that depend on it before you report.";
 
 pub(super) fn install(app: &mut App) {
-    use super::tool_discovery::Native;
-    Native::root_only(WORK_STATUS, "Check work and plan status")
+    use super::tool_discovery::{Loading, Native};
+    Native::root_only(Loading::Core, WORK_STATUS, "Check work and plan status")
         .aliases(&[
             "check active work",
             "check progress",
             "工作进度",
             "工作状态",
         ])
-        .core()
         .register(app);
-    Native::root_only(STOP_WORK, "Stop active work or a Run")
+    Native::root_only(Loading::Core, STOP_WORK, "Stop active work or a Run")
         .aliases(&["cancel work", "停止工作", "取消工作"])
-        .core()
         .register(app);
     app.add_observer(|added: On<Add<BotAgent>>, mut commands: Commands| {
         commands.spawn((guidance(BOT_GUIDANCE), SectionOf(added.entity)));

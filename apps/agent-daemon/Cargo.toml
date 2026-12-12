@@ -40,6 +40,7 @@ zeroize.workspace = true
 libc = { version = "0.2", default-features = false }
 
 [dev-dependencies]
+serde_json = { workspace = true, features = ["raw_value"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 metheus-credential-redaction.workspace = true

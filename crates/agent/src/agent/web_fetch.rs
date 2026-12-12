@@ -5,6 +5,7 @@ mod page;
 #[cfg(test)]
 mod tests;
 
+use super::tool_discovery::{Loading, Native};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{LazyLock, Mutex};
@@ -37,7 +38,7 @@ struct FetchArgs {
 }
 
 pub(super) fn register(app: &mut App) {
-    super::tool_discovery::Native::shared(NAME, "Fetch a web page by URL")
+    Native::shared(Loading::Deferred, NAME, "Fetch a web page by URL")
         .aliases(&["open URL", "读取网页", "抓取网页", "网页"])
         .register(app);
     app.add_open_tool(

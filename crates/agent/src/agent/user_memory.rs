@@ -19,16 +19,20 @@ const FORGET_TOOL: &str = "forget_user_memory";
 struct MemoryStore(Store);
 
 pub(super) fn install(app: &mut App, store: &Store) {
-    use super::tool_discovery::Native;
-    Native::root_only(REMEMBER_TOOL, "Remember user preferences")
-        .aliases(&[
-            "save a preference",
-            "remember a fact",
-            "记住偏好",
-            "保存记忆",
-        ])
-        .register(app);
-    Native::root_only(INSPECT_TOOL, "Inspect user memory")
+    use super::tool_discovery::{Loading, Native};
+    Native::root_only(
+        Loading::Deferred,
+        REMEMBER_TOOL,
+        "Remember user preferences",
+    )
+    .aliases(&[
+        "save a preference",
+        "remember a fact",
+        "记住偏好",
+        "保存记忆",
+    ])
+    .register(app);
+    Native::root_only(Loading::Deferred, INSPECT_TOOL, "Inspect user memory")
         .aliases(&[
             "view saved preferences",
             "what do you remember",
@@ -36,7 +40,7 @@ pub(super) fn install(app: &mut App, store: &Store) {
             "记住了什么",
         ])
         .register(app);
-    Native::root_only(FORGET_TOOL, "Forget user memory")
+    Native::root_only(Loading::Deferred, FORGET_TOOL, "Forget user memory")
         .aliases(&[
             "remove a preference",
             "forget a fact",

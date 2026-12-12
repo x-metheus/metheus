@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::tool_discovery::{Loading, Native};
 use anyhow::Result;
 use reqwest::Client;
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult};
@@ -43,7 +44,7 @@ pub(crate) fn register(app: &mut App, store: &Store) -> Result<()> {
         },
         called,
     );
-    super::tool_discovery::Native::shared(NAME, "Search the web")
+    Native::shared(Loading::Deferred, NAME, "Search the web")
         .aliases(&["internet", "搜索网页", "网页搜索", "网页"])
         .register(app);
     Ok(())
