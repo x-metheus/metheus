@@ -49,7 +49,9 @@ class Desktop:
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
         try:
-            async with asyncio.timeout(2 if op == "terminal" else 0.8):
+            # Concurrent cold desktops can both be populating font caches.
+            # Terminal readiness already runs inside the bounded startup.
+            async with asyncio.timeout(None if op == "terminal" else 0.8):
                 output, _ = await helper.communicate(text)
             if helper.returncode:
                 raise OSError("Cannot query display")
