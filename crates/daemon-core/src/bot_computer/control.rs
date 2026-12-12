@@ -13,13 +13,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{BotComputer, State, VERSION};
+use super::{BotComputer, ScreenState, State, VERSION};
 use crate::{store::Store, stream_event::StreamEvent};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Takeover,
+    Reopen,
     Handback,
     Input { text: String },
     Event { event: InputEvent },
@@ -86,6 +87,7 @@ enum Status {
 enum Failure {
     Storage,
     ExecutorUnavailable,
+    ScreenLost,
     StopUnconfirmed,
     HandbackUnconfirmed,
 }
@@ -355,11 +357,12 @@ impl BotComputer {
             }
             let owner = current.owner == Some(connection);
             match &action {
-                Action::Takeover
+                Action::Takeover | Action::Reopen
                     if matches!(
                         current.status,
                         Status::Running | Status::Paused | Status::FailedToStop
-                    ) =>
+                    ) && (matches!(action, Action::Takeover)
+                        || matches!(current.reason, Some(Failure::ScreenLost))) =>
                 {
                     screen
                         .state
@@ -386,7 +389,7 @@ impl BotComputer {
         })?;
         let computer = self.clone();
         match action {
-            Action::Takeover => tokio::spawn(async move {
+            Action::Takeover | Action::Reopen => tokio::spawn(async move {
                 if computer.persist(bot, true).await.is_err() {
                     // Storage failure must never leave previously dispatched input running
                     // unchecked or turn a successful drain into a human grant.
@@ -394,7 +397,13 @@ impl BotComputer {
                     failed(&state, Failure::Storage);
                     return Err(ControlError::Unavailable);
                 }
-                tokio::spawn(async move { computer.stop(bot, state).await });
+                tokio::spawn(async move {
+                    if matches!(action, Action::Reopen) && !computer.reopen_paused(bot).await {
+                        failed(&state, Failure::ScreenLost);
+                        return;
+                    }
+                    computer.stop(bot, state).await;
+                });
                 Ok(())
             })
             .await
@@ -451,12 +460,30 @@ impl BotComputer {
             .await
     }
 
+    // Replacing a lost desktop is explicit. An open is never proof that the
+    // new desktop has stopped, even when its reply still reports a pause.
+    async fn reopen_paused(&self, bot: Uuid) -> bool {
+        let probe = json!({"version":VERSION,"op":"probe","bot":bot});
+        let Some(State::Paused {
+            revision: Some(revision),
+            ..
+        }) = self.exchange(bot, probe).await
+        else {
+            return false;
+        };
+        let open = json!({"version":VERSION,"op":"open","bot":bot,"revision":revision});
+        matches!(self.exchange(bot, open).await, Some(State::Paused {
+            revision: Some(active), screen: Some(ScreenState::Active)
+        }) if active == revision)
+    }
+
     async fn drain(&self, bot: Uuid) -> Result<Uuid, Failure> {
         let request = json!({"version":VERSION,"op":"probe","bot":bot});
         let Some(
             State::Available { revision, .. }
             | State::Paused {
                 revision: Some(revision),
+                ..
             },
         ) = self.exchange(bot, request).await
         else {
@@ -472,6 +499,9 @@ impl BotComputer {
                 cleanup_complete: true,
                 target_verified: true,
             }) if revision == next => Ok(next),
+            Some(State::TemporarilyUnavailable {
+                screen: Some(ScreenState::Idle | ScreenState::Lost),
+            }) => Err(Failure::ScreenLost),
             _ => Err(Failure::StopUnconfirmed),
         }
     }

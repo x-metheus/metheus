@@ -21,8 +21,10 @@
 //! including queued input, and install `next_revision`. Probe a paused screen with
 //! `status:paused` and its revision. A `stopped` reply must attest that input and
 //! observation are idle, cleanup (including child automation and held keys) is
-//! complete, and screen ownership and focus are verified. `input` carries text
-//! and requires the stopped revision. Return `delivered` with the same revision.
+//! complete, and screen ownership and focus are verified. `input` carries text or
+//! a bounded keyboard/pointer event. Return `delivered` with the same revision.
+//! `control_frame` returns a full JPEG only for the stopped revision. Ordinary
+//! `frame` and `thumbnail` stay unavailable throughout the pause.
 //! On resume drain human input before replying `available` with the new revision.
 
 mod application;
@@ -91,9 +93,12 @@ struct Reply {
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum State {
-    TemporarilyUnavailable,
+    TemporarilyUnavailable {
+        screen: Option<ScreenState>,
+    },
     Paused {
         revision: Option<Uuid>,
+        screen: Option<ScreenState>,
     },
     Stopped {
         revision: Uuid,

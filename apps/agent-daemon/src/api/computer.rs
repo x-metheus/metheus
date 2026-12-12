@@ -129,7 +129,7 @@ async fn change(
     }
     let success = match change.action {
         Action::Input { .. } | Action::Event { .. } => StatusCode::NO_CONTENT,
-        Action::Takeover | Action::Handback => StatusCode::ACCEPTED,
+        Action::Takeover | Action::Reopen | Action::Handback => StatusCode::ACCEPTED,
     };
     Ok(
         match daemon

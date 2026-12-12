@@ -389,7 +389,11 @@ class Screen:
                 self.controlled = False
                 self.revision = revision
                 # A work lease needs independent confirmation from its owner.
-                if not await self.stop_work() or not self.desktop or self.desktop.input_unsettled:
+                if not await self.stop_work():
+                    return UNAVAILABLE
+                if not self.desktop:
+                    return dict(UNAVAILABLE, screen=self.state)
+                if self.desktop.input_unsettled:
                     return UNAVAILABLE
                 browser = self.desktop.browser
                 if browser and browser.writer:

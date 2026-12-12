@@ -188,7 +188,7 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
     if (String(url).endsWith("/control")) {
       const body = JSON.parse(String(init?.body));
       posts.push(body);
-      return new Response(null, { status: body.action === "takeover" || body.action === "handback" ? 202 : 204 });
+      return new Response(null, { status: ["takeover", "reopen", "handback"].includes(body.action) ? 202 : 204 });
     }
     if (String(url).endsWith("/watch") || String(url).endsWith("/controller")) {
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
@@ -248,12 +248,19 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       expect(posts.some(p => p.action === "handback")).toBe(false);
       expect(fetcher.mock.calls.find(([url]) => String(url).endsWith("/controller"))?.[1]?.signal?.aborted).toBe(true);
       await click("Re-enter");
+      const count = posts.length;
+      await state("stopping", false);
+      expect(posts).toHaveLength(count);
       await state("paused", false);
       expect(posts.at(-1)?.action).toBe("takeover");
       await state("failed_to_stop", false);
       expect(document.body.textContent).toContain("could not confirm");
       expect(document.querySelector("textarea")).toBeNull();
       await click("Re-enter");
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_lost" });
+      expect(document.body.textContent).toContain("desktop was lost");
+      await click("Restart screen");
+      expect(posts.at(-1)?.action).toBe("reopen");
       await state("controlled", true);
       await send("frame", { jpeg: "/9j/Qw==" });
       await click("Hand back");

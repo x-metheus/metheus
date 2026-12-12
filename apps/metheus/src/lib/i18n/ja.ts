@@ -108,6 +108,8 @@ export const ja = {
   "botScreen.paused": "手動操作中はプレビューが一時停止します。Bot は操作権の返却を待っています。",
   "botScreen.takeover": "手動操作に切り替える",
   "botScreen.reenter": "手動操作を再開",
+  "botScreen.reopen": "画面を再起動",
+  "botScreen.control.screen_lost": "デスクトップが失われました。画面を再起動すると新しいデスクトップを操作できます。",
   "botScreen.handback": "操作権を返す",
   "botScreen.control.checking": "操作権を確認しています…",
   "botScreen.control.running": "Bot が操作しています。",

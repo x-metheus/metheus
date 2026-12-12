@@ -108,6 +108,8 @@ export const zhHant = {
   "botScreen.paused": "接管期間暫停預覽。Bot 正在等待交還控制權。",
   "botScreen.takeover": "接管螢幕",
   "botScreen.reenter": "重新接管",
+  "botScreen.reopen": "重新啟動螢幕",
+  "botScreen.control.screen_lost": "原本的桌面已遺失。重新啟動螢幕後即可接管新桌面。",
   "botScreen.handback": "交還控制權",
   "botScreen.control.checking": "正在檢查控制狀態…",
   "botScreen.control.running": "Bot 已取得控制權。",

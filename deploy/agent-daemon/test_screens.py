@@ -318,7 +318,7 @@ for frame in sys.stdin:
     assert request(b, "close", rb)["screen"] == "idle"
     idle = request(a, "probe")["revision"]
     failed = request(a, "stop", idle, next_revision=str(uuid.uuid4()))
-    assert failed["status"] == "temporarily_unavailable", failed
+    assert failed["status"] == "temporarily_unavailable" and failed["screen"] == "idle", failed
     assert request(a, "probe")["status"] == "paused"
     print("Verified A close, crash, stale observation rejection and restart while B keeps typing")
 

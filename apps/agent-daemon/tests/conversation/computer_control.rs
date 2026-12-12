@@ -677,6 +677,41 @@ async fn capability(daemon: &Daemon, bot: &str) -> Value {
 }
 
 #[tokio::test]
+async fn lost_desktop_requires_explicit_reopen_and_a_new_stop_before_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    assert_eq!(session.change("takeover").await, StatusCode::ACCEPTED);
+    session.expect("stopping").await;
+    executor
+        .expect(id, "stop")
+        .await
+        .reply(json!({"status":"temporarily_unavailable","screen":"lost"}))
+        .await;
+    session.expect("failed_to_stop").await;
+    assert_eq!(session.state["reason"], "screen_lost");
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(session.change("reopen").await, StatusCode::ACCEPTED);
+    session.expect("stopping").await;
+    let open = executor.expect(id, "open").await;
+    let revision = open.0["revision"].clone();
+    open.reply(json!({"status":"paused", "revision":revision, "screen":"active"}))
+        .await;
+    let stop = executor.expect(id, "stop").await;
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    stop.stopped().await;
+    session.expect("controlled").await;
+    session.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn missing_cleanup_or_timeout_keeps_only_the_requested_bot_paused() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));

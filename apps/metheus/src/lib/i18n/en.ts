@@ -106,6 +106,8 @@ export const en = {
   "botScreen.paused": "Preview is paused during takeover. The Bot is waiting for handback.",
   "botScreen.takeover": "Take control",
   "botScreen.reenter": "Re-enter",
+  "botScreen.reopen": "Restart screen",
+  "botScreen.control.screen_lost": "The desktop was lost. Restart the screen to take control of a new desktop.",
   "botScreen.handback": "Hand back",
   "botScreen.control.checking": "Checking control…",
   "botScreen.control.running": "The Bot has control.",

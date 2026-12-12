@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, type ScreenControl, type ScreenInput } from "../lib/agentDaemon.ts";
+import { agentDaemon, type ScreenControl, type ScreenInput, type ScreenTransition } from "../lib/agentDaemon.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -11,7 +11,7 @@ import { ScreenInputSurface } from "./ScreenInputSurface.tsx";
 export type Intent = "takeover" | "reenter" | "handback";
 type Props = { botId: string; scope: ConnectionScope; intent: Intent; close: () => void };
 type View = {
-  status: ScreenControl["status"] | "checking" | "occupied" | "disconnected" | "storage" | "executor_unavailable" | "handback_unconfirmed";
+  status: ScreenControl["status"] | "checking" | "occupied" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
   jpeg?: string;
 };
 
@@ -22,7 +22,7 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
   const [view, setView] = useState<View>({ status: "checking" });
   const [actual, setActual] = useState(false);
   const actions = useRef<{
-    change: (action: "takeover" | "handback") => void;
+    change: (action: ScreenTransition) => void;
     send: (event: ScreenInput) => void;
     disconnect: () => void;
   } | null>(null);
@@ -53,7 +53,7 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
       clearTimeout(deadline);
       deadline = setTimeout(disconnect, 10_000);
     }
-    const post = (grant: ScreenControl, command: ScreenInput | { action: "takeover" | "handback" }) =>
+    const post = (grant: ScreenControl, command: ScreenInput | { action: ScreenTransition }) =>
       agentDaemon.changeScreenControl(botId, AbortSignal.any([signal, AbortSignal.timeout(5000)]), scope, grant, command);
 
     async function dispatch() {
@@ -77,7 +77,7 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
       pending.push(input);
       void dispatch();
     }
-    function change(action: "takeover" | "handback") {
+    function change(action: ScreenTransition) {
       if (signal.aborted || !current) return;
       discard();
       leaving = action === "handback";
@@ -100,15 +100,18 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
       if (current && current.connection !== update.connection) return disconnect();
       current = update;
       const { status, controller, reason } = update;
-      if (first) {
+      // Closing a viewer triggers a second stop to release held input. A
+      // drawer gesture can arrive during that cleanup. Wait for its result
+      // without ever applying this gesture to a later running session.
+      if (first && (intent === "takeover" || status !== "stopping")) {
         first = false;
         if ((intent === "takeover" && status === "running") ||
-          (intent === "reenter" && (status === "paused" || status === "failed_to_stop"))) return change("takeover");
+          (intent === "reenter" && (status === "paused" || (status === "failed_to_stop" && reason !== "screen_lost")))) return change("takeover");
         if (intent === "handback" && status === "paused") return change("handback");
       }
       if (status === "stopping" || status === "handing_back" || (status === "controlled" && controller)) expectUpdate();
       if (status === "controlled" && !controller) setView({ status: "occupied" });
-      else if (status === "failed_to_stop" && reason && reason !== "stop_unconfirmed") setView({ status: reason });
+      else if (status === "failed_to_stop" && (reason === "screen_lost" || reason === "storage" || reason === "executor_unavailable" || reason === "handback_unconfirmed")) setView({ status: reason });
       else setView({ status });
     }
     const visibility = () => { if (document.hidden) disconnect(); };
@@ -134,6 +137,7 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
         {view.jpeg && <Button className="ms-auto" size="sm" variant="outline" onClick={() => setActual(!actual)}>
           {translate(locale, actual ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>}
+        {view.status === "screen_lost" && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
         {retry && <Button size="sm" onClick={() => actions.current?.change("takeover")}>{translate(locale, "botScreen.reenter")}</Button>}
         {(view.status === "controlled" || view.status === "paused") &&
           <Button size="sm" onClick={() => actions.current?.change("handback")}>{translate(locale, "botScreen.handback")}</Button>}

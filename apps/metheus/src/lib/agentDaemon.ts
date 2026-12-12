@@ -211,9 +211,10 @@ export type ScreenControl = {
   revision: string;
   controller: boolean;
   status: "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
-  reason?: "storage" | "executor_unavailable" | "stop_unconfirmed" | "handback_unconfirmed";
+  reason?: "storage" | "executor_unavailable" | "stop_unconfirmed" | "handback_unconfirmed" | "screen_lost";
 };
 
+export type ScreenTransition = "takeover" | "reopen" | "handback";
 export type ScreenInput = { action: "input"; text: string } | { action: "event"; event:
   | { kind: "move"; x: number; y: number }
   | { kind: "button"; x: number; y: number; button: number; pressed: boolean }
@@ -253,12 +254,12 @@ export const agentDaemon = {
   screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
   async changeScreenControl(id: string, signal: AbortSignal, scope: ConnectionScope, { connection, revision }: ScreenControl,
-    change: ScreenInput | { action: "takeover" | "handback" }) {
+    change: ScreenInput | { action: ScreenTransition }) {
     if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
     const { status } = await request(`${botPath(id)}/computer/control`, {
       method: "POST", signal, body: JSON.stringify({ connection, revision, ...change }),
     }, scope);
-    if (status !== (change.action === "takeover" || change.action === "handback" ? 202 : 204)) {
+    if (status !== (change.action === "event" || change.action === "input" ? 204 : 202)) {
       throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
     }
   },
