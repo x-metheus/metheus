@@ -294,6 +294,7 @@ mod tests {
                 Reply {
                     text: String::new(),
                     parts: ReplyParts {
+                        updates: Vec::new(),
                         attachments: vec![Stored {
                             metadata: Metadata {
                                 id: attachment,

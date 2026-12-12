@@ -55,8 +55,10 @@ impl Repairs {
     }
 }
 
+type NewRequest = (With<TurnCall>, Added<ModelRequest>);
+
 fn restrict_requests(
-    mut requests: Query<(&CallOf, &mut ModelRequest), (With<TurnCall>, Added<ModelRequest>)>,
+    mut requests: Query<(&CallOf, &mut ModelRequest), NewRequest>,
     repairs: Query<&Repairs>,
 ) {
     for (&CallOf(turn), mut request) in &mut requests {
@@ -78,12 +80,29 @@ fn restrict_requests(
     }
 }
 
+// A refresh has a separate conflict and reread path. A creation correction
+// must never gain permission to mutate an already published card.
+fn refresh(request: &ToolRequest) -> bool {
+    request.call.function.name.as_str() == SHOW_CARD
+        && ["card_id", "base_revision"].iter().any(|key| {
+            request
+                .call
+                .function
+                .arguments
+                .get(*key)
+                .is_some_and(|value| !value.is_null())
+        })
+}
+
 // Rig permits calls by name even when omitted from the model's tool list.
 fn guard(
     mut calls: Query<(Entity, &CallOf, &InReply, &ToolRequest, &mut Decision), Added<Admitted>>,
     mut repairs: Query<&mut Repairs>,
     mut commands: Commands,
 ) {
+    if repairs.is_empty() {
+        return;
+    }
     let mut calls = calls.iter_mut().collect::<Vec<_>>();
     calls.sort_unstable_by_key(|(_, _, at, ..)| at.at());
     for (entity, &CallOf(turn), _, request, mut decision) in calls {
@@ -91,7 +110,7 @@ fn guard(
             continue;
         };
         let name = request.call.function.name.as_str();
-        if repairs.allows(name) {
+        if repairs.allows(name) && !refresh(request) {
             if name == SHOW_CARD
                 && let Some(slot) = repairs.reserve()
             {
@@ -133,7 +152,10 @@ type CardResults<'w, 's> = Query<
 // Include argument failures that Rig detects before opening the typed tool.
 fn review(mut calls: CardResults, access: ReplyAccess, mut commands: Commands) {
     for (entity, &CallOf(turn), &ForAgent(agent), request, correction, mut outcome) in &mut calls {
-        if request.call.function.name.as_str() != SHOW_CARD || !access.allows(agent) {
+        if request.call.function.name.as_str() != SHOW_CARD
+            || !access.allows(agent)
+            || refresh(request)
+        {
             continue;
         }
         let result = outcome.tool_result();
