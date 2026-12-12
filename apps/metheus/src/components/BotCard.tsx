@@ -11,7 +11,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
-import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
+import { bindingResolver, initialFieldValue, isFormField, record, resolveA2uiPointer, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { validCardContent } from "../lib/botCardContent.ts";
 import { localFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
 import { buildCardGraph, fieldOwners, instanceKey, readCardSurface, supportsBotCardCatalog } from "../lib/botCardGraph.ts";
@@ -242,18 +242,24 @@ const implementations = [
   layout("Row"),
   layout("Column"),
   createComponentImplementation(component("List"), ({ props, buildChild, context, accessibilityRef }) => {
-    const keys = useContext(CardActions)?.model.graph.templates.get(context.componentModel.id)?.keys;
+    const model = useContext(CardActions)?.model;
+    const rowKey = model?.graph.templates.get(context.componentModel.id)?.rowKey;
     const { children, direction, align: cross } = props as {
       children: (string | { id: string; basePath: string })[];
       direction?: "vertical" | "horizontal"; align?: keyof typeof align;
     };
     return <ul ref={accessibilityRef} role="list" className={cn("flex min-w-0 gap-3", direction === "horizontal" ? "flex-row flex-wrap" : "flex-col",
       align[cross ?? "stretch"])}>
-      {children.map((child, index) => <li key={keys?.[index] ?? index} className="min-w-0 max-w-full">
-        {typeof child === "string" ? buildChild(child) : <ItemKey.Provider value={keys?.[index]}>
-          {buildChild(child.id, child.basePath)}
-        </ItemKey.Provider>}
-      </li>)}
+      {children.map((child, index) => {
+        // The SDK supplies a data path for each instance, independent of display order.
+        const key = rowKey && typeof child !== "string" ? record(resolveA2uiPointer(child.basePath, model?.data))?.[rowKey] : undefined;
+        const itemKey = typeof key === "string" ? key : undefined;
+        return <li key={itemKey ?? index} className="min-w-0 max-w-full">
+          {typeof child === "string" ? buildChild(child) : <ItemKey.Provider value={itemKey}>
+            {buildChild(child.id, child.basePath)}
+          </ItemKey.Provider>}
+        </li>;
+      })}
     </ul>;
   }),
   createComponentImplementation(component("Card"), ({ props, buildChild }) =>
@@ -359,7 +365,7 @@ function cardSurface(card: BotCardPart) {
     }
     if (component === "Button") {
       if (typeof props.child !== "string") return;
-      if (template && (placement.outside || !template.keyed)) return;
+      if (template && (placement.outside || !template.rowKey)) return;
       for (const { key, resolve } of instances) {
         // A nested event binding must not circumvent sendDataModel: false.
         const button = resolveButton({ component, action: props.action }, byId.get(props.child), path => {

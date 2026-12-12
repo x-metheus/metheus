@@ -23,7 +23,7 @@ function overlaps(left: string, right: string) {
   return lhs.slice(0, rhs.length).every((segment, index) => segment === rhs[index]);
 }
 
-type Template = { path: string; items: unknown[]; keys: string[]; keyed: boolean };
+type Template = { path: string; items: unknown[]; keys: string[]; rowKey: string | undefined };
 type Placement = { outside?: boolean; template?: Template };
 type Edge = { child: string; count: number };
 
@@ -51,7 +51,7 @@ export function buildCardGraph(components: BotCardComponent[], data: Record<stri
           keys.push(key);
         }
       }
-      templates.set(id, { path, items, keys, keyed: rowKey !== undefined });
+      templates.set(id, { path, items, keys, rowKey });
       graph.set(id, ids.map(child => ({ child, count: items.length })));
     } else {
       const ids = Array.isArray(tabs) ? tabs.map(tab => record(tab)?.child)
