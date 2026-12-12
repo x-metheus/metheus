@@ -21,13 +21,28 @@ struct MemoryStore(Store);
 pub(super) fn install(app: &mut App, store: &Store) {
     use super::tool_discovery::Native;
     Native::root_only(REMEMBER_TOOL, "Remember user preferences")
-        .legacy()
+        .aliases(&[
+            "save a preference",
+            "remember a fact",
+            "记住偏好",
+            "保存记忆",
+        ])
         .register(app);
     Native::root_only(INSPECT_TOOL, "Inspect user memory")
-        .legacy()
+        .aliases(&[
+            "view saved preferences",
+            "what do you remember",
+            "查看记忆",
+            "记住了什么",
+        ])
         .register(app);
     Native::root_only(FORGET_TOOL, "Forget user memory")
-        .legacy()
+        .aliases(&[
+            "remove a preference",
+            "forget a fact",
+            "删除记忆",
+            "忘记偏好",
+        ])
         .register(app);
     app.insert_resource(MemoryStore(store.clone()))
         .add_systems(AgentPass, prepare.in_set(PrepareSystems::Edit))

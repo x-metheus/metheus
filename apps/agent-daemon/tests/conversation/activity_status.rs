@@ -52,6 +52,7 @@ async fn set_status_is_scrubbed_and_synced_without_advancing_the_durable_cursor(
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Check the report.").await);
     let call = provider.next().await;
     let before = daemon.snapshot(&client, bot).await;
+    let call = super::tool_discovery_search::load_native(&mut provider, call, "set_status").await;
     let phrase = format!("  Checking\r\nreports with {secret} {}  ", "🧪".repeat(100));
     call.tools(&[("show-phase", "set_status", json!({"text": phrase}))])
         .await;

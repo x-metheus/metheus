@@ -85,10 +85,10 @@ struct ComponentReference {
 
 pub(super) fn register(app: &mut App) {
     Native::shared(SHOW_CARD, "Show a Bot Card")
-        .legacy()
+        .aliases(&["display a card", "interactive card", "展示卡片", "交互卡片"])
         .register(app);
     Native::shared(CARD_COMPONENTS, "List Bot Card components")
-        .legacy()
+        .aliases(&["card reference", "卡片组件"])
         .register(app);
     app.add_open_tool(
         SHOW_CARD,

@@ -20,6 +20,14 @@ const CATALOG_ID: &str = "BUD-917-X";
 const SMALL_MODEL: &str = "gpt-4";
 const UNLISTED_MODEL: &str = "scripted-model";
 
+// Calibrate pressure against the provider's current tool list as more definitions
+// become deferred. The fallback model estimates 3.5 characters per tool token
+// and two bytes per plain-text token. Leave room for the system prompt and tail.
+fn pressure_text(call: &ProviderCall, phrase: &str, tokens: usize) -> String {
+    let tools = call.body["tools"].to_string().chars().count() * 2 / 7;
+    phrase.repeat((tokens - tools) * 2 / phrase.len())
+}
+
 #[tokio::test]
 async fn tool_discovery_declines_a_definition_that_would_exhaust_the_turn() {
     let mut provider = Provider::start().await;
@@ -29,7 +37,11 @@ async fn tool_discovery_declines_a_definition_that_would_exhaust_the_turn() {
     let daemon = Daemon::launch(memory_command(&db, &provider, UNLISTED_MODEL)).await;
     let bot = daemon.create(&client).await;
     // Near the fallback 64K window, leave room for a brief refusal but not the plan schema.
-    let text = "notes ".repeat(16_700);
+    let probe = daemon.create(&client).await;
+    let mut greeting = ReplyStream::new(daemon.send(&client, bot_id(&probe), "Hello.").await);
+    let call = provider.next().await;
+    let text = pressure_text(&call, "notes ", 54_600);
+    chat_reply(call, &mut greeting, "Hi.").await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), &text).await);
     let call = tokio::select! {
         call = provider.next() => call,
@@ -70,12 +82,19 @@ async fn tool_discovery_stays_out_of_observational_memory() {
         .await;
     let next = provider.next().await;
     assert!(next.last_message().to_string().contains("scheduled_tasks"));
+    let next =
+        super::tool_discovery_search::load_native(&mut provider, next, "inspect_user_memory").await;
     chat_reply(next, &mut stream, "Saved.").await;
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Continue.").await);
     let (observer, chat) = observation_and_chat(&mut provider).await;
     let observed = transcript_sent_to_observer(&observer);
     assert!(observed.contains("sample notes"));
-    for marker in ["reminders", "tool_search", "scheduled_tasks"] {
+    for marker in [
+        "reminders",
+        "tool_search",
+        "scheduled_tasks",
+        "inspect_user_memory",
+    ] {
         assert!(!observed.contains(marker));
     }
     observer.text("Saved notes").await;
@@ -1488,10 +1507,10 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     record_catalog(&daemon, &client, &mut provider, first, CATALOG_ID).await;
     let mut stream = ReplyStream::new(daemon.send(&client, first, "Confirm the label").await);
     let (observer, chat) = observation_and_chat(&mut provider).await;
+    // The live input fits with the observation and recent tail after activation.
+    let pending_text = pressure_text(&chat, "More background for the catalog. ", 55_650);
     chat_reply(chat, &mut stream, "Label confirmed").await;
 
-    // The live input fits with the observation and recent tail after activation.
-    let pending_text = "More background for the catalog. ".repeat(3_100);
     let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
     let mut other = ReplyStream::new(daemon.send(&client, second, "Independent request").await);
     let chat = tokio::select! {

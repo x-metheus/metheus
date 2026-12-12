@@ -22,7 +22,8 @@ const BOT_GUIDANCE: &str = "Report running or waiting work from work_status and 
     dependent changes, leave independent work running and answer from updated reports. Use message \
     for coordination. For explicit cancellation use stop_work on the target Subagent or Precheck. \
     Explain uncertain effects in flight. Use work_status agent IDs for Runs. Corrections affect only \
-    that Run. For saved plans load scheduled_tasks via tool_search or discover_scheduled_tasks.";
+    that Run. Use tool_search for missing tools. For saved plans load scheduled_tasks via \
+    tool_search or discover_scheduled_tasks.";
 
 const SUBAGENT_GUIDANCE: &str = "Follow corrections from your parent Agent before acting on or \
     reporting results. A result from earlier instructions can arrive after a correction. Treat \
@@ -32,9 +33,16 @@ const SUBAGENT_GUIDANCE: &str = "Follow corrections from your parent Agent befor
 pub(super) fn install(app: &mut App) {
     use super::tool_discovery::Native;
     Native::root_only(WORK_STATUS, "Check work and plan status")
+        .aliases(&[
+            "check active work",
+            "check progress",
+            "工作进度",
+            "工作状态",
+        ])
         .core()
         .register(app);
     Native::root_only(STOP_WORK, "Stop active work or a Run")
+        .aliases(&["cancel work", "停止工作", "取消工作"])
         .core()
         .register(app);
     app.add_observer(|added: On<Add<BotAgent>>, mut commands: Commands| {
@@ -221,7 +229,7 @@ fn stop_work(
                 )
             }
             Ok(false) if !run.recurring => ToolResult::failed(ToolExecutionError::refused(
-                "Call discover_scheduled_tasks, then cancel the one-time plan and its Run with scheduled_tasks.",
+                "Load scheduled_tasks via tool_search or discover_scheduled_tasks, then cancel the one-time plan and its Run with scheduled_tasks.",
             )),
             Ok(false) => ToolResult::failed(ToolExecutionError::refused(
                 "That Run is no longer active. Use work_status to check ongoing work.",

@@ -302,7 +302,8 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
             .await,
     );
     let call = upstream.turn("schedule", None, MODEL).await;
-    assert!(tool_definition(&call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(&call, "tool_search").is_some());
+    assert!(tool_definition(&call, DISCOVER_TOOL).is_none());
     assert!(tool_definition(&call, TOOL).is_none());
     responses_tool(call, DISCOVER_TOOL).await;
     let continued = upstream.turn("schedule", None, MODEL).await;

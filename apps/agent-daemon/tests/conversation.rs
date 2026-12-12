@@ -961,15 +961,7 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
     let query = fixture["queries"][1]["text"].as_str().unwrap();
     let mut reply = ReplyStream::new(daemon.send(&client, bot, query).await);
     let call = provider.next().await;
-    assert!(
-        call.body["tools"].as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|tool| tool["function"]["name"] == "recall")
-        }),
-        "Recall available to the Agent: {}",
-        call.body["tools"]
-    );
+    let call = tool_discovery_search::load_native(&mut provider, call, "recall").await;
     let cases = [
         ("call_recall", query, &history["messages"][0], original),
         (

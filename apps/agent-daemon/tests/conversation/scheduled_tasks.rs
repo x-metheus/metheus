@@ -35,7 +35,8 @@ pub(super) fn tool_definition<'a>(call: &'a ProviderCall, name: &str) -> Option<
 }
 
 fn assert_discovery_offer(call: &ProviderCall) {
-    assert!(tool_definition(call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(call, "tool_search").is_some());
+    assert!(tool_definition(call, DISCOVER_TOOL).is_none());
     assert!(tool_definition(call, TOOL).is_none());
 }
 
@@ -836,7 +837,8 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     )])
     .await;
     let call = provider.next().await;
-    assert!(super::host_tools::latest_result(&call).contains(DISCOVER_TOOL));
+    let guidance = super::host_tools::latest_result(&call);
+    assert!(guidance.contains("tool_search") && guidance.contains(DISCOVER_TOOL));
     chat_reply(
         call,
         &mut stream,
@@ -2027,7 +2029,7 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
 
 async fn stage_chart(provider: &mut Provider) -> ProviderCall {
     let run = provider.next().await;
-    assert!(tool_definition(&run, "attach_images").is_some());
+    let run = super::tool_discovery_search::load_native(provider, run, "attach_images").await;
     assert!(tool_definition(&run, "write").is_none());
     run.text("I am collecting the chart for findings validation.")
         .await;
