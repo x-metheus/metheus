@@ -102,7 +102,22 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         apply: |tx, _| {
-            tx.execute_batch(include_str!("schema/v10_bot_card_revisions.sql"))?;
+            let populated: bool =
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM card_requests)", [], |row| {
+                    row.get(0)
+                })?;
+            anyhow::ensure!(
+                !populated,
+                "This development database contains incompatible card requests. Reinitialize it manually to use decision groups."
+            );
+            tx.execute_batch(include_str!("schema/v10_card_decisions.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v11_bot_card_revisions.sql"))?;
             Ok(())
         },
         disable_foreign_keys: false,

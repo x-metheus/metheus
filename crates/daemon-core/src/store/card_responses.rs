@@ -101,11 +101,7 @@ pub(super) fn resolve(
 ) -> rusqlite::Result<Result<CardResponse, Rejection>> {
     let card = db
         .prepare_cached(
-            "SELECT c.cards, NOT EXISTS (
-                 SELECT 1 FROM card_requests q WHERE q.message_id = m.id AND q.card_id = ?4
-                   AND q.skipped = 0 AND q.response_id IS NULL
-             )
-             FROM message_cards c JOIN messages m ON m.id = c.message_id
+            "SELECT c.cards FROM message_cards c JOIN messages m ON m.id = c.message_id
              WHERE m.bot_id = ?1 AND m.id = ?2 AND m.role = ?3",
         )?
         .query_row(
@@ -113,17 +109,11 @@ pub(super) fn resolve(
                 bot.as_bytes(),
                 submitted.card.message_id,
                 Role::Assistant as i64,
-                submitted.card.card_id.as_bytes(),
             ],
-            |row| {
-                Ok((
-                    read_cards(row, 0, submitted.card.message_id)?.unwrap_or_default(),
-                    row.get::<_, bool>(1)?,
-                ))
-            },
+            |row| read_cards(row, 0, submitted.card.message_id),
         )
         .optional()?;
-    let Some((cards, closed)) = card else {
+    let Some(cards) = card.flatten() else {
         return Ok(Err(Rejection::NotFound));
     };
     let Some(card) = cards
@@ -132,8 +122,41 @@ pub(super) fn resolve(
     else {
         return Ok(Err(Rejection::NotFound));
     };
+    // The committed button selects the decision. A client cannot nominate another group.
+    let group_id = match &card {
+        CardPart::Question { .. } => String::new(),
+        CardPart::BotCard { responses, .. } => {
+            let component = submitted
+                .action
+                .as_deref()
+                .map(actions::ActionSubmission::component_id);
+            let Some(rule) = responses
+                .iter()
+                .find(|rule| Some(rule.component_id.as_str()) == component)
+            else {
+                return Ok(Err(Rejection::InvalidSelection(ValidationError::new(
+                    Problem::CardActionUnavailable,
+                    "Provide the action offered by the Bot Card.",
+                ))));
+            };
+            rule.group_id.clone()
+        }
+    };
     // Admission serializes this check with settling the selected request and recording work.
-    if closed {
+    let available: bool = db
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM card_requests WHERE message_id = ?1 AND card_id = ?2
+         AND group_id = ?3 AND skipped = 0 AND (response_id IS NULL OR repeatable = 1))",
+        )?
+        .query_row(
+            params![
+                submitted.card.message_id,
+                submitted.card.card_id.as_bytes(),
+                group_id
+            ],
+            |row| row.get(0),
+        )?;
+    if !available {
         return Ok(Err(Rejection::Closed));
     }
     let response = match (
@@ -155,7 +178,7 @@ pub(super) fn resolve(
             None,
             None,
             Some(action),
-        ) => actions::respond(submitted.card, *action, revision, &messages),
+        ) => actions::respond(submitted.card, *action, group_id, revision, &messages),
         (CardPart::Question { .. }, ..) => Err(ValidationError::new(
             Problem::QuestionResponseMismatch,
             "Provide an answer in the format offered by the Bot Question.",

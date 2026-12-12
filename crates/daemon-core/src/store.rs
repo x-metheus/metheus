@@ -675,7 +675,7 @@ impl Store {
                             serde_json::to_string(&response)?
                         ],
                     )?;
-                    timeline::answer_card(&transaction, bot, response.card, message_id)?;
+                    timeline::answer_card(&transaction, bot, &response, message_id)?;
                     let message = Message::from_card_response(message_id, response);
                     events::append(
                         &transaction,
@@ -1005,15 +1005,18 @@ fn settle_reply(
             params![id, serde_json::to_string(&reply.parts.cards)?],
         )?;
         let mut insert = tx.prepare_cached(
-            "INSERT INTO card_requests (message_id, card_id, blocking) VALUES (?1, ?2, ?3)",
+            "INSERT INTO card_requests (message_id, card_id, group_id, blocking, repeatable) VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
-        for card in reply
-            .parts
-            .cards
-            .iter()
-            .filter(|card| card.is_interactive())
-        {
-            insert.execute(params![id, card.id().as_bytes(), card.is_blocking()])?;
+        for card in &reply.parts.cards {
+            for request in card.requests() {
+                insert.execute(params![
+                    id,
+                    card.id().as_bytes(),
+                    request.group_id,
+                    request.blocking,
+                    request.repeatable
+                ])?;
+            }
         }
     }
     let mut message = tx
