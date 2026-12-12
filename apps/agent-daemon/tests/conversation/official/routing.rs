@@ -39,7 +39,7 @@ pub(super) async fn container(directory: &Path, provider: &Provider) -> (Daemon,
     (daemon, executor)
 }
 
-async fn send(daemon: &Daemon, bot: &str, token: &str, text: &str) -> ReplyStream {
+pub(super) async fn send(daemon: &Daemon, bot: &str, token: &str, text: &str) -> ReplyStream {
     ReplyStream::new(
         http_client()
             .post(format!("{}/bots/{bot}/messages", daemon.url))

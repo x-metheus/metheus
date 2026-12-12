@@ -272,12 +272,12 @@ async fn execute(
             Stored::reply_image(name, bytes).ok_or(FAILED)?
         };
         return Ok(Observed {
-            text: "Attached one Bot Computer file to the reply.".into(),
+            content: ToolResultContent::text("Attached one Bot Computer file to the reply."),
             attachment: Some(attachment),
         });
     }
     Ok(Observed {
-        text: serde_json::to_string(&output).map_err(|_| FAILED)?,
+        content: ToolResultContent::text(serde_json::to_string(&output).map_err(|_| FAILED)?),
         attachment: None,
     })
 }

@@ -220,6 +220,8 @@ pub enum ReviewArguments {
     PublicWeb(Value),
     BotComputerWindows,
     BotComputerRead(crate::bot_computer::work::File),
+    BotComputerControls,
+    BotComputerApplication(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
@@ -344,6 +346,7 @@ fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
         ReviewArguments::PublicWeb(_)
             | ReviewArguments::BotComputerWindows
             | ReviewArguments::BotComputerRead(_)
+            | ReviewArguments::BotComputerControls
     ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
         && proposal.tool == WORKSPACE_READ);
     match matches {

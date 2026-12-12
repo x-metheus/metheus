@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::{
     AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, WINDOWS, native_tool,
 };
+use crate::agent::bot_computer::{CLICK, TYPE_TEXT, is_application};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
@@ -81,12 +82,14 @@ fn observed(
         return;
     };
     let name = request.call.function.name.as_str();
-    if matches!(
-        native_tool(name)
-            .or_else(|| super::computer_operation(name))
-            .unwrap_or(name),
-        WINDOWS | Read::NAME | Shell::NAME
-    ) && let Some(source) = Location::of(name, target)
+    if (is_application(name)
+        || matches!(
+            native_tool(name)
+                .or_else(|| super::computer_operation(name))
+                .unwrap_or(name),
+            WINDOWS | Read::NAME | Shell::NAME
+        ))
+        && let Some(source) = Location::of(name, target)
         && let Ok(mut sources) = turns.get_mut(turn)
     {
         if result.is_success() {
@@ -175,7 +178,12 @@ fn gate(
         let operation = native_tool(name)
             .or_else(|| super::computer_operation(name))
             .unwrap_or(name);
-        if decision.is_decided() || !matches!(operation, Write::NAME | Edit::NAME | Shell::NAME) {
+        if decision.is_decided()
+            || !matches!(
+                operation,
+                Write::NAME | Edit::NAME | Shell::NAME | TYPE_TEXT | CLICK
+            )
+        {
             continue;
         }
         let Some(destination) = Location::of(name, target) else {

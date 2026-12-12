@@ -81,6 +81,7 @@ async fn ordinary_and_marker_only_deployments_never_offer_tools_or_instructions(
 
 #[cfg(unix)]
 mod official {
+    mod application;
     mod routing;
     mod work;
 

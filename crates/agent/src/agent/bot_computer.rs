@@ -29,12 +29,14 @@ use super::{
     tool_discovery::{Loading, Native, Visibility},
 };
 
+mod application;
 pub(super) mod work;
+pub(super) use application::{CLICK, SCREENSHOT, TYPE_TEXT, is_application};
 
 pub(super) const WINDOWS: &str = "bot_computer_windows";
 
 pub(super) fn is_computer_tool(name: &str) -> bool {
-    name == WINDOWS || work::operation(name).is_some()
+    name == WINDOWS || is_application(name) || work::operation(name).is_some()
 }
 
 #[derive(Resource)]
@@ -45,6 +47,7 @@ pub(super) struct Access {
     pub(super) bot: Uuid,
     pub(super) revision: Uuid,
     pub(super) control: Uuid,
+    pub(super) application: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -73,12 +76,13 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
             ToolOptions {
                 footprint: Some(Touches::Reads(rig_core::tool::Scope::Anything)),
             },
-            called,
+            called::<Windows>,
         )
         .add_observer(observed)
         .register_required_components::<Turn, Observations>()
         .add_systems(AgentPass, protect_results.in_set(GateSystems::After));
     work::install(app);
+    application::register(app);
     Native::shared(
         Loading::Deferred,
         WINDOWS,
@@ -116,8 +120,8 @@ impl Origin<'_, '_> {
     }
 }
 
-fn called(
-    called: On<ToolCalled<Windows>>,
+fn called<T: application::Operation>(
+    called: On<ToolCalled<T>>,
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,
@@ -125,20 +129,21 @@ fn called(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, source)) = origin.resolve(called.call, called.agent, WINDOWS) else {
+    let Some((access, source)) = origin.resolve(called.call, called.agent, T::NAME) else {
         call.insert(Outcome::refused(UNAVAILABLE));
         return;
     };
     let computer = computer.0.clone();
     let store = journal.store.clone();
+    let action = called.args.action();
     let job = runtime.0.spawn(async move {
-        let attempt = observe(store, &computer, access, source);
+        let attempt = observe(store, &computer, access, source, action);
         match computer
             .while_running(access.bot, access.control, attempt)
             .await
         {
-            Some(result) => result.map(|windows| Observed {
-                text: serde_json::json!({"windows":windows}).to_string(),
+            Some(result) => result.map(|content| Observed {
+                content,
                 attachment: None,
             }),
             None => {
@@ -167,7 +172,7 @@ struct Observation {
 }
 
 struct Observed {
-    text: String,
+    content: ToolResultContent,
     attachment: Option<Stored>,
 }
 
@@ -225,7 +230,7 @@ fn observed(
                 observations
                     .0
                     .push((request.call.id.clone(), observation.access));
-                ToolResult::success(std::mem::take(&mut result.text).into()).into()
+                ToolResult::success(result.content.clone().into()).into()
             }
             Err(message) => {
                 visibility.update_computer(None);
@@ -247,10 +252,10 @@ struct Observations(Vec<(CallId, Access)>);
 
 fn protect_results(
     computer: Res<Computer>,
-    mut requests: Query<(&CallOf, &mut ModelRequest), ReadyToStart>,
+    mut requests: Query<(&CallOf, &Adapted, &mut ModelRequest), ReadyToStart>,
     turns: Query<&Observations>,
 ) {
-    for (&CallOf(turn), mut model) in &mut requests {
+    for (&CallOf(turn), Adapted(connection), mut model) in &mut requests {
         let (Ok(observations), Some(history)) = (turns.get(turn), model.history.as_mut()) else {
             continue;
         };
@@ -261,16 +266,21 @@ fn protect_results(
                 (computer.0.automation_revision(access.bot) != Some(access.control)).then_some(id)
             })
             .collect();
-        if stale.is_empty() {
-            continue;
-        }
         for index in 0..history.messages().len() {
             let Message::User { content } = &*history.messages()[index] else {
                 continue;
             };
             let expired = |part: &UserContent| {
                 part.as_tool_result().is_some_and(|result| {
-                    is_computer_tool(result.name.as_str()) && stale.contains(&&result.call)
+                    let name = result.name.as_str();
+                    (is_computer_tool(name) && stale.contains(&&result.call))
+                        || (name == SCREENSHOT
+                            && result
+                                .content
+                                .iter()
+                                .any(|part| matches!(part, ToolResultContent::Image(_)))
+                            && (!connection.spec.input.image
+                                || !observations.0.iter().any(|(id, _)| id == &result.call)))
                 })
             };
             if !content.iter().any(expired) {
@@ -298,9 +308,18 @@ async fn observe(
     computer: &BotComputer,
     access: Access,
     source: Option<Source>,
-) -> Result<Vec<String>, &'static str> {
+    action: Option<metheus_daemon_core::bot_computer::ApplicationAction>,
+) -> Result<ToolResultContent, &'static str> {
     let Access { bot, revision, .. } = access;
-    if computer.probe(bot).await != Ok(revision) {
+    let (tool, operation, arguments) = application::review(action.as_ref());
+    let mutating = matches!(tool, TYPE_TEXT | CLICK);
+    let current = || async {
+        computer
+            .probe_application(bot)
+            .await
+            .is_ok_and(|(live, supported)| live == revision && (tool == WINDOWS || supported))
+    };
+    if !current().await {
         return Err(UNAVAILABLE);
     }
     let check = Check::bot_exists(bot);
@@ -308,15 +327,20 @@ async fn observe(
         bot,
         source,
         target: "bot_computer".into(),
-        tool: WINDOWS.into(),
-        operation: "list_window_titles".into(),
-        arguments: ReviewArguments::BotComputerWindows,
+        tool: tool.into(),
+        operation: operation.into(),
+        arguments,
+    };
+    let denied = if mutating {
+        "Bot Computer input refused. Do not retry on another computer."
+    } else {
+        DENIED
     };
     let authorization = authorize_attempt(&store, proposal, check.clone())
         .await
-        .map_err(|_| DENIED)?
-        .ok_or(DENIED)?;
-    if computer.probe(bot).await != Ok(revision) {
+        .map_err(|_| denied)?
+        .ok_or(denied)?;
+    if !current().await {
         return Err(UNAVAILABLE);
     }
     let approved = Some(authorization.revision());
@@ -325,21 +349,26 @@ async fn observe(
         .await
         .unwrap_or(false)
     {
-        return Err(DENIED);
+        return Err(denied);
     }
-    let windows = computer
-        .windows(bot, revision)
-        .await
-        .map_err(|_| UNAVAILABLE)?;
-    if computer.probe(bot).await != Ok(revision) {
-        return Err(UNAVAILABLE);
+    let content = application::execute(computer, access, action).await?;
+    if !current().await {
+        return Err(if mutating {
+            application::UNCERTAIN
+        } else {
+            UNAVAILABLE
+        });
     }
     if !store
         .approval_is_current(approved, check)
         .await
         .unwrap_or(false)
     {
-        return Err(DENIED);
+        return Err(if mutating {
+            application::UNCERTAIN
+        } else {
+            denied
+        });
     }
-    Ok(windows)
+    Ok(content)
 }
