@@ -16,6 +16,7 @@ use super::{BotAuthored, CardLink, CardResponse, Selection};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionSelection {
     component_id: ComponentId,
+    pub(crate) group_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub(super) item_index: Option<usize>,
@@ -26,6 +27,12 @@ pub struct ActionSelection {
 pub(crate) struct ActionSubmission {
     version: String,
     action: Action,
+}
+
+impl ActionSubmission {
+    pub(crate) fn component_id(&self) -> &str {
+        self.action.source_component_id.as_str()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +190,7 @@ pub fn resolve(
 pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
+    group_id: String,
     revision: u32,
     messages: &BotCardMessages,
 ) -> Result<CardResponse, ValidationError> {
@@ -261,6 +269,7 @@ pub(crate) fn respond(
         card,
         selection: Selection::Action(ActionSelection {
             component_id,
+            group_id,
             item_index,
         }),
         entered_values: form.entered,

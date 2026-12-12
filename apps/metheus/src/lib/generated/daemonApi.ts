@@ -11,8 +11,11 @@ export type ActionContext = {
 	fields?: { [key in string]: FieldContext },
 };
 
+export type ActionLifetime = "single_use" | "repeatable";
+
 export type ActionSelection = {
 	componentId: ComponentId,
+	groupId: string,
 	itemIndex?: number,
 };
 
@@ -112,7 +115,7 @@ export type CardPart = {
 } & {
 	id: string,
 	blocking: boolean,
-} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; messages: BotCardMessages };
+} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; responses?: ResponseRule[]; messages: BotCardMessages };
 
 export type CardResponse = {
 	card: CardLink,
@@ -123,6 +126,8 @@ export type CardResponse = {
 
 export type CardState = {
 	cardId: string,
+	groupId?: string,
+	repeatRequestId?: string,
 	outcome: CardOutcome,
 };
 
@@ -499,6 +504,15 @@ export type Request = {
 	allowedHosts: string[],
 	fields: Field[],
 	vaultOnly?: boolean,
+};
+
+export type ResponseRule = {
+	componentId: string,
+	/**  Alternatives for the same decision share a group ID and rules. */
+	groupId: string,
+	/**  True only when work needs this answer. Repeatable actions cannot block. */
+	blocking: boolean,
+	lifetime: ActionLifetime,
 };
 
 export type Role = "user" | "assistant";

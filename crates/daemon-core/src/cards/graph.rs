@@ -90,45 +90,6 @@ fn list_template(component: &BotCardComponent) -> Option<&Value> {
         .filter(|children| component.component == "List" && children.is_object())
 }
 
-/// Checks for a rendered response button in a card validated at creation.
-pub(super) fn has_rendered_response_button(components: &[BotCardComponent], data: &Value) -> bool {
-    if !components.iter().any(is_response_button) {
-        return false;
-    }
-    // Validation guarantees every component is reachable. Only a template can render zero copies.
-    if !components
-        .iter()
-        .any(|component| list_template(component).is_some())
-    {
-        return true;
-    }
-
-    let mut unvisited: HashMap<_, _> = components
-        .iter()
-        .map(|component| (component.id.as_str(), component))
-        .collect();
-    let mut pending = vec!["root"];
-    while let Some(id) = pending.pop() {
-        let Some(component) = unvisited.remove(id) else {
-            continue;
-        };
-        if is_response_button(component) {
-            return true;
-        }
-        pending.extend(static_children(component));
-        if let Some(template) = list_template(component)
-            && let Some(child) = template["componentId"].as_str()
-            && let Some(path) = template["path"].as_str()
-            && a2ui_pointer(data, path)
-                .and_then(Value::as_array)
-                .is_some_and(|items| !items.is_empty())
-        {
-            pending.push(child);
-        }
-    }
-    false
-}
-
 #[derive(Clone, Copy)]
 struct Template<'a> {
     list: &'a str,
@@ -243,12 +204,17 @@ impl<'a> Graph<'a> {
                 .any(|template| overlaps(path, template.path))
     }
 
+    pub(super) fn renders_button(&self, id: &str) -> bool {
+        self.components
+            .get(id)
+            .is_some_and(|button| is_response_button(button))
+            && self.placements.get(id).is_some_and(|placement| {
+                placement.outside || placement.items().is_some_and(|items| !items.is_empty())
+            })
+    }
+
     pub(super) fn is_interactive(&self) -> bool {
-        self.components.iter().any(|(id, component)| {
-            let placement = self.placement(id);
-            (placement.outside || placement.items().is_some_and(|items| !items.is_empty()))
-                && is_response_button(component)
-        })
+        self.components.keys().any(|id| self.renders_button(id))
     }
 
     fn edges(&self, id: &str) -> impl Iterator<Item = (&'a str, usize)> + use<'a> {
@@ -338,7 +304,7 @@ struct Topology {
 mod tests {
     use serde_json::json;
 
-    use super::has_rendered_response_button;
+    use super::Graph;
 
     #[test]
     fn response_button_must_render_at_least_once() {
@@ -351,17 +317,19 @@ mod tests {
         let empty = json!({"mail/items": []});
         let populated = json!({"mail/items": [{}]});
         assert!(
-            !has_rendered_response_button(&components, &empty),
+            !Graph::build(&components, &empty).unwrap().is_interactive(),
             "an empty template renders no button"
         );
         assert!(
-            has_rendered_response_button(&components, &populated),
+            Graph::build(&components, &populated)
+                .unwrap()
+                .is_interactive(),
             "a populated template renders its button"
         );
 
         components[0].properties["children"] = json!(["list", "button"]);
         assert!(
-            has_rendered_response_button(&components, &empty),
+            Graph::build(&components, &empty).unwrap().is_interactive(),
             "the button also renders outside the empty template"
         );
     }

@@ -142,6 +142,8 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
                         work: Some(work.clone()),
                         card_states: vec![CardState {
                             card_id: card,
+                            group_id: None,
+                            repeat_request_id: None,
                             outcome: CardOutcome::Status(CardStatus::Pending),
                         }],
                     },

@@ -497,6 +497,205 @@ async fn free_text_and_an_optional_answer_race_in_commit_order_after_restart() {
 }
 
 #[tokio::test]
+async fn mixed_decisions_settle_in_either_order_across_devices() {
+    use super::bot_cards::{action_message, decisions};
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("groups/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let desktop = pair(&daemon, &client, "Desktop").await;
+    let laptop = pair(&daemon, &client, "Laptop").await;
+    for first in [0usize, 1] {
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let mut stream = ReplyStream::new(daemon.send(&client, id, "Deploy and preview.").await);
+        let mut optional = decisions();
+        for rule in optional["responses"].as_array_mut().unwrap() {
+            rule["blocking"] = json!(false);
+        }
+        provider
+            .next()
+            .await
+            .tools(&[
+                ("deploy", "show_card", decisions()),
+                ("preview", "ask_question", question()),
+                ("optional", "show_card", optional),
+            ])
+            .await;
+        provider.next().await.finish().await;
+        let reply = event(&mut stream, "committed").await;
+        assert_eq!(reply["text"], "");
+        assert_eq!(reply["cards"].as_array().unwrap().len(), 3);
+        let action = |index: usize, component: &str, name: &str, context: Value| {
+            let surface = &reply["cards"][index]["id"];
+            json!({"requestId":Uuid::new_v4(),"card":{"messageId":reply["id"],"cardId":surface},
+                "action":action_message(surface,component,name,context,json!({}))})
+        };
+        let requests = [
+            action(0, "ship", "deploy", json!({"project":"atlas"})),
+            submission(&reply["id"], &reply["cards"][1]["id"]),
+        ];
+        let submit = |token: &str, body: &Value| answer(&client, &daemon, id, token, body).send();
+        let original = accepted(submit(&desktop, &requests[first]).await.unwrap()).await;
+        let active = provider.next().await;
+        assert_delivered(&active, &original);
+        let snapshot = daemon.snapshot(&client, id).await;
+        let item = timeline_items(&snapshot)
+            .iter()
+            .find(|i| i["message"]["id"] == reply["id"])
+            .unwrap();
+        assert_eq!(item["settled"], false);
+        assert_eq!(item["cardStates"][1]["groupId"], "monitor");
+        assert_eq!(item["cardStates"][1]["outcome"], "pending");
+        let queued = accepted(submit(&laptop, &requests[1 - first]).await.unwrap()).await;
+        let deployment = if first == 0 { &original } else { &queued };
+        assert_eq!(
+            deployment["cardResponse"]["selection"],
+            json!({"groupId":"release","componentId":"ship"})
+        );
+        assert_eq!(
+            deployment["cardResponse"]["botAuthored"]["context"],
+            json!({"project":"atlas"})
+        );
+        assert_eq!(
+            submit(&laptop, &action(0, "hold", "wait", json!({})))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        active.text("Working.").await;
+        active.finish().await;
+        let second = provider.next().await;
+        let delivered = |call: &ProviderCall| {
+            serde_json::from_str::<Value>(call.last_message()["content"].as_str().unwrap()).unwrap()
+        };
+        assert_eq!(delivered(&second), queued["cardResponse"]);
+        let refresh = action(0, "refresh", "poll", json!({}));
+        let receipt = accepted(submit(&desktop, &refresh).await.unwrap()).await;
+        assert_eq!(
+            accepted(submit(&desktop, &refresh).await.unwrap()).await,
+            receipt
+        );
+        second.text("Ready.").await;
+        second.finish().await;
+        let polling = provider.next().await;
+        assert_eq!(delivered(&polling), receipt["cardResponse"]);
+        let again = accepted(
+            submit(&laptop, &action(0, "refresh", "poll", json!({})))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_ne!(receipt["id"], again["id"]);
+        let snapshot: Value = client
+            .get(format!("{}/bots/{id}", daemon.url))
+            .bearer_auth(&laptop)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let items = timeline_items(&snapshot);
+        let source = items
+            .iter()
+            .find(|i| i["message"]["id"] == reply["id"])
+            .unwrap();
+        assert_eq!(source["settled"], true);
+        assert_eq!(
+            source["cardStates"][0]["outcome"],
+            deployment["cardResponse"]
+        );
+        assert_eq!(source["cardStates"][1]["outcome"], again["cardResponse"]);
+        assert_eq!(source["cardStates"][3]["outcome"], "pending");
+        assert_eq!(
+            items
+                .iter()
+                .filter(|i| i["message"]["cardResponse"].is_object())
+                .count(),
+            4
+        );
+        polling.text("Checked.").await;
+        polling.finish().await;
+        let next = provider.next().await;
+        assert_eq!(delivered(&next), again["cardResponse"]);
+        next.text("Done.").await;
+        next.finish().await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn free_text_skips_blocking_decisions_and_preserves_optional_actions_after_restart() {
+    use super::bot_cards::{action_message, decisions};
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("skip/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let desktop = pair(&daemon, &client, "Desktop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Show options.").await);
+    let mut card = decisions();
+    card["responses"][1]["groupId"] = json!("reminder");
+    card["responses"][1]["blocking"] = json!(false);
+    let mut optional = question();
+    optional["blocking"] = json!(false);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("options", "show_card", card),
+            ("note", "ask_question", optional),
+        ])
+        .await;
+    provider.next().await.finish().await;
+    let reply = event(&mut stream, "committed").await;
+    let mut next = ReplyStream::new(daemon.send(&client, id, "Move on.").await);
+    let call = provider.next().await;
+    call.text("OK").await;
+    call.finish().await;
+    event(&mut next, "committed").await;
+    daemon.stop().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let item = timeline_items(&snapshot)
+        .iter()
+        .find(|i| i["message"]["id"] == reply["id"])
+        .unwrap();
+    assert_eq!(item["settled"], true);
+    let states = &item["cardStates"];
+    assert_eq!(states[0]["outcome"], "skipped");
+    assert_eq!(states[1]["outcome"], "pending");
+    assert_eq!(states[2]["outcome"], "pending");
+    assert_eq!(states[3]["outcome"], "skipped");
+    let surface = &reply["cards"][0]["id"];
+    let submit = |component: &str, name: &str, context: Value| {
+        let request = json!({"requestId":Uuid::new_v4(),"card":{"messageId":reply["id"],"cardId":surface},
+            "action":action_message(surface,component,name,context,json!({}))});
+        answer(&client, &daemon, id, &desktop, &request).send()
+    };
+    assert_eq!(
+        submit("ship", "deploy", json!({"project":"atlas"}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    accepted(submit("hold", "wait", json!({})).await.unwrap()).await;
+    assert_eq!(
+        submit("hold", "wait", json!({})).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    accepted(submit("refresh", "poll", json!({})).await.unwrap()).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn independent_groups_settle_in_either_order_while_work_is_running() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

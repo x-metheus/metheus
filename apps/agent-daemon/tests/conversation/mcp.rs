@@ -595,6 +595,11 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
         .unwrap_or_else(|| json!({"componentId": "nightly"}));
     let mut selection = action.clone();
     selection.as_object_mut().unwrap().remove("values");
+    selection["groupId"] = json!(if templated.is_some() {
+        "archive"
+    } else {
+        "channel"
+    });
     let context = templated.map(|submission| submission["botAuthored"].clone())
         .unwrap_or_else(|| json!({"actionName": "choose", "label": "Use nightly", "userMessage": "Run against every build", "context": {"target": {"id": "nightly"}, "channel": "preview"}}));
     let entered = templated
@@ -762,7 +767,8 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         .iter()
         .find(|vector| vector["name"] == "batch form")
         .unwrap()["card"];
-    let typed = json!({"summary": "Describe the inventory change", "data": {}, "components": [
+    let typed = json!({"summary": "Describe the inventory change", "data": {},
+        "responses":[{"componentId":"confirm","groupId":"inventory","blocking":false,"lifetime":"single_use"}], "components": [
         {"id":"root", "component":"Column", "properties":{"children":["request", "confirm"]}},
         {"id":"request", "component":"TextField", "properties":{"label":"Request", "value":{"@path":"/request"}}},
         {"id":"confirm", "component":"Button", "properties":{"child":"label", "action":{"event":{"name":"respond"}}, "@checks":[{
@@ -967,7 +973,10 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         let admitted: Value = response.json().await.unwrap();
         let response = &admitted["cardResponse"];
         let authored = &response["botAuthored"];
-        assert_eq!(response["selection"], json!({"componentId":button}));
+        assert_eq!(
+            response["selection"],
+            json!({"componentId":button,"groupId":"inventory"})
+        );
         assert_eq!(response["enteredValues"], entered);
         assert_eq!(
             authored.get("prefilledValues"),
