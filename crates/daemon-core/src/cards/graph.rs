@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use metheus_protocol::bot_card::BotCardComponent;
 use serde_json::Value;
 
-use super::actions::is_response_button;
+use super::actions::{is_response_button, resolve_text};
 
 /// Nesting limit for component references and component JSON in the renderer.
 pub const MAX_COMPONENT_DEPTH: usize = 50;
@@ -189,6 +189,63 @@ impl<'a> Graph<'a> {
             ));
         }
         Ok(graph)
+    }
+
+    /// Walk the rendered order, including each bound list item. Omit the whole list
+    /// if a partial account could change the meaning of an ordinal reference.
+    pub(super) fn ordered_choices(
+        components: &'a [BotCardComponent],
+        root: &'a Value,
+    ) -> Option<Vec<Value>> {
+        if !components
+            .iter()
+            .any(|c| matches!(c.component.as_str(), "Button" | "ChoicePicker"))
+        {
+            return Some(Vec::new());
+        }
+        let graph = Self::build(components, root).ok()?;
+        let mut pending = vec![("root", DataScope::new(root, None))];
+        let mut choices = Vec::new();
+        let mut remaining = 2048_usize;
+        while let Some((id, data)) = pending.pop() {
+            let component = graph.components[id];
+            let mut labels = Vec::new();
+            match component.component.as_str() {
+                "Button" => {
+                    let child = graph
+                        .components
+                        .get(component.property("child").as_str()?)?;
+                    labels.push(resolve_text(child.property("text"), data)?);
+                }
+                "ChoicePicker" => {
+                    // Many options may reference the same long bound value. Check before copying it.
+                    let mut available = remaining;
+                    for option in component.property("options").as_array()? {
+                        let label = resolve_text(&option["label"], data)?;
+                        available = available.checked_sub(label.len() + 1)?;
+                        labels.push(label);
+                    }
+                }
+                _ => {
+                    let start = pending.len();
+                    pending.extend(static_children(component).map(|child| (child, data)));
+                    if let Some(template) = graph.templates.get(id) {
+                        pending.extend(
+                            template
+                                .items
+                                .iter()
+                                .map(|item| (template.child, DataScope::new(root, Some(item)))),
+                        );
+                    }
+                    pending[start..].reverse();
+                    continue;
+                }
+            }
+            let choice = serde_json::json!({"id": id, "labels": labels});
+            remaining = remaining.checked_sub(choice.to_string().len())?;
+            choices.push(choice);
+        }
+        Some(choices)
     }
 
     pub fn placement(&self, id: &str) -> &Placement<'a> {
