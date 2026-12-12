@@ -1250,6 +1250,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "repeatable submission after restart" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "dynamic draft labels" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "localized functions" },
+  { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "localized slider edits" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1379,6 +1380,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       ["staged surface", checkStagedSurface],
       ["accessible form", checkAccessibleForm],
       ["localized functions", checkLocalizedFunctions],
+      ["localized slider edits", checkSliderEdits],
       ["dynamic draft labels", checkDraftLabels],
       ["draft submission during navigation", checkNavigationDuringSubmission],
       ["repeatable submission after restart", checkRepeatRestart],
@@ -1510,6 +1512,31 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.textContent).toContain("March");
       expect(container.textContent).toContain("Singular");
       expect(submitted).toHaveLength(0);
+    }
+    async function checkSliderEdits() {
+      const revised = structuredClone(displayCard);
+      const components = revised.messages[1]!.updateComponents!.components;
+      const slider = components.find(component => component.id === "priority")!;
+      Object.assign(slider, { min: 0, max: 10000, steps: 10, value: 5000 });
+      const refresh = async () => {
+        revised.revision++;
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [structuredClone(revised)] }]));
+        await render(daemonScope, bot.id, "ja");
+      };
+      await refresh();
+      expect(container.textContent).toContain("Priority (5,000)");
+      const thumb = container.querySelector('input[type="range"]')!;
+      await act(async () => thumb.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }) as unknown as Event));
+      expect(container.textContent).toContain("Priority (6,000)");
+      Object.assign(slider, { component: "Text", text: "Priority removed" });
+      delete slider.value;
+      delete slider.min;
+      delete slider.max;
+      delete slider.steps;
+      delete slider.label;
+      for (const rule of revised.responses!) rule.fieldIds = rule.fieldIds!.filter(id => id !== "priority");
+      await refresh();
+      expect(container.querySelector("textarea")?.value).toBe("6,000");
     }
     async function checkDraftLabels() {
       const revised = structuredClone(displayCard);

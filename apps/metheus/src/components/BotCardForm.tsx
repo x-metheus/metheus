@@ -32,6 +32,10 @@ type FieldProps = {
   errorId: string | undefined;
 };
 
+export function displayFieldValue(locale: Locale, value: unknown) {
+  return typeof value === "number" ? new Intl.NumberFormat(locale, { maximumSignificantDigits: 17 }).format(value) : String(value);
+}
+
 function formatDateField(locale: Locale, value: string, type: ReturnType<typeof datetimeType>) {
   if (!value) return;
   const timestamp = wallClockTimestamp(value, type);
@@ -81,7 +85,7 @@ export function BotCardField({ id, itemKey, kind, props, properties, accessibili
       const step = (max - min) / (typeof props.steps === "number" ? props.steps : 1000);
       const thumbLabel = label ?? translate(locale, "conversation.card.value");
       return <Field data-invalid={validation["aria-invalid"]}>
-        <FieldLabel>{thumbLabel}{typeof value === "number" ? ` (${value})` : ""}</FieldLabel>
+        <FieldLabel>{thumbLabel}{typeof value === "number" ? ` (${displayFieldValue(locale, value)})` : ""}</FieldLabel>
         <Slider {...validation} thumbInputRef={accessibilityRef} thumbLabel={thumbLabel} locale={locale} disabled={disabled} min={min} max={max} step={step}
           value={[typeof value === "number" ? value : min]} onValueChange={next => {
             if (Array.isArray(next) && next[0] !== undefined) change(next[0]);

@@ -30,7 +30,7 @@ import { commands, type ConnectionScope } from "../lib/generated/bindings.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCardBoundary, UnavailableCard, trackRendererErrors, useRendererFailed, type CardDiagnostics } from "./BotCardBoundary.tsx";
 import { BotCardChart, validChartPoints } from "./BotCardChart.tsx";
-import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
+import { BotCardField, BotCardForm, displayFieldValue } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
 import { BotCardProgress, validProgress } from "./BotCardProgress.tsx";
 import { BotCardTable, validTable, type TableProps } from "./BotCardTable.tsx";
@@ -439,10 +439,6 @@ type ActionResponse = CardResponse & { botAuthored: Extract<CardResponse["botAut
 
 function isActionResponse(outcome: BotCardProps["outcome"]): outcome is ActionResponse {
   return typeof outcome === "object" && "actionName" in outcome.botAuthored;
-}
-
-function displayFieldValue(locale: Locale, value: unknown) {
-  return typeof value === "number" ? new Intl.NumberFormat(locale, { maximumSignificantDigits: 17 }).format(value) : String(value);
 }
 
 function storedFieldValue(
