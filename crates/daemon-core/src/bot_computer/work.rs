@@ -1,6 +1,6 @@
 //! Short-lived, non-graphical operations on the shared desktop account.
 
-use super::{BotComputer, State, VERSION};
+use super::{BotComputer, VERSION};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -63,16 +63,8 @@ impl BotComputer {
         request["version"] = VERSION.into();
         request["bot"] = bot.to_string().into();
         request["revision"] = revision.to_string().into();
-        let State::Available {
-            revision: current,
-            result: Some(result),
-            ..
-        } = self
-            .while_running(bot, control, self.exchange(bot, request))
-            .await??
-        else {
-            return None;
-        };
+        let (current, observation) = self.request(bot, request).await.ok()?;
+        let result = observation.result?;
         if current != revision || self.automation_revision(bot) != Some(control) {
             return None;
         }

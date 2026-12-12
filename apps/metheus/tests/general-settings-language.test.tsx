@@ -828,7 +828,7 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
-    const toggle = await waitForSettingsElement(browser, 'button[aria-label="Scheduled Tasks"]');
+    const toggle = await waitForSettingsElement(browser, 'button[aria-label="Bot Screen and Scheduled Tasks"]');
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await act(async () => setTasksOpen(true));
     await waitForSettingsElement(browser, "#scheduled-tasks");
