@@ -181,6 +181,7 @@ struct ComponentReference {
     components: Vec<String>,
     #[serde(default)]
     functions: Vec<String>,
+    example: Option<lookup::Example>,
 }
 
 pub(super) fn register(app: &mut App) {
@@ -199,7 +200,7 @@ pub(super) fn register(app: &mut App) {
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Look up missing show_card schemas only.",
+        "Fetch only missing show_card schemas or a reply example. Reuse visible results.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
