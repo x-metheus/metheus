@@ -1,6 +1,8 @@
 //! A connection can disappear at any await. Fence synchronously, then let a detached
 //! transition finish persistence and executor cleanup even if the requester goes away.
 
+mod help;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +22,7 @@ use crate::{store::Store, stream_event::StreamEvent};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Takeover,
+    Assist { request: Uuid },
     Reopen,
     Handback,
     Input { text: String },
@@ -116,6 +119,7 @@ impl Snapshot {
 struct Screen {
     state: watch::Sender<Snapshot>,
     connections: HashMap<Uuid, Uuid>,
+    help: HashMap<Uuid, help::Pending>,
 }
 
 impl Default for Screen {
@@ -123,6 +127,7 @@ impl Default for Screen {
         Self {
             state: watch::Sender::new(Snapshot::new(Status::Running, None)),
             connections: HashMap::new(),
+            help: HashMap::new(),
         }
     }
 }
@@ -349,6 +354,22 @@ impl BotComputer {
         action: Action,
     ) -> Result<(), ControlError> {
         let controls = self.controls().ok_or(ControlError::Unavailable)?;
+        let target = if let Action::Assist { request } = action {
+            let live = controls.screen(bot, |screen| {
+                screen.connections.get(&connection) == Some(&device)
+                    && screen.state.borrow().revision == revision
+                    && screen.help.contains_key(&request)
+            });
+            if !live {
+                return Err(ControlError::Conflict);
+            }
+            let Ok((target, Some(ScreenState::Active))) = self.screen_state(bot).await else {
+                return Err(ControlError::Unavailable);
+            };
+            Some(target)
+        } else {
+            None
+        };
         let state = controls.screen(bot, |screen| {
             let current = *screen.state.borrow();
             if current.revision != revision || screen.connections.get(&connection) != Some(&device)
@@ -357,6 +378,19 @@ impl BotComputer {
             }
             let owner = current.owner == Some(connection);
             match &action {
+                Action::Assist { request } if current.status == Status::Running => {
+                    // Consume the exact live request under the same lock that fences
+                    // automation. A duplicate click or a concurrent cancel cannot win twice.
+                    let pending = screen.help.get(request).ok_or(ControlError::Conflict)?;
+                    if !target.is_some_and(|target| pending.matches(revision, target)) {
+                        return Err(ControlError::Conflict);
+                    }
+                    let pending = screen.help.remove(request).expect("checked live request");
+                    screen
+                        .state
+                        .send_replace(Snapshot::new(Status::Stopping, Some(connection)));
+                    pending.takeover();
+                }
                 Action::Takeover | Action::Reopen
                     if matches!(
                         current.status,
@@ -389,7 +423,7 @@ impl BotComputer {
         })?;
         let computer = self.clone();
         match action {
-            Action::Takeover | Action::Reopen => tokio::spawn(async move {
+            Action::Assist { .. } | Action::Takeover | Action::Reopen => tokio::spawn(async move {
                 if computer.persist(bot, true).await.is_err() {
                     // Storage failure must never leave previously dispatched input running
                     // unchecked or turn a successful drain into a human grant.
@@ -402,7 +436,7 @@ impl BotComputer {
                         failed(&state, Failure::ScreenLost);
                         return;
                     }
-                    computer.stop(bot, state).await;
+                    computer.stop_target(bot, state, target).await;
                 });
                 Ok(())
             })
@@ -495,6 +529,10 @@ impl BotComputer {
         else {
             return Err(Failure::ExecutorUnavailable);
         };
+        self.drain_revision(bot, revision).await
+    }
+
+    async fn drain_revision(&self, bot: Uuid, revision: Uuid) -> Result<Uuid, Failure> {
         let next = Uuid::new_v4();
         let request = json!({"version":VERSION,"op":"stop","bot":bot,"revision":revision,"next_revision":next});
         match self.exchange(bot, request).await {
@@ -513,7 +551,16 @@ impl BotComputer {
     }
 
     async fn stop(&self, bot: Uuid, state: watch::Sender<Snapshot>) {
-        match self.drain(bot).await {
+        self.stop_target(bot, state, None).await;
+    }
+
+    async fn stop_target(&self, bot: Uuid, state: watch::Sender<Snapshot>, target: Option<Uuid>) {
+        // Never upgrade an accepted help request to a replacement desktop.
+        let drained = match target {
+            Some(revision) => self.drain_revision(bot, revision).await,
+            None => self.drain(bot).await,
+        };
+        match drained {
             Ok(next) => state.send_modify(|current| {
                 current.revision = next;
                 current.status = if current.owner.is_some() {

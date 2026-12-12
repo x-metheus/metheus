@@ -4,6 +4,8 @@ import { Window, type HTMLButtonElement as BrowserButton } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ScheduledTasks } from "../src/components/ScheduledTasks.tsx";
+import { AgentConversationView } from "../src/components/AgentConversation.tsx";
+import { createConversationFeed } from "../src/lib/conversationSession.ts";
 import type { ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScheduleRecurrence } from "../src/lib/agentDaemon.ts";
 import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import { recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
@@ -219,6 +221,62 @@ test("drawer handback uses the displayed pause once and never applies a delayed 
       await state("paused");
       expect(posts).toHaveLength(1);
     }, undefined, "en", 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
+test("Conversation offers localized help without watching and binds each choice to the originating request", async () => {
+  const restore = installNativeFixture({ baseUrl, protocol: { version: 10, minDaemonVersion: 9 } });
+  const bot = { id: botId, name: "Reports", duties: null, allowAutonomousTaskCreation: true };
+  const reason = "Complete verification in the supplier window.";
+  const request = crypto.randomUUID();
+  const connection = crypto.randomUUID();
+  const revision = crypto.randomUUID();
+  const computer: unknown[] = [];
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/health") return Response.json({ service: "metheus-agent-daemon", protocolVersion: 10, instanceId: "412" });
+    if (path === `/bots/${botId}`) return Response.json({ bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
+      { kind: "computer_help", position: "1", settled: false, help: { id: request, reason: { kind: "request", text: reason }, status: "pending" } },
+      { kind: "computer_help", position: "2", settled: true, help: { id: "earlier", reason: { kind: "verification" }, status: "cancelled" } },
+    ] });
+    if (path.endsWith("/events")) return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+    if (path.includes("/computer/")) computer.push([path, init?.body ? JSON.parse(String(init.body)) : null]);
+    if (path.endsWith("/controller")) return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(`event: control\ndata: ${JSON.stringify({ connection, revision, status: "running", controller: false })}\n\n`));
+    } }), { headers: { "content-type": "text/event-stream" } });
+    return new Response(null, { status: path.endsWith("/control") ? 202 : 204 });
+  }) as typeof fetch);
+  try {
+    for (const [language, takeover, cancel] of [
+      ["en", "Take control", "Cancel work"], ["zh-Hans", "接管屏幕", "取消工作"],
+      ["zh-Hant", "接管螢幕", "取消工作"], ["ja", "手動操作に切り替える", "作業をキャンセル"],
+    ] as const) {
+      computer.length = 0;
+      await withPanel([], async browser => {
+        const { document } = browser;
+        await waitForText(() => document.body.textContent, reason);
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(computer).toEqual([]);
+        const button = (text: string) => [...document.querySelectorAll("button")].find(b => b.textContent === text)!;
+        expect(button(takeover).disabled).toBe(false);
+        expect(button(cancel).disabled).toBe(false);
+        if (language === "en") {
+          expect(document.body.textContent).toContain("Complete the verification in the browser.");
+          expect(document.body.textContent).toContain("Taking control pauses all computer work by this Bot.");
+          await act(async () => button(takeover).click());
+          expect(computer).toEqual([[`/bots/${botId}/computer/controller`, null], [`/bots/${botId}/computer/control`, { action: "assist", connection, revision, request }]]);
+          expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+          expect(document.querySelector("img")).toBeNull();
+        } else {
+          await act(async () => button(cancel).click());
+          expect(computer).toEqual([[`/bots/${botId}/computer/cancel`, { request }]]);
+        }
+      }, <AgentConversationView bot={bot} scope={scope} feed={createConversationFeed()} target={undefined}
+        onMissing={() => {}} onScheduledTasksChanged={() => {}} />, language, 10);
+    }
   } finally {
     fetcher.mockRestore();
     restore();
