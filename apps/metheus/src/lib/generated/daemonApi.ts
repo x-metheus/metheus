@@ -46,6 +46,16 @@ export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
 
 export type ApprovalTarget = ApprovalHostTarget | string;
 
+/**  A durable warning that does not add an item to the Conversation Timeline. */
+export type AttachmentWarning = {
+	attachmentId: string,
+	code: AttachmentWarningCode,
+	message: string,
+};
+
+/**  Why the Bot received the message without this attachment. */
+export type AttachmentWarningCode = "attachment_unavailable" | "attachment_format_unsupported" | "attachment_model_unsupported";
+
 export type Bot = {
 	id: string,
 	name: string,
@@ -433,12 +443,14 @@ day: number; time: string } | { kind: "interval";
 /**  Positive elapsed seconds from the task's creation. */
 seconds: number };
 
+/**  Provisional text for a reply segment, sent as a delta or a reconnect snapshot. */
 export type ReplyFragment = {
 	turnId: string,
 	segment: number,
 	text: string,
 };
 
+/**  A discard closes provisional text through this segment of the turn. */
 export type ReplySegment = {
 	turnId: string,
 	segment: number,
