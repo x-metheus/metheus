@@ -250,6 +250,7 @@ class Screen:
             async with self.lock:
                 if message["revision"] != self.revision or (not stopping and self.leases):
                     return UNAVAILABLE
+                retry = self.paused and (stopping or self.controlled)
                 self.paused = True
                 self.pool.cancel(self)
                 self.revoke_viewers()
@@ -263,7 +264,7 @@ class Screen:
                     # The live GTK process runs the same X release and focus
                     # check in order with UI delivery, within the stop deadline.
                     browser.blocked = True
-                    await browser.drain(revision, release=True)
+                    await browser.drain(revision, release=True, retry=retry)
                 else:
                     await self.desktop.display('drain')
                 if any(s.returncode is not None for s in self.desktop.services):
@@ -271,7 +272,7 @@ class Screen:
                     return UNAVAILABLE
                 if self.leases:
                     return UNAVAILABLE
-                if browser:
+                if browser and not browser.lost:
                     browser.blocked = False
                 if stopping:
                     self.controlled = True
