@@ -58,7 +58,21 @@ export function submissionKey(feed: ConversationFeed, input: CardResponseInput) 
 }
 
 export function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage) {
-  if (message.role !== "user") return;
+  if (message.role !== "user") {
+    for (const card of message.cards ?? []) {
+      if (card.kind !== "withdrawn") continue;
+      const removed = (input: CardResponseInput) => input.card.messageId === message.id && input.card.cardId === card.id;
+      for (const [id, attempt] of feed.cardSubmissions) {
+        if (!removed(attempt.request)) continue;
+        attempt.onAccepted = undefined;
+        feed.cardSubmissions.delete(id);
+      }
+      for (const [id, { input }] of feed.cardResponseFeedback) {
+        if (removed(input)) feed.cardResponseFeedback.delete(id);
+      }
+    }
+    return;
+  }
   for (const [id, { request }] of feed.cardSubmissions) {
     if (closes(message, request, ruleFor(feed, request))) feed.cardSubmissions.delete(id);
   }
@@ -104,7 +118,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
       return stored === "pending" && skip && latestText > messageId ? "skipped" : stored;
     }
     if (card.kind === "question") return { card, messageId, outcome: outcome() };
-    if (!card.responses?.length) return { card, messageId, outcome: undefined };
+    if (card.kind === "withdrawn" || !card.responses?.length) return { card, messageId, outcome: undefined };
     const decisions = new Map<string, Decision>();
     // Sync supplies only available groups. A newly committed reply may precede its timeline item.
     const surface = !saved ? readCardSurface(card) : undefined;

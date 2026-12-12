@@ -3,6 +3,7 @@
 mod content;
 mod functions;
 mod refresh;
+mod withdrawal;
 
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult, Touches, validate};
@@ -135,9 +136,13 @@ struct ShowCard {
     #[schemars(with = "Option<String>")]
     card_id: Option<Uuid>,
     base_revision: Option<u32>,
-    components: Vec<ComponentInput>,
+    withdraw_reason: Option<String>,
+    // Only creation needs an initial surface. Distinguish omitted fields from
+    // an explicitly empty batch or object when validating that operation.
+    components: Option<Vec<ComponentInput>>,
+    #[serde(default)]
     #[schemars(schema_with = "open_object")]
-    data: Map<String, Value>,
+    data: Option<Map<String, Value>>,
     // Avoid repeating the component schema and enum in every model request.
     // Serde still checks each update against SurfaceUpdate before staging.
     /// Ordered {components} or {path,value}.
@@ -148,6 +153,7 @@ struct ShowCard {
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
+    #[serde(default)]
     summary: String,
 }
 
@@ -199,8 +205,8 @@ pub(super) fn register(app: &mut App) {
     app.add_open_tool(
         SHOW_CARD,
         "Visualize trends, compare records/images or coordinate inputs. Prefer ask_question for simple choices. \
-         Card alone or with complementary text. Unique IDs from root. Pair Icons with Text. \
-         Refresh via card_id, base_revision, updates, components [], data {}.",
+         Card alone or with complementary text. Use summary, components (unique IDs from root), data. Pair Icons with Text. \
+         With card_id + base_revision send updates + summary or withdraw_reason.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -270,7 +276,10 @@ fn show_card(
 ) {
     let call = called.call;
     let agent = called.agent;
-    if called.args.card_id.is_some() || called.args.base_revision.is_some() {
+    if called.args.card_id.is_some()
+        || called.args.base_revision.is_some()
+        || called.args.withdraw_reason.is_some()
+    {
         let scope = calls.get(call).ok().and_then(|&CallOf(entity)| {
             let (owner, _) = turns.get(entity).ok()?;
             let &BotAgent(bot_id) = bots.get(agent).ok()?;
@@ -285,13 +294,13 @@ fn show_card(
         });
         let (Some(scope), Some(recall)) = (scope, recall) else {
             commands.entity(call).insert(tool_outcome(Err(
-                "Refresh a card in this Conversation only.".into(),
+                "Change a card in this Conversation only.".into(),
             )));
             return;
         };
         let task = runtime
             .0
-            .spawn(called.args.clone().refresh(recall.recall.clone(), scope));
+            .spawn(called.args.clone().change(recall.recall.clone(), scope));
         commands.entity(call).insert(Running::spawn(
             bevy_tasks::AsyncComputeTaskPool::get(),
             &wake,
@@ -335,12 +344,10 @@ fn stage(
     (card, size): (CardPart, usize),
 ) -> Result<ToolResult, String> {
     let previous = world.get::<StagedCardBytes>(turn).map_or(2, |size| size.0);
-    let replaced = match &card {
-        CardPart::BotCard {
-            id, revision: 2.., ..
-        } => StagedReply::update(world, agent, index, *id).map(serialized_size),
-        _ => None,
-    };
+    let replaced = card
+        .update_id()
+        .and_then(|id| StagedReply::update(world, agent, index, id))
+        .map(serialized_size);
     let total = match replaced {
         Some(old) => previous - old + size,
         None => previous + usize::from(previous > 2) + size,
@@ -362,13 +369,28 @@ fn tool_outcome(result: Result<ToolResult, String>) -> Outcome {
     }))
 }
 impl ShowCard {
+    fn has_initial_surface(&self) -> bool {
+        self.components
+            .as_ref()
+            .is_some_and(|items| !items.is_empty())
+            || self.data.as_ref().is_some_and(|data| !data.is_empty())
+    }
+
     fn build(
         &self,
         id: Uuid,
         revision: u32,
         references: &mut ComponentReference,
     ) -> Result<(CardPart, usize), String> {
-        if self.components.len() > MAX_COMPONENTS {
+        let components = self
+            .components
+            .as_deref()
+            .ok_or("Provide components for the Bot Card.")?;
+        let data = self
+            .data
+            .as_ref()
+            .ok_or("Provide data for the Bot Card, using {} for none.")?;
+        if components.len() > MAX_COMPONENTS {
             return Err(format!(
                 "Use at most {MAX_COMPONENTS} components per Bot Card."
             ));
@@ -376,17 +398,17 @@ impl ShowCard {
         if self.summary.trim().is_empty() {
             return Err("Provide a one-sentence summary.".into());
         }
-        for value in self.data.values() {
+        for value in data.values() {
             check_data_depth(value, 1)?;
         }
         let mut inputs = HashMap::new();
-        let components = Self::batch(&self.components, &mut inputs, references)?;
+        let components = Self::batch(components, &mut inputs, references)?;
         let mut messages = BotCardMessages::new(
             id,
             &CATALOG.protocol_version,
             &CATALOG.catalog_id,
             components,
-            Value::Object(self.data.clone()),
+            Value::Object(data.clone()),
         );
         for update in &self.updates {
             match update {

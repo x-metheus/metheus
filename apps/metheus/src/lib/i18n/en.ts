@@ -265,6 +265,7 @@ export const en = {
   "conversation.attachment.saveSubmittedContent": "Save submitted content",
   "conversation.card.answerNotice": "Answers are sent to the Bot and kept in the Conversation. Do not share passwords or one-time codes.",
   "conversation.card.skipped": "Skipped",
+  "conversation.card.withdrawn": "Bot Card withdrawn",
   "conversation.card.pending": "Pending",
   "conversation.card.answered": "Answered",
   "conversation.card.answeredCard": "Answered Bot Card",

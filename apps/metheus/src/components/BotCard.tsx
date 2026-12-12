@@ -1,4 +1,4 @@
-import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { A2uiSurface, createComponentImplementation, type ReactA2uiComponentProps } from "@a2ui/react";
 import { Catalog, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
@@ -10,7 +10,7 @@ import { FieldError } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
-import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
+import type { BotCardPart, BotCardValue, CardResponse, ReplyCard } from "../lib/agentDaemon.ts";
 import { bindingResolver, initialFieldValue, isFormField, record, resolveA2uiPointer, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { validCardContent } from "../lib/botCardContent.ts";
 import { localFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
@@ -396,7 +396,7 @@ function cardSurface(card: BotCardPart) {
   const surface = processor.model.surfacesMap.get(surfaceId);
   if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
 
-  return { surface, buttons, data: dataModel, fields, graph, owners, errors: trackRendererErrors(surface) };
+  return { processor, surface, buttons, data: dataModel, fields, graph, owners, errors: trackRendererErrors(surface) };
 }
 
 type ActionResponse = CardResponse & { botAuthored: Extract<CardResponse["botAuthored"], { actionName: string }> };
@@ -481,18 +481,35 @@ function ActionDetails({ answer }: { answer: ActionResponse }) {
   </CardContent>;
 }
 
-export function BotCard(props: BotCardProps) {
-  if (!supportsBotCardCatalog(props.card)) return <DegradedBotCard {...props} />;
-  const fallback = <UnavailableCard key={props.card.revision} surfaceId={props.card.id} reportError={props.reportError} />;
-  return <BotCardBoundary revision={props.card.revision} fallback={fallback}>
-    <CurrentBotCard {...props} fallback={fallback} />
+type SurfaceCard = Extract<ReplyCard, { kind: "bot_card" | "withdrawn" }>;
+
+export function BotCard({ card, ...props }: Omit<BotCardProps, "card"> & { card: SurfaceCard }) {
+  const { locale } = useDisplayLanguage();
+  // Keep the processor across the transition, while unmounting all draft and control state.
+  const processor = useRef<MessageProcessor | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (card.kind !== "withdrawn") return;
+    if (card.messages[0]?.deleteSurface?.surfaceId === card.id) processor.current?.processMessagesWithErrors(card.messages);
+    processor.current = undefined;
+  }, [card]);
+  if (card.kind === "withdrawn") return <Card role="status" size="sm">
+    <CardHeader>
+      <CardTitle>{translate(locale, "conversation.card.withdrawn")}</CardTitle>
+      <CardDescription className="whitespace-pre-wrap wrap-anywhere">{card.reason}</CardDescription>
+    </CardHeader>
+  </Card>;
+  if (!supportsBotCardCatalog(card)) return <DegradedBotCard {...props} card={card} />;
+  const fallback = <UnavailableCard key={card.revision} surfaceId={card.id} reportError={props.reportError} />;
+  return <BotCardBoundary revision={card.revision} fallback={fallback}>
+    <CurrentBotCard {...props} card={card} processor={processor} fallback={fallback} />
   </BotCardBoundary>;
 }
 
-function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode }) {
+function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode; processor: React.RefObject<MessageProcessor | undefined> }) {
   const { locale } = useDisplayLanguage();
-  const { card, outcome } = props;
+  const { card, outcome, processor } = props;
   const model = useMemo(() => cardSurface(card), [card]);
+  useLayoutEffect(() => { processor.current = model?.processor; }, [processor, model]);
   const failed = useRendererFailed(model?.errors);
   const descriptionId = useId();
   const [values, setValues] = useState<ReadonlyMap<string, BotCardValue>>(() => new Map());

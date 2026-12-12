@@ -80,18 +80,20 @@ fn restrict_requests(
     }
 }
 
-// A refresh has a separate conflict and reread path. A creation correction
+// Refreshes and withdrawals have a separate conflict path. A creation correction
 // must never gain permission to mutate an already published card.
 fn refresh(request: &ToolRequest) -> bool {
     request.call.function.name.as_str() == SHOW_CARD
-        && ["card_id", "base_revision"].iter().any(|key| {
-            request
-                .call
-                .function
-                .arguments
-                .get(*key)
-                .is_some_and(|value| !value.is_null())
-        })
+        && ["card_id", "base_revision", "withdraw_reason"]
+            .iter()
+            .any(|key| {
+                request
+                    .call
+                    .function
+                    .arguments
+                    .get(*key)
+                    .is_some_and(|value| !value.is_null())
+            })
 }
 
 // Rig permits calls by name even when omitted from the model's tool list.
