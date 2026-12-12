@@ -277,9 +277,7 @@ fn show_card(
             }
             StagedReply::stage_card(world, agent, index, card)?;
             world.entity_mut(turn).insert(StagedCardBytes(total));
-            Ok(ToolResult::success(
-                "Bot Card staged. It will display when this reply finishes.".into(),
-            ))
+            Ok(ToolResult::success("Bot Card staged.".into()))
         })();
         if let Some(mut decision) = world.get_mut::<Decision>(call) {
             decision.decide(Decider::plugin(SHOW_CARD), tool_outcome(result));
