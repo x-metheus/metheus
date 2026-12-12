@@ -1,5 +1,7 @@
 //! Bot approval for authenticated Daemon operations.
 
+pub mod credentials;
+
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -460,7 +462,12 @@ pub async fn authorize_repeat(
         .then_some(Authorization::Once(revision)))
 }
 
-pub async fn ask(store: &Store, event: Event, revision: Option<i64>, check: Check) -> Result<bool> {
+pub(crate) async fn ask(
+    store: &Store,
+    event: Event,
+    revision: Option<i64>,
+    check: Check,
+) -> Result<bool> {
     let (send, receive) = oneshot::channel();
     let mut pending = Pending {
         id: Some(event.id),

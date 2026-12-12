@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use metheus_credential_redaction::Scrubber;
 use metheus_local_tools::ShellArgs;
-use metheus_protocol::Problem;
 use rig_core::tool::{
     ExitStatus, Tool, ToolContext, ToolErrorKind, ToolExecutionError, args_schema,
 };
@@ -23,8 +22,8 @@ use super::resolve;
 use super::shell::{publish, shell_error};
 use crate::agent::AbortOnDrop;
 use crate::agent::tool_errors::{dispatch_error, protection_error, reference_error};
-use metheus_daemon_core::activity_problems::{self, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL};
-use metheus_daemon_core::approvals::{self, CredentialDetail};
+use metheus_daemon_core::activity_problems::{EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL};
+use metheus_daemon_core::approvals::{self, credentials::CredentialApproval};
 use metheus_daemon_core::credential_attachments::{Attachment, references};
 use metheus_daemon_core::ephemeral_credentials::{
     CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
@@ -304,45 +303,24 @@ impl CredentialShell {
                 .unzip();
             (Arc::new(revisions), details)
         };
-        let (_, _, bot_name, _, _) = self
-            .store
-            .approval_context(self.bot, None)
-            .await
-            .map_err(|_| approval_unavailable())?;
-        let event = approvals::Event {
-            id: Uuid::new_v4(),
-            bot: self.bot,
-            bot_name,
-            target: approvals::Target::daemon_host(self.host),
-            tool: SHELL.into(),
-            operation,
-            status: approvals::Status::Pending,
-            reason: activity_problems::problem(Problem::ApprovalPlaintextCredentialAccess, "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.").into(),
-            resolution: None,
-            outcome_unknown: outcome_unknown.then_some(approvals::OutcomeUnknown),
-            credential_detail: Some(CredentialDetail {
-                credential_labels,
-                field_names,
-                method: None,
-                target_host: None,
-                plaintext_command_access: true,
-            }),
-        };
+        let approval = CredentialApproval::shell(self.host, operation, outcome_unknown);
         let expected = Arc::clone(&revisions);
         let place = self.place.clone();
-        if !approvals::ask(
-            &self.store,
-            event,
-            None,
-            approvals::Check::database(move |db| {
-                VaultStore::saved_revisions_current(db, &expected)
-            })
-            .with_filesystem(move || {
-                resolve(&place, &path).is_ok_and(|current| current == canonical)
-            }),
-        )
-        .await
-        .map_err(|_| approval_unavailable())?
+        if !approval
+            .ask(
+                &self.store,
+                self.bot,
+                credential_labels,
+                field_names,
+                approvals::Check::database(move |db| {
+                    VaultStore::saved_revisions_current(db, &expected)
+                })
+                .with_filesystem(move || {
+                    resolve(&place, &path).is_ok_and(|current| current == canonical)
+                }),
+            )
+            .await
+            .map_err(|_| approval_unavailable())?
         {
             return Err(ToolExecutionError::refused(
                 "Shell credential use was denied or its approval expired.",
