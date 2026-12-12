@@ -1,6 +1,7 @@
 """Paired clients and a scripted Chat Completions provider in an offline image."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import base64
 import http.client
 import io
@@ -8,6 +9,7 @@ import json
 from pathlib import Path
 import queue
 import select
+import shlex
 import ssl
 import subprocess
 import sys
@@ -148,6 +150,12 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(text.encode())
 
     def do_GET(self):
+        if self.path == '/page':
+            return self.reply('<meta name="current-user" content="demo"><a href="/report">Report</a>',
+                              'text/html', **{'Set-Cookie': 'login=demo; HttpOnly; Path=/'})
+        if self.path == '/report':
+            assert self.headers.get('Cookie') == 'login=demo'
+            return self.reply('Metheus-418-核对', **{'Content-Disposition': 'attachment; filename="report.txt"'})
         action, _, side = self.path[1:].partition('/')
         if action in ('ready', 'work', 'typing', 'popup', 'main', 'chosen', 'done'):
             record(side, action)
@@ -577,6 +585,72 @@ def dual(a, b):
     print('Both controlled, one disconnected, stale input, handback and pending approval rejected')
 
 
+def desktop_workflow(client=None):
+    """Script the same provider for a native desktop or our paired test client."""
+    call = model()
+
+    def operation(name, **args):
+        nonlocal call
+        invoke(call, name, **args)
+        if client:
+            client.approve(name)
+        call = model()
+        return call[0]['messages'][-1]['content']
+
+    page = json.loads(operation('browser_open', url=BASE + '/page'))
+    page.update(account='demo', identity_path='/identity')
+    link = json.loads(operation('browser_read', **page))['elements'][0]
+    report = json.loads(operation('browser_download', **page, element=link['element']))['path']
+    assert report.startswith('Downloads/') and report.endswith('/report.txt')
+    assert 'Metheus-418-核对' in operation('shell', command='cat ' + shlex.quote(report))
+    assert 'Attached' in operation('attach', path=report)
+    setup = 'mkdir -p projects/public && echo Metheus-loopback > projects/public/index.html'
+    assert json.loads(operation('shell', command=setup))['exit_code'] == 0
+    assert 'Serving' in operation('shell', command='http.server start 18081', cwd='projects/public')
+    local = json.loads(operation('browser_open', url='http://127.0.0.1:18081/'))
+    assert 'Metheus-loopback' in operation('browser_read', **local)
+    call[1].put([])
+    print('Verified report, approved commands, attachment and loopback page', flush=True)
+
+
+def scheduled(client):
+    text = 'Report build results when I send a webhook.'
+    with client.request(client.bot + '/messages', dict(text=text), stream=True) as reply:
+        model()[1].put([('discover_scheduled_tasks', {})])
+        request, response = model()
+        assert 'scheduled_tasks' in [tool['function']['name'] for tool in request['tools']]
+        response.put([('scheduled_tasks', dict(action='create', name='Build results', evidence=text,
+                      instructions='Report build results.', trigger=dict(kind='webhook')))])
+        request, response = model()
+        response.put([])
+        plan = json.loads(request['messages'][-1]['content'])['plan']
+        assert b'event: committed' in reply.read()
+    hook = client.request(client.bot + '/scheduled-tasks/' + plan['id'] + '/webhook')
+    client.request(client.bot + '/computer/open', method='POST')
+    with closing(http.client.HTTPSConnection('127.0.0.1', 8443, context=client.tls, timeout=TIMEOUT)) as conn:
+        conn.request('POST', hook['path'], json.dumps(dict(build=1)),
+                     {'Authorization': 'Bearer ' + hook['token'], 'Content-Type': 'application/json'})
+        assert conn.getresponse().status == 202
+    request, response = model()
+    client.takeover()
+    assert next(data for kind, data in client.controls if kind == 'frame')['jpeg']
+    name = 'bot_computer_windows'
+    response.put([('tool_search', dict(query=name))])
+    request, response = model()
+    assert json.loads(request['messages'][-1]['content'])['reason'] == 'paused'
+    assert name not in [tool['function']['name'] for tool in request['tools']]
+    response.put([(name, {})])
+    request, response = model()
+    blocked = request['messages'][-1]['content']
+    assert 'paused' in blocked and 'Takeover' in blocked
+    response.put([])
+    result = next(data for kind, data in client.approvals if kind == 'committed' and data.get('background'))
+    assert result['text'] == 'Done.'
+    assert client.request(client.bot + '/capabilities')['botComputer'] == 'paused'
+    client.handback()
+    print('Scheduled Run could neither discover nor invoke window observation during Takeover')
+
+
 def run(cert, codes, human):
     global interrupted_side
     interrupted_side = human
@@ -585,6 +659,21 @@ def run(cert, codes, human):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     a, b = [Client(side, code, tls) for side, code in zip('AB', codes)]
     a.request('/settings', dict(provider='openai', model='gpt-4.1-mini', apiKey='fixture-provider-key'), method='PUT')
+    if human == 'desktop':
+        with a.message('download, inspect and attach the report, then serve and read the local project.') as reply:
+            desktop_workflow(a)
+            assert b'event: committed' in reply.read()
+        timeline = a.request(a.bot)['items']
+        message = [item['message'] for item in timeline if item['kind'] == 'message'][-1]
+        attachment, = message['attachments']
+        assert attachment['name'] == 'report.txt'
+        with a.request(a.bot + '/attachments/' + attachment['id'], stream=True) as result:
+            assert result.read().decode() == 'Metheus-418-核对'
+        print('Verified paired attachment bytes')
+        return
+    if human == 'scheduled':
+        scheduled(a)
+        return
     if human == 'verification':
         verification(a)
         verification(b)
@@ -622,8 +711,15 @@ if __name__ == '__main__':
             terminal(sys.argv[2])
         else:
             print(get('/work/' + sys.argv[2], 60))
+    elif sys.argv[1:] == ['--desktop-fixture'] and __debug__:
+        TIMEOUT = 600
+        with ThreadingHTTPServer(('127.0.0.1', 5800), Fixture) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            print('Ready for one paired desktop Conversation', flush=True)
+            desktop_workflow()
+            server.shutdown()
     elif len(sys.argv) == 3 and __debug__:
-        for scenario in ('verification', 'A', 'B'):
+        for scenario in ('verification', 'A', 'B', 'scheduled', 'desktop'):
             exercise(*sys.argv[1:], scenario)
     elif sys.argv == ['/test.py'] and __debug__:
         run(*json.load(sys.stdin))

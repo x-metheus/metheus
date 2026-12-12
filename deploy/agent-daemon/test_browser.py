@@ -139,7 +139,11 @@ class Screen:
     def auth(self, action, expected):
         self.navigate('/auth/' + action)
         title = lambda: self.x('getactivewindow', 'getwindowname')
-        wait_for(self.side + ' ' + expected, lambda: title().startswith(expected + ' '))
+        try:
+            wait_for(self.side + ' ' + expected, lambda: title().startswith(expected + ' '))
+        except AssertionError:
+            print('Account page showed', title().split(' ')[0] if title().startswith(('demo ', 'guest ', 'switched ')) else 'no fixture account')
+            raise
         return title().split()[1]
 
     def frame(self, popup=False, color=None):
@@ -268,7 +272,7 @@ def exercise(mode):
         wait_for('dialog result', lambda: a.x('getactivewindow', 'getwindowname').startswith('verified'))
         print('Verified site prompt')
         return
-    if mode in ('seed', 'restored'):
+    if mode in ('seed', 'restored', 'logout', 'cleared'):
         a.x('key', 'ctrl+alt+b')
         wait_for('keyboard launcher', lambda: a.call('probe').get('browser') == 'active')
         wait_for('browser ready', lambda: a.x('getactivewindow', 'getwindowname').endswith('Chromium'))
@@ -278,10 +282,12 @@ def exercise(mode):
             a.frame()
             a.x('key', 'ctrl+d', 'ctrl+shift+b')
         else:
-            a.auth('check', 'demo')
+            a.auth('check', 'guest' if mode == 'cleared' else 'demo')
             a.x('key', 'alt+1')
             a.frame()
-        print('Verified keyboard launcher, sign-in and bookmark bar in mode', mode)
+            if mode == 'logout':
+                a.auth('logout', 'guest')
+        print('Verified keyboard launcher, account and bookmark bar in mode', mode)
         return
     b = Screen('B')
     if mode == 'input':

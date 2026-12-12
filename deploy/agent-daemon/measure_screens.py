@@ -366,7 +366,7 @@ def docker(*args):
     return subprocess.check_output(['docker', *args], text=True).strip()
 
 
-def run(args, directory):
+def run(args, directory, workload=exercise):
     name = 'metheus417-' + uuid.uuid4().hex[:12]
     cert, key = directory / 'cert.pem', directory / 'key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -416,7 +416,7 @@ def run(args, directory):
                 time.sleep(0.2)
         report('ready', ms=elapsed(start), chromium=docker('exec', name, 'dpkg-query', '-W', 'chromium'))
         with fixture(name) as sample:
-            exercise(name, connect, pair, health['protocolVersion'], args.limit or 2, sample, args.seconds)
+            workload(name, connect, pair, health['protocolVersion'], args.limit or 2, sample, args.seconds)
             report('complete', peak_MiB=round(sample()['peak'] / 2**20, 1))
     finally:
         docker('rm', '-f', '-v', name)
