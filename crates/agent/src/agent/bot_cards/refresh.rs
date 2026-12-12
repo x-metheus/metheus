@@ -11,6 +11,11 @@ use super::{
     ComponentInput, RecallResource, ShowCard, StagedReply, SurfaceUpdate, stage, tool_outcome,
 };
 
+pub(super) enum Change {
+    Refresh(Box<Refresh>),
+    Withdraw(CardPart),
+}
+
 pub(super) struct Refresh {
     id: Uuid,
     revision: u32,
@@ -43,14 +48,15 @@ async fn read(
 }
 
 impl ShowCard {
-    pub(super) async fn refresh(
-        self,
-        recall: Recall,
-        scope: RecallScope,
-    ) -> Result<Refresh, String> {
+    pub(super) async fn change(self, recall: Recall, scope: RecallScope) -> Result<Change, String> {
         let (Some(id), Some(base)) = (self.card_id, self.base_revision) else {
-            return Err("Refresh needs both card_id and base_revision.".into());
+            return Err("Provide both card_id and base_revision.".into());
         };
+        if self.withdraw_reason.is_some() {
+            return super::withdrawal::load(self, recall, scope, id, base)
+                .await
+                .map(Change::Withdraw);
+        }
         if !self.components.is_empty()
             || !self.data.is_empty()
             || self.updates.is_empty()
@@ -67,13 +73,13 @@ impl ShowCard {
         } else {
             Some(read(&recall, scope, id, Some(base)).await?.1)
         };
-        Ok(Refresh {
+        Ok(Change::Refresh(Box::new(Refresh {
             id,
             revision,
             input: self,
             base,
             current,
-        })
+        })))
     }
 }
 
@@ -181,7 +187,7 @@ fn remove_function_catalog(value: &mut Value) {
     }
 }
 
-type Loaded = Done<Result<Refresh, String>>;
+type Loaded = Done<Result<Change, String>>;
 
 pub(super) fn stage_refresh(
     ready: On<Add<Loaded>>,
@@ -204,8 +210,16 @@ pub(super) fn stage_refresh(
             return;
         }
         let outcome = tool_outcome(result.and_then(|change| {
-            let staged = StagedReply::update(world, agent, index, change.id);
-            let card = change.apply(world.resource::<RecallResource>(), staged)?;
+            let card = match change {
+                Change::Refresh(change) => {
+                    let staged = StagedReply::update(world, agent, index, change.id);
+                    change.apply(world.resource::<RecallResource>(), staged)?
+                }
+                Change::Withdraw(card) => {
+                    let size = super::serialized_size(&card);
+                    (card, size)
+                }
+            };
             stage(world, turn, agent, index, card)
         }));
         world.entity_mut(call).insert(outcome);

@@ -84,7 +84,7 @@ impl StagedReply {
             .for_turn(turn)?
             .updates
             .iter()
-            .find(|card| matches!(card, CardPart::BotCard { id: target, .. } if *target == id))
+            .find(|card| card.update_id() == Some(id))
     }
 
     pub(super) fn stage_card(
@@ -101,15 +101,17 @@ impl StagedReply {
             .or_insert_with(|| Self::new(turn))
             .into_mut();
         let parts = staged.for_turn_mut(turn);
-        if let CardPart::BotCard {
-            id, revision: 2.., ..
-        } = &card
-        {
+        if let Some(id) = card.update_id() {
             if let Some(previous) = parts
                 .updates
                 .iter_mut()
-                .find(|prior| matches!(prior, CardPart::BotCard { id: target, .. } if target == id))
+                .find(|prior| prior.update_id() == Some(id))
             {
+                if matches!(previous, CardPart::Withdrawn { .. })
+                    || matches!(card, CardPart::Withdrawn { .. })
+                {
+                    return Err("Withdrawal conflicts with another staged change to this card.");
+                }
                 *previous = card;
             } else {
                 parts.updates.push(card);

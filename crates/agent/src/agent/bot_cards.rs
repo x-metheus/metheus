@@ -3,6 +3,7 @@
 mod content;
 mod functions;
 mod refresh;
+mod withdrawal;
 
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult, Touches, validate};
@@ -134,7 +135,10 @@ struct ShowCard {
     #[schemars(with = "Option<String>")]
     card_id: Option<Uuid>,
     base_revision: Option<u32>,
+    withdraw_reason: Option<String>,
+    #[serde(default)]
     components: Vec<ComponentInput>,
+    #[serde(default)]
     #[schemars(schema_with = "open_object")]
     data: Map<String, Value>,
     // Avoid repeating the component schema and enum in every model request.
@@ -147,6 +151,7 @@ struct ShowCard {
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
+    #[serde(default)]
     summary: String,
 }
 
@@ -195,7 +200,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Compose UI from root. Unique IDs. Pair Icons with Text. Refresh via card_id, base_revision, updates, components [], data {}.",
+        "Compose UI with summary, components (unique IDs from root), data. Pair Icons with Text. For card_id + base_revision send updates or withdraw_reason.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -266,7 +271,10 @@ fn show_card(
 ) {
     let call = called.call;
     let agent = called.agent;
-    if called.args.card_id.is_some() || called.args.base_revision.is_some() {
+    if called.args.card_id.is_some()
+        || called.args.base_revision.is_some()
+        || called.args.withdraw_reason.is_some()
+    {
         let scope = calls.get(call).ok().and_then(|&CallOf(entity)| {
             let (owner, _) = turns.get(entity).ok()?;
             let &BotAgent(bot_id) = bots.get(agent).ok()?;
@@ -281,13 +289,13 @@ fn show_card(
         });
         let (Some(scope), Some(recall)) = (scope, recall) else {
             commands.entity(call).insert(tool_outcome(Err(
-                "Refresh a card in this Conversation only.".into(),
+                "Change a card in this Conversation only.".into(),
             )));
             return;
         };
         let task = runtime
             .0
-            .spawn(called.args.clone().refresh(recall.recall.clone(), scope));
+            .spawn(called.args.clone().change(recall.recall.clone(), scope));
         commands.entity(call).insert(Running::spawn(
             bevy_tasks::AsyncComputeTaskPool::get(),
             &wake,
@@ -325,12 +333,10 @@ fn stage(
     (card, size): (CardPart, usize),
 ) -> Result<ToolResult, String> {
     let previous = world.get::<StagedCardBytes>(turn).map_or(2, |size| size.0);
-    let replaced = match &card {
-        CardPart::BotCard {
-            id, revision: 2.., ..
-        } => StagedReply::update(world, agent, index, *id).map(serialized_size),
-        _ => None,
-    };
+    let replaced = card
+        .update_id()
+        .and_then(|id| StagedReply::update(world, agent, index, id))
+        .map(serialized_size);
     let total = match replaced {
         Some(old) => previous - old + size,
         None => previous + usize::from(previous > 2) + size,

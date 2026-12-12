@@ -7,7 +7,10 @@ pub(crate) mod response;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
-use metheus_protocol::{Problem, bot_card::BotCardMessages};
+use metheus_protocol::{
+    Problem,
+    bot_card::{BotCardMessages, DeleteSurfaceMessage},
+};
 use response::ValidationError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,12 +66,31 @@ pub enum CardPart {
         responses: Vec<decisions::ResponseRule>,
         messages: Box<BotCardMessages>,
     },
+    Withdrawn {
+        id: Uuid,
+        revision: u32,
+        reason: String,
+        messages: [DeleteSurfaceMessage; 1],
+    },
 }
 
 impl CardPart {
     pub(crate) fn id(&self) -> Uuid {
         match self {
-            Self::Question { id, .. } | Self::BotCard { id, .. } => *id,
+            Self::Question { id, .. } | Self::BotCard { id, .. } | Self::Withdrawn { id, .. } => {
+                *id
+            }
+        }
+    }
+
+    /// A replacement is staged against an existing card, never appended to a new reply.
+    pub fn update_id(&self) -> Option<Uuid> {
+        match self {
+            Self::BotCard {
+                id, revision: 2.., ..
+            }
+            | Self::Withdrawn { id, .. } => Some(*id),
+            _ => None,
         }
     }
 
@@ -76,6 +98,7 @@ impl CardPart {
     pub(crate) fn description_lines(&self) -> impl Iterator<Item = &str> {
         let (summary, questions) = match self {
             Self::BotCard { summary, .. } => (Some(summary.as_str()), &[][..]),
+            Self::Withdrawn { reason, .. } => (Some(reason.as_str()), &[][..]),
             Self::Question {
                 form: QuestionForm::Single { question },
                 ..
@@ -124,6 +147,7 @@ impl CardPart {
 
     pub(crate) fn requests(&self) -> Vec<decisions::Request<'_>> {
         match self {
+            Self::Withdrawn { .. } => Vec::new(),
             Self::Question { blocking, .. } => vec![decisions::Request {
                 group_id: "",
                 item_key: "",

@@ -242,7 +242,7 @@ pub(super) fn skip_cards(db: &Connection, bot: Uuid) -> Result<()> {
 }
 
 // Availability is per request. The timeline flag only controls outstanding attention.
-fn publish_card_states(db: &Connection, bot: Uuid, id: i64) -> Result<()> {
+pub(super) fn publish_card_states(db: &Connection, bot: Uuid, id: i64) -> Result<()> {
     let position = db
         .prepare_cached(
             "UPDATE conversation_timeline SET settled = NOT EXISTS (
