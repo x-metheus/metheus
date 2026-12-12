@@ -1,0 +1,61 @@
+"""Read a single X session in a bounded, disposable desktop process."""
+
+import json
+import sys
+import time
+
+from Xlib import X, display
+from Xlib.ext import xtest
+
+
+connection = display.Display()
+root = connection.screen().root
+
+
+def property_value(window, name, length=1):
+    value = window.get_property(connection.intern_atom(name), X.AnyPropertyType, 0, length)
+    return value.value if value else []
+
+
+def titles():
+    for identifier in property_value(root, "_NET_CLIENT_LIST", 128):
+        window = connection.create_resource_object("window", identifier)
+        title = property_value(window, "_NET_WM_NAME", 256) or property_value(window, "WM_NAME", 256)
+        if title:
+            yield bytes(title).decode(errors="replace")
+
+
+def foreground():
+    active = property_value(root, "_NET_ACTIVE_WINDOW")
+    focus = connection.get_input_focus().focus
+    # The focus can be a child widget of the active top-level window.
+    while active and hasattr(focus, "id") and focus != root:
+        if focus.id == active[0]:
+            return focus.id
+        focus = focus.query_tree().parent
+    return None
+
+
+def held():
+    for index, byte in enumerate(connection.query_keymap()):
+        for bit in range(8):
+            if byte & (1 << bit):
+                yield X.KeyRelease, index * 8 + bit
+    buttons = root.query_pointer().mask
+    for button in range(1, 6):
+        if buttons & (X.Button1Mask << (button - 1)):
+            yield X.ButtonRelease, button
+
+
+if sys.argv[1] == "terminal":
+    while not foreground() or not list(titles()):
+        time.sleep(0.01)
+elif sys.argv[1] == "drain":
+    for event, detail in held():
+        xtest.fake_input(connection, event, detail)
+    connection.sync()
+    target = foreground()
+    if not target or list(held()) or target != foreground():
+        sys.exit(1)
+elif sys.argv[1] == "windows":
+    print(json.dumps(list(titles())))

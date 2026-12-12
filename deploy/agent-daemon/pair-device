@@ -3,12 +3,18 @@
 
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import sys
 
 
 if len(sys.argv) != 2:
     sys.exit('Usage: pair-device "Device name"')
+
+if os.getuid() == 0:
+    os.setgroups([])
+    os.setgid(12000)
+    os.setuid(12000)
 
 home = Path.home() / ".metheus"
 identity = (home / "instance-id").read_text().strip()
