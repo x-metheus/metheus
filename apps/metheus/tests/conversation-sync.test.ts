@@ -1552,6 +1552,79 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(button("Open docs").disabled).toBe(false);
       return;
     }
+    if (vector.name === "empty table") {
+      expect(before!.querySelector("th")?.textContent).toBe("Build");
+      expect(before!.querySelector('[role="status"]')?.textContent).toBe("No rows available");
+      expect(before!.querySelector("input, button")).toBeNull();
+      return;
+    }
+    if (vector.name === "build table") {
+      expect(isInteractiveCard(displayCard)).toBe(false);
+      const headers = [...before!.querySelectorAll('th[scope="col"]')];
+      expect(headers.map(header => header.textContent)).toEqual(["Build", "Checks", "Coverage", "Completed", "Status"]);
+      const cells = [...before!.querySelectorAll("tbody tr:first-child td")];
+      expect(cells.map(cell => cell.textContent)).toEqual(["Alpha", "1,000", "12.5%", "Dec 1, 2026", "Ready"]);
+      expect(cells[1]!.classList.contains("text-end")).toBe(true);
+      expect(cells[4]!.querySelector('[data-slot="badge"]')?.textContent).toBe("Ready");
+      expect(before!.querySelectorAll("tbody tr")[1]?.textContent).toBe("Beta10——Failed");
+      const committed = structuredClone(displayCard);
+      const names = () => [...before!.querySelectorAll("tbody tr td:first-child")].map(cell => cell.textContent);
+      const beta = before!.querySelectorAll("tbody tr")[1];
+      const sort = headers[1]!.querySelector("button")!;
+      expect(sort.type).toBe("button");
+      await act(async () => { sort.focus(); sort.click(); });
+      expect(container.ownerDocument.activeElement).toBe(sort);
+      expect(headers[1]!.getAttribute("aria-sort")).toBe("ascending");
+      expect(names()).toEqual(["Gamma", "Beta"]);
+      await act(async () => sort.click());
+      expect(headers[1]!.getAttribute("aria-sort")).toBe("descending");
+      expect(names()).toEqual(["Alpha", "Beta"]);
+      expect(before!.querySelectorAll("tbody tr")[1]).toBe(beta!);
+      const button = (label: string) => [...before!.querySelectorAll("button")].find(item => item.textContent === label)!;
+      expect(button("Previous page").disabled).toBe(true);
+      await act(async () => button("Next page").click());
+      expect(names()).toEqual(["Gamma", "Delta"]);
+      expect(before!.textContent).toContain("Page 2 of 2");
+      expect(before!.textContent).toContain("Ask the Bot for more data");
+      expect(button("Next page").disabled).toBe(true);
+      await act(async () => button("Previous page").click());
+      expect(names()).toEqual(["Alpha", "Beta"]);
+      await act(async () => button("Next page").click());
+      const filter = before!.querySelector<HTMLInputElement>('input[type="search"][aria-label="Filter rows"]')!;
+      const search = (value: string) => act(async () => {
+        filter.focus();
+        filter.value = value;
+        filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await search("fAiLed");
+      expect(names()).toEqual(["Beta", "Gamma"]);
+      await search("12.5%");
+      expect(names()).toEqual(["Alpha"]);
+      await search("missing");
+      expect(before!.textContent).toContain("No matching rows");
+      await act(async () => filter.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event));
+      expect(filter.value).toBe("");
+      expect(container.ownerDocument.activeElement).toBe(filter);
+      expect(names()).toEqual(["Alpha", "Beta"]);
+      await act(async () => sort.click());
+      await search("failed");
+      expect(names()).toEqual(["Gamma", "Beta"]);
+      await act(async () => button("Reset table").click());
+      expect(filter.value).toBe("");
+      expect(headers[1]!.hasAttribute("aria-sort")).toBe(false);
+      expect(names()).toEqual(["Alpha", "Beta"]);
+      await act(async () => button("Next page").click());
+      expect(displayCard).toEqual(committed);
+      const refreshed = structuredClone(displayCard);
+      refreshed.revision++;
+      refreshed.messages.push({ version: "1.0", updateDataModel: {
+        surfaceId, path: "/builds", value: [{ id: "b", name: "Beta", checks: 0, rate: 0 }],
+      } });
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [refreshed] }]));
+      expect((await render())?.querySelector("tbody")?.textContent).toBe("Beta00%——");
+      expect(submitted).toEqual([]);
+      return;
+    }
     if (vector.name === "comparison tabs") {
       expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("0");
       expect(before?.querySelector("table")?.textContent).toBe("PlanSeatsTeam10");
