@@ -164,6 +164,22 @@ async fn concurrent_display_changes_merge_and_conflicts_require_current_recall()
         .await;
     let call = provider.next().await;
     expect_tool_result(&call, "stale", "conflict");
+    chat_reply(
+        call,
+        &mut correction,
+        "The report changed. I'll check the latest version.",
+    )
+    .await;
+    daemon.stop().await;
+
+    // A restart must not let a guessed revision or historical read bypass the conflict.
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let mut correction = ReplyStream::new(
+        daemon
+            .send(&client, id, "Finish correcting the state.")
+            .await,
+    );
+    let call = provider.next().await;
     call.tools(&[("historical", "recall", json!({"card_id":card,"revision":2}))])
         .await;
     let call = provider.next().await;
