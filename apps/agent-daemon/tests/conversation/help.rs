@@ -213,6 +213,60 @@ async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
 }
 
 #[tokio::test]
+async fn a_subagent_waiting_for_help_leaves_the_same_bots_other_window_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let bot = bot_id(&a);
+    let token = pair(&daemon, &client, "helper").await;
+    let mut events = daemon.events(&client, bot, 0).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(
+                &client,
+                bot,
+                "Delegate supplier verification on the Bot Computer.",
+            )
+            .await,
+    );
+    let prompt = "Check the supplier verification on the Bot Computer";
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "delegate",
+            "task",
+            json!({"description":"Check supplier","prompt":prompt}),
+        )])
+        .await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    chat_reply(root, &mut stream, "Checking the supplier.").await;
+    let child = load_native(&mut provider, child, HELP).await;
+    child
+        .tools(&[("help", HELP, json!({"reason":REASON}))])
+        .await;
+    let request = pending(&mut events).await;
+    let mut other = observe(&daemon, &mut provider, bot).await;
+    executor
+        .expect(bot, "windows")
+        .await
+        .windows("Other window")
+        .await;
+    let result = provider.next().await;
+    assert!(result.last_message().to_string().contains("Other window"));
+    chat_reply(result, &mut other, "Other window.").await;
+    assert_eq!(
+        cancel(&daemon, bot, &token, &request).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(executor.incoming.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn cancellation_ends_only_the_blocked_work_without_opening_or_retrying() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
@@ -249,6 +303,16 @@ async fn cancellation_ends_only_the_blocked_work_without_opening_or_retrying() {
     daemon.stop().await;
     let daemon = start(dir.path(), &provider).await;
     let snapshot = daemon.snapshot(&client, bot).await;
+    let message = timeline_items(&snapshot)
+        .iter()
+        .find(|item| item["message"]["role"] == "user")
+        .unwrap();
+    assert_eq!(
+        daemon
+            .retry_work(&client, bot, message["message"]["id"].as_i64().unwrap())
+            .await,
+        StatusCode::CONFLICT
+    );
     assert!(
         timeline_items(&snapshot)
             .iter()

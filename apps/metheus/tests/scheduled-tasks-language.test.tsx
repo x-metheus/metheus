@@ -219,6 +219,7 @@ test("Conversation offers localized help without watching and binds each choice 
         expect(button(cancel).disabled).toBe(false);
         if (language === "en") {
           expect(document.body.textContent).toContain("Complete the verification in the browser.");
+          expect(document.body.textContent).toContain("Taking control pauses all computer work by this Bot.");
           await act(async () => button(takeover).click());
           expect(computer).toEqual([[`/bots/${botId}/computer/controller`, null], [`/bots/${botId}/computer/control`, { action: "assist", connection, revision, request }]]);
           expect(document.querySelector('[role="dialog"]')).not.toBeNull();

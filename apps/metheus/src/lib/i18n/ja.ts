@@ -108,6 +108,7 @@ export const ja = {
   "botScreen.paused": "手動操作中はプレビューが一時停止します。Bot は操作権の返却を待っています。",
   "botScreen.takeover": "手動操作に切り替える",
   "botScreen.help.pending": "この手順は Bot の画面で操作してください",
+  "botScreen.help.scope": "手動操作に切り替えると、この Bot によるすべてのコンピューター操作が一時停止します。",
   "botScreen.help.cancel": "作業をキャンセル",
   "botScreen.help.verification": "ブラウザーで認証を完了してください。",
   "botScreen.help.identity_changed": "ログイン中のアカウントが変わったか、認証できませんでした。ブラウザーでアカウントを確認してください。",

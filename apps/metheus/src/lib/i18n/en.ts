@@ -106,6 +106,7 @@ export const en = {
   "botScreen.paused": "Preview is paused during takeover. The Bot is waiting for handback.",
   "botScreen.takeover": "Take control",
   "botScreen.help.pending": "This step needs your help on the Bot Screen",
+  "botScreen.help.scope": "Taking control pauses all computer work by this Bot.",
   "botScreen.help.cancel": "Cancel work",
   "botScreen.help.verification": "Complete the verification in the browser.",
   "botScreen.help.identity_changed": "The signed-in account changed or couldn’t be verified. Check the account in the browser.",

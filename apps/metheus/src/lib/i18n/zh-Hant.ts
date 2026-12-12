@@ -108,6 +108,7 @@ export const zhHant = {
   "botScreen.paused": "接管期間暫停預覽。Bot 正在等待交還控制權。",
   "botScreen.takeover": "接管螢幕",
   "botScreen.help.pending": "這個步驟需要你在 Bot 螢幕上協助完成",
+  "botScreen.help.scope": "接管螢幕後，此 Bot 會暫停所有電腦操作。",
   "botScreen.help.cancel": "取消工作",
   "botScreen.help.verification": "請在瀏覽器中完成驗證。",
   "botScreen.help.identity_changed": "登入的帳號已變更或無法驗證。請在瀏覽器中確認帳號。",
