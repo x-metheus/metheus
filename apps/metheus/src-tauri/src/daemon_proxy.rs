@@ -354,6 +354,14 @@ impl JsonRequest {
         {
             return Err(request_denied("body"));
         }
+        if self.path.ends_with("/computer/control")
+            && self
+                .body
+                .as_ref()
+                .is_none_or(|body| body.is_empty() || body.len() > 64 * 1024)
+        {
+            return Err(request_denied("path"));
+        }
         if is_daemon_update_request(&method, &self.path) {
             return Ok(method);
         }
@@ -416,7 +424,7 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("GET", ["diagnostics"], None)
         | ("POST", ["credential-requests", "host-bindings"], None)
         | ("GET", ["bots", _, "scheduled-tasks" | "capabilities"], None)
-        | ("POST", ["bots", _, "computer", "open"], None)
+        | ("POST", ["bots", _, "computer", "open" | "control"], None)
         | ("GET", ["bots", _, "computer", "thumbnail"], None)
         | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)
         | ("GET", ["bots", _, "scheduled-tasks", _, "webhook"], None)
