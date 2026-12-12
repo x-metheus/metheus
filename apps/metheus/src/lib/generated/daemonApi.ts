@@ -11,12 +11,12 @@ export type ActionContext = {
 	fields?: { [key in string]: FieldContext },
 };
 
-export type ActionLifetime = "single_use" | "repeatable";
+export type ActionLifetime = "single_use" | "single_use_per_item" | "repeatable";
 
 export type ActionSelection = {
 	componentId: ComponentId,
 	groupId: string,
-	itemIndex?: number,
+	itemKey?: string,
 };
 
 export type ActiveProvider = {
@@ -127,6 +127,7 @@ export type CardResponse = {
 export type CardState = {
 	cardId: string,
 	groupId?: string,
+	itemKey?: string,
 	repeatRequestId?: string,
 	outcome: CardOutcome,
 };

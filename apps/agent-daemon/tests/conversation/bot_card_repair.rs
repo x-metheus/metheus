@@ -120,8 +120,8 @@ async fn independent_cards_can_succeed_initially_and_on_the_first_correction_aft
     let client = http_client();
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Compare builds.").await);
-    let list = json!({"summary":"Builds", "data":{"items":[{"picked":false}]}, "components":[
-        {"id":"root", "component":"List", "properties":{"children":{"componentId":"choice","path":"/items"}}},
+    let list = json!({"summary":"Builds", "data":{"items":[{"id":"a", "picked":false}]}, "components":[
+        {"id":"root", "component":"List", "properties":{"rowKey":"id", "children":{"componentId":"choice","path":"/items"}}},
         {"id":"choice", "component":"CheckBox", "properties":{"label":"Pick", "value":{"@path":"picked"}}}
     ]});
     let mut missing = list.clone();

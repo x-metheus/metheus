@@ -41,7 +41,7 @@ export type BotCardValue = string | boolean | number | string[];
 type ActionSubmission = ActionMessage & {
   action: { metadata: { extensions: { metheus: {
     revision: number;
-    itemIndex?: number;
+    itemKey?: string;
     values?: Record<string, BotCardValue>;
   } } } };
 };

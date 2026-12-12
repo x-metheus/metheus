@@ -1237,6 +1237,7 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
 });
 
 test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" },
+  { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "per-item list drafts" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1312,6 +1313,11 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
       ],
     };
+    if (vector.name === "per-item list drafts") {
+      displayCard.responses = displayCard.responses!.map(rule => rule.componentId === "archive"
+        ? { ...rule, lifetime: "single_use_per_item", blocking: false }
+        : { ...rule, groupId: "finish", blocking: false });
+    }
     if (vector.name === "staged surface") {
       displayCard.id = stagedSurface[0]!.createSurface!.surfaceId;
       displayCard.messages = structuredClone(stagedSurface) as BotCardPart["messages"];
@@ -1611,6 +1617,46 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
+    if (vector.name === "per-item list drafts") {
+      const rows = () => [...before!.querySelectorAll("ul > li")];
+      const field = (index: number) => rows()[index]!.querySelector("input")!;
+      const archive = (index: number) => rows()[index]!.querySelector("button")!;
+      expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+      await act(async () => {
+        for (const [index, note] of ["Invoice draft", "Release draft"].entries()) {
+          field(index).value = note;
+          field(index).dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        }
+      });
+      const reordered = structuredClone(displayCard);
+      const update = reordered.messages.find(message => message.updateDataModel)?.updateDataModel;
+      const items = (update!.value as Record<string, unknown[]>)["mail/items"]!;
+      items.reverse();
+      reordered.revision++;
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [reordered] }]));
+      await render();
+      expect(archive(0).textContent).toBe("Archive release notes");
+      expect(field(0).value).toBe("Release draft");
+      await act(async () => archive(0).click());
+      expect(submitted[0]?.action?.action.metadata.extensions.metheus).toEqual({
+        revision: 2, itemKey: "msg-2", values: { note: "Release draft" },
+      });
+      await render();
+      expect(field(0).disabled).toBe(true);
+      expect(field(1).disabled).toBe(false);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id },
+        selection: { componentId: "archive", groupId: "archive", itemKey: "msg-2" },
+        enteredValues: { note: { text: "Release draft" } }, botAuthored: { actionName: "archive", label: "Archive release notes" },
+      } };
+      await act(async () => receipt.resolve(response));
+      await render();
+      expect(archive(0).disabled).toBe(true);
+      expect(field(0).value).toBe("");
+      expect(archive(1).disabled).toBe(false);
+      expect(field(1).value).toBe("Invoice draft");
+      return;
+    }
     if (vector.name === "empty templated list") {
       expect(isInteractiveCard(displayCard)).toBe(false);
       expect(before?.querySelectorAll("li")).toHaveLength(0);
@@ -1682,7 +1728,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await act(async () => { buttons[1]!.click(); buttons[0]!.click(); });
       expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({
         name: "archive", sourceComponentId: action.componentId, surfaceId, context: botAuthored.context,
-        metadata: { extensions: { metheus: { revision: 1, itemIndex: 1, values: action.values } } },
+        metadata: { extensions: { metheus: { revision: 1, itemKey: "msg-2", values: action.values } } },
       });
       await render();
       expect(buttons.every(button => button.disabled)).toBe(true);
@@ -1821,7 +1867,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.querySelector<HTMLInputElement>('input[value="Quarterly review"]')?.disabled).toBe(true);
       return;
     }
-    if ("interactive" in vector) {
+    if ("interactive" in vector && (vector.name === "response buttons" || vector.name === "link only")) {
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
@@ -1903,6 +1949,60 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(before!.querySelector("th")?.textContent).toBe("Build");
       expect(before!.querySelector('[role="status"]')?.textContent).toBe("No rows available");
       expect(before!.querySelector("input, button")).toBeNull();
+      return;
+    }
+    if (vector.name === "build row decisions") {
+      expect(isInteractiveCard(displayCard)).toBe(true);
+      const button = (label: string) => [...before!.querySelectorAll("button")].find(item => item.textContent === label)!;
+      const search = (value: string) => act(async () => {
+        const filter = before!.querySelector<HTMLInputElement>('input[type="search"]')!;
+        filter.value = value;
+        filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await act(async () => button("Build").click());
+      await act(async () => button("Build").click());
+      await act(async () => button("Next page").click());
+      expect(before!.querySelector("tbody")?.textContent).toContain("Beta");
+      await search("Beta");
+      expect(submitted).toHaveLength(0);
+      await act(async () => button("Retry").click());
+      expect(submitted[0]?.action?.action).toMatchObject({
+        sourceComponentId: "retry", context: { job: "second" }, metadata: { extensions: { metheus: { itemKey: "b" } } },
+      });
+      await render();
+      expect(button("Ignore").disabled).toBe(true);
+      await search("Gamma");
+      expect(button("Ignore").disabled).toBe(false);
+      await act(async () => receipt.reject(new Error("Lost acknowledgment")));
+      await render();
+      expect(button("Retry").disabled).toBe(false);
+      expect(button("Try again").closest('[role="group"]')?.getAttribute("aria-label")).toContain("b");
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => button("Try again").click());
+      expect(submitted[1]).toEqual(submitted[0]!);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "retry", groupId: "build", itemKey: "b" },
+        enteredValues: {}, botAuthored: { actionName: "retry", label: "Retry", context: { job: "second" } },
+      } };
+      await act(async () => receipt.resolve(response));
+      await render();
+      expect(button("Retry").disabled).toBe(false);
+      await search("Beta");
+      expect(button("Retry").disabled).toBe(true);
+      expect(button("Ignore").disabled).toBe(true);
+      expect(before!.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("b");
+      expect(before!.querySelector("tbody tr")?.textContent).toContain("Answered");
+      // A paired client can reconnect with just the source item on its timeline page.
+      const snapshot = messageSnapshot([message]);
+      snapshot.items[0] = { ...snapshot.items[0]!, kind: "message", message, settled: false,
+        cardStates: ["c", "b", "a"].map(itemKey => ({ cardId: displayCard.id, groupId: "build", itemKey,
+          outcome: itemKey === "b" ? response.cardResponse! : "pending" })),
+      };
+      reconcileConversationSnapshot(feed, snapshot);
+      await render();
+      expect(button("Ignore").disabled).toBe(true);
+      await search("Alpha");
+      expect(button("Ignore").disabled).toBe(false);
       return;
     }
     if (vector.name === "build table") {

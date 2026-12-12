@@ -40,7 +40,7 @@ pub(super) struct Provenance {
     pub(super) fields: BTreeMap<String, FieldContext>,
 }
 
-fn field_id(component: &BotCardComponent) -> Option<&str> {
+pub(super) fn field_id(component: &BotCardComponent) -> Option<&str> {
     match component.component.as_str() {
         "TextField" | "CheckBox" | "ChoicePicker" | "Slider" | "DateTimeInput" => {
             Some(component.id.as_str())
@@ -101,7 +101,7 @@ pub fn validate_for_rendering(
             if let Some(path) = binding(component) {
                 if graph.frozen_binding(path, placement) {
                     return Err(
-                        "Input bindings cannot change a frozen List template collection.".into(),
+                        "Input bindings cannot change a frozen List template collection or keyed Table. Use a literal value for repeated inputs.".into(),
                     );
                 }
                 let writable = parent_and_key(path).is_some_and(|(parent, _)| {

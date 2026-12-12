@@ -276,6 +276,7 @@ export const ja = {
   "conversation.card.table.page": "{pages} ページ中 {page} ページ目",
   "conversation.card.table.more": "追加のデータが必要な場合は Bot に依頼してください。",
   "conversation.card.table.filter": "行を絞り込む",
+  "conversation.card.table.actions": "操作",
   "conversation.card.table.reset": "表をリセット",
   "conversation.card.table.empty": "データがありません",
   "conversation.card.table.noMatches": "一致する行がありません",

@@ -143,19 +143,32 @@ pub(super) fn resolve(
         }
     };
     // Admission serializes this check with settling the selected request and recording work.
-    let available: bool = db
+    // Single-use groups share the empty scope even when a keyed button is chosen.
+    let item_key = submitted
+        .action
+        .as_deref()
+        .and_then(actions::ActionSubmission::item_key);
+    let available: Option<bool> = db
         .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM card_requests WHERE message_id = ?1 AND card_id = ?2
-         AND group_id = ?3 AND skipped = 0 AND (response_id IS NULL OR repeatable = 1))",
+            "SELECT skipped = 0 AND (response_id IS NULL OR repeatable = 1)
+             FROM card_requests WHERE message_id = ?1 AND card_id = ?2
+             AND group_id = ?3 AND item_key IN ('', ?4)",
         )?
         .query_row(
             params![
                 submitted.card.message_id,
                 submitted.card.card_id.as_bytes(),
-                rule.as_ref().map_or("", |rule| rule.group_id.as_str())
+                rule.as_ref().map_or("", |rule| rule.group_id.as_str()),
+                item_key
             ],
             |row| row.get(0),
-        )?;
+        )
+        .optional()?;
+    let Some(available) = available else {
+        return Ok(Err(
+            Rejection::InvalidSelection(actions::unavailable_item()),
+        ));
+    };
     if !available {
         return Ok(Err(Rejection::Closed));
     }
