@@ -94,6 +94,19 @@ fn snapshot(db: &Connection, id: Uuid) -> Result<Option<(Entry, Option<SecretVal
     Ok(Some((entry, read_credential(db, id)?)))
 }
 
+pub(super) fn resource_can_resume(
+    db: &Connection,
+    connection: Uuid,
+    scope_revision: i64,
+    uri: &str,
+) -> Result<bool> {
+    Ok(
+        snapshot(db, connection)?.is_some_and(|(entry, credential)| {
+            Authorization::can_resume(&entry, credential, scope_revision, uri)
+        }),
+    )
+}
+
 pub(super) fn resource_authorized(db: &Connection, authorization: &Authorization) -> Result<bool> {
     Ok(snapshot(db, authorization.connection())?
         .is_some_and(|(entry, credential)| authorization.matches(&entry, credential)))

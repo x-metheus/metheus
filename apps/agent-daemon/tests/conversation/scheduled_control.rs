@@ -143,6 +143,66 @@ async fn only_an_accepted_uncancelled_one_time_trigger_survives_downtime() {
 }
 
 #[tokio::test]
+async fn a_queued_resource_event_cannot_outlive_its_connection_authority() {
+    use crate::mcp::{Mcp, app};
+    use reqwest::Method;
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    let id = bot_id(&a);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let server = Mcp::start("find_item").await;
+    let connection = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let request = "Watch inventory://warehouse/status for stock changes.";
+    for bot in [id, bot_id(&b)] {
+        let (mut stream,call,saved) = chat_tool(&daemon,&client,bot,&mut provider,request,json!({
+            "action":"create","name":"Stock","instructions":request,"evidence":request,
+            "trigger":{"kind":"mcp_resource","connection":connection["id"],"uri":"inventory://warehouse/status"}
+        })).await;
+        assert!(saved["plan"]["id"].is_string(), "{saved}");
+        chat_reply(call, &mut stream, "Watching.").await;
+        server.subscribed().await;
+    }
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    let mut events = daemon.events(&client, bot_id(&b), 0).await;
+    server.update_inventory();
+    let call = provider.next().await;
+    assert_eq!(brief_data(&call)["kind"], "mcp_resource");
+    call.text("Stock changed.").await;
+    call.finish().await;
+    scheduled_result(&mut events).await;
+    let path = format!("/{}", connection["id"].as_str().unwrap());
+    let mut draft = server.draft();
+    draft["permission"] = json!("blocked");
+    let blocked = app(&daemon, Method::PUT, &path, Some(draft)).await;
+    assert_eq!(blocked["permission"], "blocked");
+    hook.accept(&daemon, &client, &json!(42)).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let run = provider.next().await;
+    assert_eq!(brief_data(&run), json!([42]));
+    assert_eq!(
+        plans(&daemon, &client, id)
+            .await
+            .iter()
+            .filter(|plan| plan["running"] == true)
+            .count(),
+        1
+    );
+    run.text("Webhook received.").await;
+    run.finish().await;
+    scheduled_result(&mut events).await;
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn file_events_keep_only_the_latest_change_through_a_paused_restart() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");

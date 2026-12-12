@@ -50,13 +50,26 @@ impl Authorization {
             && current_token(entry, credential).is_ok_and(|token| self.token == token)
     }
 
-    fn allows_uri(&self, uri: &str) -> bool {
-        valid_resource_uri(uri)
-            && self
-                .token
-                .as_ref()
-                .is_none_or(|token| !uri.contains(token.expose()))
+    /// An accepted update can outlive its stream. Recheck the saved account
+    /// and endpoint against the current grant without reopening the session.
+    pub(crate) fn can_resume(
+        entry: &Entry,
+        credential: Option<SecretValue>,
+        scope_revision: i64,
+        uri: &str,
+    ) -> bool {
+        entry.configuration.permission != Permission::Blocked
+            && entry.retry_scope_start() == scope_revision
+            && current_token(entry, credential).is_ok_and(|token| allowed_uri(uri, token.as_ref()))
     }
+
+    fn allows_uri(&self, uri: &str) -> bool {
+        allowed_uri(uri, self.token.as_ref())
+    }
+}
+
+fn allowed_uri(uri: &str, token: Option<&SecretValue>) -> bool {
+    valid_resource_uri(uri) && token.is_none_or(|token| !uri.contains(token.expose()))
 }
 
 fn current_token(

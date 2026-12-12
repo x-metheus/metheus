@@ -334,6 +334,20 @@ impl Plan {
         self.recurrence.is_some() || self.event.is_some()
     }
 
+    fn trigger_authorized(&self, db: &Connection) -> Result<bool> {
+        match self.event.as_ref().map(|event| &event.trigger) {
+            Some(EventTrigger::McpResource {
+                connection,
+                scope_revision,
+                uri,
+            }) => match scope_revision {
+                Some(scope) => super::mcp::resource_can_resume(db, *connection, *scope, uri),
+                None => Ok(false),
+            },
+            _ => Ok(true),
+        }
+    }
+
     pub(crate) fn registration(&self) -> Option<Registration> {
         let event = self.event.as_ref().filter(|_| self.enabled)?;
         Some(Registration {
@@ -423,7 +437,8 @@ pub(crate) fn computer_authorized(
     Ok(plan.enabled
         && plan.active_run == Some(*scope.run.as_bytes())
         && plan.request == scope.request
-        && plan.permission_mode == scope.mode)
+        && plan.permission_mode == scope.mode
+        && plan.trigger_authorized(db)?)
 }
 
 fn record_interrupted_run(
@@ -1187,7 +1202,7 @@ fn admit_pending(
         return Ok(None);
     }
     let inputs = pending::take(tx, plan.id)?;
-    if inputs.is_empty() {
+    if inputs.is_empty() || (admission == Admission::Handback && !plan.trigger_authorized(tx)?) {
         return Ok(None);
     }
     admit_run(
@@ -1317,6 +1332,9 @@ fn rerun(
     else {
         return Ok(None);
     };
+    if (after_handback || attempt.recheck.is_some()) && !plan.trigger_authorized(tx)? {
+        return Ok(None);
+    }
     attempt.rerun = true;
     let precheck = prechecks::interrupted(tx, interrupted)?;
     let mut task = plan.task();
