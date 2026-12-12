@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{
     AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, WINDOWS, native_tool,
 };
-use crate::agent::bot_computer::{CLICK, TYPE_TEXT, is_application};
+use crate::agent::bot_computer::{CLICK, TYPE_TEXT, browser, is_application};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
@@ -83,6 +83,7 @@ fn observed(
     };
     let name = request.call.function.name.as_str();
     if (is_application(name)
+        || browser::contains(name)
         || matches!(
             native_tool(name)
                 .or_else(|| super::computer_operation(name))
@@ -179,10 +180,11 @@ fn gate(
             .or_else(|| super::computer_operation(name))
             .unwrap_or(name);
         if decision.is_decided()
-            || !matches!(
-                operation,
-                Write::NAME | Edit::NAME | Shell::NAME | TYPE_TEXT | CLICK
-            )
+            || !(browser::sends(name)
+                || matches!(
+                    operation,
+                    Write::NAME | Edit::NAME | Shell::NAME | TYPE_TEXT | CLICK
+                ))
         {
             continue;
         }
@@ -256,6 +258,15 @@ fn gate(
         {
             Some(path) => format!("{name} {path}"),
             None => name.to_owned(),
+        };
+        // Show the destination origin without disclosing the form value or URL query.
+        let description = if browser::sends(name)
+            && let Some(url) = function.arguments.get("url").and_then(|v| v.as_str())
+            && let Ok(url) = url::Url::parse(url)
+        {
+            format!("{description} ({})", url.origin().ascii_serialization())
+        } else {
+            description
         };
         let store = desktops.store.clone();
         let job = runtime.0.spawn(async move {

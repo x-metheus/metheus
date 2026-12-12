@@ -283,7 +283,7 @@ fn project_directory(path: &str) -> bool {
     path.starts_with("projects/") && ordinary(path)
 }
 
-fn project_file(path: &str) -> bool {
+pub(super) fn project_file(path: &str) -> bool {
     path.rsplit_once('/')
         .is_some_and(|(parent, name)| project_directory(parent) && ordinary(name))
 }
