@@ -1,5 +1,6 @@
 mod approvals;
 pub mod autonomous_tasks;
+mod card_history;
 mod card_responses;
 mod connection;
 mod credential_requests;
@@ -161,6 +162,13 @@ impl Reply {
         self.parts.is_empty() && self.text.trim().is_empty()
     }
 
+    pub(crate) fn is_update_only(&self) -> bool {
+        self.text.trim().is_empty()
+            && self.parts.cards.is_empty()
+            && self.parts.attachments.is_empty()
+            && !self.parts.updates.is_empty()
+    }
+
     pub fn is_image_only(&self) -> bool {
         !self.parts.attachments.is_empty() && self.text.trim().is_empty()
     }
@@ -187,21 +195,23 @@ impl From<&str> for Reply {
 pub struct ReplyParts {
     pub attachments: Vec<Stored>,
     pub cards: Vec<CardPart>,
+    /// Replacements for committed cards, published at their original positions.
+    pub updates: Vec<CardPart>,
 }
 
 impl ReplyParts {
     pub fn is_empty(&self) -> bool {
-        self.attachments.is_empty() && self.cards.is_empty()
+        self.attachments.is_empty() && self.cards.is_empty() && self.updates.is_empty()
     }
 
-    pub fn has_interactive_card(&self) -> bool {
-        self.cards.iter().any(CardPart::is_interactive)
+    fn has_blocking_card(&self) -> bool {
+        self.cards.iter().any(CardPart::is_blocking)
     }
 
     fn background_summary(&self) -> Option<&str> {
         self.cards
             .iter()
-            .find(|card| card.is_interactive())
+            .find(|card| card.is_blocking())
             .or_else(|| self.cards.first())
             .and_then(|card| card.description_lines().next())
     }
@@ -619,7 +629,13 @@ impl Store {
                     }
                     MessageInput::Text { request_id: None, .. } => None,
                     MessageInput::Card(submitted) => {
-                        card_responses::receipt(&transaction, bot, submitted.request_id)?
+                        if let Some((receipt, fingerprint)) = card_responses::receipt(&transaction, bot, submitted.request_id)? {
+                            if fingerprint != Some(submitted.fingerprint(&transaction)?) {
+                                return Ok(Admission::CardRejected(CardRejection::RequestConflict));
+                            }
+                            return Ok(Admission::Replay(receipt));
+                        }
+                        None
                     }
                 };
                 if let Some(receipt) = receipt {
@@ -642,12 +658,14 @@ impl Store {
                     MessageInput::Text { request_id, text, submissions } => (request_id, text, submissions, None),
                     MessageInput::Card(submitted) => {
                         let request_id = submitted.request_id;
+                        let revision = submitted.revision();
+                        let fingerprint = submitted.fingerprint(&transaction)?;
                         match card_responses::resolve(&transaction, bot, submitted)? {
                             Ok(response) => (
                                 None,
                                 String::new(),
                                 Vec::new(),
-                                Some((request_id, response)),
+                                Some((request_id, response, revision, fingerprint)),
                             ),
                             Err(reason) => return Ok(Admission::CardRejected(reason)),
                         }
@@ -687,18 +705,22 @@ impl Store {
                         attachment.metadata.id,
                     )?;
                 }
-                let card_response = if let Some((request_id, response)) = card {
+                let card_response = if let Some((request_id, resolved, revision, fingerprint)) = card {
+                    let response = &resolved.response;
                     transaction.execute(
-                        "INSERT INTO card_responses (message_id, bot_id, request_id, response)
-                         VALUES (?1, ?2, ?3, ?4)",
+                        "INSERT INTO card_responses (message_id, bot_id, request_id, response, displayed_revision, request_fingerprint)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             message_id,
                             bot.as_bytes(),
                             request_id.as_bytes(),
-                            serde_json::to_string(&response)?
+                            serde_json::to_string(response)?,
+                            revision,
+                            fingerprint,
                         ],
                     )?;
-                    let message = Message::from_card_response(message_id, response);
+                    timeline::answer_card(&transaction, bot, &resolved, message_id)?;
+                    let message = Message::from_card_response(message_id, resolved.response);
                     events::append(
                         &transaction,
                         bot,
@@ -707,9 +729,9 @@ impl Store {
                     )?;
                     message.card_response
                 } else {
+                    timeline::skip_cards(&transaction, bot)?;
                     None
                 };
-                timeline::close_cards(&transaction, bot, None)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(sender) = desktop {
                     transaction.execute(
@@ -802,6 +824,24 @@ impl Store {
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, i64)> {
+        anyhow::ensure!(
+            !reply.is_update_only(),
+            "updates alone have no new message ID"
+        );
+        let (event, id) = self
+            .commit_turn(bot, turn_id, Some(reply), duties, work)
+            .await?;
+        Ok((event, id.context("expected a committed message")?))
+    }
+
+    pub(crate) async fn commit_turn(
+        &self,
+        bot: Uuid,
+        turn_id: Uuid,
+        reply: Option<Reply>,
+        duties: Option<crate::duties::Update>,
+        work: work::Settlement,
+    ) -> Result<(ConversationEvent, Option<i64>)> {
         let committed = self
             .run_turn_settlement(bot, turn_id, move |db| {
                 let transaction = db.connection.transaction()?;
@@ -810,8 +850,20 @@ impl Store {
                 } else {
                     ReplyOrigin::Chat(turn_id)
                 };
-                let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
-                    .context("chat reply has no text or staged parts")?;
+                if let Some(reply) = &reply {
+                    for update in &reply.parts.updates {
+                        card_history::replace(&transaction, bot, update)?;
+                    }
+                }
+                let (event, id) = if let Some(reply) = reply.filter(|reply| !reply.is_update_only())
+                {
+                    let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
+                        .context("chat reply has no text or staged parts")?;
+                    (event, Some(id))
+                } else {
+                    let data = serde_json::json!({ "turnId": turn_id }).to_string();
+                    (events::append(&transaction, bot, "settled", data)?, None)
+                };
                 let finished = finish_chat_work(&transaction, bot, turn_id, duties, work)?;
                 transaction.commit()?;
                 Ok((
@@ -824,6 +876,7 @@ impl Store {
         Ok(committed)
     }
 
+    #[cfg(test)]
     pub(crate) async fn settle_reply_without_message(
         &self,
         bot: Uuid,
@@ -831,18 +884,9 @@ impl Store {
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<ConversationEvent> {
-        let event = self
-            .run_turn_settlement(bot, turn_id, move |db| {
-                let tx = db.connection.transaction()?;
-                let data = serde_json::json!({ "turnId": turn_id }).to_string();
-                let event = events::append(&tx, bot, "settled", data)?;
-                let finished = finish_chat_work(&tx, bot, turn_id, duties, work)?;
-                tx.commit()?;
-                Ok((event, events::ActivitySettlement::WorkFinished(finished)))
-            })
-            .await?;
-        self.events_changed();
-        Ok(event)
+        self.commit_turn(bot, turn_id, None, duties, work)
+            .await
+            .map(|(event, _)| event)
     }
 
     pub fn user_memory(&self) -> &CurrentMemory {
@@ -1016,7 +1060,7 @@ fn settle_reply(
         return Ok(None);
     }
     let id = insert_message(tx, bot, Role::Assistant, &reply.text)?;
-    let position = timeline::insert_message(tx, bot, id, !reply.parts.has_interactive_card())?;
+    let position = timeline::insert_message(tx, bot, id, !reply.parts.has_blocking_card())?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;
@@ -1026,6 +1070,21 @@ fn settle_reply(
             "INSERT INTO message_cards (message_id, cards) VALUES (?1, ?2)",
             params![id, serde_json::to_string(&reply.parts.cards)?],
         )?;
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for card in &reply.parts.cards {
+            for request in card.requests() {
+                insert.execute(params![
+                    id,
+                    card.id().as_bytes(),
+                    request.group_id,
+                    request.item_key,
+                    request.blocking,
+                    request.repeatable
+                ])?;
+            }
+        }
     }
     let mut message = tx
         .prepare_cached(&format!(

@@ -119,6 +119,12 @@ pub struct Work {
 #[serde(rename_all = "camelCase")]
 pub struct CardState {
     pub card_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_request_id: Option<Uuid>,
     pub outcome: CardOutcome,
 }
 
@@ -160,43 +166,92 @@ pub(super) fn skip_unsupported_catalog_cards(db: &mut Connection) -> Result<()> 
     let tx = db.transaction()?;
     let pending = tx
         .prepare(
-            "SELECT t.bot_id, t.position, c.message_id, c.cards FROM conversation_timeline t
+            "SELECT t.bot_id, c.message_id, c.cards FROM conversation_timeline t
              JOIN message_cards c ON c.message_id = t.message_id
-             WHERE t.kind = 'message' AND t.settled = 0 ORDER BY t.position",
+             WHERE t.kind = 'message' AND EXISTS (
+                 SELECT 1 FROM card_requests q WHERE q.message_id = c.message_id AND q.skipped = 0
+                 AND (q.response_id IS NULL OR q.repeatable = 1)
+             ) ORDER BY t.position",
         )?
         .query_map([], |row| {
             let bot = Uuid::from_bytes(row.get(0)?);
-            let position = row.get(1)?;
-            let cards = super::card_responses::read_cards(row, 3, row.get(2)?)?;
-            Ok((bot, position, cards))
+            let id = row.get(1)?;
+            let cards = super::card_responses::read_cards(row, 2, id)?;
+            Ok((bot, id, cards))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (bot, position, cards) in pending {
-        // The unsettled item records whether the original catalog offered a response.
-        if cards.is_none_or(|cards| cards.iter().any(has_unsupported_catalog)) {
-            close_cards(&tx, bot, Some(position))?;
+    for (bot, id, cards) in pending {
+        if let Some(cards) = cards {
+            let mut unsupported = cards
+                .iter()
+                .filter(|card| has_unsupported_catalog(card))
+                .peekable();
+            if unsupported.peek().is_none() {
+                continue;
+            }
+            for card in unsupported {
+                tx.execute(
+                    "UPDATE card_requests SET skipped = 1 WHERE message_id = ?1 AND card_id = ?2 AND (response_id IS NULL OR repeatable = 1)",
+                    params![id, card.id().as_bytes()],
+                )?;
+            }
+        } else {
+            tx.execute("UPDATE card_requests SET skipped = 1 WHERE message_id = ?1 AND (response_id IS NULL OR repeatable = 1)", [id])?;
         }
+        publish_card_states(&tx, bot, id)?;
     }
     tx.commit()?;
     Ok(())
 }
 
-pub(super) fn close_cards(db: &Connection, bot: Uuid, position: Option<i64>) -> Result<()> {
-    // Read the outcomes after associating any new Card Response with its message.
-    let mut positions = db
+pub(super) fn answer_card(
+    db: &Connection,
+    bot: Uuid,
+    answer: &super::card_responses::Resolved,
+    response: i64,
+) -> Result<()> {
+    let card = answer.response.card;
+    let updated = db
         .prepare_cached(
-            "UPDATE conversation_timeline SET settled = 1
-         WHERE bot_id = ?1 AND settled = 0 AND kind = 'message'
-             AND (?2 IS NULL OR position = ?2)
-             AND EXISTS (SELECT 1 FROM messages WHERE id = message_id AND role = 1)
-         RETURNING position",
+            "UPDATE card_requests SET response_id = ?3 WHERE message_id = ?1 AND card_id = ?2
+         AND group_id = ?4 AND item_key = ?5 AND skipped = 0 AND (response_id IS NULL OR repeatable = 1)",
         )?
-        .query_map(params![bot.as_bytes(), position], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    positions.sort_unstable();
-    for position in positions {
-        publish_item(db, bot, position, true)?;
+        .execute(params![
+            card.message_id,
+            card.card_id.as_bytes(),
+            response,
+            answer.response.group_id(),
+            answer.request_key
+        ])?;
+    anyhow::ensure!(updated == 1, "selected card request was no longer open");
+    publish_card_states(db, bot, card.message_id)
+}
+
+pub(super) fn skip_cards(db: &Connection, bot: Uuid) -> Result<()> {
+    let ids = db.prepare_cached(
+        "UPDATE card_requests SET skipped = 1 WHERE skipped = 0 AND response_id IS NULL
+         AND (group_id = '' OR blocking = 1)
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.id = card_requests.message_id AND m.bot_id = ?1)
+         RETURNING message_id",
+    )?.query_map([bot.as_bytes()], |row| row.get(0))?
+        .collect::<rusqlite::Result<std::collections::BTreeSet<i64>>>()?;
+    for id in ids {
+        publish_card_states(db, bot, id)?;
     }
+    Ok(())
+}
+
+// Availability is per request. The timeline flag only controls outstanding attention.
+pub(super) fn publish_card_states(db: &Connection, bot: Uuid, id: i64) -> Result<()> {
+    let position = db
+        .prepare_cached(
+            "UPDATE conversation_timeline SET settled = NOT EXISTS (
+             SELECT 1 FROM card_requests WHERE message_id = ?1 AND blocking = 1
+             AND skipped = 0 AND response_id IS NULL
+         ) WHERE message_id = ?1 RETURNING position",
+        )?
+        .query_row([id], |row| row.get(0))?;
+    publish_item(db, bot, position, true)?;
     Ok(())
 }
 
@@ -412,7 +467,7 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
     let content = match (kind.as_str(), message_id, data.as_deref()) {
-        ("message", Some(id), _) => read_message(db, id, settled, configured)?,
+        ("message", Some(id), _) => read_message(db, id, configured)?,
         ("approval", _, Some(data)) => Content::Approval {
             approval: serde_json::from_str(data)?,
         },
@@ -428,7 +483,7 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
     })
 }
 
-fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Result<Content> {
+fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
     let (mut message, status, problem): (_, Option<String>, _) = db
         .prepare_cached(&format!(
         // A failed Run may be waiting for the Bot or another Delegation to finish.
@@ -450,33 +505,32 @@ fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Re
         status,
         problem,
     });
-    let mut response = if settled
-        && message
-            .cards
-            .iter()
-            .any(|card| has_unsupported_catalog(card) || card.is_interactive())
-    {
-        db.prepare_cached(
-            "SELECT r.response FROM messages next LEFT JOIN card_responses r ON r.message_id = next.id
-             WHERE next.bot_id = (SELECT bot_id FROM messages WHERE id = ?1)
-               AND next.id > ?1 AND next.role = 0 ORDER BY next.id LIMIT 1",
-        )?.query_row([id], |row| super::card_responses::read_json::<CardResponse>(row, 0)).optional()?.flatten()
+    let card_states = if message.cards.is_empty() {
+        Vec::new()
     } else {
-        None
+        db.prepare_cached(
+            "SELECT q.card_id, q.skipped, r.response, NULLIF(q.group_id, ''),
+                    CASE WHEN q.repeatable = 1 THEN r.request_id END, NULLIF(q.item_key, '') FROM card_requests q
+             LEFT JOIN card_responses r ON r.message_id = q.response_id
+             WHERE q.message_id = ?1 ORDER BY q.rowid",
+        )?
+        .query_map([id], |row| {
+            let card_id = Uuid::from_bytes(row.get(0)?);
+            let outcome = match super::card_responses::read_json(row, 2)? {
+                Some(response) => CardOutcome::Closed(response),
+                None if row.get(1)? => CardOutcome::Status(CardStatus::Skipped),
+                None => CardOutcome::Status(CardStatus::Pending),
+            };
+            Ok(CardState {
+                card_id,
+                group_id: row.get(3)?,
+                item_key: row.get(5)?,
+                repeat_request_id: row.get::<_, Option<[u8; 16]>>(4)?.map(Uuid::from_bytes),
+                outcome,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let mut card_states = Vec::new();
-    for card in &message.cards {
-        let card_id = card.id();
-        let outcome = match response
-            .take_if(|response| response.card.message_id == id && response.card.card_id == card_id)
-        {
-            Some(response) => CardOutcome::Closed(response),
-            None if !card.is_interactive() => continue,
-            None if settled => CardOutcome::Status(CardStatus::Skipped),
-            None => CardOutcome::Status(CardStatus::Pending),
-        };
-        card_states.push(CardState { card_id, outcome });
-    }
     Ok(Content::Message {
         message,
         work,
@@ -501,11 +555,11 @@ mod tests {
         let store = Store::open(file.path())?;
         let bot = store.create_bot("Test".into()).await?.id;
         let version = crate::cards::catalog_version();
-        let card = |version, component| {
-            let id = Uuid::new_v4();
+        let card = |id: Uuid, version, component| {
             json!([{
                 "kind": "bot_card", "id": id, "summary": "Fixture",
-                "catalogVersion": version, "messages": [
+                "responses": [{"componentId": "root", "groupId": "confirm", "blocking": true, "lifetime": "single_use"}],
+                "catalogVersion": version, "revision": 1, "messages": [
                     {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
                     {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
                         {"id": "root", "component": component, "child": "label", "action": {"event": {"name": "confirm"}}},
@@ -517,20 +571,30 @@ mod tests {
             .to_string()
         };
         let cases = [
-            ("Unknown card shape", "[{\"kind\":\"unknown\"}]".to_owned()),
-            ("Old response component", card(0, "OldButton")),
-            ("Newer catalog", card(version + 1, "Button")),
-            ("Current catalog", card(version, "Button")),
+            ("Unknown card shape", None),
+            ("Old response component", Some((0, "OldButton"))),
+            ("Newer catalog", Some((version + 1, "Button"))),
+            ("Current catalog", Some((version, "Button"))),
         ];
         store
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                for (text, cards) in cases {
+                for (text, definition) in cases {
+                    let card_id = Uuid::new_v4();
+                    let cards = match definition {
+                        Some((version, component)) => card(card_id, version, component),
+                        None => json!([{"kind": "unknown"}]).to_string(),
+                    };
                     let id = super::super::insert_message(&tx, bot, Role::Assistant, text)?;
                     super::insert_message(&tx, bot, id, false)?;
                     tx.execute(
-                        "INSERT INTO message_cards VALUES (?1, ?2)",
+                        "INSERT INTO message_cards (message_id, cards) VALUES (?1, ?2)",
                         params![id, cards],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
+                         VALUES (?1, ?2, 'confirm', '', 1, 0)",
+                        params![id, card_id.as_bytes()],
                     )?;
                 }
                 tx.commit()?;
@@ -545,10 +609,15 @@ mod tests {
         assert_eq!(items.len(), 4);
         assert_eq!(items[0]["message"]["text"], "Unknown card shape");
         assert!(items[0]["message"].get("cards").is_none());
+        assert!(items[0].get("cardStates").is_none());
         for item in &items[..3] {
             assert_eq!(item["settled"], true, "{}", item["message"]["text"]);
         }
+        for item in &items[1..3] {
+            assert_eq!(item["cardStates"][0]["outcome"], "skipped");
+        }
         assert_eq!(items[3]["settled"], false);
+        assert_eq!(items[3]["cardStates"][0]["outcome"], "pending");
         Ok(())
     }
 
@@ -587,7 +656,7 @@ mod tests {
                     text: String::new(),
                     parts: ReplyParts {
                         cards: vec![serde_json::from_value(json!({
-                            "kind": "question", "id": card, "question": {
+                            "kind": "question", "id": card, "blocking": true, "question": {
                                 "id": "tone", "prompt": "Which tone?", "kind": "single",
                                 "options": [{"id": "formal", "label": "Formal"}]
                             }
@@ -675,6 +744,7 @@ mod tests {
                 let tx = db.connection.transaction()?;
                 let message =
                     super::super::insert_message(&tx, bot, Role::User, "Skip the question")?;
+                super::skip_cards(&tx, bot)?;
                 let submission = serde_json::from_value(json!({
                     "requestId": Uuid::new_v4(),
                     "card": {"messageId": question_message, "cardId": card},
@@ -682,9 +752,8 @@ mod tests {
                 }))?;
                 assert!(
                     matches!(resolve(&tx, bot, submission)?, Err(Rejection::Closed)),
-                    "the later user message should close the question before its item is settled"
+                    "the later user message should close the question"
                 );
-                super::close_cards(&tx, bot, None)?;
                 super::insert_message(&tx, bot, message, true)?;
                 tx.commit()?;
                 Ok(())

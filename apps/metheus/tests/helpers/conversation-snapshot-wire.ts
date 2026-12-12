@@ -29,6 +29,7 @@ export const conversationSnapshot = {
           {
             "kind": "question",
             "id": "00000000-0000-0000-0000-000000000002",
+            "blocking": true,
             "question": {
               "id": "tone",
               "prompt": "Which tone?",

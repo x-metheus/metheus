@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use metheus_protocol::bot_card::BotCardComponent;
 use serde_json::Value;
 
-use super::actions::is_response_button;
+use super::RenderError;
+use super::actions::{is_response_button, resolve_text};
 
 /// Nesting limit for component references and component JSON in the renderer.
 pub const MAX_COMPONENT_DEPTH: usize = 50;
@@ -59,7 +60,7 @@ fn a2ui_pointer<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
     })
 }
 
-fn overlaps(left: &str, right: &str) -> bool {
+pub(super) fn overlaps(left: &str, right: &str) -> bool {
     segments(left)
         .zip(segments(right))
         .all(|(left, right)| left == right)
@@ -90,49 +91,10 @@ fn list_template(component: &BotCardComponent) -> Option<&Value> {
         .filter(|children| component.component == "List" && children.is_object())
 }
 
-/// Checks for a rendered response button in a card validated at creation.
-pub(super) fn has_rendered_response_button(components: &[BotCardComponent], data: &Value) -> bool {
-    if !components.iter().any(is_response_button) {
-        return false;
-    }
-    // Validation guarantees every component is reachable. Only a template can render zero copies.
-    if !components
-        .iter()
-        .any(|component| list_template(component).is_some())
-    {
-        return true;
-    }
-
-    let mut unvisited: HashMap<_, _> = components
-        .iter()
-        .map(|component| (component.id.as_str(), component))
-        .collect();
-    let mut pending = vec!["root"];
-    while let Some(id) = pending.pop() {
-        let Some(component) = unvisited.remove(id) else {
-            continue;
-        };
-        if is_response_button(component) {
-            return true;
-        }
-        pending.extend(static_children(component));
-        if let Some(template) = list_template(component)
-            && let Some(child) = template["componentId"].as_str()
-            && let Some(path) = template["path"].as_str()
-            && a2ui_pointer(data, path)
-                .and_then(Value::as_array)
-                .is_some_and(|items| !items.is_empty())
-        {
-            pending.push(child);
-        }
-    }
-    false
-}
-
 #[derive(Clone, Copy)]
 struct Template<'a> {
     list: &'a str,
-    child: &'a str,
+    row_key: Option<&'a str>,
     path: &'a str,
     items: &'a [Value],
 }
@@ -148,12 +110,25 @@ impl<'a> Placement<'a> {
         self.template.map(|template| template.items)
     }
 
+    pub(super) fn keyed_items(&self) -> impl Iterator<Item = (&'a str, &'a Value)> {
+        let field = self.template.and_then(|template| template.row_key);
+        self.items()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(move |item| Some((item.get(field?)?.as_str()?, item)))
+    }
+
     pub fn scopes(&self, root: &'a Value) -> impl Iterator<Item = DataScope<'a>> {
         self.outside
             .then_some(None)
             .into_iter()
             .chain(self.items().unwrap_or_default().iter().map(Some))
             .map(move |item| DataScope::new(root, item))
+    }
+
+    pub(super) fn identity(&self) -> Option<(&'a str, &'a str, &'a str)> {
+        let template = self.template?;
+        Some((template.list, template.path, template.row_key?))
     }
 
     pub(super) fn list(&self) -> Option<&'a str> {
@@ -169,6 +144,14 @@ pub struct Graph<'a> {
 
 impl<'a> Graph<'a> {
     pub fn build(components: &'a [BotCardComponent], data: &'a Value) -> Result<Self, String> {
+        Self::for_rendering(components, data).map_err(|error| error.message)
+    }
+
+    /// Retain catalog information for failures detected before staging.
+    pub fn for_rendering(
+        components: &'a [BotCardComponent],
+        data: &'a Value,
+    ) -> Result<Self, RenderError> {
         let mut graph = Self {
             components: HashMap::with_capacity(components.len()),
             templates: HashMap::new(),
@@ -177,31 +160,63 @@ impl<'a> Graph<'a> {
         for component in components {
             let id = component.id.as_str();
             graph.components.insert(id, component);
-            if let Some(children) = list_template(component) {
-                let child = children
-                    .get("componentId")
-                    .and_then(Value::as_str)
-                    .ok_or("A List template needs a component ID.")?;
-                let path = children
-                    .get("path")
-                    .and_then(Value::as_str)
+            let invalid =
+                |message: String| RenderError::for_component(&component.component, message);
+            let binding = if let Some(children) = list_template(component) {
+                if !children["componentId"].is_string() {
+                    return Err(invalid("A List template needs a component ID.".into()));
+                }
+                Some(&children["path"])
+            } else if component.component == "Table" && component.property("rowActions").is_array()
+            {
+                if !component.property("rowKey").is_string() {
+                    return Err(invalid("Table rowActions require rowKey.".into()));
+                }
+                Some(&component.property("rows")["@path"])
+            } else {
+                None
+            };
+            if let Some(binding) = binding {
+                let path = binding
+                    .as_str()
                     .filter(|path| !matches!(*path, "" | ".") && valid_pointer(path, true))
-                    .ok_or("A List template needs a valid JSON pointer to an array.")?;
+                    .ok_or_else(|| {
+                        invalid("A template needs a valid JSON pointer to an array.".into())
+                    })?;
                 let items = a2ui_pointer(data, path)
                     .and_then(Value::as_array)
                     .ok_or_else(|| {
-                        format!("List '{id}' template path must resolve to an array.")
+                        invalid(format!(
+                            "{} '{id}' template path must resolve to an array.",
+                            component.component
+                        ))
                     })?;
                 if items.len() > MAX_LIST_ITEMS {
-                    return Err(format!(
-                        "List '{id}' may render at most {MAX_LIST_ITEMS} items."
-                    ));
+                    return Err(invalid(format!(
+                        "{} '{id}' may render at most {MAX_LIST_ITEMS} items.",
+                        component.component
+                    )));
+                }
+                let row_key = component.property("rowKey").as_str();
+                if let Some(field) = row_key {
+                    let mut seen = HashSet::new();
+                    if field.trim().is_empty()
+                        || !items.iter().all(|item| {
+                            item.get(field)
+                                .and_then(Value::as_str)
+                                .is_some_and(|key| !key.trim().is_empty() && seen.insert(key))
+                        })
+                    {
+                        return Err(invalid(format!(
+                            "'{id}' rowKey values must be unique nonempty strings."
+                        )));
+                    }
                 }
                 graph.templates.insert(
                     id,
                     Template {
                         list: id,
-                        child,
+                        row_key,
                         path,
                         items,
                     },
@@ -209,15 +224,47 @@ impl<'a> Graph<'a> {
             }
         }
         if !graph.components.contains_key("root") {
-            return Err("A Bot Card must have a component with the ID 'root'.".into());
+            return Err("A Bot Card must have a component with the ID 'root'."
+                .to_owned()
+                .into());
         }
         let root = graph.visit("root", 1, &mut HashSet::new(), &mut HashMap::new())?;
         if root.instances > MAX_RENDERED_COMPONENTS {
             return Err(format!(
                 "A Bot Card may render at most {MAX_RENDERED_COMPONENTS} component instances."
-            ));
+            )
+            .into());
         }
         graph.place("root", None)?;
+        for component in components {
+            if let Some(actions) = component.property("rowActions").as_array() {
+                for id in actions.iter().filter_map(Value::as_str) {
+                    if !graph
+                        .components
+                        .get(id)
+                        .is_some_and(|child| child.component == "Button")
+                    {
+                        return Err(RenderError::for_component(
+                            "Table",
+                            "Table rowActions must reference Buttons.",
+                        ));
+                    }
+                }
+            }
+            if let Some(placement) = graph.placements.get(component.id.as_str())
+                && let Some(template) = placement.template
+                && (component.component == "Button" || super::forms::field_id(component).is_some())
+                && (template.row_key.is_none() || placement.outside)
+            {
+                return Err(RenderError::for_component(
+                    &graph.components[template.list].component,
+                    format!(
+                        "Repeated controls require rowKey and cannot also render outside '{}'.",
+                        template.list
+                    ),
+                ));
+            }
+        }
         if let Some(id) = components
             .iter()
             .map(|component| component.id.as_str())
@@ -225,9 +272,70 @@ impl<'a> Graph<'a> {
         {
             return Err(format!(
                 "Component '{id}' is an orphan. Every component must be reachable from root."
-            ));
+            )
+            .into());
         }
         Ok(graph)
+    }
+
+    /// Walk the rendered order, including each bound list item. Omit the whole list
+    /// if a partial account could change the meaning of an ordinal reference.
+    pub(super) fn ordered_choices(
+        components: &'a [BotCardComponent],
+        root: &'a Value,
+    ) -> Option<Vec<Value>> {
+        if !components
+            .iter()
+            .any(|c| matches!(c.component.as_str(), "Button" | "ChoicePicker"))
+        {
+            return Some(Vec::new());
+        }
+        let graph = Self::build(components, root).ok()?;
+        let mut pending = vec![("root", DataScope::new(root, None))];
+        let mut choices = Vec::new();
+        let mut remaining = 2048_usize;
+        while let Some((id, data)) = pending.pop() {
+            let component = graph.components[id];
+            let mut labels = Vec::new();
+            match component.component.as_str() {
+                "Button" => {
+                    let child = graph
+                        .components
+                        .get(component.property("child").as_str()?)?;
+                    labels.push(resolve_text(child.property("text"), data)?);
+                }
+                "ChoicePicker" => {
+                    // Many options may reference the same long bound value. Check before copying it.
+                    let mut available = remaining;
+                    for option in component.property("options").as_array()? {
+                        let label = resolve_text(&option["label"], data)?;
+                        available = available.checked_sub(label.len() + 1)?;
+                        labels.push(label);
+                    }
+                }
+                _ => {
+                    let start = pending.len();
+                    if let Some(template) = graph.templates.get(id) {
+                        for item in template.items {
+                            let scope = DataScope::new(root, Some(item));
+                            pending.extend(graph.edges(id).map(|(child, _)| (child, scope)));
+                        }
+                    } else {
+                        pending.extend(static_children(component).map(|child| (child, data)));
+                    }
+                    pending[start..].reverse();
+                    continue;
+                }
+            }
+            let mut choice = serde_json::json!({"id": id, "labels": labels});
+            if let Some(item) = data.item {
+                let field = graph.placement(id).template?.row_key?;
+                choice["itemKey"] = item.get(field)?.clone();
+            }
+            remaining = remaining.checked_sub(choice.to_string().len())?;
+            choices.push(choice);
+        }
+        Some(choices)
     }
 
     pub fn placement(&self, id: &str) -> &Placement<'a> {
@@ -235,29 +343,55 @@ impl<'a> Graph<'a> {
     }
 
     pub(super) fn frozen_binding(&self, path: &str, placement: &Placement<'_>) -> bool {
-        // A relative write edits the current item. Replacing an ancestor can also replace a collection.
-        (placement.template.is_some() && !path.starts_with('/'))
+        // A repeated binding would either edit the committed record or give every row
+        // the same writable root slot. Literal inputs keep a separate draft per key.
+        placement.template.is_some()
             || self
                 .templates
                 .values()
                 .any(|template| overlaps(path, template.path))
+            || self.components.values().any(|component| {
+                component.component == "Table"
+                    && component.property("rowKey").is_string()
+                    && component.property("rows")["@path"]
+                        .as_str()
+                        .is_some_and(|rows| overlaps(path, rows))
+            })
+    }
+
+    pub(super) fn renders_button(&self, id: &str) -> bool {
+        self.components
+            .get(id)
+            .is_some_and(|button| is_response_button(button))
+            && self.placements.get(id).is_some_and(|placement| {
+                placement.outside || placement.items().is_some_and(|items| !items.is_empty())
+            })
     }
 
     pub(super) fn is_interactive(&self) -> bool {
-        self.components.iter().any(|(id, component)| {
-            let placement = self.placement(id);
-            (placement.outside || placement.items().is_some_and(|items| !items.is_empty()))
-                && is_response_button(component)
-        })
+        self.components.keys().any(|id| self.renders_button(id))
     }
 
     fn edges(&self, id: &str) -> impl Iterator<Item = (&'a str, usize)> + use<'a> {
         let component = self.components[id];
-        static_children(component).map(|child| (child, 1)).chain(
-            self.templates
-                .get(id)
-                .map(|template| (template.child, template.items.len())),
-        )
+        let count = self
+            .templates
+            .get(id)
+            .map_or(1, |template| template.items.len());
+        let repeated = list_template(component)
+            .and_then(|children| children["componentId"].as_str())
+            .into_iter()
+            .chain(
+                component
+                    .property("rowActions")
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+        static_children(component)
+            .map(|child| (child, 1))
+            .chain(repeated.map(move |child| (child, count)))
     }
 
     fn place(&mut self, id: &'a str, template: Option<Template<'a>>) -> Result<(), String> {
@@ -338,31 +472,33 @@ struct Topology {
 mod tests {
     use serde_json::json;
 
-    use super::has_rendered_response_button;
+    use super::Graph;
 
     #[test]
     fn response_button_must_render_at_least_once() {
         let mut components = [
             json!({"id": "root", "component": "Column", "children": ["list"]}),
-            json!({"id": "list", "component": "List", "children": {"componentId": "button", "path": "/mail~1items"}}),
+            json!({"id": "list", "component": "List", "rowKey": "id", "children": {"componentId": "button", "path": "/mail~1items"}}),
             json!({"id": "button", "component": "Button", "child": "label", "action": {"event": {"name": "archive"}}}),
             json!({"id": "label", "component": "Text", "text": "Archive"}),
         ].map(|component| serde_json::from_value(component).unwrap());
         let empty = json!({"mail/items": []});
-        let populated = json!({"mail/items": [{}]});
+        let populated = json!({"mail/items": [{"id":"msg"}]});
         assert!(
-            !has_rendered_response_button(&components, &empty),
+            !Graph::build(&components, &empty).unwrap().is_interactive(),
             "an empty template renders no button"
         );
         assert!(
-            has_rendered_response_button(&components, &populated),
+            Graph::build(&components, &populated)
+                .unwrap()
+                .is_interactive(),
             "a populated template renders its button"
         );
 
         components[0].properties["children"] = json!(["list", "button"]);
         assert!(
-            has_rendered_response_button(&components, &empty),
-            "the button also renders outside the empty template"
+            Graph::build(&components, &empty).is_err(),
+            "a repeated control cannot double as a static action"
         );
     }
 }

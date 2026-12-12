@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use metheus_protocol::{
     Problem,
@@ -15,17 +15,63 @@ use super::{BotAuthored, CardLink, CardResponse, Selection};
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionSelection {
-    component_id: ComponentId,
+    pub(crate) component_id: ComponentId,
+    pub(crate) group_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
-    pub(super) item_index: Option<usize>,
+    pub(crate) item_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ActionSubmission {
-    component_id: ComponentId,
-    item_index: Option<usize>,
+    version: String,
+    action: Action,
+}
+
+impl ActionSubmission {
+    pub(crate) fn item_key(&self) -> Option<&str> {
+        self.action.metadata.extensions.metheus.item_key.as_deref()
+    }
+
+    pub(crate) fn revision(&self) -> u32 {
+        self.action.metadata.extensions.metheus.revision
+    }
+
+    pub(crate) fn component_id(&self) -> &str {
+        self.action.source_component_id.as_str()
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Action {
+    surface_id: uuid::Uuid,
+    source_component_id: ComponentId,
+    name: String,
+    user_message: Option<String>,
+    context: serde_json::Map<String, Value>,
+    #[serde(rename = "timestamp")]
+    _timestamp: chrono::DateTime<chrono::FixedOffset>,
+    metadata: ActionMetadata,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ActionMetadata {
+    extensions: ActionExtensions,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ActionExtensions {
+    metheus: MetheusAction,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MetheusAction {
+    revision: u32,
+    item_key: Option<String>,
     #[serde(default)]
     values: BTreeMap<String, Value>,
 }
@@ -36,6 +82,8 @@ pub(crate) struct ActionSubmission {
 pub struct ActionContext {
     action_name: String,
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -59,11 +107,15 @@ fn resolve_context(value: &Value, data: DataScope<'_>) -> Result<Value, &'static
     Ok(match value {
         Value::Object(fields) => {
             if let Some(path) = fields.get("@path") {
-                return path
+                let value = path
                     .as_str()
                     .and_then(|path| data.pointer(path))
-                    .cloned()
-                    .ok_or("Action context binding is missing from the data model.");
+                    .ok_or("Action context binding is missing from the data model.")?;
+                // Compare identity so a template's current record remains valid.
+                if std::ptr::eq(value, data.root) {
+                    return Err("Action context cannot include the entire data model.");
+                }
+                return Ok(value.clone());
             }
             if fields.contains_key("@call") {
                 return Err("Action context accepts literals and data bindings.");
@@ -119,12 +171,14 @@ pub fn resolve(
         .as_str()
         .filter(|name| !name.trim().is_empty())
         .ok_or("An action event needs a nonblank name.")?;
-    if event
+    let user_message = event
         .get("userMessage")
-        .is_some_and(|value| resolve_text(value, data).is_none())
-    {
-        return Err("Action userMessage must resolve to text.");
-    }
+        .map(|value| {
+            resolve_text(value, data)
+                .map(str::to_owned)
+                .ok_or("Action userMessage must resolve to text.")
+        })
+        .transpose()?;
     let context = event
         .get("context")
         .map(|value| {
@@ -137,15 +191,149 @@ pub fn resolve(
     Ok(Some(ActionContext {
         action_name: name.to_owned(),
         label: label.to_owned(),
+        user_message,
         context,
         prefilled_values: BTreeMap::new(),
         fields: BTreeMap::new(),
     }))
 }
 
+pub(crate) fn unavailable_item() -> ValidationError {
+    ValidationError::new(
+        Problem::CardItemUnavailable,
+        "The selected record is unavailable. Review the latest Bot Card.",
+    )
+    .at("action.itemKey")
+}
+
+pub(crate) fn changed() -> ValidationError {
+    ValidationError::new(
+        Problem::CardActionUnavailable,
+        "The action changed or its displayed revision is unavailable. Review the latest Bot Card and choose again.",
+    )
+}
+
+// Compare only the decision at the selected key. Unrelated fields, row order
+// and unreferenced display data are deliberately absent from this comparison.
+#[derive(PartialEq)]
+struct Decision<'a> {
+    rule: &'a super::decisions::ResponseRule,
+    template: Option<(&'a str, &'a str, &'a str)>,
+    action: ActionContext,
+    checks: &'a Value,
+    accessibility: [&'a Value; 2],
+    fields: BTreeMap<&'a str, &'a BotCardComponent>,
+    bindings: BTreeMap<String, Option<&'a Value>>,
+}
+
+fn decision<'a>(
+    card: &'a super::CardPart,
+    id: &str,
+    key: Option<&str>,
+) -> Result<Decision<'a>, ValidationError> {
+    let super::CardPart::BotCard {
+        messages,
+        responses,
+        catalog_version,
+        ..
+    } = card
+    else {
+        return Err(changed());
+    };
+    if *catalog_version != super::catalog_version() || card.id() != messages.surface_id() {
+        return Err(changed());
+    }
+    let components = messages.components();
+    let rule = responses
+        .iter()
+        .find(|rule| rule.component_id == id)
+        .ok_or_else(changed)?;
+    let button = components
+        .iter()
+        .find(|component| component.id.as_str() == id)
+        .ok_or_else(changed)?;
+    let graph = Graph::build(components, messages.data()).map_err(|_| changed())?;
+    let placement = graph.placement(id);
+    let scope = record_scope(placement, messages.data(), key)?;
+    let action = resolve(button, components, scope)
+        .map_err(|_| changed())?
+        .ok_or_else(changed)?;
+    let label = components
+        .iter()
+        .find(|component| button.property("child") == component.id.as_str())
+        .ok_or_else(changed)?;
+    let checks = button.property("@checks");
+    let accessibility = [
+        button.property("@accessibility"),
+        label.property("@accessibility"),
+    ];
+    let mut paths = BTreeSet::new();
+    for property in [checks].into_iter().chain(accessibility) {
+        super::forms::collect_bindings(property, scope, &mut paths).map_err(|_| changed())?;
+    }
+    let mut fields = BTreeMap::new();
+    for field in &rule.field_ids {
+        let component = components
+            .iter()
+            .find(|component| component.id.as_str() == field)
+            .ok_or_else(changed)?;
+        fields.insert(field.as_str(), component);
+        for property in component.properties.values() {
+            super::forms::collect_bindings(property, scope, &mut paths).map_err(|_| changed())?;
+        }
+    }
+    let bindings = paths
+        .into_iter()
+        .map(|path| {
+            let value = scope.pointer(&path);
+            (path, value)
+        })
+        .collect();
+    Ok(Decision {
+        rule,
+        template: placement.identity(),
+        action,
+        checks,
+        accessibility,
+        fields,
+        bindings,
+    })
+}
+
+pub(crate) fn revalidate(
+    displayed: &super::CardPart,
+    current: &super::CardPart,
+    id: &str,
+    key: Option<&str>,
+) -> Result<(), ValidationError> {
+    if decision(displayed, id, key)? != decision(current, id, key)? {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+fn record_scope<'a>(
+    placement: &super::graph::Placement<'a>,
+    data: &'a Value,
+    key: Option<&str>,
+) -> Result<DataScope<'a>, ValidationError> {
+    let item = match key {
+        None if placement.outside => None,
+        key => Some(
+            placement
+                .keyed_items()
+                .find_map(|(id, item)| (Some(id) == key).then_some(item))
+                .ok_or_else(unavailable_item)?,
+        ),
+    };
+    Ok(DataScope::new(data, item))
+}
+
 pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
+    rule: &super::decisions::ResponseRule,
+    revision: u32,
     messages: &BotCardMessages,
 ) -> Result<CardResponse, ValidationError> {
     let unavailable = || {
@@ -155,11 +343,18 @@ pub(crate) fn respond(
         )
         .at("action.componentId")
     };
-    let ActionSubmission {
-        component_id,
-        item_index,
-        values,
-    } = submission;
+    let action = submission.action;
+    let component_id = action.source_component_id;
+    let metadata = action.metadata.extensions.metheus;
+    if submission.version != "1.0"
+        || action.surface_id != card.card_id
+        || action.surface_id != messages.surface_id()
+        || revision != metadata.revision
+    {
+        return Err(unavailable());
+    }
+    let item_key = metadata.item_key;
+    let values = metadata.values;
     let components = messages.components();
     let button = components
         .iter()
@@ -169,39 +364,33 @@ pub(crate) fn respond(
     let graph = Graph::build(components, data)
         .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
     let placement = graph.placement(component_id.as_str());
-    let item = match item_index {
-        Some(index) => Some(
-            placement
-                .items()
-                .and_then(|items| items.get(index))
-                .ok_or_else(|| {
-                    ValidationError::new(
-                        Problem::CardItemUnavailable,
-                        "Select a valid Bot Card item index for this response button.",
-                    )
-                    .at("action.itemIndex")
-                })?,
-        ),
-        None if placement.outside => None,
-        None => {
-            return Err(ValidationError::new(
-                Problem::CardItemUnavailable,
-                "This response button requires a Bot Card item index.",
-            )
-            .at("action.itemIndex"));
-        }
-    };
-    let mut context = resolve(button, components, DataScope::new(data, item))
+    let scope = record_scope(placement, data, item_key.as_deref())?;
+    let mut context = resolve(button, components, scope)
         .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?
         .ok_or_else(unavailable)?;
-    let form = super::forms::submit(components, button, data, &graph, item_index, &values)?;
+    // Compare all Bot-authored content against the displayed revision. Only
+    // the reconstructed values may enter the Conversation or approval review.
+    if action.name != context.action_name
+        || action.user_message != context.user_message
+        || context
+            .context
+            .as_ref()
+            .and_then(Value::as_object)
+            .map_or(!action.context.is_empty(), |expected| {
+                expected != &action.context
+            })
+    {
+        return Err(unavailable());
+    }
+    let form = super::forms::submit(components, button, rule, scope, &graph, &values)?;
     context.prefilled_values = form.prefilled;
     context.fields = form.fields;
     Ok(CardResponse {
         card,
         selection: Selection::Action(ActionSelection {
             component_id,
-            item_index,
+            group_id: rule.group_id.clone(),
+            item_key,
         }),
         entered_values: form.entered,
         bot_authored: BotAuthored::Action(Box::new(context)),

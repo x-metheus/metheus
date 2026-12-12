@@ -7,20 +7,34 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::{Message, Role, Store};
+use crate::cards::decisions::ActionLifetime;
 use crate::cards::response::ValidationError;
 use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submission {
     pub(super) request_id: Uuid,
     card: CardLink,
     selection: Option<SingleSelection>,
     answers: Option<Vec<QuestionAnswer>>,
-    action: Option<actions::ActionSubmission>,
+    action: Option<Box<actions::ActionSubmission>>,
+}
+
+impl Submission {
+    pub(super) fn fingerprint(&self, db: &Connection) -> anyhow::Result<[u8; 32]> {
+        super::recovery::card_request_fingerprint(db, serde_json::to_value(self)?)
+    }
+
+    pub(super) fn revision(&self) -> Option<u32> {
+        self.action
+            .as_deref()
+            .map(actions::ActionSubmission::revision)
+    }
 }
 
 pub enum Rejection {
+    RequestConflict,
     NotFound,
     Closed,
     InvalidSelection(ValidationError),
@@ -81,84 +95,223 @@ pub(super) fn receipt(
     db: &Connection,
     bot: Uuid,
     request_id: Uuid,
-) -> rusqlite::Result<Option<Message>> {
+) -> rusqlite::Result<Option<(Message, Option<[u8; 32]>)>> {
     db.prepare_cached(&format!(
-        "SELECT {} FROM card_responses r JOIN messages m ON m.id = r.message_id
+        "SELECT {}, r.request_fingerprint FROM card_responses r JOIN messages m ON m.id = r.message_id
          WHERE r.bot_id = ?1 AND r.request_id = ?2",
         Message::COLUMNS,
     ))?
     .query_row(
         params![bot.as_bytes(), request_id.as_bytes()],
-        Message::read,
+        |row| Ok((Message::read(row)?, row.get("request_fingerprint")?)),
     )
     .optional()
+}
+
+fn displayed_card(
+    db: &Connection,
+    current: &CardPart,
+    revision: u32,
+    component: &str,
+    item_key: Option<&str>,
+) -> rusqlite::Result<Result<CardPart, ValidationError>> {
+    let archived = db
+        .prepare_cached("SELECT card FROM bot_card_revisions WHERE card_id = ?1 AND revision = ?2")?
+        .query_row(params![current.id().to_string(), revision], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?;
+    let Some(displayed) = archived.and_then(|json| serde_json::from_str::<CardPart>(&json).ok())
+    else {
+        return Ok(Err(actions::changed()));
+    };
+    if !matches!(&displayed, CardPart::BotCard { id, revision: found, .. } if *id == current.id() && *found == revision)
+    {
+        return Ok(Err(actions::changed()));
+    }
+    Ok(actions::revalidate(&displayed, current, component, item_key).map(|()| displayed))
+}
+
+fn current_card(db: &Connection, bot: Uuid, link: CardLink) -> rusqlite::Result<Option<CardPart>> {
+    let cards = db
+        .prepare_cached(
+            "SELECT c.cards FROM message_cards c JOIN messages m ON m.id = c.message_id
+             WHERE m.bot_id = ?1 AND m.id = ?2 AND m.role = ?3",
+        )?
+        .query_row(
+            params![bot.as_bytes(), link.message_id, Role::Assistant as i64,],
+            |row| read_cards(row, 0, link.message_id),
+        )
+        .optional()?;
+    Ok(cards
+        .flatten()
+        .and_then(|cards| cards.into_iter().find(|card| card.id() == link.card_id)))
+}
+
+/// An accepted answer is already settled. Recheck its meaning, never its
+/// eligibility to be submitted again. Recovery can assign work to a new Turn.
+pub(super) fn work_is_current(db: &Connection, bot: Uuid, turn: Uuid) -> anyhow::Result<bool> {
+    let mut inputs = db.prepare_cached(
+        "SELECT r.response, r.displayed_revision FROM conversation_work w
+         JOIN card_responses r ON r.message_id = w.message_id
+         WHERE r.bot_id = ?1 AND w.turn_id = ?2 AND w.status IN ('running','waiting')
+         AND r.displayed_revision IS NOT NULL",
+    )?;
+    let mut rows = inputs.query(params![bot.as_bytes(), turn.as_bytes()])?;
+    while let Some(row) = rows.next()? {
+        let Some(response) = read_json::<CardResponse>(row, 0)? else {
+            return Ok(false);
+        };
+        let displayed: u32 = row.get(1)?;
+        let Some(current @ CardPart::BotCard { revision, .. }) =
+            current_card(db, bot, response.card)?
+        else {
+            return Ok(false);
+        };
+        let crate::cards::Selection::Action(action) = response.selection else {
+            return Ok(false);
+        };
+        if revision != displayed
+            && displayed_card(
+                db,
+                &current,
+                displayed,
+                action.component_id.as_str(),
+                action.item_key.as_deref(),
+            )?
+            .is_err()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) struct Resolved {
+    pub response: CardResponse,
+    // A group-wide choice can still carry a selected record in the receipt.
+    pub request_key: String,
 }
 
 pub(super) fn resolve(
     db: &Connection,
     bot: Uuid,
     submitted: Submission,
-) -> rusqlite::Result<Result<CardResponse, Rejection>> {
-    let card = db
+) -> rusqlite::Result<Result<Resolved, Rejection>> {
+    let Some(mut card) = current_card(db, bot, submitted.card)? else {
+        return Ok(Err(Rejection::NotFound));
+    };
+    if let (CardPart::BotCard { revision, .. }, Some(action)) = (&card, submitted.action.as_deref())
+        && *revision != action.revision()
+    {
+        card = match displayed_card(
+            db,
+            &card,
+            action.revision(),
+            action.component_id(),
+            action.item_key(),
+        )? {
+            Ok(displayed) => displayed,
+            Err(error) => return Ok(Err(Rejection::InvalidSelection(error))),
+        };
+    }
+    // The committed button selects the decision. A client cannot nominate another group.
+    let (rule, request_key) = match &card {
+        CardPart::Withdrawn { .. } => return Ok(Err(Rejection::Closed)),
+        CardPart::Question { .. } => (None, String::new()),
+        CardPart::BotCard { responses, .. } => {
+            let offered = card.requests();
+            if offered.is_empty() {
+                return Ok(Err(Rejection::NotFound));
+            }
+            let action = submitted.action.as_deref();
+            let component = action.map(actions::ActionSubmission::component_id);
+            let Some(rule) = responses
+                .iter()
+                .find(|rule| Some(rule.component_id.as_str()) == component)
+            else {
+                return Ok(Err(Rejection::InvalidSelection(ValidationError::new(
+                    Problem::CardActionUnavailable,
+                    "Provide the action offered by the Bot Card.",
+                ))));
+            };
+            // A single-use alternative may select a row while settling the whole
+            // group. Missing keys on keyed groups must never select an old receipt.
+            let key = match rule.lifetime {
+                ActionLifetime::SingleUse => None,
+                _ => action.and_then(actions::ActionSubmission::item_key),
+            };
+            let Some(request) = offered.iter().find(|request| {
+                request.group_id == rule.group_id
+                    && (!request.item_key.is_empty()).then_some(request.item_key) == key
+            }) else {
+                return Ok(Err(
+                    Rejection::InvalidSelection(actions::unavailable_item()),
+                ));
+            };
+            (Some(rule.clone()), request.item_key.to_owned())
+        }
+    };
+    // Admission serializes this check with settling the selected request and recording work.
+    let available: Option<bool> = db
         .prepare_cached(
-            "SELECT c.cards, t.settled OR EXISTS (
-                 SELECT 1 FROM messages u WHERE u.bot_id = m.bot_id AND u.id > m.id AND u.role = ?4
-             )
-             FROM message_cards c JOIN messages m ON m.id = c.message_id
-             JOIN conversation_timeline t ON t.message_id = m.id
-             WHERE m.bot_id = ?1 AND m.id = ?2 AND m.role = ?3",
+            "SELECT skipped = 0 AND (response_id IS NULL OR repeatable = 1)
+             FROM card_requests WHERE message_id = ?1 AND card_id = ?2
+             AND group_id = ?3 AND item_key = ?4",
         )?
         .query_row(
             params![
-                bot.as_bytes(),
                 submitted.card.message_id,
-                Role::Assistant as i64,
-                Role::User as i64,
+                submitted.card.card_id.as_bytes(),
+                rule.as_ref().map_or("", |rule| rule.group_id.as_str()),
+                request_key
             ],
-            |row| {
-                Ok((
-                    read_cards(row, 0, submitted.card.message_id)?.unwrap_or_default(),
-                    row.get::<_, bool>(1)?,
-                ))
-            },
+            |row| row.get(0),
         )
         .optional()?;
-    let Some((cards, closed)) = card else {
-        return Ok(Err(Rejection::NotFound));
+    let Some(available) = available else {
+        return Ok(Err(
+            Rejection::InvalidSelection(actions::unavailable_item()),
+        ));
     };
-    let Some(card) = cards
-        .into_iter()
-        .find(|card| card.id() == submitted.card.card_id && card.is_interactive())
-    else {
-        return Ok(Err(Rejection::NotFound));
-    };
-    // Admission serializes this check with inserting a user message and closing the Timeline item.
-    if closed {
+    if !available {
         return Ok(Err(Rejection::Closed));
     }
     let response = match (
         card,
+        rule,
         submitted.selection,
         submitted.answers,
         submitted.action,
     ) {
-        (CardPart::Question { form, .. }, Some(selection), None, None) => {
+        (CardPart::Question { form, .. }, None, Some(selection), None, None) => {
             form.respond_to_single(submitted.card, selection)
         }
-        (CardPart::Question { form, .. }, None, Some(answers), None) => {
+        (CardPart::Question { form, .. }, None, None, Some(answers), None) => {
             form.respond(submitted.card, answers)
         }
-        (CardPart::BotCard { messages, .. }, None, None, Some(action)) => {
-            actions::respond(submitted.card, action, &messages)
-        }
+        (
+            CardPart::BotCard {
+                messages, revision, ..
+            },
+            Some(rule),
+            None,
+            None,
+            Some(action),
+        ) => actions::respond(submitted.card, *action, &rule, revision, &messages),
         (CardPart::Question { .. }, ..) => Err(ValidationError::new(
             Problem::QuestionResponseMismatch,
             "Provide an answer in the format offered by the Bot Question.",
         )),
-        (CardPart::BotCard { .. }, ..) => Err(ValidationError::new(
+        (CardPart::BotCard { .. } | CardPart::Withdrawn { .. }, ..) => Err(ValidationError::new(
             Problem::CardActionUnavailable,
             "Provide the action offered by the Bot Card.",
         )),
     };
-    Ok(response.map_err(Rejection::InvalidSelection))
+    Ok(response
+        .map(|response| Resolved {
+            response,
+            request_key,
+        })
+        .map_err(Rejection::InvalidSelection))
 }

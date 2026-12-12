@@ -1,12 +1,17 @@
 pub mod actions;
+pub mod decisions;
 pub mod forms;
 pub mod graph;
+pub mod interpolation;
 pub(crate) mod response;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
-use metheus_protocol::{Problem, bot_card::BotCardMessages};
+use metheus_protocol::{
+    Problem,
+    bot_card::{BotCardMessages, DeleteSurfaceMessage},
+};
 use response::ValidationError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,19 +25,47 @@ const MAX_QUESTIONS: usize = 10;
 const MAX_ANSWER: u32 = 1024;
 
 pub const CATALOG_JSON: &str = include_str!("cards/bot-card-v1.json");
+pub const METHEUS_CATALOG_JSON: &str = include_str!("cards/metheus-v1.json");
+
+/// Pre-publication failure and the specific catalog entry that can help repair it.
+/// Whole-card limits and topology errors need no component definition.
+#[derive(Debug)]
+pub struct RenderError {
+    pub component: Option<String>,
+    pub message: String,
+}
+
+impl RenderError {
+    fn for_component(component: &str, message: impl Into<String>) -> Self {
+        Self {
+            component: Some(component.to_owned()),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for RenderError {
+    fn from(message: String) -> Self {
+        Self {
+            component: None,
+            message,
+        }
+    }
+}
 
 /// Reads the current catalog version in both debug and release builds.
-pub(crate) fn catalog_version() -> u32 {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Version {
-        catalog_version: u32,
-    }
-
+pub fn catalog_version() -> u32 {
     static VERSION: LazyLock<u32> = LazyLock::new(|| {
-        serde_json::from_str::<Version>(CATALOG_JSON)
-            .expect("embedded Bot Card catalog must declare a valid version")
-            .catalog_version
+        let version = |source| {
+            let catalog: Value = serde_json::from_str(source).expect("embedded Bot Card catalog");
+            let version = catalog["metadata"]["extensions"]["metheus"]["catalogVersion"]
+                .as_u64()
+                .expect("embedded Bot Card catalog version");
+            u32::try_from(version).expect("valid catalog version")
+        };
+        let version_number = version(CATALOG_JSON);
+        assert_eq!(version_number, version(METHEUS_CATALOG_JSON));
+        version_number
     });
     *VERSION
 }
@@ -47,6 +80,7 @@ pub(crate) fn catalog_version() -> u32 {
 pub enum CardPart {
     Question {
         id: Uuid,
+        blocking: bool,
         #[serde(flatten)]
         form: QuestionForm,
     },
@@ -54,14 +88,36 @@ pub enum CardPart {
         id: Uuid,
         summary: String,
         catalog_version: u32,
+        revision: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        responses: Vec<decisions::ResponseRule>,
         messages: Box<BotCardMessages>,
+    },
+    Withdrawn {
+        id: Uuid,
+        revision: u32,
+        reason: String,
+        messages: [DeleteSurfaceMessage; 1],
     },
 }
 
 impl CardPart {
     pub(crate) fn id(&self) -> Uuid {
         match self {
-            Self::Question { id, .. } | Self::BotCard { id, .. } => *id,
+            Self::Question { id, .. } | Self::BotCard { id, .. } | Self::Withdrawn { id, .. } => {
+                *id
+            }
+        }
+    }
+
+    /// A replacement is staged against an existing card, never appended to a new reply.
+    pub fn update_id(&self) -> Option<Uuid> {
+        match self {
+            Self::BotCard {
+                id, revision: 2.., ..
+            }
+            | Self::Withdrawn { id, .. } => Some(*id),
+            _ => None,
         }
     }
 
@@ -69,6 +125,7 @@ impl CardPart {
     pub(crate) fn description_lines(&self) -> impl Iterator<Item = &str> {
         let (summary, questions) = match self {
             Self::BotCard { summary, .. } => (Some(summary.as_str()), &[][..]),
+            Self::Withdrawn { reason, .. } => (Some(reason.as_str()), &[][..]),
             Self::Question {
                 form: QuestionForm::Single { question },
                 ..
@@ -83,12 +140,52 @@ impl CardPart {
             .chain(questions.iter().map(|question| question.prompt.as_str()))
     }
 
+    /// Preserve the original order for ordinal references. Large cards can be read by ID.
+    pub(crate) fn model_context(&self) -> Value {
+        let Self::BotCard {
+            id,
+            revision,
+            summary,
+            messages,
+            ..
+        } = self
+        else {
+            return json!(self);
+        };
+        let mut context = json!({
+            "kind": "bot_card", "id": id, "revision": revision,
+            "summary": summary.chars().take(512).collect::<String>(),
+        });
+        match graph::Graph::ordered_choices(messages.components(), messages.data()) {
+            Some(choices) if choices.is_empty() => {}
+            Some(choices) => context["choices"] = Value::Array(choices),
+            None => context["choices_omitted"] = json!(true),
+        }
+        context
+    }
+
+    pub(crate) fn is_blocking(&self) -> bool {
+        self.requests().iter().any(|request| request.blocking)
+    }
+
     pub fn is_interactive(&self) -> bool {
+        !self.requests().is_empty()
+    }
+
+    pub(crate) fn requests(&self) -> Vec<decisions::Request<'_>> {
         match self {
-            Self::Question { .. } => true,
-            Self::BotCard { messages, .. } => {
-                graph::has_rendered_response_button(messages.components(), messages.data())
-            }
+            Self::Withdrawn { .. } => Vec::new(),
+            Self::Question { blocking, .. } => vec![decisions::Request {
+                group_id: "",
+                item_key: "",
+                blocking: *blocking,
+                repeatable: false,
+            }],
+            Self::BotCard {
+                messages,
+                responses,
+                ..
+            } => decisions::available(messages, responses),
         }
     }
 }
@@ -434,7 +531,7 @@ pub struct SingleSelection {
     option_id: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct QuestionAnswer {
     question_id: String,
@@ -472,12 +569,26 @@ pub struct CardResponse {
 }
 
 impl CardResponse {
+    pub(crate) fn group_id(&self) -> &str {
+        match &self.selection {
+            Selection::Action(action) => &action.group_id,
+            Selection::Single(_) | Selection::Form(_) => "",
+        }
+    }
+
+    pub(crate) fn item_key(&self) -> &str {
+        match &self.selection {
+            Selection::Action(action) => action.item_key.as_deref().unwrap_or_default(),
+            Selection::Single(_) | Selection::Form(_) => "",
+        }
+    }
+
     pub fn is_text_only(&self) -> bool {
         !self.entered_values.is_empty()
             && match &self.selection {
                 Selection::Single(_) => false,
                 Selection::Action(selection) => {
-                    selection.item_index.is_none()
+                    selection.item_key.is_none()
                         && matches!(&self.bot_authored, BotAuthored::Action(context) if context.prefilled_values.is_empty())
                         && self
                             .entered_values

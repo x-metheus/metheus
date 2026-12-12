@@ -20,7 +20,7 @@ fn load(saved: &Value, name: &str) -> Value {
     json!({"query":name, "intent":"load", "target":saved["id"]})
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Agent {
     Root,
     Subagent,
@@ -112,11 +112,16 @@ async fn a_follow_up_to_the_same_subagent_does_not_replay_a_previous_turn_schema
 
 #[tokio::test]
 async fn admission_can_excerpt_a_result_just_below_the_compaction_threshold() {
+    // Loading this schema must tip even the shorter Subagent prompt over the
+    // context limit, while the entire dense result still fits beforehand.
+    const SCHEMA_CHARS: usize = 4_500;
     for agent in [Agent::Root, Agent::Subagent] {
         let dir = tempfile::tempdir().unwrap();
         let mut provider = Provider::start().await;
         let peer = Mcp::start("lookup").await;
-        peer.state.schema_padding.store(4000, Ordering::SeqCst);
+        peer.state
+            .schema_padding
+            .store(SCHEMA_CHARS, Ordering::SeqCst);
         let (daemon, workspace) =
             host_tools::start_for_model(dir.path(), &provider, "gpt-4-32k").await;
         let dense = format!("{}\n", "🫠".repeat(500)).repeat(7);
@@ -134,9 +139,11 @@ async fn admission_can_excerpt_a_result_just_below_the_compaction_threshold() {
         assert_eq!(schema["status"], "loaded", "{schema}");
         assert_eq!(
             result(&call, "schema")["inputSchema"]["description"],
-            "x".repeat(4000)
+            "x".repeat(SCHEMA_CHARS)
         );
-        assert!(call.body.to_string().contains("Tool result truncated"));
+        let wire = call.body.to_string();
+        assert!(wire.contains("Tool result truncated"), "{agent:?}");
+        assert!(wire.matches('🫠').count() < 3500, "{agent:?}");
         if matches!(agent, Agent::Root) {
             chat_reply(call, &mut stream, "Done.").await;
         } else {

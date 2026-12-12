@@ -20,6 +20,10 @@ struct FindingsTask {
 
 impl FindingsTask {
     async fn start() -> Self {
+        Self::with_reporting("new_findings", "report only new findings").await
+    }
+
+    async fn with_reporting(mode: &str, instruction: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let client = http_client();
         let mut provider = Provider::start().await;
@@ -29,16 +33,16 @@ impl FindingsTask {
         )
         .await;
         let bot = bot_id(&daemon.create(&client).await).to_owned();
-        let request = "Check the build when I send a webhook and report only new findings.";
+        let request = format!("Check the build when I send a webhook and {instruction}.");
         let (mut stream, call, saved) = chat_tool(
             &daemon,
             &client,
             &bot,
             &mut provider,
-            request,
+            &request,
             json!({
                 "action":"create", "name":"Build check", "instructions":"Check the build.",
-                "trigger":{"kind":"webhook"}, "reportingMode":"new_findings",
+                "trigger":{"kind":"webhook"}, "reportingMode":mode,
                 "permissionMode":"read_only", "evidence":request
             }),
         )
@@ -61,21 +65,38 @@ impl FindingsTask {
             .await;
     }
 
+    async fn wait_for_success(&self) {
+        timeout(DEADLINE, async {
+            while super::plans(&self.daemon, &self.client, &self.bot).await[0]["running"] == true {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the Run settles");
+        let list = super::scheduled_tasks_list(&self.daemon, &self.client, &self.bot).await;
+        assert_eq!(list["failures"], json!([]));
+    }
+
     async fn events(&self) -> ReplyStream {
         self.daemon.events(&self.client, &self.bot, 0).await
     }
 
     async fn alerts(&self, token: &str) -> ReplyStream {
-        let response = self
-            .client
-            .get(format!("{}/conversations/events", self.daemon.url))
+        self.daemon.notifications(&self.client, token).await
+    }
+
+    async fn paired_snapshot(&self, token: &str) -> Value {
+        self.client
+            .get(format!("{}/bots/{}", self.daemon.url, self.bot))
             .bearer_auth(token)
             .send()
             .await
-            .unwrap();
-        let mut stream = ReplyStream::new(response);
-        assert_eq!(stream.expect("caught_up").await, Value::Null);
-        stream
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
     }
 
     async fn ask(&mut self, questions: Value) -> ProviderCall {
@@ -142,18 +163,7 @@ async fn read_only_run_publishes_a_question_without_new_findings() {
     );
 
     let mut reconnect = task.alerts(&offline).await;
-    let snapshot: Value = task
-        .client
-        .get(format!("{}/bots/{}", task.daemon.url, task.bot))
-        .bearer_auth(&offline)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let snapshot = task.paired_snapshot(&offline).await;
     assert_eq!(
         snapshot["items"]
             .as_array()
@@ -261,8 +271,9 @@ async fn cancelled_run_discards_its_staged_question() {
 async fn non_empty_malformed_findings_fail_even_with_a_question() {
     let mut task = FindingsTask::start().await;
     task.trigger().await;
-    for _ in 0..2 {
-        reply(task.ask_about_logs().await, "Malformed findings").await;
+    // A native question cannot stand in for the missing finding content.
+    for invalid in ["Malformed findings", r#"{"findings":[{"key":"build:42"}]}"#] {
+        reply(task.ask_about_logs().await, invalid).await;
     }
     let [failed]: [Value; 1] = wait_for_failures(&task.daemon, &task.client, &task.bot, 1)
         .await
@@ -290,12 +301,18 @@ mod cards {
         ]})
     }
 
-    fn interactive_card() -> Value {
-        json!({"summary": "Build logs available", "data": {}, "components": [
+    fn logs_card(blocking: bool) -> Value {
+        let summary = if blocking {
+            "Which logs should I use?"
+        } else {
+            "Build logs available"
+        };
+        json!({"summary": summary, "data": {},
+            "responses":[{"componentId":"root","groupId":"logs","blocking":blocking,"lifetime":"single_use"}], "components": [
             {"id": "root", "component": "Button", "properties": {
                 "child": "label", "action": {"event": {"name": "inspectLogs"}}
             }},
-            {"id": "label", "component": "Text", "properties": {"text": "Inspect logs"}}
+            {"id": "label", "component": "Text", "properties": {"text": "Use build 42 logs"}}
         ]})
     }
 
@@ -336,6 +353,7 @@ mod cards {
         let reference: Value = serde_json::from_str(latest_result(&call)).unwrap();
         assert!(reference["components"]["Text"].is_object(), "{reference}");
         let call = show(&mut task, call, "first", display_card("Build health")).await;
+        let call = load_native(&mut task.provider, call, "ask_question").await;
         call.tools(&[(
             "logs",
             "ask_question",
@@ -378,8 +396,66 @@ mod cards {
     }
 
     #[tokio::test]
-    async fn findings_only_run_publishes_display_cards_with_empty_text() {
+    async fn unchanged_displays_and_optional_requests_stay_quiet_until_input_is_needed() {
         let mut task = FindingsTask::start().await;
+        let online = pair(&task.daemon, &task.client, "Online desktop").await;
+        let mut alerts = task.alerts(&online).await;
+        let mut events = task.events().await;
+        let before = task.daemon.snapshot(&task.client, &task.bot).await;
+
+        task.trigger().await;
+        let call = task.provider.next().await;
+        assert!(
+            call.body["messages"][0]["content"]
+                .to_string()
+                .contains("<replies>")
+        );
+        let mut call = call;
+        for name in ["ask_question", "show_card", "card_components"] {
+            call = load_native(&mut task.provider, call, name).await;
+            assert!(tool_definition(&call, name).is_some());
+        }
+        for name in [
+            "write",
+            "set_bot_duties",
+            "remember_user_memory",
+            "set_status",
+        ] {
+            assert!(tool_definition(&call, name).is_none());
+        }
+        show(&mut task, call, "health", display_card("No change"))
+            .await
+            .finish()
+            .await;
+        task.wait_for_success().await;
+
+        task.trigger().await;
+        let call = task.provider.next().await;
+        let call = show(&mut task, call, "inspect", logs_card(false)).await;
+        let call = load_native(&mut task.provider, call, "ask_question").await;
+        call.tools(&[("optional", "ask_question", json!({
+            "blocking":false, "questions":[{"id":"extra", "kind":"text", "prompt":"Any feedback?"}]
+        }))]).await;
+        let call = task.provider.next().await;
+        assert!(latest_result(&call).contains("cardId"));
+        reply(call, r#"{"findings":[]}"#).await;
+        task.wait_for_success().await;
+        let after = task.daemon.snapshot(&task.client, &task.bot).await;
+        assert_eq!(after["items"], before["items"]);
+
+        // Bound both live streams with the next real request.
+        task.trigger().await;
+        task.ask_about_logs().await.finish().await;
+        let result = scheduled_result(&mut events).await;
+        assert_eq!(result["cards"][0]["questions"][0]["id"], "logs");
+        let notice = alerts.expect("device_notification").await;
+        assert_eq!(notice["summary"], "Where are the build logs?");
+        task.daemon.stop().await;
+    }
+
+    #[tokio::test]
+    async fn every_action_run_publishes_display_cards_with_empty_text() {
+        let mut task = FindingsTask::with_reporting("every_action", "report every result").await;
         let online = pair(&task.daemon, &task.client, "Online desktop").await;
         let mut alerts = task.alerts(&online).await;
         let mut events = task.events().await;
@@ -417,7 +493,7 @@ mod cards {
     }
 
     #[tokio::test]
-    async fn findings_only_run_publishes_an_interactive_card_with_empty_text() {
+    async fn findings_only_run_publishes_a_blocking_card_with_empty_text() {
         let mut task = FindingsTask::start().await;
         let online = pair(&task.daemon, &task.client, "Online desktop").await;
         let mut alerts = task.alerts(&online).await;
@@ -425,16 +501,16 @@ mod cards {
         task.trigger().await;
         let call = task.provider.next().await;
         let call = show(&mut task, call, "health", display_card("Build health")).await;
-        show(&mut task, call, "inspect", interactive_card())
+        show(&mut task, call, "inspect", logs_card(true))
             .await
             .finish()
             .await;
 
         let result = scheduled_result(&mut events).await;
         assert_eq!(result["cards"][0]["summary"], "Build health");
-        assert_eq!(result["cards"][1]["summary"], "Build logs available");
+        assert_eq!(result["cards"][1]["summary"], "Which logs should I use?");
         let notification = alerts.expect("device_notification").await;
-        assert_eq!(notification["summary"], "Build logs available");
+        assert_eq!(notification["summary"], "Which logs should I use?");
         let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
         let item = snapshot["items"]
             .as_array()
@@ -445,7 +521,7 @@ mod cards {
         assert_eq!(
             item["cardStates"],
             json!([
-                {"cardId": result["cards"][1]["id"], "outcome": "pending"}
+                {"cardId": result["cards"][1]["id"], "groupId": "logs", "outcome": "pending"}
             ])
         );
 
@@ -458,30 +534,74 @@ mod cards {
         let messages = root.body["messages"].to_string();
         assert!(
             messages.contains(
-                "**Build check** asked for user input.\\n\\nBuild health\\nBuild logs available"
+                "**Build check** asked for user input.\\n\\nBuild health\\nWhich logs should I use?"
             ),
             "{messages}"
         );
-        chat_reply(root, &mut chat, "It offered to inspect the logs.").await;
+        chat_reply(root, &mut chat, "It asked which logs to use.").await;
         task.daemon.stop().await;
     }
 
     #[tokio::test]
-    async fn findings_only_action_retry_publishes_a_display_card_with_empty_text() {
+    async fn card_only_findings_deduplicate_across_retry_presentation_and_reconnect() {
         let mut task = FindingsTask::start().await;
+        let online = pair(&task.daemon, &task.client, "Online desktop").await;
+        let offline = pair(&task.daemon, &task.client, "Offline desktop").await;
+        let mut alerts = task.alerts(&online).await;
         let mut events = task.events().await;
+        let finding = r#"{"findings":[{"key":"build:42"}]}"#;
+
         task.trigger().await;
-        reply(task.provider.next().await, "Malformed findings").await;
         let call = task.provider.next().await;
-        show(&mut task, call, "health", display_card("Build health"))
-            .await
-            .finish()
-            .await;
+        let call = show(&mut task, call, "draft", display_card("Discard me")).await;
+        reply(call, r#"{"findings":[{"key":"build:42"},{"key":" "}]}"#).await;
+        let call = task.provider.next().await;
+        let call = show(&mut task, call, "health", display_card("Build 42 passed")).await;
+        reply(call, finding).await;
+        task.wait_for_success().await;
         let result = scheduled_result(&mut events).await;
         assert_eq!(result["text"], "");
-        assert_eq!(result["cards"][0]["summary"], "Build health");
-        let snapshot = task.daemon.snapshot(&task.client, &task.bot).await;
-        assert_eq!(snapshot["items"].as_array().unwrap().len(), 3);
+        assert_eq!(result["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(result["cards"][0]["summary"], "Build 42 passed");
+        assert_eq!(
+            alerts.expect("device_notification").await["summary"],
+            "Build 42 passed"
+        );
+
+        task.trigger().await;
+        let call = task.provider.next().await;
+        let call = show(&mut task, call, "logs", logs_card(false)).await;
+        reply(call, finding).await;
+        task.wait_for_success().await;
+
+        let mut reconnect = task.alerts(&offline).await;
+        let snapshot = task.paired_snapshot(&offline).await;
+        let items = snapshot["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2]["message"]["cards"], result["cards"]);
+
+        // Text and card findings share source keys. Only the new text belongs in Markdown.
+        task.trigger().await;
+        let call = task.provider.next().await;
+        let call = show(&mut task, call, "next", display_card("Build 43 passed")).await;
+        reply(
+            call,
+            r#"{"findings":[
+            {"key":"build:42","text":"Repeated"},
+            {"key":"build:43"},
+            {"key":"build:44","text":"Build 44 failed"}
+        ]}"#,
+        )
+        .await;
+        assert_eq!(
+            scheduled_result(&mut events).await["text"],
+            "Build 44 failed"
+        );
+        for stream in [&mut alerts, &mut reconnect] {
+            let notice = stream.expect("device_notification").await;
+            assert_eq!(notice["kind"], "background_result");
+            assert_eq!(notice["summary"], "Build 43 passed");
+        }
         task.daemon.stop().await;
     }
 

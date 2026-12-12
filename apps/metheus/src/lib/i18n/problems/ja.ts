@@ -116,8 +116,8 @@ export const jaProblems = problemMessages({
   // Card Responses (#176)
   card_not_found: "この Bot カードまたは Bot の質問は利用できなくなりました。会話を再読み込みしてください。",
   card_closed: "この Bot カードまたは Bot の質問は締め切られています。会話を再読み込みして最新の内容を確認してください。",
-  card_action_unavailable: "この Bot カードで利用できる操作を選んでください。",
-  card_item_unavailable: "利用できる項目の操作を選んでください。",
+  card_action_unavailable: "この操作は変更されたか、利用できなくなりました。最新の Bot カードを確認し、もう一度選んでください。",
+  card_item_unavailable: "この項目は利用できなくなりました。最新の Bot カードを確認してください。",
   card_definition_invalid: "この Bot カードには応答できません。Bot に新しいカードを送るよう頼んでください。",
   card_field_unknown: "カードへの応答に利用できない項目があります。会話を再読み込みしてからもう一度お試しください。",
   card_text_invalid: "この欄には文字を入力してください。",

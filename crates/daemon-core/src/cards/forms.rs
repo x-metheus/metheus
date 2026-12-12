@@ -1,6 +1,10 @@
 //! Form admission against the stored Bot Card and its initial data model.
 
 mod checks;
+mod scope;
+
+pub(super) use checks::collect_bindings;
+pub(super) use scope::validate_scopes;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -12,6 +16,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::RenderError;
 use super::actions::resolve_text;
 use super::graph::{DataScope, Graph};
 use super::response::ValidationError;
@@ -36,7 +41,7 @@ pub(super) struct Provenance {
     pub(super) fields: BTreeMap<String, FieldContext>,
 }
 
-fn field_id(component: &BotCardComponent) -> Option<&str> {
+pub(super) fn field_id(component: &BotCardComponent) -> Option<&str> {
     match component.component.as_str() {
         "TextField" | "CheckBox" | "ChoicePicker" | "Slider" | "DateTimeInput" => {
             Some(component.id.as_str())
@@ -74,6 +79,15 @@ pub fn validate_card(
     data: &Value,
     graph: &Graph<'_>,
 ) -> Result<(), String> {
+    validate_for_rendering(components, data, graph).map_err(|error| error.message)
+}
+
+/// Validate before staging and retain the failing field's catalog name.
+pub fn validate_for_rendering(
+    components: &[BotCardComponent],
+    data: &Value,
+    graph: &Graph<'_>,
+) -> Result<(), RenderError> {
     let mut paths = BTreeSet::new();
     let mut has_fields = false;
     for component in components {
@@ -88,7 +102,7 @@ pub fn validate_card(
             if let Some(path) = binding(component) {
                 if graph.frozen_binding(path, placement) {
                     return Err(
-                        "Input bindings cannot change a frozen List template collection.".into(),
+                        "Input bindings cannot change a frozen List template collection or keyed Table. Use a literal value for repeated inputs.".into(),
                     );
                 }
                 let writable = parent_and_key(path).is_some_and(|(parent, _)| {
@@ -113,26 +127,42 @@ pub fn validate_card(
                 }
             }
             for scope in scopes {
+                for label in component
+                    .properties
+                    .get("label")
+                    .into_iter()
+                    .chain(choice_options(component).map(|option| &option["label"]))
+                {
+                    field_label(label, scope).ok_or("Use a literal, binding, or formatString with text or scalar substitutions for a verifiable field or option label.")?;
+                }
                 validate_value(component, initial_value(component, data), scope)
                     .map_err(ValidationError::into_message)?;
             }
             Ok(())
         })();
-        result.map_err(|reason| format!("{:?}: {reason}", component.id.as_str()))?;
+        result.map_err(|reason| {
+            RenderError::for_component(
+                &component.component,
+                format!("{:?}: {reason}", component.id.as_str()),
+            )
+        })?;
     }
     for path in &paths {
         let mut parent = *path;
         while let Some((next, _)) = parent.rsplit_once('/') {
             if paths.contains(next) {
-                return Err(format!(
-                    "Form value bindings cannot overlap ('{next}' and '{path}')."
-                ));
+                return Err(
+                    format!("Form value bindings cannot overlap ('{next}' and '{path}').").into(),
+                );
             }
             parent = next;
         }
     }
     if has_fields && !graph.is_interactive() {
-        return Err("Add a response button to submit the form fields.".into());
+        return Err(RenderError::for_component(
+            "Button",
+            "Add a response button to submit the form fields.",
+        ));
     }
     Ok(())
 }
@@ -140,23 +170,13 @@ pub fn validate_card(
 pub(super) fn submit(
     components: &[BotCardComponent],
     button: &BotCardComponent,
-    data: &Value,
+    rule: &super::decisions::ResponseRule,
+    scope: DataScope<'_>,
     graph: &Graph<'_>,
-    item_index: Option<usize>,
     submitted: &BTreeMap<String, Value>,
 ) -> Result<Provenance, ValidationError> {
-    let button_placement = graph.placement(button.id.as_str());
-    let fields: BTreeMap<_, _> = components
-        .iter()
-        .filter_map(|component| {
-            let id = field_id(component)?;
-            let placement = graph.placement(id);
-            let item = item_index
-                .filter(|_| placement.list() == button_placement.list())
-                .and_then(|index| placement.items()?.get(index));
-            (placement.outside || item.is_some()).then_some((id, (component, item)))
-        })
-        .collect();
+    let fields = scope::fields(components, rule, graph, scope.root)
+        .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
     if submitted.keys().any(|id| !fields.contains_key(id.as_str())) {
         return Err(ValidationError::new(
             Problem::CardFieldUnknown,
@@ -165,10 +185,9 @@ pub(super) fn submit(
         .at("action.values"));
     }
     let mut provenance = Provenance::default();
-    let mut filled = data.clone();
-    for (&id, &(component, item)) in &fields {
-        let scope = DataScope::new(data, item);
-        let stored = initial_value(component, data);
+    let mut filled = scope.root.clone();
+    for (&id, &component) in &fields {
+        let stored = initial_value(component, scope.root);
         let default = if stored.is_none() {
             match component.component.as_str() {
                 "CheckBox" => Some(Value::Bool(false)),
@@ -234,12 +253,21 @@ pub(super) fn submit(
         }
         record_provenance(&mut provenance, id, component, initial, edit, scope);
     }
-    let item = item_index.and_then(|index| button_placement.items()?.get(index));
-    if let Some((check, path)) =
-        checks::failed_response_check(button, DataScope::new(&filled, item))
-    {
+    // A field may depend on another submitted value. Evaluate after all edits
+    // are applied, and report the field that owns the check.
+    let data = DataScope::new(&filled, scope.item);
+    for (id, component) in &fields {
+        if let Some((check, _)) = checks::failed_response_check(component, data) {
+            return Err(ValidationError::new(
+                Problem::CardCheckFailed,
+                format!("Bot Card field {id} failed check {check}."),
+            )
+            .at(format!("action.values.{id}")));
+        }
+    }
+    if let Some((check, path)) = checks::failed_response_check(button, data) {
         let field = path.and_then(|path| {
-            fields.iter().find_map(|(&id, &(component, _))| {
+            fields.iter().find_map(|(&id, &component)| {
                 let binding = binding(component)?;
                 (path == binding
                     || path
@@ -258,6 +286,34 @@ pub(super) fn submit(
     Ok(provenance)
 }
 
+// Decision evidence must be reproducible from the displayed revision alone.
+// Renderer-only locale formatting and non-scalar substitutions are unverifiable.
+fn field_label(value: &Value, data: DataScope<'_>) -> Option<String> {
+    if value["@call"] != "formatString" {
+        return resolve_text(value, data).map(str::to_owned);
+    }
+    let template = resolve_text(&value["args"]["value"], data)?;
+    let mut label = String::new();
+    for part in super::interpolation::parse(template, 0).ok()? {
+        let value = match part["@path"].as_str() {
+            Some(path) => data.pointer(path)?,
+            None => &part,
+        };
+        match value {
+            Value::String(text) => label.push_str(text),
+            Value::Bool(flag) => label.push_str(if *flag { "true" } else { "false" }),
+            Value::Number(number) if number.as_i64()?.unsigned_abs() < (1 << 53) => {
+                label.push_str(&number.to_string())
+            }
+            _ => return None,
+        }
+        if label.len() > 64 * 1024 {
+            return None;
+        }
+    }
+    Some(label)
+}
+
 fn record_provenance(
     provenance: &mut Provenance,
     id: &str,
@@ -266,6 +322,13 @@ fn record_provenance(
     edit: Option<&Value>,
     data: DataScope<'_>,
 ) {
+    // Preserve the displayed Bot default even when the user replaced or removed it.
+    if let Some(value) = initial
+        && value.as_str() != Some("")
+        && !value.as_array().is_some_and(Vec::is_empty)
+    {
+        provenance.prefilled.insert(id.to_owned(), value.clone());
+    }
     let mut option_labels = BTreeMap::new();
     if component.component == "ChoicePicker" {
         let before = initial
@@ -275,16 +338,15 @@ fn record_provenance(
             .or(initial)
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
-        let (kept, removed): (Vec<_>, Vec<_>) =
-            before.iter().partition(|option| after.contains(option));
+        let removed: Vec<_> = before
+            .iter()
+            .filter(|option| !after.contains(option))
+            .collect();
         let added: Vec<_> = after
             .iter()
             .filter(|option| !before.contains(option))
             .collect();
-        if !kept.is_empty() {
-            provenance.prefilled.insert(id.to_owned(), json!(kept));
-        }
-        if !added.is_empty() || !removed.is_empty() || (initial.is_none() && edit.is_some()) {
+        if !added.is_empty() || !removed.is_empty() {
             provenance
                 .entered
                 .insert(id.to_owned(), json!({"added": added, "removed": removed}));
@@ -292,9 +354,10 @@ fn record_provenance(
         for option in choice_options(component)
             .filter(|option| before.contains(&option["value"]) || after.contains(&option["value"]))
         {
-            if let Some(value) = option["value"].as_str() {
-                let label = resolve_text(&option["label"], data).unwrap_or(value);
-                option_labels.insert(value.to_owned(), label.to_owned());
+            if let Some(value) = option["value"].as_str()
+                && let Some(label) = field_label(&option["label"], data)
+            {
+                option_labels.insert(value.to_owned(), label);
             }
         }
     } else if component.component == "TextField" {
@@ -307,8 +370,6 @@ fn record_provenance(
                 json!({"value": text})
             };
             provenance.entered.insert(id.to_owned(), entered);
-        } else if let Some(value) = initial {
-            provenance.prefilled.insert(id.to_owned(), value.clone());
         }
     } else if let Some(value) = edit.filter(|value| {
         Some(*value) != initial
@@ -317,13 +378,11 @@ fn record_provenance(
         provenance
             .entered
             .insert(id.to_owned(), json!({"value": value}));
-    } else if let Some(value) = initial {
-        provenance.prefilled.insert(id.to_owned(), value.clone());
     }
     provenance.fields.insert(
         id.to_owned(),
         FieldContext {
-            label: resolve_text(component.property("label"), data).map(str::to_owned),
+            label: field_label(component.property("label"), data),
             path: binding(component).map(str::to_owned),
             option_labels,
         },

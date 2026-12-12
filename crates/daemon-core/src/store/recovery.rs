@@ -122,6 +122,16 @@ pub(super) fn http_scope(
     })
 }
 
+pub(super) fn card_request_fingerprint(db: &Connection, mut request: Value) -> Result<[u8; 32]> {
+    request.sort_all_objects();
+    let bytes = Zeroizing::new(serde_json::to_vec(&request)?);
+    Ok(fingerprint(
+        &fingerprint_key(db)?,
+        b"card-request\0",
+        &bytes,
+    ))
+}
+
 fn fingerprint_key(db: &Connection) -> rusqlite::Result<hmac::Key> {
     let bytes = Zeroizing::new(db.query_row(
         "SELECT key FROM recovery_fingerprint_key WHERE singleton = 1",
