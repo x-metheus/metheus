@@ -93,6 +93,11 @@ impl Mcp {
         }
     }
 
+    // Includes discovery probes and initialization messages, even on auth failure.
+    fn requests(&self) -> usize {
+        self.state.requests.load(Ordering::SeqCst)
+    }
+
     fn calls(&self) -> usize {
         self.state.calls.load(Ordering::SeqCst)
     }
@@ -384,7 +389,7 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
         "connected"
     );
     unrelated.state.unavailable.store(true, Ordering::SeqCst);
-    let requests = unrelated.state.requests.load(Ordering::SeqCst);
+    let requests = unrelated.requests();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let browse = "Which apps can trigger a Scheduled Task?";
@@ -403,8 +408,8 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
     let listed = provider.next().await;
     assert!(latest_result(&listed).contains("Offline app"));
     assert!(!listed.body.to_string().contains("unrelated_lookup"));
-    assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
-    assert_eq!(unrelated.state.requests.load(Ordering::SeqCst), requests);
+    assert_eq!(server.requests(), 0);
+    assert_eq!(unrelated.requests(), requests);
     chat_reply(listed, &mut stream, "Fixture inventory is connected.").await;
     let request = "Watch inventory://warehouse/missing for stock changes.";
     let (mut stream, call, result) = chat_tool(
@@ -425,8 +430,8 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
         result["error"],
         "Select an available resource from the chosen MCP Connection."
     );
-    assert!(server.state.requests.load(Ordering::SeqCst) > 0);
-    assert_eq!(unrelated.state.requests.load(Ordering::SeqCst), requests);
+    assert!(server.requests() > 0);
+    assert_eq!(unrelated.requests(), requests);
     assert!(plans(&daemon, &client, id).await.is_empty());
     chat_reply(
         call,
@@ -508,10 +513,10 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     for bot in &bots {
         let id = bot_id(bot);
         let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
-        let requests = server.state.requests.load(Ordering::SeqCst);
+        let requests = server.requests();
         tool(provider.next().await, 1, "mcp_list", json!({})).await;
         let listed = provider.next().await;
-        assert_eq!(server.state.requests.load(Ordering::SeqCst), requests);
+        assert_eq!(server.requests(), requests);
         assert!(latest_result(&listed).contains("Fixture inventory"));
         assert!(!listed.body.to_string().contains(CREDENTIAL));
         tool(listed, 2, "mcp_call", args(&created, "shell", "bolts")).await;

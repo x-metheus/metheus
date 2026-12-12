@@ -502,11 +502,18 @@ async fn a_refresh_revokes_only_changed_definitions_on_the_same_connection() {
 }
 
 #[tokio::test]
-async fn private_summaries_expire_without_pressure_on_revocation_or_rotation() {
+async fn private_summaries_and_schema_stay_expired_after_revocation_or_rotation() {
     for change in ["revoke", "rotate"] {
         let dir = tempfile::tempdir().unwrap();
         let mut provider = Provider::start().await;
-        let peer = Mcp::start("private_sku_lookup").await;
+        let peer = Mcp::with_pages(
+            "private_sku_lookup",
+            ToolPages::Script {
+                modern: true,
+                pages: vec![page("private_sku_lookup")],
+            },
+        )
+        .await;
         let (daemon, _) = start(dir.path(), &provider, &peer).await;
         let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
         let bot = daemon.create(&http_client()).await;
@@ -528,6 +535,17 @@ async fn private_summaries_expire_without_pressure_on_revocation_or_rotation() {
             );
             call = next;
         }
+        // Select by opaque ID so the tool name occurs only in revocable results.
+        let target = &result(&call, "offline")["candidates"][0]["target"];
+        let (mut call, schema) = search(
+            &mut provider,
+            call,
+            "schema",
+            json!({"query":"", "target":target, "intent":"load"}),
+        )
+        .await;
+        assert_eq!(schema["inputSchema"]["description"], "schema-marker");
+        assert_eq!(traffic(&peer), [1, 1, 0]);
         let mut draft = peer.draft();
         if change == "revoke" {
             draft["permission"] = json!("blocked");
@@ -541,22 +559,26 @@ async fn private_summaries_expire_without_pressure_on_revocation_or_rotation() {
             Some(draft),
         )
         .await;
-        let (next, _) = search(
-            &mut provider,
-            call,
-            "other",
-            json!({"query":"read", "source":"builtin"}),
-        )
-        .await;
-        assert!(
-            !next.body.to_string().contains("private_sku_lookup"),
-            "{change}"
-        );
-        for id in ["remote", "offline"] {
-            assert_eq!(result(&next, id)["status"], "changed");
+        let before = peer.requests();
+        // Each request is projected from the original history, including later calls.
+        for id in ["next", "later"] {
+            let (next, _) = search(
+                &mut provider,
+                call,
+                id,
+                json!({"query":"read", "source":"builtin"}),
+            )
+            .await;
+            let body = next.body.to_string();
+            assert!(!body.contains("private_sku_lookup"), "{change} {id}");
+            assert!(!body.contains("schema-marker"), "{change} {id}");
+            for expired in ["remote", "offline", "schema"] {
+                assert_eq!(result(&next, expired)["status"], "changed");
+            }
+            assert_eq!(peer.requests(), before);
+            call = next;
         }
-        assert_eq!(traffic(&peer), [1, 1, 0]);
-        chat_reply(next, &mut stream, "Done.").await;
+        chat_reply(call, &mut stream, "Done.").await;
         daemon.stop().await;
     }
 }

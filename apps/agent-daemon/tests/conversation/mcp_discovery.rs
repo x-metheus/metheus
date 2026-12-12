@@ -65,7 +65,7 @@ async fn loads_only_one_of_fifty_schemas_then_calls_with_live_checks() {
         assert_eq!(body.matches("private-schema-27").count(), schemas);
         assert_eq!(call.body["tools"], initial);
         assert!(!initial.to_string().contains("inventory_"));
-        assert_eq!(unrelated.state.requests.load(Ordering::SeqCst), 0);
+        assert_eq!(unrelated.requests(), 0);
     };
     check(&first, 0);
     let (next, result) = search(
@@ -377,6 +377,7 @@ async fn targeted_choices_are_bounded_and_follow_live_definition_changes_and_fai
     let detail = app(&daemon, Method::GET, &route, None).await;
     assert_eq!(detail["status"], "unavailable");
     assert_eq!(traffic(&peer), [1, 3, 0]);
+    let before = peer.requests();
     let mut call = call;
     for intent in ["discover", "load"] {
         let (next, result) = search(
@@ -390,7 +391,11 @@ async fn targeted_choices_are_bounded_and_follow_live_definition_changes_and_fai
         .await;
         assert_eq!(result["status"], "unavailable");
         assert!(result.get("candidates").is_none());
-        assert_eq!(traffic(&peer), [1, 3, 0]);
+        assert_eq!(
+            peer.requests(),
+            before,
+            "{intent} contacted an unavailable peer"
+        );
         call = next;
     }
     let detail = app(&daemon, Method::GET, &route, None).await;
@@ -520,7 +525,10 @@ async fn discovers_only_the_selected_connection_and_reuses_its_legacy_session() 
         let (next, result) = search(&mut provider, call, id, args).await;
         assert_eq!(result["status"], status, "{id} {result}");
         assert_eq!(traffic(&peer), [usize::from(pages > 0), pages, 0]);
-        assert_eq!(traffic(&unrelated), [0; 3]);
+        if pages == 0 {
+            assert_eq!(peer.requests(), 0, "{id} contacted the selected peer");
+        }
+        assert_eq!(unrelated.requests(), 0, "{id} contacted an unrelated peer");
         assert!(next.body["tools"] == initial);
         assert!(!next.body.to_string().contains(CREDENTIAL));
         assert!(!result.to_string().contains("inputSchema"));

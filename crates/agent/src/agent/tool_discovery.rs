@@ -431,3 +431,34 @@ impl Discovery<'_, '_> {
         decision.decide(Decider::plugin(entry), outcome);
     }
 }
+
+#[test]
+fn a_refused_load_preserves_the_exact_remaining_budget_and_ranking() {
+    // The quarter-window cap binds first. In the second case the request
+    // and the 512-token call reserve leave only 128 tokens free.
+    for (fixed, capacity) in [(0, 1024), (3456, 128)] {
+        let mut visibility = Visibility::default();
+        let mut history = History::default();
+        visibility.budget(4096, fixed, |_| None);
+        let mut load = |name, cost| {
+            visibility.load(
+                Source::Builtin,
+                name,
+                Loaded { cost, schema: None },
+                &mut history,
+            )
+        };
+        assert!(matches!(load("first", 64), Load::Loaded));
+        assert!(matches!(load("first", 64), Load::AlreadyLoaded));
+        assert!(matches!(
+            load("too_large", capacity - 64 + 1),
+            Load::BudgetExhausted
+        ));
+        assert!(matches!(load("exact", capacity - 64), Load::Loaded));
+        assert!(matches!(load("extra", 1), Load::BudgetExhausted));
+        assert_eq!(visibility.loaded.len(), 2);
+        assert_eq!(history.rank(Source::Builtin, "exact"), 0);
+        assert_eq!(history.rank(Source::Builtin, "first"), 1);
+        assert_eq!(history.rank(Source::Builtin, "unknown"), 2);
+    }
+}

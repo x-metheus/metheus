@@ -43,7 +43,7 @@ async fn tool_discovery_searches_offline_across_sources_before_selecting() {
     let other = index(&daemon, second).await;
     let supplies = index(&daemon, third).await;
     let bot = daemon.create(&http_client()).await;
-    let before = [traffic(&peer), traffic(&catalog)];
+    let before = [peer.requests(), catalog.requests()];
     peer.state.unavailable.store(true, Ordering::SeqCst);
     catalog.state.unavailable.store(true, Ordering::SeqCst);
     let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, "Search locally.").await;
@@ -149,7 +149,7 @@ async fn tool_discovery_searches_offline_across_sources_before_selecting() {
     .await;
     assert_eq!(result["status"], "loaded");
     chat_reply(call, &mut stream, "Local choices found.").await;
-    assert_eq!(before, [traffic(&peer), traffic(&catalog)]);
+    assert_eq!(before, [peer.requests(), catalog.requests()]);
     daemon.stop().await;
 }
 
