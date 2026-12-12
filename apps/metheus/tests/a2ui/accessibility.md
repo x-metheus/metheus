@@ -11,4 +11,14 @@ A temporary macOS harness loaded a local production bundle of `BotCard` and the 
 - Typing separate notes in two list rows and pressing Return on the second action submitted item index 1 with only the second note.
 - At 200, 240, 320 and 480 CSS pixels the content’s scroll width matched its container. Before the wrapping changes the 240-pixel case extended to 759 pixels.
 
-The isolated window exposed a remote WebKit accessibility element without a readable subtree. VoiceOver speech, announcement order, the full Tauri timeline and other platform web views remain unverified. In a native client, check that the explicit name, visible action text and retention notice are available on the action, that a correction clears the associated error, and that concealed decorative content is skipped.
+## Native check for #389
+
+A second temporary macOS harness used a local production build and the app stylesheet in an offscreen, nonactivating `WKWebView` with a nonpersistent data store. It rendered `bot-card-surface.json` and `independent forms` together through Conversation Sync in one snapshot. The form added explicit names and descriptions on the name field and its action. The response handler captured requests locally. Network connections were disabled in the page.
+
+- The updated badge showed `Ready` with the name `Build status`, bound description `Atlas` and `aria-live="polite"`. The `Save project name` action referenced the retention warning, visible `Save name` text and added help through `aria-describedby`.
+- After input events changed the name to `Orion` and the description to `private draft`, the description action referenced its minimum-length error. With keyboard navigation enabled, Tab from the name field focused `Save project name` with `:focus-visible`. Return sent one `rename` action. Its values contained only `name` set to `Orion`. The description was still present. Key events went directly to the web view.
+- With the error visible and again with both draft discard controls present, the container's scroll width equaled its client width at 200, 240, 320 and 480 CSS pixels.
+
+## Limits
+
+These observations cover WebKit layout, keyboard events and DOM accessibility attributes. The isolated window in #385 exposed a remote WebKit accessibility element without a readable subtree. VoiceOver speech, announcement order, the full Tauri timeline and other platform web views remain unverified. In a native client, check that the explicit name, visible action text and retention notice are available on the action, that a correction clears the associated error, and that concealed decorative content is skipped.

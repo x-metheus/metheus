@@ -12,6 +12,7 @@ import basic from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import metheus from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import surface from "../../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import renderError from "../../../agent-daemon/tests/fixtures/bot-card-error.json";
+import action from "../../../agent-daemon/tests/fixtures/bot-card-action.json";
 import vectors from "../../../agent-daemon/tests/fixtures/bot-cards.json";
 import functionVectors from "../../../agent-daemon/tests/fixtures/bot-card-functions.json";
 import traffic from "../../../agent-daemon/tests/fixtures/card-function-traffic.json";
@@ -45,6 +46,23 @@ test("the reviewed catalogs satisfy the official A2UI 1.0 catalog definition", (
   }
 });
 
+test("every shipped component has an accepted example and an isolated rejection", () => {
+  const accepted = new Set<string>();
+  const rejected = new Set<string>();
+  for (const { card, error } of vectors) {
+    const [root] = card.components;
+    if (!error) {
+      for (const { component } of card.components) accepted.add(component);
+    } else if (card.components.length === 1 && root?.id === "root") {
+      // A bad sibling or a missing root says nothing about this component.
+      rejected.add(root.component);
+    }
+  }
+  const shipped = catalogs.flatMap(catalog => Object.keys(catalog.components));
+  expect(shipped.filter(name => !accepted.has(name))).toEqual([]);
+  expect(shipped.filter(name => !rejected.has(name))).toEqual([]);
+});
+
 function processor() {
   const schema = Catalog.fromJson(basic);
   const extension = Catalog.fromJson(metheus);
@@ -69,6 +87,20 @@ test("the official processor resolves the registered catalogs and rejects unknow
   const update = wrongCatalog[1]!;
   if ("updateComponents" in update) update.updateComponents.components[0]!.text.catalogId = "unregistered";
   expect(processor().processMessagesWithErrors(wrongCatalog)).not.toHaveLength(0);
+});
+
+test("withdrawal removes the updated surface and later patches cannot resurrect it", () => {
+  const live = processor();
+  const surfaceId = surface[0]!.createSurface!.surfaceId;
+  const withdrawal = { version: "1.0", deleteSurface: { surfaceId } };
+  expect(ajv.compile(toRenderer)(withdrawal)).toBe(true);
+  expect(live.processMessagesWithErrors(surface.map(message => AgentToRendererMessageSchema.parse(message)))).toEqual([]);
+  expect(live.model.surfacesMap.has(surfaceId)).toBe(true);
+  expect(live.processMessagesWithErrors([AgentToRendererMessageSchema.parse(withdrawal)])).toEqual([]);
+  expect(live.model.surfacesMap.has(surfaceId)).toBe(false);
+  const late = AgentToRendererMessageSchema.parse(surface.at(-1));
+  expect(live.processMessagesWithErrors([late])).toMatchObject([{ error: { surfaceId } }]);
+  expect(live.model.surfacesMap.has(surfaceId)).toBe(false);
 });
 
 test("a list index can be used as a catalogless numeric argument", () => {
@@ -119,29 +151,31 @@ test("the registered renderer functions refuse an agent caller", async () => {
   expect(ajv.compile(toAgent)(replies[0])).toBe(true);
 });
 
-test("the official message schemas accept mixed surfaces, composed forms and standard actions", () => {
+test.each([...vectors, ...functionVectors])("A2UI schema and processor classify $name", vector => {
+  const { card, schemaError = false, processorError = schemaError } = vector;
+  const surfaceId = surface[0]!.createSurface!.surfaceId;
+  const components = card.components.map(({ id, component, properties }) => ({
+    id, component, ...properties, ...(Object.hasOwn(metheus.components, component) && { "@catalogId": metheus.catalogId }),
+  }));
+  const message = { version: "1.0", createSurface: { surfaceId, catalogId: basic.catalogId, components, dataModel: card.data, sendDataModel: false } };
+  // Catalog validation, SDK processing and Metheus admission have different responsibilities.
+  const agent = ajv.compile(toRenderer);
+  expect(agent(message), JSON.stringify(agent.errors)).toBe(!schemaError);
+  const live = processor();
+  const errors = live.processMessagesWithErrors([AgentToRendererMessageSchema.parse(message)]);
+  if (processorError) {
+    expect(errors[0]?.error.surfaceId).toBe(surfaceId);
+  } else {
+    expect(errors).toEqual([]);
+    expect(live.model.surfacesMap.get(surfaceId)?.sendDataModel).toBe(false);
+  }
+});
+
+test("the official message schemas accept mixed surfaces and standard actions", () => {
   const agent = ajv.compile(toRenderer);
   const renderer = ajv.compile(toAgent);
   for (const message of surface) expect(agent(message), JSON.stringify(agent.errors)).toBe(true);
-  const surfaceId = surface[0]!.createSurface!.surfaceId;
-  for (const vector of [...vectors, ...functionVectors]) {
-    const { card, error } = vector;
-    const schemaError = "schemaError" in vector ? vector.schemaError : undefined;
-    const measurement = card.components.some(({ component }) => component === "Chart" || component === "Progress");
-    if (error && !measurement && schemaError === undefined) continue;
-    const components = card.components.map(({ id, component, properties }) => ({
-      id, component, ...properties, ...(Object.hasOwn(metheus.components, component) && { "@catalogId": metheus.catalogId }),
-    }));
-    const message = { version: "1.0", createSurface: { surfaceId, catalogId: basic.catalogId, components, dataModel: card.data } };
-    // Bound values, range relationships and trust restrictions apply after protocol validation.
-    expect(agent(message), `${card.summary} ${JSON.stringify(agent.errors)}`).toBe(!schemaError);
-    if (measurement || schemaError !== undefined) {
-      const errors = processor().processMessagesWithErrors([AgentToRendererMessageSchema.parse(message)]);
-      expect(errors.length > 0, card.summary).toBe(Boolean(schemaError));
-    }
-  }
-  const action = { version: "1.0", action: { surfaceId, sourceComponentId: "confirm", name: "confirmInventory", context: {}, timestamp: "2027-01-02T03:04:05Z" } };
-  expect(renderer(action)).toBe(true);
+  expect(renderer(action), JSON.stringify(renderer.errors)).toBe(true);
   expect(renderer(renderError), JSON.stringify(renderer.errors)).toBe(true);
   expect(ErrorMessageSchema.safeParse(renderError).success).toBe(true);
   expect(agent(renderError)).toBe(false);

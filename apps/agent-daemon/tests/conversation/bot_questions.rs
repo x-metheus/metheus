@@ -628,14 +628,10 @@ async fn independent_forms_deliver_only_the_submitted_decision_to_the_bot_and_pa
     call.finish().await;
     let reply = event(&mut stream, "committed").await;
     let surface = &reply["cards"][0]["id"];
-    let mut action = super::bot_cards::action_message(
-        surface,
-        "saveName",
-        "rename",
-        json!({"id":"p1"}),
-        json!({"values":{"name":"Orion"}}),
-    );
-    action["action"]["userMessage"] = json!("Save name");
+    // Replay the renderer's independent-forms action against this committed surface.
+    let mut action: Value =
+        serde_json::from_str(include_str!("../fixtures/bot-card-action.json")).unwrap();
+    action["action"]["surfaceId"] = surface.clone();
     let body = json!({"requestId":Uuid::new_v4(),"card":{"messageId":reply["id"],"cardId":surface},"action":action});
     let submit = |body: &Value| answer(&client, &daemon, id, SETTINGS_TOKEN, body).send();
     for (parent, key) in [
@@ -805,13 +801,13 @@ async fn mixed_decisions_settle_in_either_order_across_devices() {
         );
         assert_eq!(source["cardStates"][1]["outcome"], again["cardResponse"]);
         assert_eq!(source["cardStates"][3]["outcome"], "pending");
-        assert_eq!(
-            items
-                .iter()
-                .filter(|i| i["message"]["cardResponse"].is_object())
-                .count(),
-            4
-        );
+        let answers = items
+            .iter()
+            .map(|item| &item["message"])
+            .filter(|message| message["cardResponse"].is_object())
+            .collect::<Vec<_>>();
+        assert_eq!(answers, [&original, &queued, &receipt, &again]);
+        assert!(answers.iter().all(|message| message["role"] == "user"));
         polling.text("Checked.").await;
         polling.finish().await;
         let next = provider.next().await;
