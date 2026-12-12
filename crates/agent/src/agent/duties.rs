@@ -1,3 +1,4 @@
+use super::tool_discovery::{Loading, Native};
 use rig_harness::prelude::{
     App, AppToolsExt, CallOf, Component, Conversation, Decider, Decision, On, Query, SystemPrompt,
     ToolCalled, ToolExecutionError, ToolOptions, ToolResult,
@@ -26,7 +27,7 @@ pub(super) fn system_prompt(duties: Option<&str>) -> SystemPrompt {
 }
 
 pub(super) fn register(app: &mut App) {
-    super::tool_discovery::Native::root_only(SET_DUTIES, "Set this Bot's duties")
+    Native::root_only(Loading::Deferred, SET_DUTIES, "Set this Bot's duties")
         .aliases(&["ongoing duties", "职责", "长期任务"])
         .register(app);
     app.add_open_tool(

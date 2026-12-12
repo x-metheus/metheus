@@ -241,7 +241,7 @@ async fn duties_completion(
 ) -> Response {
     let fail = is_numbering_continuation(&body);
     // Record the request before substituting the failure so capture runs keep the trace.
-    let response = captured_completion(state, uri, headers, body).await;
+    let response = captured_completion(state, uri, headers, body.to_string().into()).await;
     if fail { retry_now_response() } else { response }
 }
 

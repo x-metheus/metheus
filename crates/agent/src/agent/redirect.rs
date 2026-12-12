@@ -1,3 +1,4 @@
+use super::tool_discovery::{Loading, Native};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,14 +16,13 @@ pub(super) const REDIRECT_WORK: &str = "redirect_work";
 const SUPERSEDED: &str = "Result superseded by the user's correction.";
 
 pub(super) fn install(app: &mut App) {
-    super::tool_discovery::Native::root_only(REDIRECT_WORK, "Redirect active work")
+    Native::root_only(Loading::Core, REDIRECT_WORK, "Redirect active work")
         .aliases(&[
             "change direction",
             "correct instructions",
             "调整工作方向",
             "纠正指令",
         ])
-        .core()
         .register(app);
     app.add_open_tool(
         REDIRECT_WORK,

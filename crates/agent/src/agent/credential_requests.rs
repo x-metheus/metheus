@@ -1,5 +1,6 @@
 //! The interactive tool and its Rig call lifetime.
 
+use super::tool_discovery::{Loading, Native};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
@@ -29,7 +30,8 @@ pub(super) use metheus_daemon_core::credential_requests::TOOL as NAME;
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
 
 pub(super) fn register(app: &mut App) {
-    super::tool_discovery::Native::shared(
+    Native::shared(
+        Loading::Deferred,
         NAME,
         "Ask the user to enter or choose a credential securely",
     )

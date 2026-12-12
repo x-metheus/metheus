@@ -5,13 +5,13 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::staged_reply::{ReplyAccess, StagedReply, restrict_card_tools};
-use super::tool_discovery::{Eligibility, Native};
+use super::tool_discovery::{Eligibility, Loading, Native};
 use metheus_daemon_core::cards::{CardPart, Question, QuestionForm};
 
 pub(crate) const ASK_QUESTION: &str = "ask_question";
 
 pub(super) fn register(app: &mut App) {
-    Native::shared(ASK_QUESTION, "Ask the user a question")
+    Native::shared(Loading::Deferred, ASK_QUESTION, "Ask the user a question")
         .aliases(&["ask a question", "clarify", "提问", "询问用户"])
         .register(app);
     app.add_open_tool(

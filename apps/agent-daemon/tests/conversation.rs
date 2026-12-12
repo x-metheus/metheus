@@ -283,6 +283,7 @@ type ProviderFrame = Result<Event, std::convert::Infallible>;
 
 struct ProviderCall {
     body: Value,
+    serialized_tools: String,
     uri: Uri,
     headers: HeaderMap,
     frames: mpsc::Sender<ProviderFrame>,
@@ -504,7 +505,7 @@ async fn completion(
     State((calls, observers)): State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
     uri: Uri,
     headers: HeaderMap,
-    body: Json<Value>,
+    body: axum::body::Bytes,
 ) -> FixtureResponse {
     captured_completion(
         State(ProviderState {
@@ -527,8 +528,16 @@ async fn captured_completion(
     }): State<ProviderState>,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    bytes: axum::body::Bytes,
 ) -> FixtureResponse {
+    // Parsing into Value alone can normalize key order and hide prompt-cache churn.
+    #[derive(serde::Deserialize)]
+    struct WireTools<'a> {
+        #[serde(borrow)]
+        tools: Option<&'a serde_json::value::RawValue>,
+    }
+    let wire: WireTools<'_> = serde_json::from_slice(&bytes).unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap();
     let bearer = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -540,6 +549,9 @@ async fn captured_completion(
     let (frames, rx) = mpsc::channel(8);
     let call = ProviderCall {
         body,
+        serialized_tools: wire
+            .tools
+            .map_or_else(String::new, |tools| tools.get().to_owned()),
         uri,
         headers,
         frames,

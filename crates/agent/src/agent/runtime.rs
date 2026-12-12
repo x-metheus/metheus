@@ -94,6 +94,7 @@ pub fn build(
     );
     host_approval::install(&mut app, instance_id);
     desktop_tools::install(&mut app, desktops, store.clone());
+    super::tool_discovery::ConversationTools::validate(app.world_mut())?;
 
     let control = control(&app, commands);
     let shutdown = store.shutdown().clone();

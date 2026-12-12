@@ -1,5 +1,6 @@
 //! Stage approved Workspace images until their assistant reply commits.
 
+use super::tool_discovery::{Loading, Native};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +39,7 @@ struct Arguments {
 }
 
 pub(crate) fn install(app: &mut App) {
-    super::tool_discovery::Native::shared(NAME, "Attach images to the reply")
+    Native::shared(Loading::Deferred, NAME, "Attach images to the reply")
         .aliases(&["send a picture", "attach an image", "附上图片", "发送图片"])
         .register(app);
     app.add_open_tool(
