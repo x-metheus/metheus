@@ -21,7 +21,7 @@ RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
     && umask 077 && printf 'self_update = false\n' > /home/daemon/.metheus/config.toml \
     && chown metheus:metheus /home/daemon/.metheus/config.toml
 COPY deploy/agent-daemon/haproxy.cfg /etc/metheus/haproxy.cfg
-COPY deploy/agent-daemon/serve.py deploy/agent-daemon/screens.py deploy/agent-daemon/display.py /usr/local/lib/metheus/
+COPY deploy/agent-daemon/serve.py deploy/agent-daemon/screens.py deploy/agent-daemon/lifecycle.py deploy/agent-daemon/display.py /usr/local/lib/metheus/
 COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/
 COPY deploy/agent-daemon/pair-device /usr/local/bin/
 # Preserve daemon-only deployments. The documented graphical bootstrap starts
