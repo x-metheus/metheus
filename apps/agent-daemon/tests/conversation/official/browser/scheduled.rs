@@ -4,6 +4,74 @@ use crate::scheduled_tasks::{chat_tool, scheduled_result, webhooks::Webhook};
 
 const NOTICE: &str = "http://127.0.0.1:8703/notice";
 
+#[tokio::test]
+async fn a_run_needs_its_own_discovery_and_cannot_switch_targets_after_service_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = routing::container(dir.path(), &provider).await;
+    executor.reply.lock().unwrap()["browser_actions"] = json!(true);
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = plan(&daemon, id, &mut provider, "normal").await;
+    let mut chat = ReplyStream::new(
+        daemon
+            .send(&client, id, "Check the Bot Computer browser.")
+            .await,
+    );
+    let first = provider.next().await;
+    let chat_call = load_native(&mut provider, first, OPEN).await;
+    hook.accept(&daemon, &client, &json!({"fallback":"Agent Workspace"}))
+        .await;
+    let mut run = provider.next().await;
+    assert!(tool_definition(&run, OPEN).is_none());
+    tool(run, 0, OPEN, json!({"url":NOTICE})).await;
+    run = provider.next().await;
+    assert!(latest_result(&run).contains("unavailable"));
+    for name in ["desktop_shell", "read"] {
+        let (next, result) = search(
+            &mut provider,
+            run,
+            name,
+            json!({"query":name,"target":name,"source":"builtin"}),
+        )
+        .await;
+        assert_eq!(result["status"], "no_match", "{name}: {result}");
+        run = next;
+    }
+    tool(
+        run,
+        1,
+        "desktop_shell",
+        json!({"device":"Laptop","cwd":"Documents","command":"pwd"}),
+    )
+    .await;
+    run = provider.next().await;
+    assert!(
+        latest_result(&run).contains("Scheduled Tasks cannot run commands"),
+        "{}",
+        latest_result(&run)
+    );
+    run = load_native(&mut provider, run, OPEN).await;
+    assert!(executor.actions.lock().unwrap().is_empty());
+    drop(executor);
+    tool(run, 2, OPEN, json!({"url":NOTICE})).await;
+    run = provider.next().await;
+    assert!(latest_result(&run).contains("Bot Computer unavailable"));
+    tool(run, 3, "read", json!({"path":"private.txt"})).await;
+    run = provider.next().await;
+    assert!(!latest_result(&run).contains("workspace only"));
+    assert!(
+        latest_result(&run).contains("Bot Computer"),
+        "{}",
+        latest_result(&run)
+    );
+    run.text("Bot Computer unavailable").await;
+    run.finish().await;
+    chat_reply(chat_call, &mut chat, "Checked the browser tools.").await;
+    daemon.stop().await;
+}
+
 async fn plan(daemon: &Daemon, id: &str, provider: &mut Provider, mode: &str) -> Webhook {
     let client = http_client();
     let request = format!("On webhook, use the Bot Computer browser to report {NOTICE} ({mode}).");

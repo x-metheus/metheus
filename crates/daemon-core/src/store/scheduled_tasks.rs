@@ -174,7 +174,11 @@ pub struct Run {
 pub struct Task {
     pub id: Uuid,
     pub name: String,
+    /// The model brief, including any untrusted trigger data.
     pub instructions: String,
+    /// Original plan text for destination selection, before composing the brief.
+    #[serde(default)]
+    pub saved_instructions: String,
     pub recurring: bool,
     #[serde(default)]
     pub(crate) reporting_mode: ReportingMode,
@@ -340,6 +344,7 @@ impl Plan {
             id: self.id,
             name: self.name.clone(),
             instructions: self.instructions.clone(),
+            saved_instructions: self.instructions.clone(),
             recurring: self.is_ongoing(),
             reporting_mode: self.reporting_mode,
             permission_mode: self.permission_mode,

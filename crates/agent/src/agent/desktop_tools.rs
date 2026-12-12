@@ -976,6 +976,14 @@ fn route(
         let mut call = commands.entity(entity);
         let text = input.map(|input| input.normalized.as_ref());
         let devices = desktops.store.desktop_device_snapshot();
+        if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
+            call.insert(if credential_attempt(function) {
+                Outcome::from(unattended_result())
+            } else {
+                Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
+            });
+            continue;
+        }
         if computer.is_some()
             && let Some(text) = text
         {
@@ -1010,14 +1018,6 @@ fn route(
         }
         if let Some(tool) = desktop_tool {
             let attaches_credentials = credential_attempt(function);
-            if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
-                call.insert(if attaches_credentials {
-                    Outcome::from(unattended_result())
-                } else {
-                    Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
-                });
-                continue;
-            }
             let path_argument = if tool == Shell::NAME { "cwd" } else { "path" };
             if function
                 .arguments
