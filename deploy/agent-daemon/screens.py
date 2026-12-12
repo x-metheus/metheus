@@ -38,6 +38,7 @@ class Desktop:
         self.env = dict(os.environ, XDG_RUNTIME_DIR=self.runtime.name, TMPDIR=self.runtime.name,
                         XAUTHORITY=self.runtime.name + "/Xauthority")
         self.services = []
+        self.capture = None
         self.browser = None
 
     async def launch(self, *args, output=False, stdin=None):
@@ -47,6 +48,33 @@ class Desktop:
             stderr=asyncio.subprocess.DEVNULL,
         )
 
+    async def stop_capture(self):
+        helper, self.capture = self.capture, None
+        if helper:
+            if helper.returncode is None:
+                try:
+                    helper.kill()
+                except ProcessLookupError:
+                    pass
+            await helper.communicate()
+
+    async def frame(self):
+        # The screen lock serializes pulls. The helper never samples on its
+        # own and is discarded on errors, control change and last release.
+        if not self.capture:
+            self.capture = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", DISPLAY_HELPER, "frame", env=self.env, start_new_session=True,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=1_400_000)
+        try:
+            async with asyncio.timeout(1.5):
+                self.capture.stdin.write(b"frame\n")
+                await self.capture.stdin.drain()
+                return json.loads(await self.capture.stdout.readline())
+        except (OSError, ValueError, asyncio.CancelledError):
+            await self.stop_capture()
+            raise
+
     async def display(self, op, text=None):
         if op == "input":
             helper = await self.launch("xdotool", "type", "--delay", "1", "--file", "-",
@@ -54,7 +82,9 @@ class Desktop:
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
         try:
-            async with asyncio.timeout(0.8):
+            # A one-shot preview must cold-start PIL even on a busy desktop.
+            # Give it the live capture budget without extending input deadlines.
+            async with asyncio.timeout(1.5 if op == "thumbnail" else 0.8):
                 output, _ = await helper.communicate(text)
             if helper.returncode:
                 raise OSError("Cannot query display")
@@ -163,12 +193,20 @@ class Screen:
                 self.cleanup_uncertain = True
         return not self.cleanup_uncertain
 
-    def revoke_viewers(self):
+    async def revoke_viewers(self):
         self.leases = {key: kind for key, kind in self.leases.items() if kind == "work"}
+        if self.desktop:
+            await self.desktop.stop_capture()
+
+    async def release(self, lease):
+        if self.leases.pop(lease, None):
+            if self.desktop and "viewer" not in self.leases.values():
+                await self.desktop.stop_capture()
+            self.pool.released(self)
 
     async def close(self, state):
         self.pool.protect(self)
-        self.revoke_viewers()
+        await self.revoke_viewers()
         desktop, self.desktop = self.desktop, None
         self.revision = str(uuid.uuid4())
         self.state = state
@@ -253,7 +291,7 @@ class Screen:
                 retry = self.paused and (stopping or self.controlled)
                 self.paused = True
                 self.pool.cancel(self)
-                self.revoke_viewers()
+                await self.revoke_viewers()
                 self.controlled = False
                 self.revision = revision
                 # A work lease needs independent confirmation from its owner.
@@ -312,8 +350,7 @@ class Screen:
                 return dict(status="delivered", revision=self.revision)
             if op == "release":
                 lease = str(uuid.UUID(message["lease"]))
-                if self.leases.pop(lease, None):
-                    self.pool.released(self)
+                await self.release(lease)
                 return self.status()
             if op == "cancel":
                 if not self.pool.cancel(self):
@@ -326,10 +363,12 @@ class Screen:
                 if op == "open" and not self.desktop and await self.pool.reserve(self):
                     await self.open()
                 return self.status()
-            if op == "thumbnail":
+            if op in ("thumbnail", "frame"):
                 if not self.desktop or self.state != "active":
                     return UNAVAILABLE
-                jpeg = await self.desktop.display("thumbnail")
+                if op == "frame" and self.leases.get(message.get("lease")) != "viewer":
+                    return UNAVAILABLE
+                jpeg = await self.desktop.frame() if op == "frame" else await self.desktop.display(op)
                 if self.fencing or any(s.returncode is not None for s in self.desktop.services):
                     return UNAVAILABLE
                 return self.status(jpeg=jpeg)
@@ -337,6 +376,8 @@ class Screen:
                 lease = str(uuid.UUID(message["lease"]))
                 kind = message.get("kind")
                 if not self.desktop or kind not in ("viewer", "work") or self.leases.get(lease, kind) != kind:
+                    return UNAVAILABLE
+                if message.get("stream") and (kind != "viewer" or lease in self.leases):
                     return UNAVAILABLE
                 self.leases[lease] = kind
                 self.pool.protect(self)
@@ -366,6 +407,29 @@ class Screen:
                 self.pool.activity(self)
 
 
+async def watch_screen(screen, message, reader, writer):
+    # A streaming retain is owned by this socket, including while its reply is
+    # in flight. EOF, an invalid command or a stalled consumer ends the lease.
+    lease = str(uuid.UUID(message["lease"]))
+    frame = dict(version=1, bot=message["bot"], revision=message["revision"], lease=lease, op="frame")
+    reply = await screen.dispatch(message)
+    if reply.get("status") != "available":
+        writer.write(json.dumps(dict(reply, version=1, bot=message["bot"])).encode() + b"\n")
+        return
+    try:
+        while True:
+            async with asyncio.timeout(5):
+                writer.write(json.dumps(dict(reply, version=1, bot=message["bot"])).encode() + b"\n")
+                await writer.drain()
+                if reply.get("status") != "available" or json.loads(await reader.readuntil(b"\n")) != frame:
+                    return
+            reply = await screen.dispatch(frame)
+    finally:
+        async with screen.lock:
+            if screen.leases.get(lease) == "viewer":
+                await screen.release(lease)
+
+
 async def serve(listener, *, clock=None):
     pool = ScreenPool(clock or asyncio.get_running_loop())
     screens = {}
@@ -379,6 +443,9 @@ async def serve(listener, *, clock=None):
                 return
             if bot not in screens:
                 screens[bot] = Screen(pool, bot)
+            if message["op"] == "retain" and message.get("stream") is True:
+                await watch_screen(screens[bot], message, reader, writer)
+                return
             try:
                 reply = await screens[bot].dispatch(message)
             except (OSError, ValueError):

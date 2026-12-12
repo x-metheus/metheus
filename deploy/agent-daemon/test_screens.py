@@ -71,8 +71,22 @@ field.focus_force()
 root.clipboard_clear()
 root.clipboard_append("paste" + side)
 root.update()
+# Continue a visible, unattended task before, during and after viewing.
+import select
+label = tk.Label(dialog, font=("monospace", 18))
+label.pack()
 print("ready", flush=True)
-assert input() == "start"
+tick = 0
+while True:
+    label.config(text=f"{side} task step {tick:06}")
+    root.update()
+    tick += 1
+    if select.select([sys.stdin], [], [], 0.1)[0]:
+        command = input()
+        if command == "start":
+            break
+        assert command == "progress"
+        print(tick, flush=True)
 keys = subprocess.Popen(["xdotool", "mousemove", str(x), "120", "type", "--delay", "20", "typed" + side * 16])
 while keys.poll() is None:
     root.update()
@@ -92,7 +106,7 @@ root.destroy()
 '''
 
 
-def exercise(name, a, b, while_lost, paired_control=None, paired_screen=None):
+def exercise(name, a, b, while_lost, paired_control=None, paired_screen=None, paired_watch=None):
     def request(bot, op, revision=None, **fields):
         message = dict(version=1, bot=bot, op=op, **fields)
         if revision is not None:
@@ -170,6 +184,56 @@ assert image.format == "JPEG" and image.size == (320, 200)
 pixel = image.getpixel((125, 100))
 assert pixel[int(sys.argv[1])] > 220 and sum(pixel) < 300, pixel
 ''', str(channel)), input=frame["jpeg"], text=True, timeout=5, check=True)
+        if paired_watch:
+            def progress_count(dialog):
+                dialog.stdin.write("progress\n")
+                dialog.stdin.flush()
+                return int(dialog.stdout.readline())
+
+            def watch(bot, channel, dialog):
+                before = progress_count(dialog)
+                started = time.monotonic()
+
+                def sample(events):
+                    frames = []
+                    size = 0
+                    first = None
+                    first_bytes = 0
+                    while len(frames) < 12:
+                        line = events.readline()
+                        assert line and time.monotonic() - started < 20, "Live stream stalled"
+                        size += len(line)
+                        if line.startswith(b"data: "):
+                            data = json.loads(line[6:])
+                            if "jpeg" in data:
+                                frames.append(data["jpeg"])
+                                if first is None:
+                                    first, first_bytes = time.monotonic(), size
+                    duration = time.monotonic() - first
+                    assert len(set(frames)) >= 3, "Task did not visibly progress"
+                    print(f"Live channel {channel}: first frame {(first - started)*1000:.0f} ms, "
+                          f"{len(frames)} frames, {size} SSE bytes, {11/duration:.2f} fps, "
+                          f"{(size-first_bytes)/(duration*1024):.1f} KiB/s")
+                    return frames
+
+                frames = paired_watch(bot, sample)
+                assert progress_count(dialog) > before
+                subprocess.run(command({}, "python3", "-I", "-c", '''
+from PIL import Image
+import base64, io, sys
+for frame in sys.stdin:
+    image = Image.open(io.BytesIO(base64.b64decode(frame.strip(), validate=True)))
+    assert image.size == (1280, 800)
+    pixel = image.getpixel((500, 400))
+    assert pixel[int(sys.argv[1])] > 220 and sum(pixel) < 300, pixel
+''', str(channel)), input="\n".join(frames), text=True, timeout=10, check=True)
+
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(watch, [a, b], [0, 2], dialogs))
+            # Reconnect to A while B continues without a subscribed client.
+            before = progress_count(dialogs[1])
+            watch(a, 0, dialogs[0])
+            assert progress_count(dialogs[1]) > before
         for dialog in dialogs:
             dialog.stdin.write("start\n")
             dialog.stdin.flush()

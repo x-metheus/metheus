@@ -212,7 +212,10 @@ def exercise(image, replacement, directory):
             return request(f"/bots/{identifier}/computer/{operation}", token=token,
                            method="POST" if operation == "open" else "GET")
 
-        test_screens.exercise(name, bot["id"], other["id"], chat, control, screen)
+        def watch(identifier, sample):
+            return request(f"/bots/{identifier}/computer/watch", token=token, stream=sample)
+
+        test_screens.exercise(name, bot["id"], other["id"], chat, control, screen, watch)
 
         def verify_conversation():
             items = request(path, token=token)["items"]

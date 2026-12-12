@@ -1353,6 +1353,35 @@ fn conversation_stream_resumes_and_waits_for_the_webview_before_delivering_each_
 }
 
 #[test]
+fn live_view_uses_the_paired_stream_without_replay() {
+    let fixture = LocalFixture::new();
+    let (_app, window, frames) = fixture.streaming_app();
+    let server = fixture.serve_request("GET /bots/abc/computer/watch HTTP/1.1", |request| {
+        assert_eq!(request.headers["accept"], "text/event-stream");
+        assert!(!request.headers.contains_key("last-event-id"));
+        write!(request.wire, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\nevent: frame\ndata: {{}}\n\n").unwrap();
+    });
+    let (handle, stream) = subscribe(&window, &fixture.origin, "/bots/abc/computer/watch", None);
+    for sequence in 0..=1 {
+        let frame = frames
+            .recv_timeout(Duration::from_secs(2))
+            .expect("live frame");
+        assert_eq!(frame["connectionGeneration"], "0");
+        if sequence == 1 {
+            assert_eq!(frame["payload"]["event"], "frame");
+        }
+        invoke_window(
+            &window,
+            "acknowledge_daemon_stream",
+            json!({"handle":handle,"sequence":sequence}),
+        )
+        .expect("acknowledge frame");
+    }
+    assert_eq!(stream.join().unwrap().unwrap()["status"], 200);
+    server.join().unwrap();
+}
+
+#[test]
 fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
     let fixture = LocalFixture::new();
     let (_app, window, frames) = fixture.streaming_app();
@@ -1361,6 +1390,10 @@ fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
         ("/bots", None, "path"),
         ("/bots/%2e%2e/events", None, "path"),
         ("/bots/abc/events?next=1", None, "path"),
+        ("/bots/abc/computer/watch", Some("1"), "lastEventId"),
+        ("/bots/abc/computer/watch?input=1", None, "path"),
+        ("/bots/abc/computer/control", None, "path"),
+        ("/bots/abc/def/computer/watch", None, "path"),
         ("/conversations/events#suffix", None, "path"),
         ("/conversations/events", Some("1\n"), "lastEventId"),
     ] {
