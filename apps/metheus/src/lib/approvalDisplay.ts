@@ -23,6 +23,27 @@ export function approvalTargetLabel(locale: Locale, { target, display, tool }: B
   return legacyId ? translate(locale, "conversation.approval.daemonHost", { id: legacyId }) : target;
 }
 
+function browserOperation(locale: Locale, tool: string, operation: string): string {
+  // These two fields are daemon markers in the tagged browser action JSON.
+  // Never replace matching strings inside URLs, account names or legacy prose.
+  let action: unknown;
+  try {
+    action = JSON.parse(operation);
+  } catch {
+    return operation;
+  }
+  if (!action || typeof action !== "object" || !("op" in action)) return operation;
+  if (tool === "bot_computer_browser_read" && action.op === "web_read" &&
+      "access" in action && action.access === "anonymous text only") {
+    return JSON.stringify({ ...action, access: translate(locale, "conversation.approval.anonymousText") });
+  }
+  if (tool === "bot_computer_browser_fill" && action.op === "web_fill" &&
+      "text" in action && action.text === "[omitted]") {
+    return JSON.stringify({ ...action, text: translate(locale, "conversation.approval.omitted") });
+  }
+  return operation;
+}
+
 export function approvalOperation(locale: Locale, { display, operation, target, tool }: BotApproval): string {
   if (display) {
     switch (display.kind) {
@@ -42,6 +63,9 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
   // Native input uses stable operation IDs. Keep older free-form descriptions
   // and external argument data intact when no structured details are available.
   if (target === "bot_computer" && tool.startsWith("bot_computer_")) {
+    if (tool === "bot_computer_browser_read" || tool === "bot_computer_browser_fill") {
+      return browserOperation(locale, tool, operation);
+    }
     switch (operation) {
       case "list_window_titles": return translate(locale, "conversation.approval.windows");
       case "inspect_controls": return translate(locale, "conversation.approval.controls");

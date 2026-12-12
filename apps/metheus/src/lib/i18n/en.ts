@@ -303,6 +303,8 @@ export const en = {
   "conversation.approval.capture": "Capture the screen",
   "conversation.approval.click": "Click a button",
   "conversation.approval.append": "Append text",
+  "conversation.approval.anonymousText": "anonymous text only",
+  "conversation.approval.omitted": "[omitted]",
   "conversation.activityStatus.working": "Working…",
   "conversation.activity.approvalRequestedFor": "Approval requested for {tool}",
   "conversation.activity.botRequestsTool": "{bot} requests {tool}",

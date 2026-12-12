@@ -305,6 +305,8 @@ export const ja = {
   "conversation.approval.capture": "スクリーンショットを撮る",
   "conversation.approval.click": "ボタンをクリックする",
   "conversation.approval.append": "テキストを追記する",
+  "conversation.approval.anonymousText": "匿名でテキストのみ読み取り",
+  "conversation.approval.omitted": "[省略済み]",
   "conversation.activityStatus.working": "処理中…",
   "conversation.activity.approvalRequestedFor": "{tool} の承認リクエスト",
   "conversation.activity.botRequestsTool": "{bot} が {tool} の使用をリクエストしています",

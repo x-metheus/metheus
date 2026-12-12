@@ -305,6 +305,8 @@ export const zhHans = {
   "conversation.approval.capture": "截取屏幕",
   "conversation.approval.click": "点击按钮",
   "conversation.approval.append": "追加文本",
+  "conversation.approval.anonymousText": "仅匿名读取文本",
+  "conversation.approval.omitted": "[已省略]",
   "conversation.activityStatus.working": "处理中…",
   "conversation.activity.approvalRequestedFor": "请求批准 {tool}",
   "conversation.activity.botRequestsTool": "{bot} 请求使用 {tool}",

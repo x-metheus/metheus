@@ -587,6 +587,51 @@ test.each([
   }
 });
 
+test("an open ticket survives a Bot switch and stays with its requesting connection", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
+  const queued = { botComputer: "available", screen: "queued" };
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
+    .mockResolvedValueOnce(Response.json({ ...queued, queue }))
+    .mockResolvedValueOnce(Response.json(queued))
+    .mockResolvedValueOnce(Response.json(queued))
+    .mockResolvedValueOnce(Response.json({ botComputer: "temporarily_unavailable" }))
+    .mockResolvedValueOnce(Response.json(queued))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(queued));
+  try {
+    await withPanel([], async (browser, switchPanel) => {
+      const panel = browser.document.querySelector("aside")!;
+      const cancel = () => [...panel.querySelectorAll("button")].find(b => b.textContent === "Cancel request");
+      const open = [...panel.querySelectorAll("button")].find(b => b.textContent === "Open screen")!;
+      await act(async () => open.click());
+      expect(cancel()).toBeDefined();
+      await switchPanel("other-bot", scope);
+      expect(cancel()).toBeUndefined();
+      const next = { ...scope, connectionGeneration: "1" };
+      const reset = installNativeFixture({ baseUrl, bootstrap: { connectionGeneration: next.connectionGeneration } });
+      try {
+        await switchPanel(botId, next);
+        expect(panel.textContent).toContain("Waiting for a screen");
+        expect(cancel()).toBeUndefined();
+      } finally { reset(); }
+      await switchPanel(botId, scope);
+      expect(panel.textContent).toContain("temporarily unavailable");
+      await act(async () => [...panel.querySelectorAll("button")].find(b => b.textContent === "Check again")!.click());
+      expect(cancel()).toBeDefined();
+      await act(async () => cancel()!.click());
+      const [url, options] = fetcher.mock.calls[6]!;
+      expect(String(url)).toBe(`${baseUrl}/bots/${botId}/computer/cancel`);
+      expect(JSON.parse(String(options?.body))).toEqual(queue);
+      expect(cancel()).toBeUndefined();
+    }, undefined, "en", 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
 test("failed and paused screens allow a fresh check, never an automatic retry of open", async () => {
   const restore = installNativeFixture({ baseUrl });
   const fetcher = spyOn(globalThis, "fetch")

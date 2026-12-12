@@ -147,6 +147,30 @@ test.each([
   }
 });
 
+test.each([
+  ["en", "anonymous text only", "[omitted]"],
+  ["zh-Hans", "仅匿名读取文本", "[已省略]"],
+  ["zh-Hant", "僅匿名讀取文字", "[已省略]"],
+  ["ja", "匿名でテキストのみ読み取り", "[省略済み]"],
+] as const)("%s translates only the browser approval markers", (locale, access, omitted) => {
+  const url = "https://example.invalid/[omitted]";
+  const render = (kind: string, operation: string) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: [locale], children: createElement(ConversationApproval, {
+      approval: { id: "browser", bot: "bot", botName: "Demo", tool: `bot_computer_browser_${kind}`,
+        target: "bot_computer", status: "pending", operation, reason: "" },
+      disabled: false, respond: async () => true,
+    }),
+  }));
+  const read = render("read", JSON.stringify({ op: "web_read", url, access: "anonymous text only" }));
+  expect(read).toContain(access);
+  expect(read).toContain(url);
+  if (locale !== "en") expect(read).not.toContain("anonymous text only");
+  const fill = render("fill", JSON.stringify({ op: "web_fill", url, account: "anonymous text only", text: "[omitted]" }));
+  for (const text of [url, "anonymous text only", omitted]) expect(fill).toContain(text);
+  if (locale !== "en") expect(fill.split("[omitted]")).toHaveLength(2);
+  expect(render("fill", "legacy [omitted]")).toContain("legacy [omitted]");
+});
+
 test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("warns before approving an unknown outcome in %s", locale => {
   const approval = {
     id: "repeat-write", bot: "bot-fixture", botName: "Proofreader", target: "Agent Daemon host",

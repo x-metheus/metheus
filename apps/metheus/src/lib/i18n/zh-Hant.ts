@@ -305,6 +305,8 @@ export const zhHant = {
   "conversation.approval.capture": "擷取螢幕畫面",
   "conversation.approval.click": "按一下按鈕",
   "conversation.approval.append": "附加文字",
+  "conversation.approval.anonymousText": "僅匿名讀取文字",
+  "conversation.approval.omitted": "[已省略]",
   "conversation.activityStatus.working": "處理中…",
   "conversation.activity.approvalRequestedFor": "要求核准 {tool}",
   "conversation.activity.botRequestsTool": "{bot} 要求使用 {tool}",

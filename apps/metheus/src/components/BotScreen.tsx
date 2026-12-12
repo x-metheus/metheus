@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ScreenController, type Intent } from "./ScreenController.tsx";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -55,8 +56,24 @@ function CancelOpen({ botId, scope, queue, setQueue, refresh }: Props & Queue & 
   return <Button size="sm" variant="outline" disabled={pending} onClick={cancel}>{translate(locale, "botScreen.cancelOpen")}</Button>;
 }
 
+// Tickets must survive drawer remounts but expire with the connection's QueryClient.
+// Frames and control grants stay out of this cache.
+const openTickets = new WeakMap<QueryClient, Map<string, NonNullable<BotCapabilities["queue"]>>>();
+
 export function BotScreen(props: Props) {
-  const [queue, setQueue] = useState<BotCapabilities["queue"]>();
+  const client = useQueryClient();
+  const key = JSON.stringify([props.scope.expectedOrigin, props.scope.connectionGeneration, props.botId]);
+  const [queue, updateQueue] = useState(() => openTickets.get(client)?.get(key));
+  const setQueue = useCallback((ticket: BotCapabilities["queue"]) => {
+    if (ticket) {
+      const tickets = openTickets.get(client) ?? new Map();
+      tickets.set(key, ticket);
+      openTickets.set(client, tickets);
+    } else {
+      openTickets.get(client)?.delete(key);
+    }
+    updateQueue(ticket);
+  }, [client, key]);
   const panel = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(() => !document.hidden);
   const [viewer, setViewer] = useState<{ open: boolean } | Intent | null>(null);
@@ -122,7 +139,7 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
       }
       while (!signal.aborted) {
         const status = screenStatus(result, scope);
-        if (status !== "queued") setQueue(undefined);
+        if (status !== "queued" && status !== "temporarily_unavailable") setQueue(undefined);
         if (status === "active") break;
         setView({ status });
         if (status !== "queued") return;
@@ -188,7 +205,7 @@ function ScreenView({ botId, scope, queue, setQueue, watch, control }: Props & Q
       const capabilities = await (open ? agentDaemon.openScreen : agentDaemon.capabilities)(botId, bounded(), scope);
       if (signal.aborted) return;
       const status = screenStatus(capabilities, scope);
-      if (open || status !== "queued") setQueue(capabilities.queue);
+      if (capabilities.queue || (status !== "queued" && status !== "temporarily_unavailable")) setQueue(capabilities.queue);
       setView({ status });
       if (open && status === "active") {
         while (!signal.aborted) {
