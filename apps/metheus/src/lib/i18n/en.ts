@@ -277,6 +277,7 @@ export const en = {
   "conversation.card.checkBox": "Check box",
   "conversation.card.choices": "Choices",
   "conversation.card.value": "Value",
+  "conversation.card.missing": "Missing",
   "conversation.card.time": "Time",
   "conversation.card.date": "Date",
   "conversation.card.dateTime": "Date and time",

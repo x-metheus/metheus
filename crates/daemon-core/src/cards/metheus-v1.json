@@ -29,7 +29,7 @@
       }
     },
     "DynamicString": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/DataBinding"}, {"$ref": "#/$defs/FunctionCall"}]},
-    "anyComponent": {"oneOf": [{"$ref": "#/components/Badge"}, {"$ref": "#/components/Metric"}, {"$ref": "#/components/Table"}]},
+    "anyComponent": {"oneOf": [{"$ref": "#/components/Badge"}, {"$ref": "#/components/Chart"}, {"$ref": "#/components/Metric"}, {"$ref": "#/components/Progress"}, {"$ref": "#/components/Table"}]},
     "anyFunction": {"not": {}}
   },
   "components": {
@@ -44,6 +44,20 @@
       },
       "examples": [{"label": "Passing", "variant": "secondary"}]
     },
+    "Chart": {
+      "type": "object",
+      "description": "One time series over a known period. Bind points to 1–100 equally spaced observations in time order, each with a nonblank label and a numeric value. Include missing observations with value null. Never substitute zero.",
+      "required": ["component", "label", "period", "unit", "points"],
+      "properties": {
+        "component": {"const": "Chart"},
+        "label": {"type": "string", "pattern": "\\S"},
+        "period": {"type": "string", "pattern": "\\S"},
+        "unit": {"type": "string", "pattern": "\\S"},
+        "points": {"$ref": "#/$defs/DataBinding"},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Daily build time", "period": "1–7 June 2026", "unit": "min", "points": {"@path": "/times"}}]
+    },
     "Metric": {
       "type": "object",
       "required": ["component", "label", "value"],
@@ -54,6 +68,21 @@
         "weight": {"$ref": "#/$defs/Weight"}
       },
       "examples": [{"label": "Checks", "value": 42}]
+    },
+    "Progress": {
+      "type": "object",
+      "description": "A measured value in a known unit and range, with min < max. Supply a number within the inclusive range or bind to a number (null when unknown). Use Activity Status for transient activity and task views for ongoing work.",
+      "required": ["component", "label", "unit", "min", "max", "value"],
+      "properties": {
+        "component": {"const": "Progress"},
+        "label": {"type": "string", "pattern": "\\S"},
+        "unit": {"type": "string", "pattern": "\\S"},
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "value": {"anyOf": [{"type": "number"}, {"$ref": "#/$defs/DataBinding"}]},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Storage used", "unit": "GB", "min": 0, "max": 100, "value": 35}]
     },
     "Table": {
       "type": "object",
