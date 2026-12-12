@@ -86,12 +86,13 @@ pub(super) fn insert_report(
     tx: &Transaction<'_>,
     bot: Uuid,
     report: super::work::Report,
+    title: &str,
     text: &str,
 ) -> rusqlite::Result<i64> {
     let id = super::insert_message(tx, bot, Role::Assistant, text)?;
     tx.execute(
         "INSERT INTO memory_reports (message_id, sender, request) VALUES (?1, ?2, ?3)",
-        params![id, report.agent, report.request],
+        params![id, title, report.request],
     )?;
     Ok(id)
 }

@@ -456,7 +456,10 @@ fn on_report(
         agent: sender,
         request: request.0.clone(),
     };
-    match writer.0.commit_subagent_report(bot.0, reply, source) {
+    match writer
+        .0
+        .commit_subagent_report(bot.0, reply, source, work.title.clone())
+    {
         Ok(published) => {
             *incoming.text_mut() = published.text;
             commands
