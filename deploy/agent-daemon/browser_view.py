@@ -68,7 +68,9 @@ def mouse(page, event, kind):
     params = dict(type=kind, x=event.x, y=event.y, modifiers=modifiers(event))
     if kind == 'mouseWheel':
         direction = Gdk.ScrollDirection
-        params.update(deltaX=0, deltaY=-100 if event.direction == direction.UP else 100)
+        dx, dy = {direction.LEFT: (-100, 0), direction.RIGHT: (100, 0),
+                  direction.UP: (0, -100), direction.DOWN: (0, 100)}.get(event.direction, (0, 0))
+        params.update(deltaX=dx, deltaY=dy)
     elif kind == 'mouseMoved':
         params['buttons'] = 1 if event.state & Gdk.ModifierType.BUTTON1_MASK else 0
     else:
@@ -171,6 +173,7 @@ def choose(page, data):
 def site_dialog(page, data):
     dialog = page.dialog = Gtk.MessageDialog(transient_for=window, modal=True, title='Site dialog',
                                              text=data['url'][:128])
+    dialog.prompt_token = data['token']
     dialog.format_secondary_text(data['message'])
     entry = Gtk.Entry(text=data['default'], activates_default=True)
     if data['type'] == 'prompt':
@@ -181,7 +184,8 @@ def site_dialog(page, data):
     dialog.set_default_response(Gtk.ResponseType.ACCEPT)
 
     def respond(_, response):
-        send(page, 'dialog', accept=response == Gtk.ResponseType.ACCEPT, text=entry.get_text()[:4000])
+        send(page, 'dialog', token=dialog.prompt_token, accept=response == Gtk.ResponseType.ACCEPT,
+             text=entry.get_text()[:4000])
         dialog.destroy()
         page.dialog = None
         window.present()
@@ -253,6 +257,13 @@ def message(data):
         def verify():
             data['verified'] = not data['release'] or bool(
                 target and display.foreground() == target and not list(display.held()))
+            page = current()
+            if (data['release'] and page and page.dialog and page.dialog.is_active()
+                    and page.dialog.get_window().get_xid() == target):
+                data['prompt'] = getattr(page.dialog, 'prompt_token', None)
+            if (not data['release'] and page and page.has_focus() and window.is_active()
+                    and window.get_window().get_xid() == display.foreground()):
+                data['focused'] = page.target
             print(json.dumps(data), flush=True)
 
         GLib.idle_add(verify)

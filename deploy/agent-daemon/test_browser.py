@@ -1,10 +1,11 @@
 """Drive a disposable Linux executor with real X input and a loopback-only site."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -37,6 +38,17 @@ class BrowserSite(Site):
             self.send_header('Content-Disposition', 'attachment; filename="report.txt"')
             self.end_headers()
             self.wfile.write(('owner-' + self.path[-1]).encode())
+        elif self.path.startswith('/control/'):
+            side = self.path[-1]
+            color = '#bb3311' if side == 'A' else '#1177aa'
+            self.reply(f'''<body bgcolor="{color}"><input style="width:240px;height:100px" id="field">
+                <button style="position:absolute;top:150px;left:8px;width:160px;height:80px"
+                    onclick="document.title=prompt('Code')">Dialog</button>
+                <script>let wheel = 0;
+                function report() {{document.title = '{side} ' + field.value + ' ' + wheel}}
+                field.oninput = report;
+                document.onwheel = e => {{wheel += Math.sign(e.deltaY); report()}};
+                </script>''', content_type='text/html')
         elif self.path == '/dialog':
             self.reply('''<body bgcolor="#ddaa22"><button style="width:200px;height:100px" onclick="
                 document.title = prompt('Enter code') || 'dismissed'">Prompt</button>''', content_type='text/html')
@@ -180,6 +192,62 @@ class Screen:
         wait_for(self.side + ' static first frame', lambda: run(self.env, 'python3', '-I', '-c', PIXEL) == color)
 
 
+def human_input(screen, both):
+    side = screen.side
+    revision = str(uuid.uuid4())
+    assert screen.call('stop', next_revision=revision)['status'] == 'stopped'
+    screen.revision = revision
+    point = dict(x=screen.left + 80, y=screen.top + 45)
+
+    def event(kind, **data):
+        reply = screen.call('input', event=dict(kind=kind, **data))
+        assert reply['status'] == 'delivered', reply
+
+    for pressed in (True, False):
+        event('button', button=1, pressed=pressed, **point)
+    assert screen.call('input', text='replace')['status'] == 'delivered'
+    title = lambda: screen.x('getactivewindow', 'getwindowname')
+    wait_for('field focused', lambda: title().startswith(side + ' replace 0'))
+    for code, pressed in [('ControlLeft', True), ('KeyA', True), ('KeyA', False), ('ControlLeft', False)]:
+        event('key', code=code, pressed=pressed)
+    text = side + '中文测试English'
+    assert screen.call('input', text=text)['status'] == 'delivered'
+    event('wheel', dx=0, dy=-1, **point)
+    wait_for('own input and wheel on ' + side, lambda: title().startswith(side + ' ' + text + ' -1'))
+    for disconnected in 'AB':
+        both.wait()
+        if side == disconnected:
+            event('key', code='ShiftLeft', pressed=True)
+            event('button', button=1, pressed=True, **point)
+            fresh = str(uuid.uuid4())
+            assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
+            assert screen.call('input', text='stale')['status'] == 'temporarily_unavailable'
+            screen.revision = fresh
+        both.wait()
+        if side != disconnected:
+            for pressed in (True, False):
+                event('button', button=1, pressed=pressed, x=screen.left + 80, y=screen.top + 190)
+            wait_for('own prompt on ' + side, lambda: title() == 'Site dialog')
+            # The human click is already in the prompt handler. A disconnect
+            # must let a new controller answer that prompt without replaying it.
+            for _ in ('disconnect', 'reenter'):
+                fresh = str(uuid.uuid4())
+                assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
+                assert screen.call('input', text='stale')['status'] == 'temporarily_unavailable'
+                screen.revision = fresh
+                assert screen.call('probe')['status'] == 'paused' and title() == 'Site dialog'
+            assert screen.call('input', text='verified' + side)['status'] == 'delivered'
+            for pressed in (True, False):
+                event('key', code='Enter', pressed=pressed)
+            wait_for('own result on ' + side, lambda: title().startswith('verified' + side))
+        both.wait()
+        if side == disconnected:
+            fresh = str(uuid.uuid4())
+            assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
+            screen.revision = fresh
+    assert screen.call('resume', next_revision=str(uuid.uuid4()))['status'] == 'available'
+
+
 def exercise(mode):
     a = Screen('A')
     if mode == 'blocked':
@@ -216,6 +284,34 @@ def exercise(mode):
         print('Verified keyboard launcher, sign-in and bookmark bar in mode', mode)
         return
     b = Screen('B')
+    if mode == 'input':
+        for screen in (a, b):
+            opened = screen.call('browser', url=BASE + '/control/' + screen.side)
+            assert opened.get('browser') == 'active', opened
+            screen.frame()
+        both = threading.Barrier(2, timeout=30)
+        with ThreadPoolExecutor(2) as pool:
+            try:
+                for task in as_completed([pool.submit(human_input, screen, both) for screen in (a, b)]):
+                    task.result()
+            finally:
+                both.abort()
+        # A prompt opened outside a controller's input has no such receipt.
+        # Retrying a failed takeover cannot turn it into a controller prompt.
+        a.revision = a.call('probe')['revision']
+        a.navigate('/dialog')
+        a.frame(color='ddaa22')
+        a.click(65)
+        wait_for('site prompt', lambda: a.x('getactivewindow', 'getwindowname') == 'Site dialog')
+        for _ in range(2):
+            fresh = str(uuid.uuid4())
+            assert a.call('stop', next_revision=fresh)['status'] == 'temporarily_unavailable'
+            a.revision = fresh
+            assert a.call('probe')['status'] == 'paused'
+            assert a.call('input', text='stale')['status'] == 'temporarily_unavailable'
+            assert a.call('control_frame')['status'] == 'temporarily_unavailable'
+        print('Verified independent Chromium input, dialog re-entry, held input release and stale grants')
+        return
     assert a.call('browser', revision=b.revision)['status'] == 'temporarily_unavailable'
     def listeners():
         return run({}, 'sh', '-c', '''awk '$4=="0A" {print $2}' /proc/net/tcp* | sort''')

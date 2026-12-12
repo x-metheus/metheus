@@ -7,18 +7,68 @@ use std::sync::{Arc, Mutex};
 use futures::{Stream, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::{
+    sync::watch,
+    time::{Duration, Instant, sleep_until},
+};
 use uuid::Uuid;
 
-use super::{BotComputer, State, VERSION};
+use super::{BotComputer, ScreenState, State, VERSION};
 use crate::{store::Store, stream_event::StreamEvent};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Takeover,
+    Reopen,
     Handback,
     Input { text: String },
+    Event { event: InputEvent },
+}
+
+/// Coordinates are native Bot Screen pixels. Wheel deltas are signed steps.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InputEvent {
+    Move {
+        x: u16,
+        y: u16,
+    },
+    Button {
+        x: u16,
+        y: u16,
+        button: u8,
+        pressed: bool,
+    },
+    Wheel {
+        x: u16,
+        y: u16,
+        dx: i8,
+        dy: i8,
+    },
+    Key {
+        code: String,
+        pressed: bool,
+    },
+}
+
+impl InputEvent {
+    fn valid(&self) -> bool {
+        let on_screen = |x: u16, y: u16| x < 1280 && y < 800;
+        match *self {
+            Self::Move { x, y } => on_screen(x, y),
+            Self::Button { x, y, button, .. } => on_screen(x, y) && (1..=3).contains(&button),
+            Self::Wheel { x, y, dx, dy } => {
+                on_screen(x, y)
+                    && (dx != 0 || dy != 0)
+                    && dx.unsigned_abs() <= 4
+                    && dy.unsigned_abs() <= 4
+            }
+            Self::Key { ref code, .. } => {
+                (1..=32).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -37,6 +87,7 @@ enum Status {
 enum Failure {
     Storage,
     ExecutorUnavailable,
+    ScreenLost,
     StopUnconfirmed,
     HandbackUnconfirmed,
 }
@@ -89,10 +140,72 @@ impl Controls {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ControlFeed {
+    Status,
+    WithFrames,
+}
+
 struct Connection {
     computer: BotComputer,
     bot: Uuid,
     id: Uuid,
+    feed: ControlFeed,
+    previous: Option<String>,
+    due: Instant,
+}
+
+impl Connection {
+    async fn frame(&mut self, revision: Uuid) -> Option<StreamEvent> {
+        sleep_until(self.due).await;
+        self.due = Instant::now() + Duration::from_millis(250);
+        let request =
+            json!({"version":VERSION,"op":"control_frame","bot":self.bot,"revision":revision});
+        let State::ControlFrame {
+            revision: ack,
+            jpeg,
+        } = self.computer.exchange(self.bot, request).await?
+        else {
+            return None;
+        };
+        if revision != ack {
+            return None;
+        }
+        if self.previous.as_ref() == Some(&jpeg) {
+            return Some(StreamEvent::json("unchanged", json!({})));
+        }
+        if jpeg.len() > 1_398_104 || super::jpeg_dimensions(&jpeg) != Some((1280, 800)) {
+            return None;
+        }
+        self.previous = Some(jpeg);
+        Some(StreamEvent::json("frame", json!({"jpeg": self.previous})))
+    }
+
+    async fn next(&mut self, events: &mut watch::Receiver<Snapshot>) -> Option<StreamEvent> {
+        // Deliver a grant before sampling. A control change cancels even an
+        // in-flight frame and the next grant always starts with a full frame.
+        let state = *events.borrow();
+        if self.feed == ControlFeed::WithFrames
+            && state.status == Status::Controlled
+            && state.owner == Some(self.id)
+        {
+            tokio::select! {
+                biased;
+                result = events.changed() => result.ok()?,
+                frame = self.frame(state.revision) => {
+                    if !events.has_changed().ok()? { return frame; }
+                }
+            }
+        } else {
+            events.changed().await.ok()?;
+        }
+        self.previous = None;
+        let state = *events.borrow_and_update();
+        let mut body = json!(state);
+        body["connection"] = json!(self.id);
+        body["controller"] = json!(state.owner == Some(self.id));
+        Some(StreamEvent::json("control", body))
+    }
 }
 
 impl Drop for Connection {
@@ -194,6 +307,15 @@ impl BotComputer {
         bot: Uuid,
         device: Uuid,
     ) -> Option<impl Stream<Item = StreamEvent> + use<>> {
+        self.connect_feed(bot, device, ControlFeed::Status)
+    }
+
+    pub fn connect_feed(
+        &self,
+        bot: Uuid,
+        device: Uuid,
+        feed: ControlFeed,
+    ) -> Option<impl Stream<Item = StreamEvent> + use<>> {
         let controls = self.controls()?;
         let id = Uuid::new_v4();
         let mut events = controls.screen(bot, |screen| {
@@ -205,16 +327,15 @@ impl BotComputer {
             computer: self.clone(),
             bot,
             id,
+            feed,
+            previous: None,
+            due: Instant::now(),
         };
         Some(stream::unfold(
             (connection, events),
-            |(connection, mut events)| async move {
-                events.changed().await.ok()?;
-                let state = *events.borrow_and_update();
-                let mut body = json!(state);
-                body["connection"] = json!(connection.id);
-                body["controller"] = json!(state.owner == Some(connection.id));
-                Some((StreamEvent::json("control", body), (connection, events)))
+            |(mut connection, mut events)| async move {
+                let event = connection.next(&mut events).await?;
+                Some((event, (connection, events)))
             },
         ))
     }
@@ -236,11 +357,12 @@ impl BotComputer {
             }
             let owner = current.owner == Some(connection);
             match &action {
-                Action::Takeover
+                Action::Takeover | Action::Reopen
                     if matches!(
                         current.status,
                         Status::Running | Status::Paused | Status::FailedToStop
-                    ) =>
+                    ) && (matches!(action, Action::Takeover)
+                        || matches!(current.reason, Some(Failure::ScreenLost))) =>
                 {
                     screen
                         .state
@@ -255,14 +377,19 @@ impl BotComputer {
                         .send_replace(Snapshot::new(Status::HandingBack, None));
                 }
                 Action::Input { text }
-                    if owner && current.status == Status::Controlled && !text.is_empty() => {}
+                    if owner
+                        && current.status == Status::Controlled
+                        && !text.is_empty()
+                        && !text.contains('\0') => {}
+                Action::Event { event }
+                    if owner && current.status == Status::Controlled && event.valid() => {}
                 _ => return Err(ControlError::Conflict),
             }
             Ok(screen.state.clone())
         })?;
         let computer = self.clone();
         match action {
-            Action::Takeover => tokio::spawn(async move {
+            Action::Takeover | Action::Reopen => tokio::spawn(async move {
                 if computer.persist(bot, true).await.is_err() {
                     // Storage failure must never leave previously dispatched input running
                     // unchecked or turn a successful drain into a human grant.
@@ -270,7 +397,13 @@ impl BotComputer {
                     failed(&state, Failure::Storage);
                     return Err(ControlError::Unavailable);
                 }
-                tokio::spawn(async move { computer.stop(bot, state).await });
+                tokio::spawn(async move {
+                    if matches!(action, Action::Reopen) && !computer.reopen_paused(bot).await {
+                        failed(&state, Failure::ScreenLost);
+                        return;
+                    }
+                    computer.stop(bot, state).await;
+                });
                 Ok(())
             })
             .await
@@ -279,12 +412,18 @@ impl BotComputer {
                 tokio::spawn(async move { computer.resume(bot, revision, state).await });
                 Ok(())
             }
-            Action::Input { text } => {
+            Action::Input { .. } | Action::Event { .. } => {
                 let mut changed = state.subscribe();
                 if changed.borrow().revision != revision {
                     return Err(ControlError::Conflict);
                 }
-                let request = json!({"version":VERSION,"op":"input","bot":bot,"revision":revision,"text":text});
+                let mut request =
+                    json!({"version":VERSION,"op":"input","bot":bot,"revision":revision});
+                if let Action::Input { text } = action {
+                    request["text"] = json!(text);
+                } else if let Action::Event { event } = action {
+                    request["event"] = json!(event);
+                }
                 tokio::select! {
                     biased;
                     _ = changed.changed() => Err(ControlError::Conflict),
@@ -321,12 +460,30 @@ impl BotComputer {
             .await
     }
 
+    // Replacing a lost desktop is explicit. An open is never proof that the
+    // new desktop has stopped, even when its reply still reports a pause.
+    async fn reopen_paused(&self, bot: Uuid) -> bool {
+        let probe = json!({"version":VERSION,"op":"probe","bot":bot});
+        let Some(State::Paused {
+            revision: Some(revision),
+            ..
+        }) = self.exchange(bot, probe).await
+        else {
+            return false;
+        };
+        let open = json!({"version":VERSION,"op":"open","bot":bot,"revision":revision});
+        matches!(self.exchange(bot, open).await, Some(State::Paused {
+            revision: Some(active), screen: Some(ScreenState::Active)
+        }) if active == revision)
+    }
+
     async fn drain(&self, bot: Uuid) -> Result<Uuid, Failure> {
         let request = json!({"version":VERSION,"op":"probe","bot":bot});
         let Some(
             State::Available { revision, .. }
             | State::Paused {
                 revision: Some(revision),
+                ..
             },
         ) = self.exchange(bot, request).await
         else {
@@ -342,6 +499,9 @@ impl BotComputer {
                 cleanup_complete: true,
                 target_verified: true,
             }) if revision == next => Ok(next),
+            Some(State::TemporarilyUnavailable {
+                screen: Some(ScreenState::Idle | ScreenState::Lost),
+            }) => Err(Failure::ScreenLost),
             _ => Err(Failure::StopUnconfirmed),
         }
     }

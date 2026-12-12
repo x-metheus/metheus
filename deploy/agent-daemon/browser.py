@@ -152,7 +152,7 @@ class Chromium:
                 await self.process.wait()
             await self.receiver
 
-    async def call(self, method, session=None, **params):
+    async def call(self, method, session=None, *, input_page=None, **params):
         if not self.writer:
             raise OSError('Chromium unavailable')
         self.sequence += 1
@@ -161,13 +161,33 @@ class Chromium:
         if session:
             message['sessionId'] = session
         reply = self.pending[key] = asyncio.get_running_loop().create_future()
+        human_release = (input_page and input_page.view.releasing_button and not input_page.dialog
+                         and params.get('type') == 'mouseReleased'
+                         and params.get('button') == input_page.view.releasing_button)
         try:
             self.writer.write(json.dumps(message).encode() + b'\0')
             async with asyncio.timeout(4):
                 await self.writer.drain()
+                if input_page:
+                    # A page can synchronously enter a modal JS prompt while
+                    # handling this event. Keep the real acknowledgement alive
+                    # but let the GTK reader process the user's dialog response.
+                    await asyncio.wait((reply, input_page.prompt), return_when=asyncio.FIRST_COMPLETED)
+                    if not reply.done():
+                        view = input_page.view
+                        view.modal_inputs[reply] = input_page.dialog if human_release else None
+                        reply.add_done_callback(lambda result: self.finish_modal_input(key, input_page.view, result))
+                        return
                 return await reply
         finally:
-            self.pending.pop(key, None)
+            if not input_page or reply not in input_page.view.modal_inputs:
+                self.pending.pop(key, None)
+
+    def finish_modal_input(self, key, view, reply):
+        self.pending.pop(key, None)
+        view.modal_inputs.pop(reply, None)
+        if reply.cancelled() or reply.exception():
+            view.uncertain = True
 
     def download(self, event, params):
         guid = params['guid']
@@ -271,6 +291,7 @@ class Page:
         self.session = None
         self.chooser = None
         self.dialog = False
+        self.prompt = asyncio.get_running_loop().create_future()
         self.held = {}
         self.frames = {target}
         self.context = None
@@ -350,11 +371,14 @@ class Page:
         elif method == 'Runtime.bindingCalled' and params['name'] == 'reportTitle':
             self.view.send(self.target, 'title', title=params['payload'])
         elif method == 'Page.javascriptDialogOpening':
-            self.dialog = True
-            self.view.send(self.target, 'dialog', url=params['url'], type=params['type'],
+            self.dialog = uuid.uuid4().hex
+            if not self.prompt.done():
+                self.prompt.set_result(None)
+            self.view.send(self.target, 'dialog', token=self.dialog, url=params['url'], type=params['type'],
                            message=params['message'][:1024], default=params.get('defaultPrompt', '')[:1024])
         elif method == 'Page.javascriptDialogClosed':
             self.dialog = False
+            self.prompt = asyncio.get_running_loop().create_future()
             self.view.send(self.target, 'dismiss')
         elif method == 'Page.fileChooserOpened' and 'backendNodeId' in params:
             self.chooser = params['backendNodeId']
@@ -395,6 +419,8 @@ class BrowserView:
         self.desktop = desktop
         self.pages = {}
         self.jobs = set()
+        self.modal_inputs = {}
+        self.releasing_button = None
         self.writer = None
         self.lost = False
         self.unavailable = False
@@ -473,7 +499,7 @@ class BrowserView:
                 message = json.loads(line)
                 if message['kind'] == 'drain':
                     if self.barrier and not self.barrier.done():
-                        self.barrier.set_result(message['revision'] if message['verified'] else None)
+                        self.barrier.set_result(message if message['verified'] else None)
                     continue
                 page = self.pages.get(message['target'])
                 if page and not self.blocked:
@@ -487,7 +513,7 @@ class BrowserView:
         finally:
             self.lost = True
 
-    async def drain(self, revision, *, release=False, retry=False):
+    async def drain(self, revision, *, release=False, retry=False, reenter=False):
         # The GTK/X event loop and the ordered DevTools calls must both pass
         # this barrier. Dropping a socket or a timeout cannot establish that.
         if not self.writer:
@@ -503,8 +529,18 @@ class BrowserView:
         async with asyncio.timeout(1.5):
             self.barrier = asyncio.get_running_loop().create_future()
             self.send(None, 'drain', revision=revision, release=release)
-            if await self.barrier != revision or self.lost != lost or self.uncertain:
+            reply = await self.barrier
+            if not reply or reply['revision'] != revision or self.lost != lost or self.uncertain:
                 raise OSError('Browser input uncertain')
+            if release and self.modal_inputs:
+                # Chromium defers the mouse-up reply until the prompt returns.
+                # A human may re-enter that same prompt, but automation must
+                # wait for the actual receipt. Never admit other pending input.
+                token = reply.get('prompt')
+                if (not reenter or not token or list(self.modal_inputs.values()) != [token]
+                        or any(page.held for page in self.pages.values())
+                        or not any(page.dialog == token for page in self.pages.values())):
+                    raise OSError('Browser input awaiting dialog response')
             if self.jobs:
                 await asyncio.wait(tuple(self.jobs))
                 if self.uncertain:
@@ -516,12 +552,26 @@ class BrowserView:
                     if 'exceptionDetails' in result:
                         raise OSError('Browser identity check still pending')
                     page.identity_probe = None
-                for method, event in page.held.values():
-                    await page.call(method, **event)
-                page.held.clear()
+                if release:
+                    for method, event in page.held.values():
+                        await page.call(method, **event)
+                    page.held.clear()
                 info = await self.chrome.call('Target.getTargetInfo', targetId=page.target)
                 if info['targetInfo']['targetId'] != page.target or not page.session:
                     raise OSError('Browser target changed')
+            return reply.get('focused')
+
+    async def insert_text(self, revision, text):
+        # A committed IME string must reach the focused page intact. Do not
+        # synthesize temporary X mappings or borrow either clipboard for it.
+        target = await self.drain(revision)
+        if not target:
+            return False
+        page = self.pages.get(target)
+        if not page or self.blocked:
+            raise OSError('Browser target changed')
+        await page.call('Input.insertText', text=text)
+        return True
 
     async def action(self, page, message):
         kind = message['kind']
@@ -534,7 +584,7 @@ class BrowserView:
             self.chrome.bookmark(page.url)
         elif kind == 'bar':
             self.chrome.bookmark(None)
-        elif kind == 'dialog' and page.dialog:
+        elif kind == 'dialog' and page.dialog and page.dialog == message.get('token'):
             await page.call('Page.handleJavaScriptDialog', accept=message['accept'], promptText=message['text'])
         elif kind == 'files' and page.chooser is not None and message['node'] == page.chooser:
             node, page.chooser = page.chooser, None
@@ -557,7 +607,7 @@ class BrowserView:
                 page.held[key] = method, dict(event, type='keyUp', text='', modifiers=0)
             elif event['type'] == 'mousePressed':
                 page.held[key] = method, dict(event, type='mouseReleased', modifiers=0)
-            await page.call(method, **event)
+            await page.call(method, input_page=page, **event)
             if event['type'] in ('keyUp', 'mouseReleased'):
                 page.held.pop(key, None)
         elif kind == 'paste':

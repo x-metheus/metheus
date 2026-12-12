@@ -33,6 +33,47 @@ def authority(number, cookie):
     return struct.pack("!H", 256) + b"".join(struct.pack("!H", len(f)) + f for f in fields)
 
 
+# Translate physical KeyboardEvent codes to fixed X keysyms. Never pass a
+# client-supplied command, option, display or window selector to xdotool.
+KEYS = {
+    **{f'Key{c}': c.lower() for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'},
+    **{f'Digit{n}': str(n) for n in range(10)},
+    **{f'F{n}': f'F{n}' for n in range(1, 13)},
+    **{'Arrow' + direction: direction for direction in ('Up', 'Down', 'Left', 'Right')},
+    **{key: key for key in ('Tab', 'Escape', 'Delete', 'Home', 'End', 'Insert')},
+    'ControlLeft': 'Control_L', 'ControlRight': 'Control_R', 'ShiftLeft': 'Shift_L',
+    'ShiftRight': 'Shift_R', 'AltLeft': 'Alt_L', 'AltRight': 'Alt_R',
+    'MetaLeft': 'Super_L', 'MetaRight': 'Super_R', 'Enter': 'Return', 'NumpadEnter': 'KP_Enter',
+    'Space': 'space', 'Backspace': 'BackSpace', 'PageUp': 'Prior', 'PageDown': 'Next',
+    'Minus': 'minus', 'Equal': 'equal', 'Backquote': 'grave', 'BracketLeft': 'bracketleft',
+    'BracketRight': 'bracketright', 'Backslash': 'backslash', 'Semicolon': 'semicolon',
+    'Quote': 'apostrophe', 'Comma': 'comma', 'Period': 'period', 'Slash': 'slash',
+}
+
+
+def input_args(event):
+    kind = event['kind']
+    if kind in ('key', 'button') and type(event['pressed']) is not bool:
+        raise ValueError('Invalid input state')
+    if kind == 'key':
+        return ['keydown' if event['pressed'] else 'keyup', KEYS[event['code']]]
+    x, y = event['x'], event['y']
+    if type(x) is not int or type(y) is not int or not (0 <= x < 1280 and 0 <= y < 800):
+        raise ValueError('Invalid pointer')
+    args = ['mousemove', str(x), str(y)]
+    if kind == 'button' and type(event['button']) is int and 1 <= event['button'] <= 3:
+        args.extend(['mousedown' if event['pressed'] else 'mouseup', str(event['button'])])
+    elif kind == 'wheel':
+        for axis, negative, positive in [('dx', '6', '7'), ('dy', '4', '5')]:
+            steps = event[axis]
+            if type(steps) is not int or abs(steps) > 4:
+                raise ValueError('Invalid wheel delta')
+            args.extend(['click', negative if steps < 0 else positive] * abs(steps))
+    elif kind != 'move':
+        raise ValueError('Invalid pointer event')
+    return args
+
+
 class Desktop:
     def __init__(self):
         self.runtime = tempfile.TemporaryDirectory(prefix="screen-")
@@ -79,9 +120,14 @@ class Desktop:
             await self.stop_capture()
             raise
 
-    async def display(self, op, text=None):
-        if op == "input":
-            helper = await self.launch("xdotool", "type", "--delay", "1", "--file", "-",
+    async def display(self, op, text=None, event=None):
+        if event is not None:
+            helper = await self.launch('xdotool', *input_args(event))
+        elif op == "input":
+            # Non-ASCII typing installs temporary X key mappings. Give GTK
+            # time to consume each mapping before xdotool reuses it.
+            delay = '1' if text.isascii() else '15'
+            helper = await self.launch("xdotool", "type", "--delay", delay, "--file", "-",
                                        stdin=asyncio.subprocess.PIPE)
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
@@ -354,14 +400,18 @@ class Screen:
                 self.controlled = False
                 self.revision = revision
                 # A work lease needs independent confirmation from its owner.
-                if not await self.stop_work() or not self.desktop or self.desktop.input_unsettled:
+                if not await self.stop_work():
+                    return UNAVAILABLE
+                if not self.desktop:
+                    return dict(UNAVAILABLE, screen=self.state)
+                if self.desktop.input_unsettled:
                     return UNAVAILABLE
                 browser = self.desktop.browser
                 if browser and browser.writer:
                     # The live GTK process runs the same X release and focus
                     # check in order with UI delivery, within the stop deadline.
                     browser.blocked = True
-                    await browser.drain(revision, release=True, retry=retry)
+                    await browser.drain(revision, release=True, retry=retry, reenter=retry and stopping)
                 else:
                     await self.desktop.display('drain')
                 if any(s.returncode is not None for s in self.desktop.services):
@@ -399,15 +449,41 @@ class Screen:
                 await self.close("lost")
             if self.fencing or message["revision"] != self.revision:
                 return UNAVAILABLE
+            if op == "control_frame":
+                # The pause protects the desktop. A controller never acquires
+                # a viewer lease or bypasses the normal frame/thumbnail fence.
+                if not self.paused or not self.controlled or not self.desktop:
+                    return UNAVAILABLE
+                jpeg = await self.desktop.frame()
+                if self.fencing or any(s.returncode is not None for s in self.desktop.services):
+                    return UNAVAILABLE
+                return dict(status="control_frame", revision=self.revision, jpeg=jpeg)
             if op == "input":
                 text = message.get("text")
-                if not self.controlled or not isinstance(text, str) or not text or "\0" in text:
+                event = message.get('event')
+                if not self.controlled or (self.desktop.browser and self.desktop.browser.lost):
                     return UNAVAILABLE
-                if self.desktop.browser and self.desktop.browser.lost:
+                browser = self.desktop.browser
+                if isinstance(event, dict) and text is None:
+                    if browser and event.get('kind') == 'button' and event.get('pressed') is False:
+                        browser.releasing_button = {1: 'left', 2: 'middle', 3: 'right'}.get(event.get('button'))
+                    try:
+                        await self.desktop.display('input', event=event)
+                        if browser:
+                            await browser.drain(self.revision)
+                    finally:
+                        if browser:
+                            browser.releasing_button = None
+                elif event is None and isinstance(text, str) and text and '\0' not in text:
+                    inserted = browser and await browser.insert_text(self.revision, text)
+                    if self.fencing:
+                        return UNAVAILABLE
+                    if not inserted:
+                        await self.desktop.display('input', text.encode())
+                    if browser:
+                        await browser.drain(self.revision)
+                else:
                     return UNAVAILABLE
-                await self.desktop.display("input", text.encode())
-                if self.desktop.browser:
-                    await self.desktop.browser.drain(self.revision)
                 return dict(status="delivered", revision=self.revision)
             if op == "release":
                 lease = str(uuid.UUID(message["lease"]))
