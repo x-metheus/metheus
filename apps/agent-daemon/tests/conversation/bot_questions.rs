@@ -1044,6 +1044,86 @@ async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_res
 }
 
 #[tokio::test]
+async fn a_repeatable_build_becomes_settled_when_refreshed_as_single_use_per_item() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("rules/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let desktop = pair(&daemon, &client, "Desktop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut builds = optional_builds();
+    for rule in builds["responses"].as_array_mut().unwrap() {
+        rule["lifetime"] = json!("repeatable");
+    }
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Show failed builds.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("builds", "show_card", builds)])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let input = retry_build(&committed, 1);
+    let receipt = accepted(
+        answer(&client, &daemon, id, &desktop, &input)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let call = provider.next().await;
+    assert_delivered(&call, &receipt);
+    call.text("Retried Beta.").await;
+    call.finish().await;
+
+    let mut refresh = ReplyStream::new(
+        daemon
+            .send(&client, id, "Allow just one retry per build.")
+            .await,
+    );
+    provider.next().await.tools(&[("refresh", "show_card", json!({
+        "card_id": committed["cards"][0]["id"], "base_revision": 1, "summary": "One retry per build",
+        "responses": optional_builds()["responses"],
+        "updates": [{"path": "/builds", "value": optional_builds()["data"]["builds"]}]
+    }))]).await;
+    let next = provider.next().await;
+    super::bot_cards::expect_tool_result(&next, "refresh", "staged");
+    next.finish().await;
+    refresh.expect("committed").await;
+    assert_eq!(
+        accepted(
+            answer(&client, &daemon, id, &desktop, &input)
+                .send()
+                .await
+                .unwrap()
+        )
+        .await,
+        receipt
+    );
+    assert_eq!(
+        answer(&client, &daemon, id, &desktop, &retry_build(&committed, 2))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let snapshot = daemon.snapshot(&client, id).await;
+    let item = super::bot_cards::message_item(&snapshot, &committed);
+    let states = item["cardStates"].as_array().unwrap();
+    let beta = states.iter().find(|s| s["itemKey"] == "b").unwrap();
+    assert_eq!(beta["outcome"], receipt["cardResponse"]);
+    assert!(beta.get("repeatRequestId").is_none());
+    assert_eq!(
+        states.iter().filter(|s| s["outcome"] == "pending").count(),
+        2
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn stale_build_cannot_target_a_replacement_row_or_changed_operation() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

@@ -36,8 +36,8 @@ pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Resul
             message_id
         ],
     )?;
-    // A refresh rebuilds only outstanding scopes. Answered and skipped keys
-    // remain settled even if their records disappear and then return.
+    // Preserve receipts and skipped keys across removal and reappearance.
+    // A repeatable receipt can become final, but a settled key cannot reopen.
     tx.execute(
         "DELETE FROM card_requests WHERE message_id = ?1 AND card_id = ?2
          AND (?3 OR (skipped = 0 AND response_id IS NULL))",
@@ -46,7 +46,9 @@ pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Resul
     let mut insert = tx.prepare_cached(
         "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(message_id, card_id, group_id, item_key) DO NOTHING",
+         ON CONFLICT(message_id, card_id, group_id, item_key) DO UPDATE SET
+             blocking = excluded.blocking, repeatable = excluded.repeatable
+         WHERE card_requests.repeatable = 1 AND card_requests.skipped = 0",
     )?;
     for request in card.requests() {
         insert.execute(params![
