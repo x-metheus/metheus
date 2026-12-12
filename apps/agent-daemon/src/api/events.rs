@@ -352,7 +352,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(cards).unwrap(),
-            json!([question])
+            json!([question, {
+                "kind": "bot_card", "id": display, "revision": 1, "summary": "The draft is ready."
+            }])
         );
     }
 
