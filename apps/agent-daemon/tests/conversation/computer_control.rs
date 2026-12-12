@@ -153,13 +153,17 @@ impl Executor {
 }
 
 async fn start(dir: &Path, provider: &Provider) -> Daemon {
+    Daemon::launch(command(dir, provider)).await
+}
+
+fn command(dir: &Path, provider: &Provider) -> std::process::Command {
     let mut command = Daemon::command(&dir.join("conversation/.metheus/metheus.sqlite3"), provider);
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_BOT_COMPUTER", "official")
         .env("METHEUS_BOT_COMPUTER_SOCKET", dir.join("executor.sock"));
-    Daemon::launch(command).await
+    command
 }
 
 struct Control {

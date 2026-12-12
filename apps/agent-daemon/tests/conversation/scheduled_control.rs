@@ -749,6 +749,44 @@ fn block_run_admission(dir: &Path) -> rusqlite::Connection {
 }
 
 #[tokio::test]
+async fn handback_retries_a_failed_admission_without_another_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let mut launch = command(dir.path(), &provider);
+    launch.arg("--file-logs");
+    let daemon = Daemon::launch(launch).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    hook.accept(&daemon, &client, &json!(42)).await;
+    let db = block_run_admission(dir.path());
+    control.handback(&mut executor, id).await;
+    let log = dir
+        .path()
+        .join("conversation/.metheus/logs/agent-daemon.log");
+    timeout(DEADLINE, async {
+        while !std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("storage_failed")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first admission must have failed");
+    db.execute_batch("DROP TRIGGER block_admission").unwrap();
+    let run = provider.next().await;
+    assert_eq!(brief_data(&run), json!([42]));
+    run.text("Recovered.").await;
+    run.finish().await;
+}
+
+#[tokio::test]
 async fn restarting_before_writer_admission_preserves_handback_for_idle_and_interrupted_tasks() {
     for interrupted in [false, true] {
         let dir = tempfile::tempdir().unwrap();
