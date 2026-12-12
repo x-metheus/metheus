@@ -6,7 +6,17 @@ Use synthetic data and disposable profiles throughout. Follow [deployment and re
 
 These results identify the tested revisions. The three desktop platforms have different coverage. The full native workflow remains unverified on the final candidate.
 
-### Linux ARM64 container
+### Linux ARM64 container after review
+
+The official Dockerfile at `a1adf0b8` produced image `3c8a59d16c85ccff4393a697446d4fdd4581f09b7b550f90723982178d3181f6` with optimized daemon SHA-256 `981c24cfd8f4c016dc6f51fe1c84ca5e157be0169e1662fe474ecf4093936fec`. The inventory matched ten executor scripts, 358 Debian packages, 329 locked registry dependencies, three MPL source archives and the 1,304-package tool lockfile union. The five MIT author fallbacks still need review before redistribution.
+
+All ten serial steps passed, including the schema 10 to 12 upgrade and cold rollback, 20 lifecycle tests, 14 automation tests and the six paired scenarios. The 18 control grants took 4–61 ms. With two active desktops, both first decoded control frames arrived in 47 ms. Re-entry took 103 ms and peak cgroup memory was 671.1 MiB. A separate run of the capacity script on the same image reported a higher peak of 1,354.3 MiB. Allow for variation when sizing a deployment.
+
+The first run on `637169e4` failed after an idle stop. A late terminal hangup could make cleanup look incomplete. A regression reproduced the failure three times before the fix. `1cb3b8fe` limits foreground restoration to a shell reset and ignores a late hangup only after successful cleanup. The original stop check then passed. The capacity script still expected a queued response without a cancellation ticket. `a1adf0b8` checks both ticket fields, cancels the first request and verifies that reusing its ticket returns HTTP 409 while the next request stays queued. `1cb3b8fe` and `a1adf0b8` produced the same image ID.
+
+A separate upgrade from `c32c398b` exercised schema 11 to 12. Both source versions retained the paired identity, settings, Vault access, desktop files and browser state across replacement. Both rejected an in-place downgrade and restored the earlier state from the matching cold copies.
+
+### Earlier Linux ARM64 checks
 
 The official Dockerfile produced the following local images with Docker Engine 27.5.1. These builds use the same optimized daemon (SHA-256 `c38007f6e5ab030bc7dbfab045d03038600cff8070bb32779db9813e11fb5371`), Chromium `156.0.8078.149-1~deb12u1`, mise `2026.3.10`, uv `0.11.1` and CPython `3.13.12`. The change from `be44b56d` to `c9c82105` affects only the tool notices and source information. No image was published.
 
@@ -43,6 +53,14 @@ Against `1951d7a2` on macOS the harness passed direct and mixed input, handback,
 
 On Linux x86_64 the `95065366` image (`b907b2d88cf8be5a511f4f101aadf594a0ec109e1c8d70df2ef747be48136177`) passed two more cold runs using the same native client. A third run used GTK Compose in a disposable graphical session. All 332 bytes from four per-character commands and eight whole-line commands matched before and after handback. The terminal still displayed a box for `执`. A separate ARM64 pixel test reproduced the same bitmap for `执`, `测` and `试` on `1951d7a2`. On `c32c398b`, xterm uses DejaVu Sans Mono with WenQuanYi Zen Hei Mono for double-width characters. The test distinguished all three glyphs and confirmed that repeated `执` rendered identically.
 
+A subsequent Linux x86_64 run on `c32c398b` verified three distinct glyphs in the installed executor and in the visible Tauri viewer. GTK Compose produced the expected 332 terminal bytes before and after handback. This covers composed text without exercising a system IME candidate window.
+
+### Native checks after review
+
+On macOS 26.6.2 ARM64, the `a1adf0b8` client sources and container passed a hidden WKWebView rehearsal. The harness replaced the two entry points and used an isolated bundle ID and profile. It exercised the production native proxy, private TLS, decoded viewer and controller frames, explicit handback, disconnect, re-entry and device revocation. With one seat, a second Bot queued and cancelled twice. Reusing the first ticket returned 409 and the original viewer remained active. An incorrect CA prevented Bot creation.
+
+The same run verified Chromium download, terminal readback, attachment preview bytes and the approved loopback service. The terminal file matched four per-character commands and 32 mixed Chinese lines, including repeated ordinary spaces. The console was locked. Visible macOS UI, system IME input, Windows WebView2 and signed packages remain unverified.
+
 ## Reproduce the image checks
 
 Use a local Docker Engine with Linux user namespaces, cgroup v2 with `memory.peak`, loopback port publication, OpenSSL with `req -addext`, Python 3.9+ with Pillow and an idle host. Run serially from the repository root. Build for the host CPU. Building requires network access. Use a trusted, clean checkout and keep the generated profile outside the build context. The predecessor for this migration test is a graphical schema-10, protocol-10 test build from `9fe1f29ed7e8035011c31e4b19beb02fb095a437`. Retain the old source and image with release evidence. If the commit is available locally, build it in a separate exported source directory.
@@ -71,7 +89,7 @@ If the old image is already available, set `previous` to its local name and skip
 | `test_lifecycle.py`, `test_automation.py`, `test_concurrency.py` | Idle reclamation with independent HTTP service survival, delayed responses, concurrent windows, account changes, native dialogs, interrupted input and counted effects. The lifecycle test advances a controlled clock. |
 | `test_takeover.py` | Cold Chromium launch with Ctrl+Alt+B, help, watching, two-way concurrent work, one recorded submission, simultaneous controllers on different screens, disconnect, re-entry, stale input and handback rejection. A webhook Run already in the model loses both tool discovery and direct observation on Takeover. Verify download, file inspection, attachment bytes and a local service. |
 | `test_screen_recovery.py` | Lose a paused display after disconnect. With both seats watched, explicit reopen waits. Release one viewer, verify a new grant and frame without repeating the open, reject old input and return control. |
-| `measure_screens.py` | Two seats by default, 20 input rounds, queue admission and re-entry. Save the final `complete` record and every failure. See [sizing](screen-capacity.md) for CPU, memory, bandwidth and latency interpretation. |
+| `measure_screens.py` | Two seats by default, 20 input rounds, queue cancellation, stale-ticket rejection, admission and re-entry. Save the final `complete` record and every failure. See [sizing](screen-capacity.md) for CPU, memory, bandwidth and latency interpretation. |
 
 The paired tests use a local scripted model. Keep the complementary native proxy, daemon and localized drawer checks. Run from a development checkout with its normal dependencies installed.
 
@@ -104,4 +122,5 @@ docker exec -i -u nobody -w / metheus-acceptance python3 -Iu - --desktop-fixture
 3. Check the approved creation of `projects/public/index.html` and `http.server start 18081` in `projects/public`. The next Chromium page inside the Bot Screen must show `Metheus-loopback` at `http://127.0.0.1:18081/`. No port for that service should be published. Wait for the final reply and the fixture's success line. The service lives until explicitly stopped or this container is removed.
 4. Take control and wait for the fresh private frame. Switch to the terminal, run `cat` on the approved download path and check its contents. Type `printf '%s' 'metheus-测试' | od -An -tx1` one character at a time, then repeat with a single committed string. Both must yield `6d 65 74 68 65 75 73 2d e6 b5 8b e8 af 95`. Check ordinary spaces and local IME composition separately. Close without handback, confirm the visible pause, reconnect and explicitly hand back. Verify a new observation before any repeat action.
 5. Repeat the help, simultaneous control, two-account and interrupted submission checks with `test_takeover.py` and `test_concurrency.py` on the same build. Record separately which interactions also ran via the native UI. Switch the open viewer to an ordinary standalone Agent Daemon using a fresh test home. Confirm a disabled entry with explanation, no retained preview or frame and the same ordinary tools. Check the four Display Languages. Repeat a connection change during an active stream and while a thumbnail is pending. Confirm that an untrusted certificate and a revoked device cannot reconnect.
-6. Stop the disposable container with `docker stop -t 30 metheus-acceptance`. Its anonymous volumes are removed on exit. Discard the disposable account and test certificates. Keep only sanitized measurements, versions, outcomes and the steps that failed or were skipped.
+6. With both seats watched, request a third screen. Switch away from the queued Bot and return on the same connection. Cancel the request and verify that the two active viewers keep receiving frames. Queue it again and release one seat. Verify admission without repeating the open. Check that the cancellation button disappears.
+7. Stop the disposable container with `docker stop -t 30 metheus-acceptance`. Its anonymous volumes are removed on exit. Discard the disposable account and test certificates. Keep only sanitized measurements, versions, outcomes and the steps that failed or were skipped.
