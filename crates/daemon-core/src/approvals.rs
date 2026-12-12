@@ -256,6 +256,16 @@ impl Check {
         Self::database(move |db| Ok(crate::store::bot_exists(db, bot)?))
     }
 
+    /// A computer grant is bound to the Run and the request authorizing its target.
+    pub fn bot_computer(bot: Uuid, scope: Option<crate::execution_scope::ExecutionScope>) -> Self {
+        match scope {
+            None => Self::bot_exists(bot),
+            Some(scope) => Self::database(move |db| {
+                crate::store::scheduled_tasks::computer_authorized(db, bot, scope)
+            }),
+        }
+    }
+
     pub fn with_filesystem(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         self.filesystem = Some(Arc::new(check));
         self

@@ -242,6 +242,7 @@ impl BotComputer {
         controls.store = Some(store.clone());
         let controls = controls.clone();
         for bot in paused {
+            store.scheduled_pauses.restore(bot);
             let state = controls.screen(bot, |screen| {
                 screen
                     .state
@@ -421,6 +422,9 @@ impl BotComputer {
                 action,
                 Action::Assist { .. } | Action::Takeover | Action::Reopen
             ) {
+                if let Some(store) = &controls.store {
+                    store.scheduled_pauses.pause(bot);
+                }
                 // Both the drawer and a Conversation action invalidate the
                 // whole Bot's control revision. No old request can grant input
                 // again. Wake its caller only after explicit handback so it
@@ -599,7 +603,15 @@ impl BotComputer {
                 if self.persist(bot, false).await.is_err() {
                     return failed(&state, Failure::Storage);
                 }
-                state.send_replace(Snapshot::new(Status::Running, None));
+                if let Some(controls) = self.controls() {
+                    controls.screen(bot, |_| {
+                        let running = Snapshot::new(Status::Running, None);
+                        state.send_replace(running);
+                        if let Some(store) = &controls.store {
+                            store.scheduled_pauses.handback(bot, running.revision);
+                        }
+                    });
+                }
             }
             _ => failed(&state, Failure::HandbackUnconfirmed),
         }

@@ -110,20 +110,20 @@ pub(super) async fn chat_tool(
     (stream, continued, output)
 }
 
-fn create(evidence: &str, seconds: i64) -> Value {
+pub(super) fn create(evidence: &str, seconds: i64) -> Value {
     json!({"action": "create", "name": "Parcel check", "evidence": evidence,
         "instructions": "Look up the parcel status.", "timeZone": "Etc/UTC",
         "localTime": (Utc::now() + Span::seconds(seconds)).format("%Y-%m-%dT%H:%M:%S").to_string()
     })
 }
 
-fn interval(evidence: &str, seconds: u32) -> Value {
+pub(super) fn interval(evidence: &str, seconds: u32) -> Value {
     json!({"action": "create", "name": "Parcel check", "evidence": evidence,
         "instructions": "Look up the parcel status.", "timeZone": "Etc/UTC",
         "recurrence": {"kind": "interval", "seconds": seconds}})
 }
 
-fn occurrence(plan: &Value) -> i64 {
+pub(super) fn occurrence(plan: &Value) -> i64 {
     (plan["nextOccurrence"].as_f64().unwrap() * 1000.0).round() as i64
 }
 
@@ -138,7 +138,7 @@ fn run_brief(call: &ProviderCall) -> &str {
         .expect("the provider receives a text brief")
 }
 
-fn brief_data(call: &ProviderCall) -> Value {
+pub(super) fn brief_data(call: &ProviderCall) -> Value {
     let brief = run_brief(call);
     let (_, data) = brief
         .rsplit_once('\n')
@@ -1792,7 +1792,7 @@ async fn scheduled_run_pair(
     (primary_call, independent_call)
 }
 
-fn time_trigger(deadline: i64) -> Value {
+pub(super) fn time_trigger(deadline: i64) -> Value {
     json!({"kind": "time", "occurrence": DateTime::from_timestamp_millis(deadline).unwrap()})
 }
 

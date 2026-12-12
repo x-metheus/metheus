@@ -275,6 +275,7 @@ mod tests {
             autonomous: true,
             reporting_mode: ReportingMode::NewFindings,
             precheck_failure: false,
+            after_handback: false,
         };
         let root = world.spawn(AgentId("chat-root".into())).id();
         let action = world.spawn((AgentId("action".into()), child_of(root))).id();

@@ -1,0 +1,395 @@
+use super::browser_control::{decide, pending};
+use super::*;
+use crate::{
+    chat_reply,
+    scheduled_tasks::{
+        brief_data, chat_tool, create, interval, occurrence, plans, scheduled_result, time_trigger,
+        webhooks::Webhook,
+    },
+    tool_discovery_search::load_native,
+};
+
+#[tokio::test]
+async fn a_recovered_run_reconciles_a_completed_submission_before_repeating() {
+    submission(true).await;
+}
+
+#[tokio::test]
+async fn an_active_run_requires_confirmation_after_losing_the_submission_ack() {
+    submission(false).await;
+}
+
+async fn submission(acknowledged: bool) {
+    const READ: &str = "bot_computer_browser_read";
+    let action = if acknowledged {
+        "bot_computer_browser_upload"
+    } else {
+        "bot_computer_browser_click"
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let mut daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request =
+        "Submit the supplier form once in the Bot Computer browser when the webhook arrives.";
+    let (mut stream, call, saved) = chat_tool(&daemon, &client, id, &mut provider, request, json!({"action":"create", "name":"Supplier", "trigger":{"kind":"webhook"},"instructions":request,"evidence":request})).await;
+    chat_reply(call, &mut stream, "Submission scheduled.").await;
+    let hook = Webhook::from_plan(&daemon, &client, id, &saved["plan"]).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    hook.accept(&daemon, &client, &json!({"order":1})).await;
+    let mut args = json!({"page":Uuid::new_v4(),"element":Uuid::new_v4(),"url":"https://supplier.test/form","account":"demo","identity_path":"/account"});
+    let call = provider.next().await;
+    if acknowledged {
+        args["path"] = json!("projects/demo/invoice.txt");
+    }
+    load_native(&mut provider, call, action)
+        .await
+        .tools(&[("submit", action, args.clone())])
+        .await;
+    decide(&daemon, id, &pending(&mut events).await, "approve").await;
+    let click = executor
+        .expect(
+            id,
+            if acknowledged {
+                "web_upload"
+            } else {
+                "web_click"
+            },
+        )
+        .await;
+    assert_eq!(executor.submissions.lock().unwrap().len(), 1);
+    if acknowledged {
+        let revision = click.0["revision"].clone();
+        click.reply(json!({"status":"available","revision":revision,"screen":"active","browser_actions":true,"web":{"effect":"verified"}})).await;
+        let active = provider.next().await;
+        assert!(active.last_message().to_string().contains("verified"));
+        control.takeover(&mut executor, id).await;
+        daemon.stop().await;
+        drop(active);
+        daemon = start(dir.path(), &provider).await;
+        let stop = executor.expect(id, "stop").await;
+        control = Control::open(&daemon, id, &token).await;
+        stop.stopped().await;
+        control.expect("paused").await;
+        events = daemon.events(&client, id, events.cursor.unwrap()).await;
+    } else {
+        control.takeover(&mut executor, id).await;
+        drop(click);
+    }
+    assert_eq!(capability(&daemon, id).await, "paused");
+    assert!(provider.calls.try_recv().is_err());
+    assert!(executor.incoming.try_recv().is_err());
+    control.handback(&mut executor, id).await;
+    let call = provider.next().await;
+    let message = call.last_message().to_string();
+    assert!(
+        message.contains(if acknowledged {
+            "Completed external operations for this Run"
+        } else {
+            "interrupted"
+        }),
+        "{message}"
+    );
+    args["page"] = json!(Uuid::new_v4());
+    args["element"] = json!(Uuid::new_v4());
+    load_native(&mut provider, call, action)
+        .await
+        .tools(&[("blind", action, args.clone())])
+        .await;
+    let call = tokio::select! {
+        approval = pending(&mut events) => panic!("rediscovery cannot replace inspection: {approval}"),
+        call = provider.next() => call,
+    };
+    assert!(
+        call.last_message().to_string().contains("Inspect"),
+        "{}",
+        call.last_message()
+    );
+    let mut document = args.clone();
+    document.as_object_mut().unwrap().remove("path");
+    let element = document.as_object_mut().unwrap().remove("element").unwrap();
+    load_native(&mut provider, call, READ)
+        .await
+        .tools(&[("inspect", READ, document)])
+        .await;
+    let inspection = pending(&mut events).await;
+    assert_eq!(inspection["tool"], READ);
+    decide(&daemon, id, &inspection, "approve").await;
+    let read = executor.expect(id, "web_read").await;
+    let revision = read.0["revision"].clone();
+    let receipt = if acknowledged {
+        "Order 1 received"
+    } else {
+        "Order status unknown"
+    };
+    let kind = if acknowledged { "file" } else { "button" };
+    read.reply(json!({"status":"available","revision":revision,"screen":"active","browser_actions":true,"web":{"text":receipt,"elements":[{"kind":kind,"label":"Submit","element":element}]}})).await;
+    let mut call = provider.next().await;
+    assert!(call.last_message().to_string().contains(receipt));
+    for (key, value) in [("account", "other"), ("url", "https://other.test/form")] {
+        let mut wrong = args.clone();
+        wrong[key] = json!(value);
+        call.tools(&[(key, action, wrong)]).await;
+        call = tokio::select! {
+            _ = pending(&mut events) => panic!("the inspected {key} changed"),
+            call = provider.next() => call,
+        };
+        assert!(call.last_message().to_string().contains("Inspect"));
+    }
+    if !acknowledged {
+        call.tools(&[("uncertain", action, args.clone())]).await;
+        call = provider.next().await;
+        assert!(
+            call.last_message()
+                .to_string()
+                .contains("may have taken effect")
+        );
+        call = load_native(&mut provider, call, action).await;
+    }
+    call.tools(&[("repeat", action, args)]).await;
+    let repeat = pending(&mut events).await;
+    assert_eq!(repeat["outcomeUnknown"], true, "{repeat}");
+    decide(&daemon, id, &repeat, "deny").await;
+    let call = provider.next().await;
+    call.text("No repeat.").await;
+    call.finish().await;
+    assert_eq!(scheduled_result(&mut events).await["text"], "No repeat.");
+    assert_eq!(executor.submissions.lock().unwrap().len(), 1);
+    assert!(executor.incoming.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn handback_cannot_use_a_superseded_authorization_or_a_late_browser_observation() {
+    const READ: &str = "bot_computer_browser_read";
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    hook.accept(&daemon, &client, &json!(1)).await;
+    let args = json!({"page":Uuid::new_v4(),"url":"https://supplier.test/form","account":"demo","identity_path":"/account"});
+    let first = provider.next().await;
+    load_native(&mut provider, first, READ)
+        .await
+        .tools(&[("inspect", READ, args.clone())])
+        .await;
+    decide(&daemon, id, &pending(&mut events).await, "approve").await;
+    let late = executor.expect(id, "web_read").await;
+    control.takeover(&mut executor, id).await;
+    let revision = late.0["revision"].clone();
+    late.reply(json!({"status":"available","revision":revision,"screen":"active","browser_actions":true,"web":{"text":"Private late statement","elements":[]}})).await;
+    let task = &plans(&daemon, &client, id).await[0];
+    assert_eq!(task["running"], true);
+    let request = "Change the webhook to read only the local build report in my Agent Workspace.";
+    let (mut stream, call, edited) = chat_tool(&daemon, &client, id, &mut provider, request, json!({"action":"edit","id":task["id"], "instructions":request,"permissionMode":"read_only", "evidence":request})).await;
+    assert_eq!(edited["plan"]["permissionMode"], "read_only", "{edited}");
+    chat_reply(call, &mut stream, "Changed.").await;
+    assert!(executor.incoming.try_recv().is_err());
+    control.handback(&mut executor, id).await;
+    let next = provider.next().await;
+    assert!(next.last_message().to_string().contains("interrupted"));
+    assert!(!next.body.to_string().contains("Private late statement"));
+    load_native(&mut provider, next, READ)
+        .await
+        .tools(&[("again", READ, args)])
+        .await;
+    let call = tokio::select! {
+        _ = pending(&mut events) => panic!("stale task authority reached approval"),
+        call = provider.next() => call,
+    };
+    assert!(
+        call.last_message().to_string().contains("denied"),
+        "{}",
+        call.last_message()
+    );
+    call.text("Stopped at the previous target.").await;
+    call.finish().await;
+    scheduled_result(&mut events).await;
+    assert!(executor.incoming.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn handback_preserves_one_time_intent_and_only_the_latest_periodic_occurrence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    let request = "Check the parcel once in two seconds in Etc/UTC.";
+    let mut once = create(request, 2);
+    once["instructions"] = json!("Check the parcel once.");
+    let (mut stream, call, saved) =
+        chat_tool(&daemon, &client, id, &mut provider, request, once).await;
+    assert!(saved["plan"]["id"].is_string(), "{saved}");
+    chat_reply(call, &mut stream, "Scheduled once.").await;
+    let request = "Check the parcel every three seconds in Etc/UTC.";
+    let (mut stream, call, saved) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        interval(request, 3),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled every three seconds.").await;
+    let first = occurrence(&saved["plan"]);
+    let latest = timeout(DEADLINE, async {
+        loop {
+            let tasks = plans(&daemon, &client, id).await;
+            let periodic = tasks
+                .iter()
+                .find(|plan| plan["id"] == saved["plan"]["id"])
+                .unwrap();
+            if occurrence(periodic) >= first + 6000 {
+                assert!(tasks.iter().all(|task| task["running"] == false));
+                break occurrence(periodic) - 3000;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(provider.calls.try_recv().is_err());
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let (one, two) = (provider.next().await, provider.next().await);
+    let (once, periodic) = if one.last_message().to_string().contains("parcel once.") {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert!(once.last_message().to_string().contains("parcel once."));
+    assert_eq!(brief_data(&periodic), time_trigger(latest));
+    once.text("Checked once.").await;
+    once.finish().await;
+    assert_eq!(scheduled_result(&mut events).await["text"], "Checked once.");
+    periodic.text("Latest check.").await;
+    periodic.finish().await;
+    assert_eq!(scheduled_result(&mut events).await["text"], "Latest check.");
+    assert_eq!(plans(&daemon, &client, id).await.len(), 1);
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn paused_restarts_do_not_spend_the_rerun_or_admit_its_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let mut daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    hook.accept(&daemon, &client, &json!(1)).await;
+    let active = provider.next().await;
+    control.takeover(&mut executor, id).await;
+    hook.accept(&daemon, &client, &json!(2)).await;
+    for payload in [3, 4] {
+        daemon.stop().await;
+        daemon = start(dir.path(), &provider).await;
+        let stop = executor.expect(id, "stop").await;
+        control = Control::open(&daemon, id, &token).await;
+        assert_eq!(control.state["status"], "stopping");
+        hook.accept(&daemon, &client, &json!(payload)).await;
+        stop.stopped().await;
+        control.expect("paused").await;
+        assert_eq!(plans(&daemon, &client, id).await[0]["running"], true);
+        assert!(
+            provider.calls.try_recv().is_err(),
+            "a paused rerun was dispatched"
+        );
+    }
+    drop(active);
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let rerun = provider.next().await;
+    assert!(
+        rerun
+            .last_message()
+            .to_string()
+            .contains("rerun after an Agent Daemon restart")
+    );
+    assert_eq!(brief_data(&rerun), json!({"kind":"webhook","payload":1}));
+    rerun.text("First recovered.").await;
+    rerun.finish().await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "First recovered."
+    );
+    let batch = provider.next().await;
+    assert_eq!(brief_data(&batch), json!([2, 3, 4]));
+    batch.text("Batch finished.").await;
+    batch.finish().await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "Batch finished."
+    );
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn paused_webhooks_share_one_bounded_batch_and_other_bots_keep_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    let id = bot_id(&a);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let other = Webhook::create(&daemon, &client, bot_id(&b), &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    let batch = ["a", "b", "c", "d"].map(|letter| json!(letter.repeat(16 * 1024 - 2)));
+    for payload in &batch {
+        hook.accept(&daemon, &client, payload).await;
+    }
+    assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    let full = hook.deliver(&daemon, &client, &json!(1)).await;
+    assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(full.headers()["retry-after"], "60");
+    let mut events = daemon.events(&client, bot_id(&b), 0).await;
+    other.accept(&daemon, &client, &json!({"build":5})).await;
+    let run = provider.next().await;
+    assert!(run.last_message().to_string().contains("build"));
+    run.text("B finished.").await;
+    run.finish().await;
+    assert_eq!(scheduled_result(&mut events).await["text"], "B finished.");
+    assert!(provider.calls.try_recv().is_err());
+    assert!(executor.incoming.try_recv().is_err());
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let run = provider.next().await;
+    assert_eq!(brief_data(&run), json!(batch));
+    run.text("A finished.").await;
+    run.finish().await;
+    assert_eq!(scheduled_result(&mut events).await["text"], "A finished.");
+    assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}

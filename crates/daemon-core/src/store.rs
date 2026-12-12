@@ -280,6 +280,7 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
+    scheduled_pauses: Arc<scheduled_tasks::Pauses>,
     settings: Settings,
     web_search_configured: bool,
     active_executions: Arc<AtomicUsize>,
@@ -323,6 +324,7 @@ pub struct Store {
     desktop_devices: watch::Sender<Arc<[Device]>>,
     changes: watch::Sender<u64>,
     pub(crate) mcp_directory_changes: watch::Sender<()>,
+    pub(crate) scheduled_pauses: Arc<scheduled_tasks::Pauses>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
     effect_recovery: Arc<recovery::dispatch::EffectRecovery>,
@@ -375,10 +377,13 @@ impl Store {
                 changed.send_replace(());
             }
         }));
+        let scheduled_pauses = Arc::new(scheduled_tasks::Pauses::default());
         Ok(Self {
+            scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
             desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
             db: Arc::new(connection::Slot::new(Database {
+                scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
                 connection,
                 settings,

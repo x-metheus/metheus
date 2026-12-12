@@ -20,6 +20,7 @@ use uuid::Uuid;
 mod application;
 mod browser_control;
 pub(crate) mod help;
+mod scheduled_control;
 
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
 struct Request(Value, UnixStream, Screens);
@@ -80,6 +81,7 @@ impl Request {
 struct Executor {
     screens: Screens,
     incoming: mpsc::Receiver<Request>,
+    submissions: Arc<Mutex<Vec<Value>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -95,6 +97,8 @@ impl Executor {
         let (tx, incoming) = mpsc::channel(32);
         let registry = Screens::default();
         let screens = registry.clone();
+        let submissions = Arc::new(Mutex::new(Vec::new()));
+        let received = submissions.clone();
         let task = tokio::spawn(async move {
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
@@ -122,12 +126,16 @@ impl Executor {
                     request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);
+                    if request.0["op"] == "web_click" || request.0["op"] == "web_upload" {
+                        received.lock().unwrap().push(request.0.clone());
+                    }
                     tx.send(request).await.unwrap();
                 }
             }
         });
         Self {
             screens: registry,
+            submissions,
             incoming,
             task,
         }
@@ -903,9 +911,9 @@ async fn scheduled_run_reports_takeover_and_cannot_observe_the_paused_bot() {
     let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
     let token = pair(&daemon, &client, "controller").await;
     let mut control = Control::open(&daemon, id, &token).await;
-    control.takeover(&mut executor, id).await;
     hook.accept(&daemon, &client, &json!({"build":1})).await;
     let first = provider.next().await;
+    control.takeover(&mut executor, id).await;
     let (run, result) = search(&mut provider, first, "search", json!({"query":WINDOWS})).await;
     assert_eq!(result["status"], "no_match");
     assert_eq!(result["reason"], "paused", "{result}");
@@ -1125,6 +1133,8 @@ async fn paused_subagent_can_be_cancelled_and_a_run_cannot_observe() {
     let child_id = root.started_agent().to_owned();
     let child = super::tool_discovery_search::load_native(&mut provider, child, WINDOWS).await;
     super::chat_reply(root, &mut stream, "Reading titles.").await;
+    webhook.accept(&daemon, &client, &json!({"build":1})).await;
+    let run = provider.next().await;
     session.takeover(&mut executor, id).await;
     child.tools(&[("queued", WINDOWS, json!({}))]).await;
     let stop = "Stop reading window titles.";
@@ -1140,8 +1150,6 @@ async fn paused_subagent_can_be_cancelled_and_a_run_cannot_observe() {
     assert!(root.body["messages"].to_string().contains("Stop requested"));
     super::chat_reply(root, &mut stream, "Stopped.").await;
     let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
-    webhook.accept(&daemon, &client, &json!({"build":1})).await;
-    let run = provider.next().await;
     let (run, result) = search(&mut provider, run, "retry", json!({"query":WINDOWS})).await;
     assert_eq!(result["status"], "no_match");
     run.text("Waiting for handback.").await;
