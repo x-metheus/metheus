@@ -14,6 +14,8 @@ use std::sync::LazyLock;
 use unicode_ident::{is_xid_continue, is_xid_start};
 use uuid::Uuid;
 
+mod measurements;
+
 use super::conversation::ConversationTools;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use metheus_daemon_core::cards::{
@@ -481,7 +483,7 @@ impl ComponentInput {
                 }
             }
         }
-        Ok(())
+        measurements::validate(&self.component, &self.properties, data)
     }
 }
 

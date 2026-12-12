@@ -25,8 +25,10 @@ import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands } from "../lib/generated/bindings.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotCardChart, validChartPoints } from "./BotCardChart.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
+import { BotCardProgress, validProgress } from "./BotCardProgress.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -223,6 +225,8 @@ const implementations = [
   }),
   createComponentImplementation(component("Badge"), ({ props }) =>
     <Badge variant={props.variant}>{typeof props.label === "string" ? props.label : ""}</Badge>),
+  createComponentImplementation(component("Progress"), ({ props }) => <BotCardProgress {...props} />),
+  createComponentImplementation(component("Chart"), ({ props }) => <BotCardChart {...props} />),
   createComponentImplementation(component("Metric"), ({ props }) => <dl className="flex min-w-0 flex-col gap-1">
     <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
     <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
@@ -304,8 +308,17 @@ function cardSurface(card: BotCardPart) {
       .map((item, index) => ({ index, resolve: bindingResolver(dataModel, item) }));
     if (placement.outside) instances.push({ resolve: bindingResolver(dataModel) });
     const relative = !placement.outside;
-    for (const { resolve } of instances) {
-      if (!validCardFunctions(component, props, relative, resolve)) return;
+    for (const resolve of instances.length ? instances.map(instance => instance.resolve) : [undefined]) {
+      if (resolve && !validCardFunctions(component, props, relative, resolve)) return;
+      if (component === "Progress") {
+        const path = record(props.value)?.["@path"];
+        const value = typeof path === "string" ? resolve?.(path) : props.value;
+        if (!validProgress(props.min, props.max, value)) return;
+      }
+      if (component === "Chart" && resolve) {
+        const path = record(props.points)?.["@path"];
+        if (typeof path !== "string" || !validChartPoints(resolve(path))) return;
+      }
     }
     if (component === "Button") {
       if (typeof props.child !== "string") return;

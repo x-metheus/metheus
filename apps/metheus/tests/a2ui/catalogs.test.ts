@@ -32,7 +32,7 @@ ajv.addSchema({
 test("the reviewed catalogs satisfy the official A2UI 1.0 catalog definition", () => {
   const validate = ajv.compile(definition);
   expect(Object.keys(basic.components)).toHaveLength(15);
-  expect(Object.keys(metheus.components).sort()).toEqual(["Badge", "Metric", "Table"]);
+  expect(Object.keys(metheus.components).sort()).toEqual(["Badge", "Chart", "Metric", "Progress", "Table"]);
   for (const catalog of catalogs) {
     expect(validate(catalog), JSON.stringify(validate.errors)).toBe(true);
     expect(catalog.protocolVersion).toBe("1.0");
@@ -44,13 +44,16 @@ test("the reviewed catalogs satisfy the official A2UI 1.0 catalog definition", (
   }
 });
 
-test("the official processor resolves the registered catalogs and rejects unknown routing", () => {
+function processor() {
   const schema = Catalog.fromJson(basic);
   const extension = Catalog.fromJson(metheus);
-  const processor = () => new MessageProcessor([
-    schema.withEntries([...schema.components.values()], BASIC_FUNCTIONS.filter(fn => fn.name !== "openUrl")),
+  return new MessageProcessor([
+    schema.withEntries([...schema.components.values()], localFunctions),
     extension.withEntries([...extension.components.values()], []),
   ]);
+}
+
+test("the official processor resolves the registered catalogs and rejects unknown routing", () => {
   const wire = surface.map(message => AgentToRendererMessageSchema.parse(message));
   const live = processor();
   expect(live.processMessagesWithErrors(wire)).toEqual([]);
@@ -111,13 +114,21 @@ test("the official message schemas accept mixed surfaces, composed forms and sta
   const renderer = ajv.compile(toAgent);
   for (const message of surface) expect(agent(message), JSON.stringify(agent.errors)).toBe(true);
   const surfaceId = surface[0]!.createSurface!.surfaceId;
-  for (const { card, error } of [...vectors, ...functionVectors]) {
-    if (error) continue;
+  for (const vector of [...vectors, ...functionVectors]) {
+    const { card, error } = vector;
+    const schemaError = "schemaError" in vector && vector.schemaError;
+    const measurement = card.components.some(({ component }) => component === "Chart" || component === "Progress");
+    if (error && !measurement) continue;
     const components = card.components.map(({ id, component, properties }) => ({
       id, component, ...properties, ...(Object.hasOwn(metheus.components, component) && { "@catalogId": metheus.catalogId }),
     }));
     const message = { version: "1.0", createSurface: { surfaceId, catalogId: basic.catalogId, components, dataModel: card.data } };
-    expect(agent(message), `${card.summary} ${JSON.stringify(agent.errors)}`).toBe(true);
+    // Bound values and range relationships are checked by Metheus after protocol validation.
+    expect(agent(message), `${card.summary} ${JSON.stringify(agent.errors)}`).toBe(!schemaError);
+    if (measurement) {
+      const errors = processor().processMessagesWithErrors([AgentToRendererMessageSchema.parse(message)]);
+      expect(errors.length > 0, card.summary).toBe(Boolean(schemaError));
+    }
   }
   const action = { version: "1.0", action: { surfaceId, sourceComponentId: "confirm", name: "confirmInventory", context: {}, timestamp: "2027-01-02T03:04:05Z" } };
   expect(renderer(action)).toBe(true);
