@@ -655,17 +655,16 @@ async fn reflection_backstop_waits_and_a_failed_reflector_keeps_the_complete_log
             .send(&client, bot, "Above the reflection backstop")
             .await,
     );
-    assert!(
-        timeout(Duration::from_millis(80), provider.next())
-            .await
-            .is_err()
-    );
+    // Keep the first reflection pending while this turn reaches the backstop.
+    // If it finishes before preparation, the new turn can start its own reflection.
+    assert_waits_for_slow_worker(&mut provider, &mut stream).await;
     let invalid_label = "Unchanged-size reflection";
     let padding = notes[0].len() + notes[1].len() - invalid_label.len();
     let invalid_result = format!("{invalid_label}{}", "x".repeat(padding));
     reflector.text(&invalid_result).await;
     reflector.finish().await;
     let chat = provider.next().await;
+    assert!(!chat.is_reflection(), "the held turn retried reflection");
     let system = system_prompt(&chat);
     assert!(!system.contains("Unchanged-size reflection"));
     for label in ["ALPHA", "BETA", "GAMMA", "DELTA", "EPSILON"] {
