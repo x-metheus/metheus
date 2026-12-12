@@ -392,32 +392,35 @@ impl Tool for Edit {
 
     async fn call(
         &self,
-        _: &mut ToolContext,
+        context: &mut ToolContext,
         args: EditArgs,
     ) -> Result<String, ToolExecutionError> {
-        let path = PathBuf::from(&args.path);
-        let result = self
-            .0
-            .run(path.clone(), Operation::Edit, move |files| {
-                files.edit(metheus_local_tools::EditArgs {
-                    path,
-                    edits: args
-                        .edits
-                        .into_iter()
-                        .map(|edit| Replacement {
-                            old_text: edit.old_text,
-                            new_text: edit.new_text,
-                            replace_all: edit.replace_all,
-                        })
-                        .collect(),
+        let edit = metheus_local_tools::EditArgs {
+            path: PathBuf::from(&args.path),
+            edits: args
+                .edits
+                .into_iter()
+                .map(|edit| Replacement {
+                    old_text: edit.old_text,
+                    new_text: edit.new_text,
+                    replace_all: edit.replace_all,
                 })
-            })
-            .await
-            .map_err(|error| tool_error(&args.path, error))?;
-        Ok(format!(
-            "Edited {} ({} replacements).",
-            args.path, result.replacements
-        ))
+                .collect(),
+        };
+        crate::agent::host_approval::run_edit(context, edit, |edit| async move {
+            let result = self
+                .0
+                .run(edit.path.clone(), Operation::Edit, move |files| {
+                    files.edit(edit)
+                })
+                .await
+                .map_err(|error| tool_error(&args.path, error))?;
+            Ok(format!(
+                "Edited {} ({} replacements).",
+                args.path, result.replacements
+            ))
+        })
+        .await
     }
 }
 

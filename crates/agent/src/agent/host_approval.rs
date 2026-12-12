@@ -2,12 +2,16 @@
 
 pub(super) mod read_workspace;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use metheus_local_tools::EditArgs;
 
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ToolAdapter};
 use rig_core::tool::{
-    ExitStatus, PublishedContext, ToolErrorKind, ToolExecutionError, ToolResult, Touches,
+    ExitStatus, PublishedContext, ToolContext, ToolErrorKind, ToolExecutionError, ToolResult,
+    Touches,
 };
 use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
@@ -29,7 +33,9 @@ use super::host_tools::{
 use super::recovery::Journal;
 use super::tool_errors::{dispatch_error, dispatch_reply};
 use metheus_daemon_core::approvals::{self, Proposal, ReviewArguments, Source};
-use metheus_daemon_core::host_tools::{NAMES, READ, SHELL, credential_attempt};
+use metheus_daemon_core::host_tools::{
+    EDIT, NAMES, READ, SHELL, WorkspaceEdit, credential_attempt,
+};
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::store::recovery::dispatch::{
     DispatchError, EffectPermit, Reservation, Settlement,
@@ -195,7 +201,13 @@ impl Serve for HostCall {
 }
 
 impl HostCall {
-    async fn execute(&self, kind: EffectKind, dispatch: Dispatch) -> Reply {
+    async fn execute(self, kind: EffectKind, dispatch: Dispatch) -> Reply {
+        // Rig decodes EditArgs in ToolAdapter. Authorize inside Edit::call so the
+        // same batch reaches review, recovery and the filesystem.
+        if matches!(&kind, EffectKind::ToolCall { name, .. } if name == EDIT) {
+            let inner = self.inner.clone();
+            return inner.serve(kind, dispatch.with_scope(Arc::new(self))).await;
+        }
         match self.authorize(kind).await {
             Ok((kind, None)) => self.inner.serve(kind, dispatch).await,
             Ok((kind, Some(reservation))) => {
@@ -212,16 +224,9 @@ impl HostCall {
                     {
                         Settlement::Completed
                     }
-                    Ok(Answered::ToolResult { result })
-                        if result.error().is_some_and(|error| {
-                            matches!(
-                                error.kind(),
-                                ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied
-                            )
-                        }) =>
-                    {
-                        Settlement::Rejected
-                    }
+                    Ok(Answered::ToolResult { result }) => result
+                        .error()
+                        .map_or(Settlement::Unknown, failed_settlement),
                     _ => Settlement::Unknown,
                 };
                 match reservation.settle(settlement).await {
@@ -300,11 +305,25 @@ impl HostCall {
             operation,
             arguments: ReviewArguments::DaemonHost(arguments),
         };
+        let reservation = self
+            .approve(proposal, path.into(), canonical, effect)
+            .await?;
+        Ok((EffectKind::ToolCall { name, args }, reservation))
+    }
+
+    async fn approve(
+        &self,
+        proposal: Proposal,
+        path: PathBuf,
+        canonical: PathBuf,
+        effect: Option<EffectPermit>,
+    ) -> Result<Option<Reservation>, ToolExecutionError> {
+        let shell = proposal.tool == SHELL;
+        let mutating = effect.is_some();
         let (checked_place, checked_path, checked_target) =
             (self.place.clone(), path.clone(), canonical.clone());
         let check = approvals::Check::database(|_| Ok(true)).with_filesystem(move || {
-            resolve(&checked_place, Path::new(&checked_path))
-                .is_ok_and(|current| current == checked_target)
+            resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target)
         });
         let approval = if effect
             .as_ref()
@@ -334,7 +353,7 @@ impl HostCall {
             None
         };
         // The path may have changed while another operation held the SQLite mutex.
-        if !resolve(&self.place, Path::new(&path)).is_ok_and(|current| current == canonical) {
+        if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
             if let Some(reservation) = reservation {
                 reservation
                     .settle(Settlement::Rejected)
@@ -359,6 +378,56 @@ impl HostCall {
                 retry,
             });
         }
-        Ok((EffectKind::ToolCall { name, args }, reservation))
+        Ok(reservation)
     }
+}
+
+fn failed_settlement(error: &ToolExecutionError) -> Settlement {
+    match error.kind() {
+        ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied => Settlement::Rejected,
+        _ => Settlement::Unknown,
+    }
+}
+
+pub(super) async fn run_edit<F>(
+    context: &ToolContext,
+    edit: EditArgs,
+    execute: impl FnOnce(EditArgs) -> F,
+) -> Result<String, ToolExecutionError>
+where
+    F: Future<Output = Result<String, ToolExecutionError>>,
+{
+    let host = context.scope::<HostCall>().ok_or_else(|| {
+        ToolExecutionError::refused("Daemon-host edits require a Bot Conversation.")
+    })?;
+    let edit = WorkspaceEdit::new(edit)
+        .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
+    let canonical = resolve(&host.place, &edit.args().path)?;
+    let effect = host
+        .store
+        .prepare_workspace_edit(host.bot, host.owner, &edit)
+        .await
+        .map_err(|error| dispatch_error(&error))?;
+    let proposal = Proposal {
+        bot: host.bot,
+        source: host.source,
+        target: approvals::Target::daemon_host(host.host),
+        tool: EDIT.to_owned(),
+        operation: format!("{canonical:?}"),
+        arguments: ReviewArguments::WorkspaceEdit(edit.clone()),
+    };
+    let reservation = host
+        .approve(proposal, edit.args().path.clone(), canonical, Some(effect))
+        .await?
+        .ok_or_else(|| ToolExecutionError::refused("The edit was not reserved."))?;
+    let result = execute(edit.into_args()).await;
+    let settlement = match &result {
+        Ok(_) => Settlement::Completed,
+        Err(error) => failed_settlement(error),
+    };
+    reservation
+        .settle(settlement)
+        .await
+        .map_err(|error| dispatch_error(&error))?;
+    result
 }

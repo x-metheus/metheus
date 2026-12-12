@@ -218,6 +218,7 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
+    WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     DaemonHost(Value),
 }
 
@@ -281,7 +282,11 @@ enum ReviewDecision {
 }
 
 pub fn bypasses_review(settings: &Settings, proposal: &Proposal) -> bool {
-    settings.mode == Mode::RunAll && matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
+    settings.mode == Mode::RunAll
+        && matches!(
+            &proposal.arguments,
+            ReviewArguments::DaemonHost(_) | ReviewArguments::WorkspaceEdit(_)
+        )
 }
 
 /// The reviewer reports matches. The daemon decides whether they authorize this operation.

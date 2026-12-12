@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::{EffectKey, EffectReceipt, EffectScope, GuardId, GuardState, ReceiptOwner, Store};
 use crate::approvals::Check;
+use crate::host_tools::{EDIT, WorkspaceEdit};
 
 pub enum DispatchError {
     AlreadyRunning,
@@ -107,6 +108,33 @@ impl EffectRecovery {
 }
 
 impl Store {
+    /// Fingerprint the ordered replacements the Agent Workspace will execute.
+    pub async fn prepare_workspace_edit(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        edit: &WorkspaceEdit,
+    ) -> Result<EffectPermit, DispatchError> {
+        let edit = edit.args();
+        let replacements = edit
+            .edits
+            .iter()
+            .map(|replacement| {
+                (
+                    &replacement.old_text,
+                    &replacement.new_text,
+                    replacement.replace_all,
+                )
+            })
+            .collect::<Vec<_>>();
+        let arguments = serde_json::to_value((&edit.path, replacements))
+            .map_err(|error| DispatchError::storage(error.into()))?;
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::Daemon, EDIT, arguments)
+        })
+        .await
+    }
+
     pub async fn prepare_effect(
         &self,
         bot: Uuid,
@@ -116,6 +144,10 @@ impl Store {
         arguments: Value,
     ) -> Result<EffectPermit, DispatchError> {
         self.prepare_effect_with(bot, owner, move |db| {
+            anyhow::ensure!(
+                scope != EffectScope::Daemon || operation != EDIT,
+                "Agent Workspace edits require prepare_workspace_edit"
+            );
             if scope == EffectScope::Daemon && operation == "shell" {
                 super::shell_effect_key(db, bot, arguments)
             } else {
