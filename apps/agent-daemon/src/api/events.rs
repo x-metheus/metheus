@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
 use futures::{StreamExt, stream};
+use metheus_protocol::conversation::{ActivityStatusUpdate, ReplyFragment, ReplySegment};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
@@ -17,7 +18,7 @@ use uuid::Uuid;
 use super::pairing::PairedDevice;
 use super::request::RequestPath;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, event, sse_frame, store_error};
-use crate::store::{ConversationEvent, LiveEvent, LiveReply, Store};
+use crate::store::{ConversationEvent, LiveEvent, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
 // Send a comment in a separate write after the burst, then resume the idle heartbeat.
@@ -67,15 +68,15 @@ pub(super) async fn read(
     let initial = snapshot
         .closed_segments
         .into_iter()
-        .map(|position| event("fragment_discarded", position))
+        .map(|position| event(ReplySegment::DISCARDED_NAME, position))
         .chain(
             snapshot
                 .provisional
                 .into_iter()
-                .map(|fragment| event("fragment_snapshot", fragment)),
+                .map(|fragment| event(ReplyFragment::SNAPSHOT_NAME, fragment)),
         )
         .chain([
-            event("activity_status", snapshot.activity_status),
+            event(ActivityStatusUpdate::NAME, snapshot.activity_status),
             event(
                 "native_desktop_consent",
                 snapshot.native_desktop_consent_pending,
@@ -93,17 +94,7 @@ pub(super) async fn read(
                 tokio::select! {
                     event = durable.next() => event,
                     reply = replies.recv() => match reply {
-                        Ok(LiveReply::Fragment(fragment)) => Some(Ok(event("fragment", fragment))),
-                        Ok(LiveReply::SegmentDiscarded(position)) => {
-                            Some(Ok(event("fragment_discarded", position)))
-                        }
-                        Ok(LiveReply::ActivityStatus(status)) => {
-                            Some(Ok(event("activity_status", status)))
-                        }
-                        Ok(LiveReply::NativeDesktopConsent(pending)) => {
-                            Some(Ok(event("native_desktop_consent", pending)))
-                        }
-                        Ok(LiveReply::Unsaved(problem)) => Some(Ok(event("error", problem))),
+                        Ok(reply) => Some(Ok(sse_frame(reply.into()))),
                         // A gap in live state requires a fresh snapshot on reconnect.
                         Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => None,
                     },
@@ -318,7 +309,7 @@ mod tests {
                                 id: display,
                                 summary: "The draft is ready.".into(),
                                 catalog_version: 1,
-                                messages: messages.clone(),
+                                messages: serde_json::from_value(json!(messages)).unwrap(),
                             },
                         ],
                     },

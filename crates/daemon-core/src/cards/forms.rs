@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
-use metheus_protocol::Problem;
+use metheus_protocol::{Problem, bot_card::BotCardComponent};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -36,28 +36,32 @@ pub(super) struct Provenance {
     pub(super) fields: BTreeMap<String, FieldContext>,
 }
 
-fn field_id(component: &Value) -> Option<&str> {
-    match component["component"].as_str()? {
+fn field_id(component: &BotCardComponent) -> Option<&str> {
+    match component.component.as_str() {
         "TextField" | "CheckBox" | "ChoicePicker" | "Slider" | "DateTimeInput" => {
-            component["id"].as_str()
+            Some(component.id.as_str())
         }
         _ => None,
     }
 }
 
-fn binding(component: &Value) -> Option<&str> {
-    component["value"]["@path"].as_str()
+fn binding(component: &BotCardComponent) -> Option<&str> {
+    component.property("value")["@path"].as_str()
 }
 
-fn initial_value<'a>(component: &'a Value, data: &'a Value) -> Option<&'a Value> {
+fn initial_value<'a>(component: &'a BotCardComponent, data: &'a Value) -> Option<&'a Value> {
     match binding(component) {
         Some(path) => data.pointer(path),
-        None => component.get("value"),
+        None => component.properties.get("value"),
     }
 }
 
-fn choice_options(component: &Value) -> impl Iterator<Item = &Value> {
-    component["options"].as_array().into_iter().flatten()
+fn choice_options(component: &BotCardComponent) -> impl Iterator<Item = &Value> {
+    component
+        .property("options")
+        .as_array()
+        .into_iter()
+        .flatten()
 }
 
 fn parent_and_key(path: &str) -> Option<(&str, String)> {
@@ -65,7 +69,11 @@ fn parent_and_key(path: &str) -> Option<(&str, String)> {
     Some((parent, key.replace("~1", "/").replace("~0", "~")))
 }
 
-pub fn validate_card(components: &[Value], data: &Value, graph: &Graph<'_>) -> Result<(), String> {
+pub fn validate_card(
+    components: &[BotCardComponent],
+    data: &Value,
+    graph: &Graph<'_>,
+) -> Result<(), String> {
     let mut paths = BTreeSet::new();
     let mut has_fields = false;
     for component in components {
@@ -98,7 +106,7 @@ pub fn validate_card(components: &[Value], data: &Value, graph: &Graph<'_>) -> R
                     return Err("Each field needs a distinct value binding.".into());
                 }
             }
-            if component["component"] == "ChoicePicker" {
+            if component.component == "ChoicePicker" {
                 let mut offered = HashSet::new();
                 if !choice_options(component).all(|option| offered.insert(&option["value"])) {
                     return Err("ChoicePicker option values must be unique.".into());
@@ -110,7 +118,7 @@ pub fn validate_card(components: &[Value], data: &Value, graph: &Graph<'_>) -> R
             }
             Ok(())
         })();
-        result.map_err(|reason| format!("{}: {reason}", component["id"]))?;
+        result.map_err(|reason| format!("{:?}: {reason}", component.id.as_str()))?;
     }
     for path in &paths {
         let mut parent = *path;
@@ -130,14 +138,14 @@ pub fn validate_card(components: &[Value], data: &Value, graph: &Graph<'_>) -> R
 }
 
 pub(super) fn submit(
-    components: &[Value],
-    button: &Value,
+    components: &[BotCardComponent],
+    button: &BotCardComponent,
     data: &Value,
     graph: &Graph<'_>,
     item_index: Option<usize>,
     submitted: &BTreeMap<String, Value>,
 ) -> Result<Provenance, ValidationError> {
-    let button_placement = graph.placement(button["id"].as_str().expect("validated button ID"));
+    let button_placement = graph.placement(button.id.as_str());
     let fields: BTreeMap<_, _> = components
         .iter()
         .filter_map(|component| {
@@ -162,9 +170,15 @@ pub(super) fn submit(
         let scope = DataScope::new(data, item);
         let stored = initial_value(component, data);
         let default = if stored.is_none() {
-            match component["component"].as_str() {
-                Some("CheckBox") => Some(Value::Bool(false)),
-                Some("Slider") => Some(component.get("min").cloned().unwrap_or_else(|| json!(0))),
+            match component.component.as_str() {
+                "CheckBox" => Some(Value::Bool(false)),
+                "Slider" => Some(
+                    component
+                        .properties
+                        .get("min")
+                        .cloned()
+                        .unwrap_or_else(|| json!(0)),
+                ),
                 _ => None,
             }
         } else {
@@ -175,7 +189,7 @@ pub(super) fn submit(
         let edit = submitted
             .get(id)
             .map(|value| -> Result<_, ValidationError> {
-                if component["component"] == "TextField"
+                if component.component == "TextField"
                     && let Some(text) = value.as_str()
                 {
                     let trimmed = trimmed_answer(Some(text))
@@ -234,7 +248,7 @@ pub(super) fn submit(
                 .then(|| format!("action.values.{id}"))
             })
         });
-        let id = button["id"].as_str().unwrap_or_default();
+        let id = button.id.as_str();
         return Err(ValidationError::new(
             Problem::CardCheckFailed,
             format!("Bot Card response button {id} failed check {check}."),
@@ -247,13 +261,13 @@ pub(super) fn submit(
 fn record_provenance(
     provenance: &mut Provenance,
     id: &str,
-    component: &Value,
+    component: &BotCardComponent,
     initial: Option<&Value>,
     edit: Option<&Value>,
     data: DataScope<'_>,
 ) {
     let mut option_labels = BTreeMap::new();
-    if component["component"] == "ChoicePicker" {
+    if component.component == "ChoicePicker" {
         let before = initial
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
@@ -283,7 +297,7 @@ fn record_provenance(
                 option_labels.insert(value.to_owned(), label.to_owned());
             }
         }
-    } else if component["component"] == "TextField" {
+    } else if component.component == "TextField" {
         let before = initial.and_then(Value::as_str).unwrap_or_default();
         if let Some(text) = edit.and_then(Value::as_str).filter(|text| *text != before) {
             // An edit of a nonempty Bot default can carry Bot-authored text into the answer.
@@ -309,7 +323,7 @@ fn record_provenance(
     provenance.fields.insert(
         id.to_owned(),
         FieldContext {
-            label: resolve_text(&component["label"], data).map(str::to_owned),
+            label: resolve_text(component.property("label"), data).map(str::to_owned),
             path: binding(component).map(str::to_owned),
             option_labels,
         },
@@ -317,12 +331,12 @@ fn record_provenance(
 }
 
 fn validate_value(
-    component: &Value,
+    component: &BotCardComponent,
     value: Option<&Value>,
     data: DataScope<'_>,
 ) -> Result<(), ValidationError> {
-    match component["component"].as_str() {
-        Some("TextField") => {
+    match component.component.as_str() {
+        "TextField" => {
             if let Some(value) = value {
                 let text = value.as_str().ok_or_else(|| {
                     ValidationError::new(
@@ -330,7 +344,7 @@ fn validate_value(
                         "TextField needs a string value.",
                     )
                 })?;
-                if component["variant"] == "number"
+                if component.property("variant") == "number"
                     && !text.trim().is_empty()
                     && checks::number(value).is_none()
                 {
@@ -341,13 +355,13 @@ fn validate_value(
                 }
             }
         }
-        Some("CheckBox") if value.is_some_and(|value| !value.is_boolean()) => {
+        "CheckBox" if value.is_some_and(|value| !value.is_boolean()) => {
             return Err(ValidationError::new(
                 Problem::CardCheckboxInvalid,
                 "CheckBox needs a boolean value.",
             ));
         }
-        Some("ChoicePicker") => {
+        "ChoicePicker" => {
             if let Some(value) = value {
                 let values = value.as_array().ok_or_else(|| {
                     ValidationError::new(
@@ -368,7 +382,7 @@ fn validate_value(
                         "Choose distinct options offered by this ChoicePicker.",
                     ));
                 }
-                if component["variant"] != "multipleSelection" && values.len() > 1 {
+                if component.property("variant") != "multipleSelection" && values.len() > 1 {
                     return Err(ValidationError::new(
                         Problem::CardChoiceSingleRequired,
                         "Choose at most one option.",
@@ -376,16 +390,19 @@ fn validate_value(
                 }
             }
         }
-        Some("Slider") => validate_slider(component, value)?,
-        Some("DateTimeInput") => validate_date(component, value, data)?,
+        "Slider" => validate_slider(component, value)?,
+        "DateTimeInput" => validate_date(component, value, data)?,
         _ => {}
     }
     Ok(())
 }
 
-fn validate_slider(component: &Value, value: Option<&Value>) -> Result<(), ValidationError> {
-    let min = component["min"].as_f64().unwrap_or(0.0);
-    let max = component["max"].as_f64().ok_or_else(|| {
+fn validate_slider(
+    component: &BotCardComponent,
+    value: Option<&Value>,
+) -> Result<(), ValidationError> {
+    let min = component.property("min").as_f64().unwrap_or(0.0);
+    let max = component.property("max").as_f64().ok_or_else(|| {
         ValidationError::new(Problem::CardDefinitionInvalid, "Slider needs a maximum.")
     })?;
     let span = max - min;
@@ -405,7 +422,7 @@ fn validate_slider(component: &Value, value: Option<&Value>) -> Result<(), Valid
                 "Slider value is outside its range.",
             ));
         }
-        if let Some(steps) = component["steps"].as_f64() {
+        if let Some(steps) = component.property("steps").as_f64() {
             let position = (number - min) / span * steps;
             if (position - position.round()).abs() > 1e-9 {
                 return Err(ValidationError::new(
@@ -432,12 +449,12 @@ static DATETIME_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn validate_date(
-    component: &Value,
+    component: &BotCardComponent,
     value: Option<&Value>,
     data: DataScope<'_>,
 ) -> Result<(), ValidationError> {
-    let date = component["enableDate"] == true;
-    let time = component["enableTime"] == true;
+    let date = component.property("enableDate") == true;
+    let time = component.property("enableTime") == true;
     let midnight = NaiveTime::default();
     let parse = |text: &str| match (date, time) {
         (true, true) => {
@@ -459,6 +476,7 @@ fn validate_date(
     };
     let bound = |name| {
         component
+            .properties
             .get(name)
             .map(|value| {
                 resolve_text(value, data).and_then(parse).ok_or_else(|| {

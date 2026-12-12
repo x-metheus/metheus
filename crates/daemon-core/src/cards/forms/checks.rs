@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use metheus_protocol::bot_card::BotCardComponent;
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 
@@ -10,13 +11,17 @@ const EMAIL_PATTERN: &str = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$";
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(EMAIL_PATTERN).expect("valid email pattern"));
 
-fn conditions(component: &Value) -> impl Iterator<Item = &Value> {
-    component["@checks"].as_array().into_iter().flatten()
+fn conditions(component: &BotCardComponent) -> impl Iterator<Item = &Value> {
+    component
+        .property("@checks")
+        .as_array()
+        .into_iter()
+        .flatten()
 }
 
-pub(super) fn validate_definitions(component: &Value) -> Result<(), &'static str> {
-    if component["component"] == "Button"
-        && component.get("@checks").is_some()
+pub(super) fn validate_definitions(component: &BotCardComponent) -> Result<(), &'static str> {
+    if component.component == "Button"
+        && component.properties.contains_key("@checks")
         && !super::super::actions::is_response_button(component)
     {
         return Err("Only a response button can have checks.");
@@ -171,7 +176,7 @@ fn portable_pattern(mut rest: &str) -> Option<String> {
 }
 
 pub(super) fn failed_response_check<'card>(
-    component: &'card Value,
+    component: &'card BotCardComponent,
     data: DataScope<'_>,
 ) -> Option<(usize, Option<&'card str>)> {
     let (index, expression) = conditions(component)

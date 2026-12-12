@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use metheus_daemon_core::conversation_writer::event;
 use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
 use serde_json::json;
 use tokio::runtime::Handle;
@@ -67,6 +66,7 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
             segment: 0,
             text: "Partial reply".into(),
         },
+        &[],
     );
     world.entity_mut(turn).insert(Settled);
     finish_turns(world);
@@ -137,8 +137,9 @@ async fn settlement_holds_the_execution_lease_until_the_writer_persists_it() {
         ))
         .id();
     let (stream, mut events) = mpsc::channel(1);
+    let retained = ReplySink::new(stream);
     world
-        .spawn((TurnOf(root), ReplySubscriber(ReplySink::new(stream))))
+        .spawn((TurnOf(root), ReplySubscriber(retained.clone())))
         .insert(Settled);
     finish_turns(world);
     drop(app);
@@ -161,6 +162,11 @@ async fn settlement_holds_the_execution_lease_until_the_writer_persists_it() {
     .await;
     assert!(events.try_recv().is_ok());
     assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    drop(retained);
+    assert!(matches!(
         store
             .update_settings(provider("gpt-4.1-mini"), Default::default())
             .await
@@ -169,8 +175,11 @@ async fn settlement_holds_the_execution_lease_until_the_writer_persists_it() {
     ));
 }
 
-#[test]
-fn a_steered_post_subscriber_joins_at_the_next_model_step() {
+#[tokio::test]
+async fn a_steered_post_subscriber_joins_at_the_next_model_step() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Steered Bot".into()).await.unwrap().id;
     let mut turn = ReplyTurn {
         id: Uuid::new_v4(),
         streamed: false,
@@ -187,9 +196,18 @@ fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let original_step = turn.model.unwrap();
     let (steered_tx, mut steered) = mpsc::channel(4);
     delivery.streams.push(ReplySink::new(steered_tx));
-    for sink in delivery.admitted_streams(original_step) {
-        sink.send(event("committed", ()));
-    }
+    let publish = |step: ModelStep| {
+        store.publish_fragment(
+            bot,
+            ReplyFragment {
+                turn_id: step.position.turn_id,
+                segment: step.position.segment,
+                text: "Partial".into(),
+            },
+            delivery.admitted_streams(step),
+        );
+    };
+    publish(original_step);
     assert!(first.try_recv().is_ok());
     assert!(matches!(
         steered.try_recv(),
@@ -202,21 +220,9 @@ fn a_steered_post_subscriber_joins_at_the_next_model_step() {
         next_step.position.segment,
         original_step.position.segment + 1
     );
-    let retained_sink = delivery.streams[0].clone();
-    for sink in delivery.admitted_streams(next_step) {
-        sink.finish(event("settled", ()));
-    }
+    publish(next_step);
     assert!(first.try_recv().is_ok());
     assert!(steered.try_recv().is_ok());
-    retained_sink.send(event("fragment", ()));
-    assert!(matches!(
-        first.try_recv(),
-        Err(mpsc::error::TryRecvError::Disconnected)
-    ));
-    assert!(matches!(
-        steered.try_recv(),
-        Err(mpsc::error::TryRecvError::Disconnected)
-    ));
 }
 
 #[tokio::test]

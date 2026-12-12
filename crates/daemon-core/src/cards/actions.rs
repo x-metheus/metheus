@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use metheus_protocol::Problem;
+use metheus_protocol::{
+    Problem,
+    bot_card::{BotCardComponent, BotCardMessages, ComponentId},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,7 +15,7 @@ use super::{BotAuthored, CardLink, CardResponse, Selection};
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionSelection {
-    component_id: String,
+    component_id: ComponentId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub(super) item_index: Option<usize>,
@@ -21,7 +24,7 @@ pub struct ActionSelection {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ActionSubmission {
-    component_id: String,
+    component_id: ComponentId,
     item_index: Option<usize>,
     #[serde(default)]
     values: BTreeMap<String, Value>,
@@ -41,14 +44,8 @@ pub struct ActionContext {
     fields: BTreeMap<String, super::forms::FieldContext>,
 }
 
-pub(crate) fn components(messages: &[Value; 3]) -> &[Value] {
-    messages[1]["updateComponents"]["components"]
-        .as_array()
-        .map_or(&[], Vec::as_slice)
-}
-
-pub(crate) fn is_response_button(component: &Value) -> bool {
-    component["component"] == "Button" && component["action"]["event"].is_object()
+pub(crate) fn is_response_button(component: &BotCardComponent) -> bool {
+    component.component == "Button" && component.property("action")["event"].is_object()
 }
 
 pub(super) fn resolve_text<'a>(value: &'a Value, data: DataScope<'a>) -> Option<&'a str> {
@@ -92,18 +89,19 @@ fn resolve_context(value: &Value, data: DataScope<'_>) -> Result<Value, &'static
 
 // Both creation and response admission resolve against the immutable initial data.
 pub fn resolve(
-    button: &Value,
-    components: &[Value],
+    button: &BotCardComponent,
+    components: &[BotCardComponent],
     data: DataScope<'_>,
 ) -> Result<Option<ActionContext>, &'static str> {
     let label = components
         .iter()
-        .find(|child| child["id"] == button["child"] && child["component"] == "Text")
-        .and_then(|child| resolve_text(&child["text"], data))
+        .find(|child| button.property("child") == child.id.as_str() && child.component == "Text")
+        .and_then(|child| resolve_text(child.property("text"), data))
         .filter(|label| !label.trim().is_empty())
         .ok_or("A Button needs a Text child with a nonblank literal or bound label.")?;
+    let action = button.property("action");
     if !is_response_button(button) {
-        let url = resolve_text(&button["action"]["functionCall"]["args"]["url"], data);
+        let url = resolve_text(&action["functionCall"]["args"]["url"], data);
         let valid = url.is_some_and(|url| {
             url.split_once("://").is_some_and(|(scheme, _)| {
                 scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
@@ -116,7 +114,7 @@ pub fn resolve(
         };
     }
 
-    let event = &button["action"]["event"];
+    let event = &action["event"];
     let name = event["name"]
         .as_str()
         .filter(|name| !name.trim().is_empty())
@@ -148,7 +146,7 @@ pub fn resolve(
 pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
-    messages: &[Value; 3],
+    messages: &BotCardMessages,
 ) -> Result<CardResponse, ValidationError> {
     let unavailable = || {
         ValidationError::new(
@@ -162,15 +160,15 @@ pub(crate) fn respond(
         item_index,
         values,
     } = submission;
-    let components = components(messages);
+    let components = messages.components();
     let button = components
         .iter()
-        .find(|component| component["id"] == component_id && is_response_button(component))
+        .find(|component| component.id == component_id && is_response_button(component))
         .ok_or_else(unavailable)?;
-    let data = &messages[2]["updateDataModel"]["value"];
+    let data = messages.data();
     let graph = Graph::build(components, data)
         .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
-    let placement = graph.placement(&component_id);
+    let placement = graph.placement(component_id.as_str());
     let item = match item_index {
         Some(index) => Some(
             placement
