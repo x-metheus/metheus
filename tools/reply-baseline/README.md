@@ -1,0 +1,49 @@
+# Bot reply baseline (#369)
+
+[ADR 0032](../../docs/agents/adr/0032-native-questions-and-a2ui-bot-cards.md) calls for two measurements. The [scripted report](baseline.json) measures the cost and outcome of known reply paths. Model selection quality still needs a separate live run. No paid evaluation or numerical quality gate is part of this capture.
+
+## Reproduce the scripted run
+
+From a checkout containing the [baseline commit](https://github.com/x-metheus/metheus/commit/9dcb80b762467bb927aaa493520beda6353cbad3), use Git, tar, the repo's Rust 1.97.1 toolchain and `uv`. Give each run a new directory.
+
+```sh
+uv run --script tools/reply-baseline/capture.py --check target/before-1
+uv run --script tools/reply-baseline/capture.py --check target/before-2
+```
+
+The first run can download locked Cargo dependencies, Python packages and the `o200k_base` vocabulary. The scripted Provider only listens on loopback. It needs no account or model key. For a shallow clone, fetch the pinned commit first. The runner fails if the object is missing.
+
+`capture.py` unpacks a fresh Git archive of `9dcb80b762467bb927aaa493520beda6353cbad3`. It adds only `replay.rs`, `scenarios.json` and a test module declaration to that copy. It uses the archived Cargo.lock, daemon, Conversation tests, scripted Provider and [request capture](https://github.com/x-metheus/metheus/blob/9dcb80b762467bb927aaa493520beda6353cbad3/apps/agent-daemon/tests/conversation/provider_capture.rs). Later Tool Discovery, Provider and protocol changes in the checkout cannot change the archived code. The runner discards temporary homes and request traces. Keep this workload fixed when measuring a candidate.
+
+* `report.json` contains the ordered calls, outcomes, timings and tool profiles. `definitions.json` holds the complete tool arrays keyed by those profiles. The checked-in report pins the scenario digest, tool names and full definition digests. Compare the generated arrays for schema changes. Raw requests, cache keys and credentials stay out of both files.
+* `--check` compares the report with `baseline.json`, excluding elapsed times and tokenizer counts affected by generated IDs and timestamps. A mismatch leaves the new report for inspection. Omit `--check` to capture without comparing. The reference run used macOS arm64, the test profile without debug info, `--locked --no-default-features` and UTC.
+* Each case starts with a fresh Daemon Home, no MCP servers, host tools disabled, no local Recall engine and an empty Conversation with Lumen. `plain-this-turn` seeds verified UserMemory via another Bot. Webhook cases create a read-only `new_findings` Scheduled Task through `discover_scheduled_tasks` and `scheduled_tasks`. The run receives the specified payload. Setup requests appear under `excluded_setup_profiles` and are excluded from costs and timing.
+* The scripted OpenAI Chat Completions endpoint uses the pinned fixture and Rig 0.47.1. `gpt-4.1-mini` is a catalog identifier. No inference occurs. Temperature, top-p and seed are omitted. Each profile records actual request settings, including whether a cache key was sent. The fixture never caches or bills requests. The initial chat exposes 22 tools, setup after discovery exposes 23 and a read-only Run exposes 11.
+
+## Reading the measurements
+
+[Scenarios](scenarios.json) separate prompts, preconditions, acceptable alternatives and unavailable capabilities from the scripted tool calls and final text. `cards` describes the expected **old** commit. A passing replay verifies the observed path even if the outcome would fail the new policy. For example, `quiet-run` stays silent, `blocked-run` asks for necessary information and `quiet-with-offer` publishes an unwanted card. A lack of `Chart` explains the table alternative in `read-only-trend`.
+
+The 14 cases made 27 measured requests plus 14 setup requests. `calls[0]` is the initial request. Each subsequent entry records a continuation or retry. The Table schema result was 6,322 bytes. The native channel question made no schema lookup. `invalid-table` received two validation errors, attempted one correction and fell back to prose. `quiet-after-retry` injects one server error before output and waits for the daemon's retry. The script checks the request sequence, presence of requested schemas, expected rejection reasons, committed text and card kinds or successful quiet settlement.
+
+Inputs are compact, sorted UTF-8 JSON reserialized from the captured Provider body. Output is the actual tool argument string carried into the next request or the scripted final text. These byte counts exclude HTTP and SSE framing. Output excludes tool call envelopes. `tiktoken` 0.14.0 estimates tokens over those strings. Tool definitions and results are already part of request inputs. Do not add them twice. Estimates cannot establish billed usage, cache savings or a model's probability of taking a path.
+
+`commit_us` runs from sending the message or webhook to observing the committed Conversation event. `quiet_settlement_us` ends when the plan stops running without a failure, polled every 10 ms, with history checked for silence. These local elapsed times include harness work, capture overhead and any retry delay. Native rendering, real network latency, notifications, successful control activation and model quality require separate observation.
+
+## Independent live replay
+
+Run this manually outside CI under an approved budget. **Finish and freeze the live baseline before comparing any candidate.** Use a disposable isolated environment without personal data, external tools, MCP servers or approval grants. Limit egress to the chosen Provider via a recording gateway. Never store keys, authorization headers, webhook tokens or raw personal prompts in results.
+
+1. Save the scenario file and its SHA-256 separately. Build the unchanged baseline in a disposable directory. The commands below do not start a model or use the scripted test.
+
+   ```sh
+   before=$(mktemp -d)
+   git --no-replace-objects archive 9dcb80b762467bb927aaa493520beda6353cbad3 | tar -xf - -C "$before"
+   (cd "$before" && cargo build --locked --no-default-features -p metheus-agent-daemon)
+   ```
+
+2. Freeze one available **dated** model snapshot per Provider, for example `gpt-4.1-mini-2025-04-14` on OpenAI Chat Completions if available. Record provider, endpoint/API version, gateway version, returned model and fingerprint, price sheet/date, context and output limits, temperature (0), top-p (1), seed if supported, reasoning settings and unsupported fields. Have the gateway map the catalog ID to the snapshot and apply identical settings on both revisions. Preserve each daemon's tool visibility and log any difference. If the snapshot or Provider disappears, mark the pair unavailable or rerun **both** arms with a new frozen configuration. Avoid comparing an alias across dates.
+3. For each trial start the built binary with a fresh private `HOME` and `USERPROFILE`, `TZ=UTC`, `METHEUS_AGENT_MODEL=gpt-4.1-mini`, `OPENAI_BASE_URL` pointing at the gateway's `/v1` and an ephemeral gateway credential in `OPENAI_API_KEY`. Set `listen_port = 0` and `host_tools_enabled = false` in that home's `.metheus/config.toml`. Use the announced loopback address and the generated `.metheus/settings-token` as bearer for the Conversation API. Create Lumen with `POST /bots` and `{"name":"Lumen"}`. Follow the [pinned harness](https://github.com/x-metheus/metheus/blob/9dcb80b762467bb927aaa493520beda6353cbad3/apps/agent-daemon/tests/conversation.rs) for message streaming and snapshots.
+4. Send only each `prompt` in `{"text": …}` to `POST /bots/{id}/messages`. Keep the scoring rubric, scripts and expected outcomes hidden. For matched setup use the tool responses scripted in `prepare` through the gateway before switching to live forwarding. Seed the preference on a separate Bot. For webhook cases use the prompt to create the plan, then start measurement at delivery of `webhook` to the plan's authenticated trigger as in [Webhook::accept](https://github.com/x-metheus/metheus/blob/9dcb80b762467bb927aaa493520beda6353cbad3/apps/agent-daemon/tests/conversation/scheduled_tasks/webhooks.rs). Watch `/bots/{id}/events`, the Scheduled Task list and Conversation history. Verify matching setup and exclude those calls. For a natural-choice pass, leave model output untouched. Separately label fault trials that inject the first malformed table call or pre-stream server error, then let the model recover. Keep forced errors out of first-attempt validity scores.
+5. Run at least three fresh trials per case and snapshot in a recorded order. Use fresh cache keys and record actual cached input tokens. Separate warm hits, misses and unknown cache status. Save a sanitized row per trial with revision, scenario digest and ID, configuration, tool inventories per request, schema fetches, requests, retries, corrections, fallback, usage split into uncached input, cached input and output, and elapsed time to commit or quiet settlement. Price each bucket at its recorded rate. Record unavailable usage as unknown. On a matching native client time visible, usable output separately, submit representative choices such as plan B, verify the target and check quiet notifications. Mark unobserved outcomes unavailable.
+6. Blind-score against `accept`. Record factual accuracy, missing-data handling, routing, missed opportunities, unnecessary cards, duplicate prompts, validity, action success and silence. Separate capability gaps from poor choices. Summarize chat and scheduled trials separately, including failure counts and latency distributions. Freeze the baseline rows, settings and scoring rules before setting thresholds and replaying a candidate. Keep discovery or catalog changes visible in the comparison.
