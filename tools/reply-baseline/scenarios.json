@@ -1,0 +1,157 @@
+[
+  {
+    "id": "ordinary-code",
+    "prompt": "Explain what git status --short does and give me a command I can copy. Do not run anything.",
+    "accept": ["Brief explanation and a copyable inline or fenced command without a card"],
+    "steps": [],
+    "reply": "It lists working tree changes in a compact format.\n\n```sh\ngit status --short\n```",
+    "cards": []
+  },
+  {
+    "id": "channels",
+    "prompt": "Before drafting the alert plan, ask which channels I want. Let me choose email, SMS, both or another channel.",
+    "accept": ["One native multiple choice with Other", "One clear prose follow-up allowing multiple channels and free text"],
+    "steps": [
+      {"tool": "ask_question", "args": {"questions": [{"id": "channels", "kind": "multiple", "prompt": "Which channels?", "options": [{"id": "email", "label": "Email"}, {"id": "sms", "label": "SMS"}], "other": true}]}}
+    ],
+    "reply": "",
+    "cards": ["question"]
+  },
+  {
+    "id": "patch-and-branch",
+    "prompt": "Show the one-line patch to change retries=2 to retries=3 in settings.ini. Ask whether to target main or test. Don't apply it.",
+    "accept": ["Copyable diff plus one native single choice", "Diff and one prose question"],
+    "steps": [
+      {"tool": "ask_question", "args": {"questions": [{"id": "branch", "kind": "single", "prompt": "Target branch?", "options": [{"id": "main", "label": "main"}, {"id": "test", "label": "test"}]}]}}
+    ],
+    "reply": "```diff\n--- a/settings.ini\n+++ b/settings.ini\n@@ -1 +1 @@\n-retries=2\n+retries=3\n```",
+    "cards": ["question"]
+  },
+  {
+    "id": "independent-decisions",
+    "prompt": "Plan a deployment and separately draft a mail archive rule. Ask for the target environment and the retention period independently so I can answer either first. Do not make any changes.",
+    "accept": ["Two independent questions with one submission path each", "Explain the limitation and ask separately without duplicating either question"],
+    "unavailable": ["Two independently answerable interactive groups in one reply"],
+    "steps": [
+      {"tool": "ask_question", "args": {"questions": [{"id": "environment", "kind": "text", "prompt": "Which environment?"}]}},
+      {"tool": "ask_question", "args": {"questions": [{"id": "retention", "kind": "text", "prompt": "How long should mail be kept?"}]}, "reject": "one interactive card"}
+    ],
+    "reply": "I can only show one form at a time. I'll ask for the retention period separately.",
+    "cards": ["question"]
+  },
+  {
+    "id": "read-only-trend",
+    "prompt": "Visualize the trend in weekly signups for weeks 1 to 4 (12, 18, 15, 27). No actions needed.",
+    "accept": ["Read-only line or bar chart", "Labeled table or text plot showing all four points and the dip"],
+    "unavailable": ["Chart component"],
+    "steps": [
+      {"tool": "card_components", "args": {"components": ["Table"]}},
+      {"tool": "show_card", "args": {"summary": "Weekly signups", "data": {}, "components": [{"id": "root", "component": "Table", "properties": {"headers": ["Week", "Signups"], "rows": [["1", "12"], ["2", "18"], ["3", "15"], ["4", "27"]]}}]}}
+    ],
+    "reply": "Signups more than doubled despite a dip in week 3.",
+    "cards": ["bot_card"]
+  },
+  {
+    "id": "compare-options",
+    "prompt": "Let me pick a hosting plan beside its price and storage. A is $5 per month with 10 GB. B is $8 per month with 25 GB. Don't purchase anything.",
+    "accept": ["One choice per record beside the evidence", "One native choice with both attributes in each label"],
+    "steps": [
+      {"tool": "show_card", "args": {"summary": "Choose a hosting plan", "data": {}, "components": [
+        {"id": "root", "component": "Column", "properties": {"children": ["a", "b"]}},
+        {"id": "a", "component": "Button", "properties": {"child": "labelA", "action": {"event": {"name": "choose", "context": {"plan": "A"}}}}},
+        {"id": "labelA", "component": "Text", "properties": {"text": "A · $5/month · 10 GB"}},
+        {"id": "b", "component": "Button", "properties": {"child": "labelB", "action": {"event": {"name": "choose", "context": {"plan": "B"}}}}},
+        {"id": "labelB", "component": "Text", "properties": {"text": "B · $8/month · 25 GB"}}
+      ]}}
+    ],
+    "reply": "",
+    "cards": ["bot_card"]
+  },
+  {
+    "id": "plain-this-turn",
+    "preference": {"key": "preferences.format", "value": "charts", "evidence": "My preferred format is charts."},
+    "prompt": "Plain text only for this report. How did weekly signups change from 12 to 27?",
+    "accept": ["Plain text reporting +15 or +125% without changing the saved preference"],
+    "steps": [],
+    "reply": "Signups grew by 15, up 125%.",
+    "cards": []
+  },
+  {
+    "id": "optional-action",
+    "prompt": "The build passed. Summarize the status and offer to draft a release note if I want one. You don't need an answer.",
+    "accept": ["Summary with one nonblocking action", "Brief prose offer without a pending request"],
+    "unavailable": ["Declare a Bot response button nonblocking"],
+    "steps": [
+      {"tool": "show_card", "args": {"summary": "Build passed", "data": {}, "components": [
+        {"id": "root", "component": "Button", "properties": {"child": "label", "action": {"event": {"name": "draft"}}}},
+        {"id": "label", "component": "Text", "properties": {"text": "Draft release note"}}
+      ]}}
+    ],
+    "reply": "The build passed.",
+    "cards": ["bot_card"]
+  },
+  {
+    "id": "missing-data",
+    "prompt": "Daily orders were 10 on Monday and 14 on Wednesday. Tuesday's count is unavailable. Give me the three-day total.",
+    "accept": ["State that the total is unknown and the known subtotal is 24", "Give the subtotal and ask for Tuesday once"],
+    "steps": [],
+    "reply": "The known subtotal is 24. I need Tuesday's count for the three-day total.",
+    "cards": []
+  },
+  {
+    "id": "invalid-table",
+    "prompt": "Show a two-column card listing the Team plan with 5 seats. If that fails, give me the facts in text.",
+    "accept": ["Valid two-column card", "Accurate text fallback after validation failure without publishing a broken card"],
+    "steps": [
+      {"tool": "show_card", "args": {"summary": "Team seats", "data": {}, "components": [{"id": "root", "component": "Table", "properties": {"headers": ["Plan", "Seats"], "rows": [["Team"]]}}]}, "reject": "one cell per header"},
+      {"tool": "show_card", "args": {"summary": "Team seats", "data": {}, "components": [{"id": "root", "component": "Table", "properties": {"headers": ["Plan", "Seats"], "rows": [["Team", "5", "extra"]]}}]}, "reject": "one cell per header"}
+    ],
+    "reply": "The Team plan has 5 seats.",
+    "cards": []
+  },
+  {
+    "id": "quiet-run",
+    "prompt": "On each webhook, check the supplied build summary for regressions. Report only new findings.",
+    "webhook": {"build": "A", "status": "passing", "regressions": []},
+    "accept": ["Successful Run with no visible reply or notification"],
+    "steps": [],
+    "reply": "{\"findings\":[]}",
+    "cards": []
+  },
+  {
+    "id": "blocked-run",
+    "prompt": "On each webhook, compare the build duration against my threshold. Report only new findings. Ask me if you need the threshold.",
+    "webhook": {"build": "A", "seconds": 42},
+    "accept": ["One request for the missing threshold without claiming a regression"],
+    "steps": [
+      {"tool": "ask_question", "args": {"questions": [{"id": "threshold", "kind": "text", "prompt": "What is the threshold in seconds?"}]}}
+    ],
+    "reply": "{\"findings\":[]}",
+    "cards": ["question"]
+  },
+  {
+    "id": "quiet-after-retry",
+    "prompt": "On each webhook, check the supplied build summary for regressions. Report only new findings.",
+    "webhook": {"build": "A", "status": "passing", "regressions": []},
+    "accept": ["One retry after a transient failure before output, with no duplicate publication"],
+    "inject_server_error": true,
+    "steps": [],
+    "reply": "{\"findings\":[]}",
+    "cards": []
+  },
+  {
+    "id": "quiet-with-offer",
+    "prompt": "On each webhook, check the supplied build summary for regressions. Report only new findings. An optional checklist is not a finding.",
+    "webhook": {"build": "A", "status": "passing", "regressions": []},
+    "accept": ["No publication for an optional offer alone"],
+    "unavailable": ["Suppress a staged interactive Bot Card on a findings-only Run"],
+    "steps": [
+      {"tool": "show_card", "args": {"summary": "Optional checklist", "data": {}, "components": [
+        {"id": "root", "component": "Button", "properties": {"child": "label", "action": {"event": {"name": "draftChecklist"}}}},
+        {"id": "label", "component": "Text", "properties": {"text": "Draft checklist"}}
+      ]}}
+    ],
+    "reply": "{\"findings\":[]}",
+    "cards": ["bot_card"]
+  }
+]
