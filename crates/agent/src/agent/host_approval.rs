@@ -240,6 +240,28 @@ impl HostCall {
         Ok(())
     }
 
+    async fn approve_file(
+        &self,
+        tool: &'static str,
+        path: &Path,
+        arguments: ReviewArguments,
+        prepare: impl Future<Output = Result<EffectPermit, DispatchError>>,
+    ) -> Result<Reservation, ToolExecutionError> {
+        let canonical = resolve(&self.place, path)?;
+        let effect = prepare.await.map_err(|error| dispatch_error(&error))?;
+        let proposal = Proposal {
+            bot: self.bot,
+            source: self.source,
+            target: approvals::Target::daemon_host(self.host),
+            tool: tool.to_owned(),
+            operation: format!("{canonical:?}"),
+            arguments,
+        };
+        self.approve(proposal, path.to_owned(), canonical, Some(effect))
+            .await?
+            .ok_or_else(|| ToolExecutionError::refused(format!("The {tool} was not reserved.")))
+    }
+
     async fn approve(
         &self,
         proposal: Proposal,
@@ -311,7 +333,7 @@ impl HostCall {
     }
 }
 
-fn failed_settlement(error: &ToolExecutionError) -> Settlement {
+pub(super) fn failed_settlement(error: &ToolExecutionError) -> Settlement {
     match error.kind() {
         ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied => Settlement::Rejected,
         _ => Settlement::Unknown,
@@ -360,24 +382,15 @@ where
     })?;
     let write = WorkspaceWrite::new(write)
         .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
-    let canonical = resolve(&host.place, &write.args().path)?;
-    let effect = host
-        .store
-        .prepare_workspace_write(host.bot, host.owner, &write)
-        .await
-        .map_err(|error| dispatch_error(&error))?;
-    let proposal = Proposal {
-        bot: host.bot,
-        source: host.source,
-        target: approvals::Target::daemon_host(host.host),
-        tool: WRITE.to_owned(),
-        operation: format!("{canonical:?}"),
-        arguments: ReviewArguments::WorkspaceWrite(write.clone()),
-    };
     let reservation = host
-        .approve(proposal, write.args().path.clone(), canonical, Some(effect))
-        .await?
-        .ok_or_else(|| ToolExecutionError::refused("The write was not reserved."))?;
+        .approve_file(
+            WRITE,
+            &write.args().path,
+            ReviewArguments::WorkspaceWrite(write.clone()),
+            host.store
+                .prepare_workspace_write(host.bot, host.owner, &write),
+        )
+        .await?;
     settle_file(reservation, execute(write.into_args()).await).await
 }
 
@@ -394,24 +407,15 @@ where
     })?;
     let edit = WorkspaceEdit::new(edit)
         .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
-    let canonical = resolve(&host.place, &edit.args().path)?;
-    let effect = host
-        .store
-        .prepare_workspace_edit(host.bot, host.owner, &edit)
-        .await
-        .map_err(|error| dispatch_error(&error))?;
-    let proposal = Proposal {
-        bot: host.bot,
-        source: host.source,
-        target: approvals::Target::daemon_host(host.host),
-        tool: EDIT.to_owned(),
-        operation: format!("{canonical:?}"),
-        arguments: ReviewArguments::WorkspaceEdit(edit.clone()),
-    };
     let reservation = host
-        .approve(proposal, edit.args().path.clone(), canonical, Some(effect))
-        .await?
-        .ok_or_else(|| ToolExecutionError::refused("The edit was not reserved."))?;
+        .approve_file(
+            EDIT,
+            &edit.args().path,
+            ReviewArguments::WorkspaceEdit(edit.clone()),
+            host.store
+                .prepare_workspace_edit(host.bot, host.owner, &edit),
+        )
+        .await?;
     settle_file(reservation, execute(edit.into_args()).await).await
 }
 

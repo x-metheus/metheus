@@ -7,7 +7,7 @@ use rig_harness::prelude::{CallPlace, PerCallTool};
 use serde_json::Value;
 
 use super::credentials::{Args, DESCRIPTION};
-use crate::agent::host_approval::authorize_shell;
+use crate::agent::host_approval::{authorize_shell, failed_settlement};
 use crate::agent::tool_errors::dispatch_error;
 use metheus_daemon_core::credential_attachments::Attachment;
 use metheus_daemon_core::host_tools::{SHELL, WorkspaceShell, shell};
@@ -118,16 +118,8 @@ pub(super) fn settlement(
         {
             Settlement::Completed
         }
-        Err(error)
-            if matches!(
-                error.kind(),
-                rig_core::tool::ToolErrorKind::InvalidArgs
-                    | rig_core::tool::ToolErrorKind::PermissionDenied
-            ) =>
-        {
-            Settlement::Rejected
-        }
-        _ => Settlement::Unknown,
+        Err(error) => failed_settlement(error),
+        Ok(_) => Settlement::Unknown,
     }
 }
 
