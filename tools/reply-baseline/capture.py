@@ -38,6 +38,16 @@ def replay(work, revision, lookup_costs):
         scenarios = tests / "scenarios.json"
         cases = [case for case in json.loads(scenarios.read_bytes())
                  if case["id"] in ("channels", "read-only-trend")]
+        # Keep the lookup and evidence fixed. #376 requires a bound Table for show_card.
+        catalog = source / "crates/daemon-core/src/cards/metheus-v1.json"
+        if catalog.exists() and "columns" in json.loads(catalog.read_bytes())["components"]["Table"]["required"]:
+            trend = next(case for case in cases if case["id"] == "read-only-trend")
+            card = next(step["args"] for step in trend["steps"] if step["tool"] == "show_card")
+            table = card["components"][0]["properties"]
+            headers = table.pop("headers")
+            card["data"]["weeks"] = [dict(zip(headers, row, strict=True)) for row in table["rows"]]
+            table["columns"] = [{"field": key, "label": key} for key in headers]
+            table["rows"] = {"@path": "/weeks"}
         scenarios.write_text(compact(cases), encoding="utf-8")
     with (tests / "scheduled_tasks.rs").open("a") as modules:
         modules.write('\n#[path = "replay.rs"]\nmod baseline;\n')

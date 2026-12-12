@@ -118,8 +118,9 @@ struct ShowCard {
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// One rule per event Button. Omit local controls such as openUrl.
+    /// Per event Button: {componentId, groupId (shared by alternatives), blocking, lifetime (single_use|repeatable)}. Repeats cannot block.
     #[serde(default)]
+    #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
     summary: String,
 }
