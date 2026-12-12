@@ -106,11 +106,13 @@
   },
   {
     "name": "script URL in Markdown",
+    "schemaError": false,
     "error": "Markdown",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": "[Open](javascript:alert(1))" } }] }
   },
   {
     "name": "raw markup in bound Markdown",
+    "schemaError": false,
     "error": "Markdown",
     "card": { "summary": "Invalid", "data": { "title": "<script>send()</script>" }, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@path": "/title" } } }] }
   },
@@ -149,16 +151,19 @@
   },
   {
     "name": "SVG document as icon",
+    "schemaError": false,
     "error": "svgPath",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Icon", "properties": { "name": { "svgPath": "<svg><path d='M0 0'/></svg>" } } }] }
   },
   {
     "name": "SVG document in bound icon name",
+    "schemaError": false,
     "error": "registered icon",
     "card": { "summary": "Invalid", "data": { "icon": "<svg onload='run()'/>" }, "components": [{ "id": "root", "component": "Icon", "properties": { "name": { "@path": "/icon" } } }] }
   },
   {
     "name": "invalid bound icon path",
+    "schemaError": false,
     "error": "svgPath",
     "card": { "summary": "Invalid", "data": { "path": "M1 2 L3" }, "components": [{ "id": "root", "component": "Icon", "properties": { "name": { "svgPath": { "@path": "/path" } } } }] }
   },
@@ -237,6 +242,7 @@
   },
   {
     "name": "whole data model in nested action context",
+    "schemaError": false,
     "error": "entire data model",
     "card": { "summary": "Invalid", "data": { "unrelated": "Private default" }, "components": [
       { "id": "root", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "submit", "context": { "copy": { "@path": "" } } } } } },

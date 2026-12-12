@@ -75,14 +75,14 @@ test("the official message schemas accept mixed surfaces, composed forms and sta
   const surfaceId = surface[0]!.createSurface!.surfaceId;
   for (const { card, error, schemaError } of vectors) {
     const measurement = card.components.some(({ component }) => component === "Chart" || component === "Progress");
-    if (error && !measurement) continue;
+    if (error && !measurement && schemaError === undefined) continue;
     const components = card.components.map(({ id, component, properties }) => ({
       id, component, ...properties, ...(Object.hasOwn(metheus.components, component) && { "@catalogId": metheus.catalogId }),
     }));
     const message = { version: "1.0", createSurface: { surfaceId, catalogId: basic.catalogId, components, dataModel: card.data } };
-    // Bound values and range relationships are checked by Metheus after protocol validation.
+    // Bound values, range relationships and trust restrictions apply after protocol validation.
     expect(agent(message), `${card.summary} ${JSON.stringify(agent.errors)}`).toBe(!schemaError);
-    if (measurement) {
+    if (measurement || schemaError !== undefined) {
       const errors = processor().processMessagesWithErrors([AgentToRendererMessageSchema.parse(message)]);
       expect(errors.length > 0, card.summary).toBe(Boolean(schemaError));
     }
