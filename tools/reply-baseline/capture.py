@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["tiktoken==0.14.0"]
 # ///
-"""Replay scripted Bot replies against the pre-A2UI Conversation harness."""
+"""Replay the pinned Bot reply baseline or compare catalog lookup costs at a commit."""
 
 import argparse
 import hashlib
@@ -24,16 +24,31 @@ TEST = "scheduled_tasks::baseline::replay"
 ENCODING = tiktoken.get_encoding("o200k_base")
 
 
-def replay(work):
+def replay(work, revision, lookup_costs):
     archive = work / "source.tar"
     source = work / "source"
     source.mkdir()
-    subprocess.run(["git", "--no-replace-objects", "archive", "--format=tar", REVISION,
+    subprocess.run(["git", "--no-replace-objects", "archive", "--format=tar", revision,
                     "-o", archive], cwd=ROOT, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", source], check=True)
     tests = source / "apps/agent-daemon/tests/conversation"
     for filename in ("replay.rs", "scenarios.json"):
         shutil.copyfile(HERE / filename, tests / filename)
+    if lookup_costs:
+        scenarios = tests / "scenarios.json"
+        cases = [case for case in json.loads(scenarios.read_bytes())
+                 if case["id"] in ("channels", "read-only-trend")]
+        # Keep the lookup and evidence fixed. #376 requires a bound Table for show_card.
+        catalog = source / "crates/daemon-core/src/cards/metheus-v1.json"
+        if catalog.exists() and "columns" in json.loads(catalog.read_bytes())["components"]["Table"]["required"]:
+            trend = next(case for case in cases if case["id"] == "read-only-trend")
+            card = next(step["args"] for step in trend["steps"] if step["tool"] == "show_card")
+            table = card["components"][0]["properties"]
+            headers = table.pop("headers")
+            card["data"]["weeks"] = [dict(zip(headers, row, strict=True)) for row in table["rows"]]
+            table["columns"] = [{"field": key, "label": key} for key in headers]
+            table["rows"] = {"@path": "/weeks"}
+        scenarios.write_text(compact(cases), encoding="utf-8")
     with (tests / "scheduled_tasks.rs").open("a") as modules:
         modules.write('\n#[path = "replay.rs"]\nmod baseline;\n')
 
@@ -117,7 +132,25 @@ def summarize(case, observation, calls, definitions, profiles):
     }
 
 
-def report(work):
+def lookup_costs_for(initial, requests):
+    tools = initial["tools"]
+    system = [message for message in initial["messages"] if message["role"] in ("system", "developer")]
+    if not system:
+        raise ValueError("Initial request has no system guidance")
+    discovery = [tool for tool in tools if tool["function"]["name"].startswith("discover_")]
+    reply = [tool for tool in tools if tool["function"]["name"] in ("ask_question", "show_card", "card_components")]
+    functions = [request["tool"] for request in requests if "tool" in request]
+    return {
+        "system_messages": size(compact(system)),
+        "reply_tools": size(compact(reply)),
+        "discovery_tools": size(compact(discovery)) if discovery else size(""),
+        "discovery_round_trips": sum(name.startswith("discover_") for name in functions),
+        "catalog_round_trips": functions.count("card_components"),
+        "extra_round_trips": len(requests) - 1,
+    }
+
+
+def report(work, revision, lookup_costs):
     scenarios = (work / "source/apps/agent-daemon/tests/conversation/scenarios.json").read_bytes()
     observations = json.loads((work / "observations.json").read_bytes())
     raw = (work / (TEST.replace("::", "-") + ".jsonl")).read_bytes()
@@ -129,18 +162,20 @@ def report(work):
                  for line in raw[offset:start].splitlines()]
         calls = [json.loads(line) for line in raw[start:end].splitlines()]
         row = summarize(case, observation, calls, definitions, profiles)
+        if lookup_costs:
+            row["initial_and_round_trips"] = lookup_costs_for(calls[0]["body"], row["calls"])
         row["excluded_setup_profiles"] = setup
         results.append(row)
         offset = end
     if offset != len(raw):
         raise ValueError("Unaccounted Provider requests")
     return {
-        "repository": "x-metheus/metheus", "revision": REVISION,
+        "repository": "x-metheus/metheus", "revision": revision,
         "scenarios_sha256": digest(scenarios),
         "provider": "scripted /v1/chat/completions at pinned revision, Rig 0.47.1",
         "sampling": "temperature, top_p and seed omitted, no inference",
         "context": "fresh Lumen and Daemon Home per case, UTC, no Recall engine, no MCP servers",
-        "discovery": "pinned defaults, scheduled_tasks discovered only in webhook setup",
+        "discovery": "revision defaults, see profiles" if lookup_costs else "pinned defaults, scheduled_tasks discovered only in webhook setup",
         "cache": "fresh keys, no Provider cache or billing",
         "estimator": "tiktoken 0.14.0 o200k_base on compact JSON inputs and argument strings or final text",
         "unavailable": ["model choices", "billed and cached tokens", "network inference latency", "native rendering"],
@@ -163,14 +198,20 @@ def stable(summary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory for report.json and definitions.json")
-    parser.add_argument("--check", action="store_true", help="compare stable measurements with baseline.json")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="compare stable measurements with baseline.json")
+    mode.add_argument("--lookup-costs", metavar="COMMIT", help="replay channels and read-only-trend at a commit")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("choose a new output directory")
+    revision = REVISION
+    if args.lookup_costs:
+        revision = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
+                                            args.lookup_costs + "^{commit}"], cwd=ROOT, text=True).strip()
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        replay(work)
-        summary, definitions = report(work)
+        replay(work, revision, args.lookup_costs)
+        summary, definitions = report(work, revision, args.lookup_costs)
     args.output.mkdir(parents=True)
     for name, value in (("report", summary), ("definitions", definitions)):
         (args.output / f"{name}.json").write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
