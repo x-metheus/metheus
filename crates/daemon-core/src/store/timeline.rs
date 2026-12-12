@@ -14,7 +14,7 @@ use super::{
     events::{ActivityStatus, LiveReplies},
     restore_conversation,
 };
-use crate::cards::{CardLink, CardPart, CardResponse};
+use crate::cards::{CardPart, CardResponse};
 
 // The initial snapshot size is also the maximum number of items per page.
 const PAGE_SIZE: usize = 30;
@@ -119,6 +119,10 @@ pub struct Work {
 #[serde(rename_all = "camelCase")]
 pub struct CardState {
     pub card_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_request_id: Option<Uuid>,
     pub outcome: CardOutcome,
 }
 
@@ -162,7 +166,10 @@ pub(super) fn skip_unsupported_catalog_cards(db: &mut Connection) -> Result<()> 
         .prepare(
             "SELECT t.bot_id, c.message_id, c.cards FROM conversation_timeline t
              JOIN message_cards c ON c.message_id = t.message_id
-             WHERE t.kind = 'message' AND t.settled = 0 ORDER BY t.position",
+             WHERE t.kind = 'message' AND EXISTS (
+                 SELECT 1 FROM card_requests q WHERE q.message_id = c.message_id AND q.skipped = 0
+                 AND (q.response_id IS NULL OR q.repeatable = 1)
+             ) ORDER BY t.position",
         )?
         .query_map([], |row| {
             let bot = Uuid::from_bytes(row.get(0)?);
@@ -182,12 +189,12 @@ pub(super) fn skip_unsupported_catalog_cards(db: &mut Connection) -> Result<()> 
             }
             for card in unsupported {
                 tx.execute(
-                    "UPDATE card_requests SET skipped = 1 WHERE message_id = ?1 AND card_id = ?2 AND response_id IS NULL",
+                    "UPDATE card_requests SET skipped = 1 WHERE message_id = ?1 AND card_id = ?2 AND (response_id IS NULL OR repeatable = 1)",
                     params![id, card.id().as_bytes()],
                 )?;
             }
         } else {
-            tx.execute("UPDATE card_requests SET skipped = 1 WHERE message_id = ?1 AND response_id IS NULL", [id])?;
+            tx.execute("UPDATE card_requests SET skipped = 1 WHERE message_id = ?1 AND (response_id IS NULL OR repeatable = 1)", [id])?;
         }
         publish_card_states(&tx, bot, id)?;
     }
@@ -195,13 +202,24 @@ pub(super) fn skip_unsupported_catalog_cards(db: &mut Connection) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn answer_card(db: &Connection, bot: Uuid, card: CardLink, response: i64) -> Result<()> {
+pub(super) fn answer_card(
+    db: &Connection,
+    bot: Uuid,
+    answer: &CardResponse,
+    response: i64,
+) -> Result<()> {
+    let card = answer.card;
     let updated = db
         .prepare_cached(
             "UPDATE card_requests SET response_id = ?3 WHERE message_id = ?1 AND card_id = ?2
-         AND skipped = 0 AND response_id IS NULL",
+         AND group_id = ?4 AND skipped = 0 AND (response_id IS NULL OR repeatable = 1)",
         )?
-        .execute(params![card.message_id, card.card_id.as_bytes(), response])?;
+        .execute(params![
+            card.message_id,
+            card.card_id.as_bytes(),
+            response,
+            answer.group_id()
+        ])?;
     anyhow::ensure!(updated == 1, "selected card request was no longer open");
     publish_card_states(db, bot, card.message_id)
 }
@@ -209,6 +227,7 @@ pub(super) fn answer_card(db: &Connection, bot: Uuid, card: CardLink, response: 
 pub(super) fn skip_cards(db: &Connection, bot: Uuid) -> Result<()> {
     let ids = db.prepare_cached(
         "UPDATE card_requests SET skipped = 1 WHERE skipped = 0 AND response_id IS NULL
+         AND (group_id = '' OR blocking = 1)
          AND EXISTS (SELECT 1 FROM messages m WHERE m.id = card_requests.message_id AND m.bot_id = ?1)
          RETURNING message_id",
     )?.query_map([bot.as_bytes()], |row| row.get(0))?
@@ -487,7 +506,8 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
         Vec::new()
     } else {
         db.prepare_cached(
-            "SELECT q.card_id, q.skipped, r.response FROM card_requests q
+            "SELECT q.card_id, q.skipped, r.response, NULLIF(q.group_id, ''),
+                    CASE WHEN q.repeatable = 1 THEN r.request_id END FROM card_requests q
              LEFT JOIN card_responses r ON r.message_id = q.response_id
              WHERE q.message_id = ?1 ORDER BY q.rowid",
         )?
@@ -498,7 +518,12 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
                 None if row.get(1)? => CardOutcome::Status(CardStatus::Skipped),
                 None => CardOutcome::Status(CardStatus::Pending),
             };
-            Ok(CardState { card_id, outcome })
+            Ok(CardState {
+                card_id,
+                group_id: row.get(3)?,
+                repeat_request_id: row.get::<_, Option<[u8; 16]>>(4)?.map(Uuid::from_bytes),
+                outcome,
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
     };

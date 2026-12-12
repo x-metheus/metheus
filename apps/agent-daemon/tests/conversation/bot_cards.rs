@@ -98,7 +98,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     ));
     let interactive = vectors
         .iter()
-        .find(|vector| vector["interactive"] == true)
+        .find(|vector| vector["name"] == "response buttons")
         .unwrap();
     calls.push((
         "second_interactive",
@@ -203,7 +203,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     assert_eq!(
         item["cardStates"],
         json!([{"cardId": question["id"], "outcome": "pending"},
-               {"cardId": action["id"], "outcome": "pending"}])
+               {"cardId": action["id"], "groupId": "channel", "outcome": "pending"}])
     );
     let link_only = bot_cards
         .iter()
@@ -387,7 +387,7 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
     );
     assert_eq!(
         response["selection"],
-        json!({"componentId": "archive", "itemIndex": 1})
+        json!({"componentId": "archive", "groupId": "archive", "itemIndex": 1})
     );
     provider.next().await.tools(&tool_call).await;
     provider.next().await.finish().await;
@@ -436,7 +436,7 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
     assert_eq!(skipped["settled"], true);
     assert_eq!(
         skipped["cardStates"],
-        json!([{ "cardId": pending["cards"][0]["id"], "outcome": "skipped" }])
+        json!([{ "cardId": pending["cards"][0]["id"], "groupId": "archive", "outcome": "skipped" }])
     );
     let mut events = daemon.events(&client, id, cursor(&before_restart)).await;
     assert_eq!(events.until("item").await, *skipped);
@@ -484,6 +484,58 @@ fn message_item<'a>(page: &'a Value, message: &Value) -> &'a Value {
 
 fn text_card(text: &str) -> Value {
     json!({"components": [{"id": "root", "component": "Text", "properties": {"text": text}}], "data": {}, "summary": "Fixture"})
+}
+
+pub(super) fn decisions() -> Value {
+    let vectors: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
+    vectors
+        .iter()
+        .find(|v| v["name"] == "independent actions")
+        .unwrap()["card"]
+        .clone()
+}
+
+#[tokio::test]
+async fn bot_card_response_rules_are_validated_before_staging() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory.path().join("rules/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Deploy?").await);
+    let mut repeat = decisions();
+    repeat["responses"][2]["blocking"] = json!(true);
+    let mut conflict = decisions();
+    conflict["responses"][0]["blocking"] = json!(false);
+    let mut local = decisions();
+    local["components"][1]["properties"]["action"] =
+        json!({"functionCall":{"@call":"openUrl","args":{"url":"https://example.com"}}});
+    let mut missing = decisions();
+    missing["responses"].as_array_mut().unwrap().pop();
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("repeat", "show_card", repeat),
+            ("conflict", "show_card", conflict),
+            ("local", "show_card", local),
+            ("missing", "show_card", missing),
+            ("valid", "show_card", decisions()),
+        ])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "repeat", "repeatable");
+    expect_tool_result(&call, "conflict", "agree");
+    expect_tool_result(&call, "local", "event");
+    expect_tool_result(&call, "missing", "refresh");
+    expect_tool_result(&call, "valid", "Bot Card staged");
+    call.finish().await;
+    let reply = stream.expect("committed").await;
+    assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["cards"][0]["responses"], decisions()["responses"]);
+    daemon.stop().await;
 }
 
 #[tokio::test]

@@ -197,6 +197,7 @@ mod tests {
                 summary: "Build summary".into(),
                 catalog_version: 1,
                 revision: 1,
+                responses: Vec::new(),
                 messages: Box::new(BotCardMessages::new(
                     Uuid::nil(),
                     "1.0",

@@ -17,7 +17,7 @@ mod measurements;
 use super::conversation::ConversationTools;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use metheus_daemon_core::cards::{
-    CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version, forms,
+    CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version, decisions, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
 };
 
@@ -106,6 +106,9 @@ struct ShowCard {
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
+    /// One rule per event Button. Omit local controls such as openUrl.
+    #[serde(default)]
+    responses: Vec<decisions::ResponseRule>,
     summary: String,
 }
 
@@ -292,11 +295,13 @@ impl ShowCard {
             }
         }
         Self::validate(&messages, &inputs)?;
+        decisions::validate(&messages, &self.responses)?;
         let card = CardPart::BotCard {
             id,
             summary: self.summary.trim().to_owned(),
             catalog_version: catalog_version(),
             revision: 1,
+            responses: self.responses.clone(),
             messages: Box::new(messages),
         };
         let size = serialized_size(&card);
