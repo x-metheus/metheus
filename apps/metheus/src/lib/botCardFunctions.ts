@@ -73,11 +73,18 @@ function validLocalAction(action: Record<string, unknown>): boolean {
 }
 
 export function validCardFunctions(component: string, props: Record<string, unknown>, relative: boolean, resolve?: ResolveBinding): boolean {
-  const { action, "@checks": checks, "@catalogId": _catalog, ...properties } = props;
+  const { action, "@checks": checks, "@catalogId": _catalog, "@accessibility": accessibility, ...properties } = props;
+  const { hidden, ...accessibleText } = record(accessibility) ?? {};
+  const hiddenCall = record(hidden)?.["@call"];
+  if (typeof hiddenCall === "string") {
+    const type = schema.functions.get(hiddenCall)?.returnType;
+    if (type !== "boolean" && type !== "validationResult") return false;
+  }
   const fields = record(action);
   if (fields && "functionCall" in fields && (component !== "Button" || !validLocalAction(fields))) return false;
   const call = record(fields?.functionCall);
-  return validDirectives(checks, relative, resolve) && validDirectives(properties, relative, resolve, true)
+  return validDirectives(accessibleText, relative, resolve, true, 1) && validDirectives(hidden, relative, resolve, false, 2)
+    && validDirectives(checks, relative, resolve) && validDirectives(properties, relative, resolve, true)
     && validDirectives(call ? call.args : action, relative, resolve);
 }
 
