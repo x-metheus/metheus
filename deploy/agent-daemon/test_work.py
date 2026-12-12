@@ -155,7 +155,8 @@ while True:
                        "echo $$ > child; sleep 20; xdotool type late' http.server & wait")
             pending = jobs.submit(request, 'shell', revision=revision, command=command)
             desktop('timeout', '5', 'sh', '-c', 'until test -s child; do sleep .05; done')
-            assert 'Serving' in request('windows', revision=revision)['windows']
+            assert desktop(*(f'{key}={value}' for key, value in terminal.items()), 'xdotool',
+                           'getactivewindow', 'getwindowname') == 'Serving'
             assert request('close', revision=revision)['status'] == 'temporarily_unavailable'
             paused = str(uuid.uuid4())
             assert request('stop', revision=revision, next_revision=paused)['status'] == 'temporarily_unavailable'
