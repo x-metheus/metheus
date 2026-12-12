@@ -30,7 +30,7 @@ RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
     && chown metheus:metheus /home/daemon/.metheus/config.toml
 COPY deploy/agent-daemon/application.py /usr/local/lib/metheus/
 COPY deploy/agent-daemon/haproxy.cfg /etc/metheus/haproxy.cfg
-COPY deploy/agent-daemon/work.py /usr/local/lib/metheus/
+COPY deploy/agent-daemon/work.py deploy/agent-daemon/loopback.py /usr/local/lib/metheus/
 COPY deploy/agent-daemon/serve.py deploy/agent-daemon/screens.py deploy/agent-daemon/lifecycle.py deploy/agent-daemon/display.py /usr/local/lib/metheus/
 COPY deploy/agent-daemon/browser.py deploy/agent-daemon/browser_view.py /usr/local/lib/metheus/
 COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/
