@@ -108,6 +108,13 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v11_computer_help.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

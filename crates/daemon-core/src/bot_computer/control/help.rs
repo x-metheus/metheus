@@ -1,0 +1,137 @@
+//! Waiting for a person owns no viewer, control connection or screen lease.
+use super::{BotComputer, ControlError, Controls, ScreenState, Status};
+use crate::store::timeline::{ComputerHelp, HelpStatus};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+pub(super) struct Pending {
+    control: Uuid,
+    revision: Uuid,
+    answer: oneshot::Sender<Decision>,
+}
+
+enum Decision {
+    Cancel(oneshot::Sender<()>),
+    Takeover,
+}
+
+impl Pending {
+    pub(super) fn matches(&self, control: Uuid, revision: Uuid) -> bool {
+        self.control == control && self.revision == revision && !self.answer.is_closed()
+    }
+
+    pub(super) fn takeover(self) {
+        let _ = self.answer.send(Decision::Takeover);
+    }
+}
+
+struct Waiting<'a> {
+    bot: Uuid,
+    controls: &'a Controls,
+    help: ComputerHelp,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.controls
+            .screen(self.bot, |screen| screen.help.remove(&self.help.id));
+        if matches!(
+            self.help.status,
+            HelpStatus::Pending | HelpStatus::WaitingForHandback
+        ) && let Some(store) = self.controls.store.clone()
+        {
+            let bot = self.bot;
+            let mut help = self.help.clone();
+            help.status = HelpStatus::Stale;
+            tokio::spawn(async move {
+                let _ = store.computer_help(bot, help).await;
+            });
+        }
+    }
+}
+
+impl BotComputer {
+    pub async fn request_help(
+        &self,
+        bot: Uuid,
+        control: Uuid,
+        revision: Uuid,
+        reason: String,
+    ) -> HelpStatus {
+        let Some(controls) = self.controls() else {
+            return HelpStatus::Stale;
+        };
+        let Some(store) = &controls.store else {
+            return HelpStatus::Stale;
+        };
+        if self.screen_state(bot).await != Ok((revision, Some(ScreenState::Active))) {
+            return HelpStatus::Stale;
+        }
+        let id = Uuid::new_v4();
+        let (answer, receive) = oneshot::channel();
+        let admitted = controls.screen(bot, |screen| {
+            let state = screen.state.borrow();
+            if state.status != Status::Running || state.revision != control {
+                return false;
+            }
+            screen.help.insert(
+                id,
+                Pending {
+                    control,
+                    revision,
+                    answer,
+                },
+            );
+            true
+        });
+        if !admitted {
+            return HelpStatus::Stale;
+        }
+        let mut waiting = Waiting {
+            bot,
+            controls,
+            help: ComputerHelp {
+                id,
+                reason,
+                status: HelpStatus::Pending,
+            },
+        };
+        if store
+            .computer_help(bot, waiting.help.clone())
+            .await
+            .is_err()
+        {
+            return HelpStatus::Stale;
+        }
+        match receive.await {
+            Ok(Decision::Takeover) => {
+                waiting.help.status = HelpStatus::WaitingForHandback;
+                let _ = store.computer_help(bot, waiting.help.clone()).await;
+                self.wait_for_handback(bot).await;
+                waiting.help.status = HelpStatus::HandedBack;
+                let _ = store.computer_help(bot, waiting.help.clone()).await;
+            }
+            Ok(Decision::Cancel(ack)) => {
+                waiting.help.status = HelpStatus::Cancelled;
+                if store.computer_help(bot, waiting.help.clone()).await.is_ok() {
+                    let _ = ack.send(());
+                }
+            }
+            Err(_) => return HelpStatus::Stale,
+        }
+        waiting.help.status
+    }
+
+    pub async fn cancel_help(&self, bot: Uuid, request: Uuid) -> Result<(), ControlError> {
+        let controls = self.controls().ok_or(ControlError::Unavailable)?;
+        let pending = controls
+            .screen(bot, |screen| screen.help.remove(&request))
+            .ok_or(ControlError::Conflict)?;
+        let (ack, receive) = oneshot::channel();
+        pending
+            .answer
+            .send(Decision::Cancel(ack))
+            .map_err(|_| ControlError::Conflict)?;
+        receive.await.map_err(|_| ControlError::Unavailable)
+    }
+}

@@ -354,7 +354,7 @@ impl JsonRequest {
         {
             return Err(request_denied("body"));
         }
-        if self.path.ends_with("/computer/control")
+        if (self.path.ends_with("/computer/control") || self.path.ends_with("/computer/cancel"))
             && self
                 .body
                 .as_ref()
@@ -424,7 +424,7 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("GET", ["diagnostics"], None)
         | ("POST", ["credential-requests", "host-bindings"], None)
         | ("GET", ["bots", _, "scheduled-tasks" | "capabilities"], None)
-        | ("POST", ["bots", _, "computer", "open" | "control"], None)
+        | ("POST", ["bots", _, "computer", "open" | "control" | "cancel"], None)
         | ("GET", ["bots", _, "computer", "thumbnail"], None)
         | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)
         | ("GET", ["bots", _, "scheduled-tasks", _, "webhook"], None)

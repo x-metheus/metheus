@@ -18,6 +18,7 @@ use tokio::{
 use uuid::Uuid;
 
 mod application;
+mod help;
 
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
 struct Request(Value, UnixStream, Screens);

@@ -679,6 +679,7 @@ fn bot_capabilities_use_the_authenticated_json_proxy() {
 fn bot_screen_operations_use_the_paired_json_proxy_only_from_main() {
     for (method, operation, expected) in [
         ("POST", "open", "POST /bots/abc/computer/open HTTP/1.1"),
+        ("POST", "cancel", "POST /bots/abc/computer/cancel HTTP/1.1"),
         (
             "POST",
             "control",
@@ -694,6 +695,8 @@ fn bot_screen_operations_use_the_paired_json_proxy_only_from_main() {
         let mut request = json!({"method":method, "path":path});
         if operation == "control" {
             request["body"] = json!(r#"{"action":"takeover"}"#);
+        } else if operation == "cancel" {
+            request["body"] = json!(r#"{"request":"8c9570ec-eacd-4677-8513-7a308f7a3729"}"#);
         }
         let fixture = LocalFixture::new();
         let (_app, window) = fixture.app();

@@ -99,6 +99,9 @@ pub enum Content {
     CredentialRequest {
         credential_request: crate::credential_requests::Event,
     },
+    ComputerHelp {
+        help: ComputerHelp,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -247,6 +250,68 @@ pub(super) fn save_credential_request(
         event,
         event.status != crate::credential_requests::Status::Pending,
     )
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ComputerHelp {
+    pub id: Uuid,
+    pub reason: String,
+    pub status: HelpStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum HelpStatus {
+    Pending,
+    WaitingForHandback,
+    HandedBack,
+    Cancelled,
+    Stale,
+}
+
+fn publish_help(db: &Connection, bot: Uuid, help: &ComputerHelp) -> Result<()> {
+    let position = save_activity(
+        db,
+        bot,
+        "computer_help",
+        help.id,
+        help,
+        !matches!(
+            help.status,
+            HelpStatus::Pending | HelpStatus::WaitingForHandback
+        ),
+    )?;
+    publish_item(db, bot, position, true)
+}
+
+// Live requests belong to a specific tool call and executor generation. A
+// restarted daemon recovers interrupted work separately, never the old grant.
+pub(super) fn expire_help(db: &Connection) -> Result<()> {
+    let pending = db.prepare("SELECT bot_id, data FROM conversation_timeline WHERE kind = 'computer_help' AND settled = 0")?
+        .query_map([], |row| Ok((Uuid::from_bytes(row.get(0)?), row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (bot, data) in pending {
+        let mut help: ComputerHelp = serde_json::from_str(&data)?;
+        help.status = HelpStatus::Stale;
+        publish_help(db, bot, &help)?;
+    }
+    Ok(())
+}
+
+impl Store {
+    pub(crate) async fn computer_help(&self, bot: Uuid, help: ComputerHelp) -> Result<()> {
+        self.with_connection(move |db| {
+            let tx = db.transaction()?;
+            publish_help(&tx, bot, &help)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+        self.events_changed();
+        Ok(())
+    }
 }
 
 fn save_activity(
@@ -413,6 +478,9 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
         })?;
     let content = match (kind.as_str(), message_id, data.as_deref()) {
         ("message", Some(id), _) => read_message(db, id, settled, configured)?,
+        ("computer_help", _, Some(data)) => Content::ComputerHelp {
+            help: serde_json::from_str(data)?,
+        },
         ("approval", _, Some(data)) => Content::Approval {
             approval: serde_json::from_str(data)?,
         },
