@@ -16,7 +16,7 @@ use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
 use super::model_failure::{StreamProgress, classify_model_error};
-use super::recovery::{Delegations, Journal, NamedDelegation};
+use super::recovery::{Delegations, Journal, ResolvedDelegations};
 use super::scheduled_tasks::{self, ScheduledRun};
 use super::staged_reply::{self, StagedReply};
 use metheus_daemon_core::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
@@ -227,7 +227,7 @@ fn on_credential_failure(
     settled: On<Add<Settled>>,
     calls: Query<(&ForAgent, &ToolRequest, &Outcome), With<CallOf>>,
     parents: Query<&SpawnedBy>,
-    mut runs: Query<(&mut Work, &ScheduledRun), With<RunScope>>,
+    mut runs: Query<(&mut Work, &ScheduledRun, &mut Delegations), With<RunScope>>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -242,7 +242,7 @@ fn on_credential_failure(
     };
     // A nested call belongs to the Action that inherited the Run.
     while let Ok(parent) = parents.get(agent) {
-        if let Ok((mut work, run)) = runs.get_mut(agent) {
+        if let Ok((mut work, run, mut delegations)) = runs.get_mut(agent) {
             if work.recovery_settled || run.stopped {
                 return;
             }
@@ -254,9 +254,11 @@ fn on_credential_failure(
                     .unwrap_or(Problem::ToolVaultCredentialMissing),
             );
             let id = run.id;
-            let finished = writer
-                .0
-                .finish_scheduled(id, ScheduledReport::Failed(Box::new(failure)));
+            let finished = writer.0.finish_scheduled(
+                id,
+                ScheduledReport::Failed(Box::new(failure)),
+                delegations.finish_pending(),
+            );
             commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
             work.recovery_settled = true;
             if finished.is_err() {
@@ -432,14 +434,11 @@ fn on_report(
     if work.reported_turn == Some(turn.index) {
         return;
     }
-    let source = if let Some(mut delegations) = delegations {
-        let Some(source) = delegations.reported(&incoming.author) else {
+    let coverage = if let Some(mut delegations) = delegations {
+        let Some(coverage) = delegations.reported(&incoming.author) else {
             return;
         };
-        commands
-            .entity(added.entity)
-            .insert(NamedDelegation(source));
-        Some(source)
+        Some(coverage)
     } else {
         None
     };
@@ -447,13 +446,24 @@ fn on_report(
     work.awaiting_follow_up = true;
     let reply = staged_reply::report(conversation, staged, &incoming);
     let failure = work.failure(conversation, &reply.parts, FailureOrigin::Subagent);
+    let status = match (&failure, turn.end.as_ref()) {
+        (Some(_), _) => TerminalStatus::Failed,
+        (_, Some(TurnEnd::Stopped { .. })) => TerminalStatus::Cancelled,
+        _ => TerminalStatus::Completed,
+    };
+    let source = coverage.map(|coverage| {
+        let named = coverage.named;
+        let outcome = match status {
+            TerminalStatus::Completed => Ok(()),
+            _ => Err(TurnFailure::BotFailed),
+        };
+        commands
+            .entity(added.entity)
+            .insert(ResolvedDelegations { coverage, outcome });
+        named
+    });
     let activity = work.activity.take();
     let _execution = activity.map(|(activity, execution)| {
-        let status = match (&failure, turn.end.as_ref()) {
-            (Some(_), _) => TerminalStatus::Failed,
-            (_, Some(TurnEnd::Stopped { .. })) => TerminalStatus::Cancelled,
-            _ => TerminalStatus::Completed,
-        };
         let problem = failure
             .as_ref()
             .map(|failure| ProblemKind::Daemon(failure.problem_code.clone()));

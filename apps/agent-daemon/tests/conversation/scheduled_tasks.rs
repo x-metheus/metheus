@@ -5,6 +5,8 @@ mod backup_restore;
 mod precheck_failures;
 #[path = "scheduled_tasks/questions.rs"]
 mod questions;
+#[path = "scheduled_tasks/settlement.rs"]
+mod settlement;
 #[path = "scheduled_tasks/webhooks.rs"]
 mod webhooks;
 

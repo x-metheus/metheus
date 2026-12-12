@@ -98,7 +98,11 @@ impl Fixture {
 
     async fn settle_precheck_report(&self, run: Uuid) {
         self.store
-            .finish_scheduled(run, Report::Completed("The release check failed.".into()))
+            .finish_scheduled(
+                run,
+                Report::Completed("The release check failed.".into()),
+                None,
+            )
             .await
             .unwrap()
             .expect("settle the failure report");
@@ -269,7 +273,7 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
     assert!(
         fixture
             .store
-            .finish_scheduled(run.id, Report::Completed("Unexpected report".into()))
+            .finish_scheduled(run.id, Report::Completed("Unexpected report".into()), None)
             .await
             .unwrap()
             .is_none()
@@ -302,7 +306,11 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
     assert!(fixture.messages().await.is_empty());
     let finished = fixture
         .store
-        .finish_scheduled(run.id, Report::Completed("A release is available.".into()))
+        .finish_scheduled(
+            run.id,
+            Report::Completed("A release is available.".into()),
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -353,7 +361,11 @@ async fn an_interrupted_one_time_action_reuses_its_precheck_finding() {
     assert_finding(rerun.stage);
     fixture
         .store
-        .finish_scheduled(rerun.id, Report::Completed("The release changed.".into()))
+        .finish_scheduled(
+            rerun.id,
+            Report::Completed("The release changed.".into()),
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -462,7 +474,7 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
         assert!(
             fixture
                 .store
-                .finish_scheduled(run.id, Report::Completed("Late report".into()))
+                .finish_scheduled(run.id, Report::Completed("Late report".into()), None)
                 .await
                 .unwrap()
                 .is_none()
@@ -507,7 +519,7 @@ async fn cancellation_revokes_action_eligibility_before_dispatch() {
     assert!(
         fixture
             .store
-            .finish_scheduled(run.id, Report::Completed("Late report".into()))
+            .finish_scheduled(run.id, Report::Completed("Late report".into()), None)
             .await
             .unwrap()
             .is_none()

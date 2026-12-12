@@ -318,7 +318,7 @@ async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
         json!({"findings": [{"key": "project:v1", "text": "Version 1 is out."}]}).to_string();
     assert!(
         store
-            .finish_scheduled(run.id, Report::Completed(finding.into()))
+            .finish_scheduled(run.id, Report::Completed(finding.into()), None)
             .await
             .unwrap()
             .unwrap()
@@ -330,7 +330,11 @@ async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
         serde_json::to_value(store.conversation_snapshot(bot).await.unwrap().unwrap()).unwrap();
     let run = start(&store, bot, task).await;
     let report = store
-        .finish_scheduled(run.id, Report::Completed("An unstructured reply.".into()))
+        .finish_scheduled(
+            run.id,
+            Report::Completed("An unstructured reply.".into()),
+            None,
+        )
         .await
         .unwrap()
         .unwrap();

@@ -131,6 +131,99 @@ async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited(
 }
 
 #[tokio::test]
+async fn an_interleaved_report_answers_the_redirect_and_leaves_its_follow_up_open() {
+    const A1: &str = "Check the receipt at the north depot.";
+    const B1: &str = "Count the crates in transit.";
+    const A2: &str = "Use the south depot for the receipt instead.";
+    const A3: &str = "Confirm who signed the receipt.";
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut delegate = async |name: &str, prompt: &str| {
+        let mut stream = ReplyStream::new(daemon.send(&client, id, prompt).await);
+        provider
+            .next()
+            .await
+            .tools(&[(
+                "delegate",
+                "task",
+                json!({"description":name,"prompt":prompt}),
+            )])
+            .await;
+        let (root, child) = provider.delegated_calls(prompt).await;
+        let agent = root.started_agent().to_owned();
+        chat_reply(root, &mut stream, "Checking.").await;
+        (agent, child)
+    };
+    let (agent, receipt) = delegate("Receipt", A1).await;
+    let (_, crates) = delegate("Crates", B1).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, A2).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "redirect",
+            "redirect_work",
+            json!({"agent":agent,"text":A2,"evidence":A2}),
+        )])
+        .await;
+    chat_reply(provider.next().await, &mut stream, "Updated.").await;
+    let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
+    answer(receipt, "North depot report.").await;
+    let redirected = provider.next().await;
+    assert!(redirected.last_message().to_string().contains(A2));
+    answer(redirected, "The south depot has the receipt.").await;
+    let report = provider.next().await;
+    assert!(
+        report
+            .last_message()
+            .to_string()
+            .contains("south depot has the receipt")
+    );
+    // The report names A2. Its report-only Turn sends A3 before A1 and A2 settle.
+    report
+        .tools(&[("follow-up", "message", json!({"agent":agent,"text":A3}))])
+        .await;
+    let (root, follow_up) = provider.delegated_calls(A3).await;
+    answer(root, "Checking the signature.").await;
+    assert_eq!(
+        events.until("committed").await["text"],
+        "Checking the signature."
+    );
+    let check_work = |snapshot: &Value, expected: [&str; 3]| {
+        for (request, status) in [A1, B1, A2].into_iter().zip(expected) {
+            let item = timeline_items(snapshot)
+                .iter()
+                .find(|item| item["message"]["text"] == request)
+                .unwrap();
+            assert_eq!(item["work"]["status"], status, "{request}");
+        }
+    };
+    check_work(
+        &daemon.snapshot(&client, id).await,
+        ["completed", "waiting", "waiting"],
+    );
+    answer(follow_up, "Signed by Dana.").await;
+    answer(provider.next().await, "Dana signed.").await;
+    assert_eq!(events.until("committed").await["text"], "Dana signed.");
+    check_work(
+        &daemon.snapshot(&client, id).await,
+        ["completed", "waiting", "completed"],
+    );
+    answer(crates, "Three crates.").await;
+    answer(provider.next().await, "Three are in transit.").await;
+    assert_eq!(
+        events.until("committed").await["text"],
+        "Three are in transit."
+    );
+    check_work(&daemon.snapshot(&client, id).await, ["completed"; 3]);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn interactive_subagent_failures_are_delivered_once_and_retired_from_history() {
     const BRIEF: &str = "Check the north depot and write the receipt.";
     const OTHER: &str = "Count the crates.";
@@ -229,6 +322,15 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
         reports.until("committed").await["text"],
         "The receipt check failed."
     );
+    let snapshot = daemon.snapshot(&client, id).await;
+    let items = timeline_items(&snapshot);
+    assert_eq!(items[0]["work"]["status"], "waiting");
+    let handled = items
+        .iter()
+        .find(|item| item["message"]["text"] == CORRECTION)
+        .unwrap();
+    assert_eq!(handled["work"]["status"], "completed");
+    assert!(handled["work"]["problem"].is_null());
     crates.expect("Crates Subagent started").finish().await;
     let report = provider.next().await;
     assert_eq!(

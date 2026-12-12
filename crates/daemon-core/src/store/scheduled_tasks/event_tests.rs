@@ -181,7 +181,7 @@ async fn the_latest_file_change_survives_restart_as_the_only_pending_trigger() {
             .ends_with(r#"{"kind":"file_change","path":"release.txt","change":"modified"}"#)
     );
     let next = store
-        .finish_scheduled(rerun.id, Report::Completed("Modified".into()))
+        .finish_scheduled(rerun.id, Report::Completed("Modified".into()), None)
         .await
         .unwrap()
         .unwrap()
@@ -195,7 +195,7 @@ async fn the_latest_file_change_survives_restart_as_the_only_pending_trigger() {
             .ends_with(r#"{"kind":"file_change","path":"release.txt","change":"removed"}"#)
     );
     let finished = store
-        .finish_scheduled(next.id, Report::Completed("Removed".into()))
+        .finish_scheduled(next.id, Report::Completed("Removed".into()), None)
         .await
         .unwrap()
         .unwrap();
@@ -230,7 +230,7 @@ async fn overlap_is_pending_during_both_stages_and_reports_use_the_plan_policy()
     )
     .unwrap();
     let finished = store
-        .finish_scheduled(run.id, report)
+        .finish_scheduled(run.id, report, None)
         .await
         .unwrap()
         .unwrap();
@@ -307,7 +307,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
     );
     assert!(
         store
-            .finish_scheduled(run.id, Report::Completed("Late".into()))
+            .finish_scheduled(run.id, Report::Completed("Late".into()), None)
             .await
             .unwrap()
             .is_none()
@@ -337,7 +337,7 @@ async fn usual_controls_update_the_registration_and_stop_the_active_run() {
     );
     assert!(
         store
-            .finish_scheduled(next.id, Report::Completed("Late".into()))
+            .finish_scheduled(next.id, Report::Completed("Late".into()), None)
             .await
             .unwrap()
             .is_none()

@@ -138,6 +138,10 @@ async fn a_run_retry_keeps_the_delegated_correction_for_this_occurrence_only() {
     })
     .await
     .expect("the replacement's report reaches the original correction");
+    assert_eq!(
+        correction_status(&daemon.snapshot(&client, id).await),
+        "completed"
+    );
     webhook.accept(&daemon, &client, &json!({"build":2})).await;
     let next = provider.next().await;
     assert!(!run_brief(&next).contains(CORRECTION));
