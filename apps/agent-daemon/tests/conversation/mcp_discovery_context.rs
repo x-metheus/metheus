@@ -347,6 +347,43 @@ async fn compacts_a_mixed_parallel_exchange_without_orphaning_the_schema() {
 }
 
 #[tokio::test]
+async fn parallel_discovery_and_load_do_not_retry_a_failed_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::with_pages(
+        "lookup",
+        ToolPages::Script {
+            modern: true,
+            pages: vec![Value::Null, page("lookup")],
+        },
+    )
+    .await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("load", "tool_search", load(&saved, "lookup")),
+            (
+                "browse",
+                "tool_search",
+                json!({"query":"", "intent":"discover", "target":saved["id"]}),
+            ),
+        ])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(traffic(&peer), [1, 1, 0]);
+    for id in ["load", "browse"] {
+        assert_eq!(result(&call, id)["status"], "unavailable");
+    }
+    chat_reply(call, &mut stream, "Done.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn concurrent_loads_spend_once_and_compete_for_the_remaining_budget() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
