@@ -214,6 +214,15 @@ async function cancelComputerRequest(id: string, ticket: { request: string; revi
   if (status !== 204) throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
 
+function screenFrame(payload: Extract<StreamFrame["payload"], { kind: "event" }>): string | null {
+  if (payload.event === "unchanged" && !payload.id) return null;
+  const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
+  if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
+    throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+  }
+  return jpeg;
+}
+
 export type ScreenControl = {
   connection: string;
   revision: string;
@@ -287,24 +296,14 @@ export const agentDaemon = {
         if (typeof state?.controller === "boolean" && typeof state.connection === "string" && typeof state.revision === "string" &&
           ["running", "stopping", "controlled", "paused", "failed_to_stop", "handing_back"].includes(state.status)) return receive(state);
       }
-      if (payload.event === "unchanged" && !payload.id) return receive(null);
-      const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
-      if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
-        throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
-      }
-      receive(jpeg);
+      receive(screenFrame(payload));
     });
   },
   watchScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (jpeg: string | null) => void) {
     if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
     return followDaemonEvents(scope, { path: `${botPath(id)}/computer/watch`, lastEventId: null }, signal, payload => {
       if (payload.kind === "connected") return;
-      if (payload.event === "unchanged" && !payload.id) return receive(null);
-      const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
-      if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
-        throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
-      }
-      receive(jpeg);
+      receive(screenFrame(payload));
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
