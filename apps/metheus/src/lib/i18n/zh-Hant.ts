@@ -279,6 +279,7 @@ export const zhHant = {
   "conversation.card.checkBox": "核取方塊",
   "conversation.card.choices": "選項",
   "conversation.card.value": "數值",
+  "conversation.card.missing": "缺漏",
   "conversation.card.time": "時間",
   "conversation.card.date": "日期",
   "conversation.card.dateTime": "日期與時間",
