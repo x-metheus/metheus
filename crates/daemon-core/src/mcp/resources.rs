@@ -106,7 +106,7 @@ impl Registry {
         }
         let entries = self
             .store()
-            .list_mcp()
+            .mcp_summaries()
             .await
             .map_err(|_| RESOURCE_UNAVAILABLE)?;
         let connections: Vec<_> = entries
