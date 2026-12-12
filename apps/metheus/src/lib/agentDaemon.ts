@@ -1,3 +1,4 @@
+import type { ActionMessage } from "@a2ui/web_core/v1_0";
 import { Channel } from "@tauri-apps/api/core";
 import { maxMessageBytes, prepareAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
@@ -8,7 +9,7 @@ import {
 import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActionSelection, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotPermissionSettings, CardLink, CardPart as ReplyCard,
+  ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotPermissionSettings, CardLink, CardPart as ReplyCard,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
@@ -37,7 +38,13 @@ export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCrea
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
 export type BotCardPart = Extract<ReplyCard, { kind: "bot_card" }>;
 export type BotCardValue = string | boolean | number | string[];
-type ActionSubmission = ActionSelection & { values?: Record<string, BotCardValue> };
+type ActionSubmission = ActionMessage & {
+  action: { metadata: { extensions: { metheus: {
+    revision: number;
+    itemIndex?: number;
+    values?: Record<string, BotCardValue>;
+  } } } };
+};
 export type QuestionAnswer = { questionId: string; optionIds?: string[]; other?: string; text?: string };
 export type CardResponseInput = { card: CardLink } & (
   | { selection: SingleSelection; answers?: never; action?: never }

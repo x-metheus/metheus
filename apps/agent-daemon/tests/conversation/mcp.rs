@@ -617,10 +617,22 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     assert!(latest_result(&next).contains("Only one interactive card"));
     next.finish().await;
     let committed = reply.until("committed").await;
+    let mut metadata = action.clone();
+    metadata.as_object_mut().unwrap().remove("componentId");
+    let mut envelope = super::bot_cards::action_message(
+        &committed["cards"][0]["id"],
+        action["componentId"].as_str().unwrap(),
+        context["actionName"].as_str().unwrap(),
+        context["context"].clone(),
+        metadata,
+    );
+    if templated.is_none() {
+        envelope["action"]["userMessage"] = json!("Run against every build");
+    }
     let request = json!({
         "requestId": uuid::Uuid::new_v4(),
         "card": {"messageId": committed["id"], "cardId": committed["cards"][0]["id"]},
-        "action": action,
+        "action": envelope,
     });
     let submit = |request: &Value| {
         client
@@ -630,23 +642,40 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
             .json(request)
             .send()
     };
-    let mut forged = request.clone();
-    forged["action"]["context"] = json!({"target": "all builds"});
-    assert!(submit(&forged).await.unwrap().status().is_client_error());
+    for (path, value) in [
+        ("/action/action/context", json!({"target": "all builds"})),
+        ("/action/action/surfaceId", json!(uuid::Uuid::new_v4())),
+        ("/action/action/name", json!("approve")),
+        (
+            "/action/action/metadata/extensions/metheus/revision",
+            json!(2),
+        ),
+        ("/action/version", json!("0.9")),
+    ] {
+        let mut forged = request.clone();
+        *forged.pointer_mut(path).unwrap() = value;
+        assert!(submit(&forged).await.unwrap().status().is_client_error());
+    }
     if templated.is_some() {
         let mut missing = request.clone();
-        missing["action"]
+        missing["action"]["action"]["metadata"]["extensions"]["metheus"]
             .as_object_mut()
             .unwrap()
             .remove("itemIndex");
         assert!(submit(&missing).await.unwrap().status().is_client_error());
         for index in [json!(2), json!(-1), json!(1.5)] {
             let mut invalid = request.clone();
-            invalid["action"]["itemIndex"] = index;
+            invalid["action"]["action"]["metadata"]["extensions"]["metheus"]["itemIndex"] = index;
             assert!(submit(&invalid).await.unwrap().status().is_client_error());
         }
         let mut index_on_static = request.clone();
-        index_on_static["action"] = json!({"componentId": "done", "itemIndex": 0});
+        index_on_static["action"] = super::bot_cards::action_message(
+            &committed["cards"][0]["id"],
+            "done",
+            "done",
+            json!({}),
+            json!({"itemIndex":0}),
+        );
         assert!(
             submit(&index_on_static)
                 .await
@@ -661,7 +690,7 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
         }));
     } else {
         let mut local = request.clone();
-        local["action"]["componentId"] = json!("docs");
+        local["action"]["action"]["sourceComponentId"] = json!("docs");
         assert!(submit(&local).await.unwrap().status().is_client_error());
     }
 
@@ -690,9 +719,9 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     let mut late = request.clone();
     late["requestId"] = json!(uuid::Uuid::new_v4());
     if templated.is_some() {
-        late["action"]["itemIndex"] = json!(0);
+        late["action"]["action"]["metadata"]["extensions"]["metheus"]["itemIndex"] = json!(0);
     } else {
-        late["action"]["componentId"] = json!("stable");
+        late["action"]["action"]["sourceComponentId"] = json!("stable");
     }
     assert_eq!(submit(&late).await.unwrap().status(), StatusCode::CONFLICT);
 
@@ -765,8 +794,8 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         (
             batch,
             "confirm",
-            json!({"note":"Change washers and screws", "notify":false, "items":["washers","screws"], "priority":5, "date":"2027-03-20"}),
-            json!({"note":{"value":"Change washers and screws"}, "notify":{"value":false}, "items":{"added":["screws"],"removed":["bolts"]}, "priority":{"value":5}, "date":{"value":"2027-03-20"}}),
+            json!({"note":"Change washers and screws", "notify":false, "items":["washers","screws"], "priority":2, "date":"2027-03-20"}),
+            json!({"note":{"value":"Change washers and screws"}, "notify":{"value":false}, "items":{"added":["screws"],"removed":["bolts"]}, "priority":{"value":2}, "date":{"value":"2027-03-20"}}),
             json!({"items":["washers"]}),
         ),
         (
@@ -812,10 +841,18 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         );
         next.finish().await;
         let committed = reply.until("committed").await;
+        let (event, context) = match (button, index) {
+            ("cancel", _) => ("cancel", json!({})),
+            (_, 0 | 1) => (
+                "confirmInventory",
+                json!({"originalTargets":["washers","bolts"]}),
+            ),
+            _ => ("respond", json!({})),
+        };
         let request = json!({
             "requestId": uuid::Uuid::new_v4(),
             "card": {"messageId": committed["id"], "cardId": committed["cards"][0]["id"]},
-            "action": {"componentId": button, "values": values}
+            "action": super::bot_cards::action_message(&committed["cards"][0]["id"], button, event, context, json!({"values":values}))
         });
         let submit = |request: &Value| {
             client
@@ -875,6 +912,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
                     "card_date_time_out_of_range",
                     "action.values.date",
                 ),
+                ("priority", json!(2), "card_check_failed", "action.values"),
                 ("note", json!(""), "card_check_failed", "action.values.note"),
                 (
                     "note",
@@ -890,7 +928,8 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
                 ),
             ] {
                 let mut invalid = request.clone();
-                invalid["action"]["values"][field] = value;
+                invalid["action"]["action"]["metadata"]["extensions"]["metheus"]["values"][field] =
+                    value;
                 let rejected = submit(&invalid).await.unwrap();
                 assert_eq!(rejected.status(), StatusCode::BAD_REQUEST, "{invalid}");
                 let problem: Value = rejected.json().await.unwrap();

@@ -229,7 +229,11 @@
       { "id": "date", "component": "DateTimeInput", "properties": { "label": "Date", "enableDate": true, "min": "2027-03-01", "max": "2027-04-01", "value": { "@path": "/form/date" } } },
       { "id": "confirm", "component": "Button", "properties": { "child": "label", "variant": "primary", "action": { "event": { "name": "confirmInventory", "context": { "originalTargets": { "@path": "/form/items" } } } }, "@checks": [
         { "condition": { "@call": "regex", "args": { "value": { "@path": "/form/note" }, "pattern": "^[A-Za-z ]+$" } }, "message": "Enter a note using letters and spaces." },
-        { "condition": { "@call": "length", "args": { "value": { "@path": "/form/items" }, "min": 1 } }, "message": "Choose an inventory item." }
+        { "condition": { "@call": "length", "args": { "value": { "@path": "/form/items" }, "min": 1 } }, "message": "Choose an inventory item." },
+        { "condition": { "@call": "or", "args": { "values": [
+          { "@call": "not", "args": { "value": { "@path": "/form/notify" } } },
+          { "@call": "numeric", "args": { "value": { "@path": "/form/priority" }, "min": 3 } }
+        ] } }, "message": "Choose priority 3 or higher to notify the team." }
       ] } },
       { "id": "label", "component": "Text", "properties": { "text": "Confirm all" } },
       { "id": "cancel", "component": "Button", "properties": { "child": "cancelLabel", "action": { "event": { "name": "cancel" } } } },
@@ -281,6 +285,16 @@
     "name": "openUrl outside a button click",
     "error": "openUrl",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@call": "openUrl", "args": { "url": "https://example.com" } } } }] }
+  },
+  {
+    "name": "unregistered function catalog",
+    "error": "catalogId",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@call": "formatString", "catalogId": "https://metheus.app/bot-card/extensions/v1", "args": { "value": "Test" } } } }] }
+  },
+  {
+    "name": "incompatible function result",
+    "error": "return",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@call": "numeric", "args": { "value": 1, "min": 0 } } } }] }
   },
   {
     "name": "unsupported interpolation",

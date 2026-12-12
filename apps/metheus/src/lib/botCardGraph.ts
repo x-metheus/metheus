@@ -1,3 +1,6 @@
+import { DataModel } from "@a2ui/web_core";
+import { CreateSurfaceMessageSchema, UpdateComponentsMessageSchema, UpdateDataModelMessageSchema } from "@a2ui/web_core/v1_0";
+import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, ReplyCard } from "./agentDaemon.ts";
 import type { BotCardComponent } from "./generated/daemonApi.ts";
@@ -98,21 +101,62 @@ export function buildCardGraph(components: BotCardComponent[], data: Record<stri
 }
 
 export function supportsBotCardCatalog(card: BotCardPart): boolean {
-  return card.catalogVersion === definition.catalogVersion;
+  return card.catalogVersion === definition.metadata.extensions.metheus.catalogVersion
+    && card.catalogVersion === extension.metadata.extensions.metheus.catalogVersion;
+}
+
+// Derive both timeline interactivity and the renderer's immutable defaults from
+// the same sequence. The live SDK data model can subsequently contain drafts.
+export function readCardSurface(card: BotCardPart) {
+  const create = CreateSurfaceMessageSchema.safeParse(card.messages[0]);
+  if (!create.success || !supportsBotCardCatalog(card) || card.revision < 1) return;
+  const { surfaceId, catalogId, sendDataModel, components, dataModel, ...extra } = create.data.createSurface;
+  if (surfaceId !== card.id || catalogId !== definition.catalogId || sendDataModel || Object.keys(extra).length) return;
+  const byId = new Map<string, BotCardComponent>();
+  const batches: BotCardComponent[][] = [];
+  const data = new DataModel(structuredClone(dataModel ?? {}));
+  if (components) batches.push(components);
+  for (const message of card.messages.slice(1)) {
+    if (message.updateComponents) {
+      const parsed = UpdateComponentsMessageSchema.safeParse(message);
+      if (!parsed.success || parsed.data.updateComponents.surfaceId !== surfaceId) return;
+      batches.push(parsed.data.updateComponents.components);
+    } else {
+      const parsed = UpdateDataModelMessageSchema.safeParse(message);
+      if (!parsed.success || parsed.data.updateDataModel.surfaceId !== surfaceId) return;
+      const { path = "/", value } = parsed.data.updateDataModel;
+      if (!validPointer(path, false) || path.includes("//") || (path.length > 1 && path.endsWith("/"))) return;
+      if ((!path || path === "/") && !record(value)) return;
+      try {
+        if (path.length > 1) {
+          const parent = data.get(path.slice(0, path.lastIndexOf("/")) || "/");
+          if (!record(parent) && !(Array.isArray(parent) && value !== null && data.get(path) !== undefined)) return;
+        }
+        data.set(path || "/", structuredClone(value));
+      } catch { return; }
+    }
+  }
+  for (const batch of batches) {
+    const ids = new Set<string>();
+    if (!batch.length) return;
+    for (const entry of batch) {
+      const { id, component, "@catalogId": explicit = catalogId } = entry;
+      const catalog = explicit === definition.catalogId ? definition : explicit === extension.catalogId ? extension : undefined;
+      if (!catalog || catalog.protocolVersion !== "1.0" || !Object.hasOwn(catalog.components, component) || ids.has(id)) return;
+      ids.add(id);
+      byId.set(id, entry);
+      if (byId.size > 200) return;
+    }
+  }
+  const root = record(data.get("/"));
+  if (root) return { components: [...byId.values()], dataModel: root, batches, surfaceId };
 }
 
 export function isInteractiveCard(card: ReplyCard): boolean {
   if (card.kind === "question") return true;
   if (!supportsBotCardCatalog(card)) return false;
-  const components = card.messages[1]?.updateComponents?.components;
-  if (!Array.isArray(components)) return false;
-  if (!components.some(component => record(component)?.component === "List")) {
-    return components.some(component => isResponseButton(record(component)));
-  }
-  const data = record(card.messages[2]?.updateDataModel?.value);
-  if (!data || !components.every(component =>
-    typeof record(component)?.id === "string" && typeof record(component)?.component === "string")) return false;
-  return buildCardGraph(components, data)?.interactive ?? false;
+  const state = readCardSurface(card);
+  return state ? buildCardGraph(state.components, state.dataModel)?.interactive ?? false : false;
 }
 
 export function instanceKey(id: string, itemIndex?: number) {

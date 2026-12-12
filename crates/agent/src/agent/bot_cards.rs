@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::conversation::ConversationTools;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use metheus_daemon_core::cards::{
-    CATALOG_JSON, CardPart, actions, forms,
+    CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
 };
 
@@ -29,21 +29,63 @@ const MAX_REPLY_CARD_BYTES: usize = 256 * 1024;
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     let mut catalog: Catalog =
         serde_json::from_str(CATALOG_JSON).expect("embedded Bot Card catalog must be valid JSON");
-    for schema in catalog
-        .components
-        .values_mut()
-        .chain(catalog.functions.values_mut())
-    {
+    assert_eq!(catalog.protocol_version, "1.0");
+    assert_eq!(METHEUS.protocol_version, catalog.protocol_version);
+    // Project the registered schemas onto the model's properties-only input.
+    // Discriminators, catalog routing and the A2UI envelopes belong to the daemon.
+    for (name, schema) in &METHEUS.components {
+        assert!(
+            catalog
+                .components
+                .insert(name.clone(), schema.clone())
+                .is_none()
+        );
+    }
+    let defs = catalog
+        .definitions
+        .as_object_mut()
+        .expect("catalog definitions");
+    defs.remove("anyComponent");
+    defs.remove("anyFunction");
+    for (name, schema) in &mut catalog.components {
+        let fields = if schema.get("allOf").is_some() {
+            &mut schema["allOf"][0]
+        } else {
+            &mut *schema
+        };
+        let discriminator = fields["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("component")
+            .unwrap();
+        assert_eq!(discriminator["const"], name.as_str());
+        fields["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|field| field != "component");
+        fields["additionalProperties"] = json!(false);
         schema["$defs"] = catalog.definitions.clone();
     }
+    // openUrl is handled only by the trusted Button gesture path.
+    catalog.functions.remove("openUrl");
+    for schema in catalog.functions.values_mut() {
+        let mut args = schema["properties"]["args"].take();
+        args["description"] = schema["description"].take();
+        args["returnType"] = schema["returnType"].take();
+        args["$defs"] = catalog.definitions.clone();
+        *schema = args;
+    }
     catalog
+});
+
+static METHEUS: LazyLock<Catalog> = LazyLock::new(|| {
+    serde_json::from_str(METHEUS_CATALOG_JSON).expect("embedded Metheus catalog must be valid JSON")
 });
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Catalog {
     catalog_id: String,
-    catalog_version: u32,
     protocol_version: String,
     #[serde(rename = "$defs")]
     definitions: Value,
@@ -56,8 +98,18 @@ struct Catalog {
 struct ShowCard {
     components: Vec<ComponentInput>,
     data: Map<String, Value>,
+    /// Optional ordered replacements by component ID or data updates by JSON Pointer.
+    #[serde(default)]
+    updates: Vec<SurfaceUpdate>,
     /// One sentence describing what the card shows.
     summary: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+enum SurfaceUpdate {
+    Components { components: Vec<ComponentInput> },
+    Data { path: String, value: Value },
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -216,18 +268,59 @@ impl ShowCard {
         for value in self.data.values() {
             check_data_depth(value, 1)?;
         }
-        let mut ids = HashSet::with_capacity(self.components.len());
-        let mut components = Vec::with_capacity(self.components.len());
+        let id = Uuid::new_v4();
+        let mut inputs = HashMap::new();
+        let components = Self::batch(&self.components, &mut inputs)?;
+        let mut messages = BotCardMessages::new(
+            id,
+            &CATALOG.protocol_version,
+            &CATALOG.catalog_id,
+            components,
+            Value::Object(self.data.clone()),
+        );
+        for update in &self.updates {
+            match update {
+                SurfaceUpdate::Components { components } => {
+                    messages.update_components(Self::batch(components, &mut inputs)?)?;
+                }
+                SurfaceUpdate::Data { path, value } => {
+                    messages.update_data(path.clone(), value.clone())?;
+                    check_data_depth(messages.data(), 0)?;
+                }
+            }
+        }
+        Self::validate(&messages, &inputs)?;
+        let card = CardPart::BotCard {
+            id,
+            summary: self.summary.trim().to_owned(),
+            catalog_version: catalog_version(),
+            revision: 1,
+            messages: Box::new(messages),
+        };
+        let size = serialized_size(&card);
+        if size > MAX_CARD_BYTES {
+            return Err("A Bot Card may be at most 64 KiB when serialized.".into());
+        }
+        Ok((card, size))
+    }
+
+    fn batch<'a>(
+        batch: &'a [ComponentInput],
+        inputs: &mut HashMap<&'a str, &'a ComponentInput>,
+    ) -> Result<Vec<BotCardComponent>, String> {
+        let mut ids = HashSet::with_capacity(batch.len());
+        let mut components = Vec::with_capacity(batch.len());
         let mut errors = Vec::new();
         let mut references = Map::new();
-        for input in &self.components {
+        for input in batch {
             let Some(schema) = CATALOG.components.get(&input.component) else {
                 errors.push(unknown_component(&input.component));
                 continue;
             };
             let properties = Value::Object(input.properties.clone());
-            if let Err(error) =
-                check_schema(schema, &properties).and_then(|()| input.check_properties())
+            if let Err(error) = check_schema(schema, &properties)
+                .and_then(|()| input.check_properties())
+                .and_then(|()| input.check_directives(true, None))
             {
                 errors.push(format!("{} '{}': {error}", input.component, input.id));
                 references
@@ -240,9 +333,17 @@ impl ShowCard {
                     input.id
                 ));
             }
-            let Value::Object(properties) = properties else {
-                unreachable!("component properties were constructed as an object");
-            };
+            inputs.insert(&input.id, input);
+            if inputs.len() > MAX_COMPONENTS {
+                return Err(format!(
+                    "Use at most {MAX_COMPONENTS} components per Bot Card."
+                ));
+            }
+            let mut properties = input.properties.clone();
+            properties.values_mut().for_each(assign_function_catalog);
+            if METHEUS.components.contains_key(&input.component) {
+                properties.insert("@catalogId".into(), json!(METHEUS.catalog_id));
+            }
             components.push(BotCardComponent {
                 id: ComponentId(input.id.clone()),
                 component: input.component.clone(),
@@ -252,20 +353,31 @@ impl ShowCard {
         if !errors.is_empty() {
             return Err(with_property_references(&errors, &references));
         }
-        let data = Value::Object(self.data.clone());
-        let graph = Graph::build(&components, &data)?;
-        for (input, component) in self.components.iter().zip(&components) {
+        Ok(components)
+    }
+
+    fn validate(
+        messages: &BotCardMessages,
+        inputs: &HashMap<&str, &ComponentInput>,
+    ) -> Result<(), String> {
+        let components = messages.components();
+        let data = messages.data();
+        let graph = Graph::build(components, data)?;
+        let mut errors = Vec::new();
+        let mut references = Map::new();
+        for component in components {
+            let input = inputs[component.id.as_str()];
             let placement = graph.placement(&input.id);
             let result = (|| {
                 let relative = !placement.outside;
-                let mut scopes = placement.scopes(&data).peekable();
+                let mut scopes = placement.scopes(data).peekable();
                 if scopes.peek().is_none() {
                     input.check_directives(relative, None)?;
                 }
                 for scope in scopes {
                     input.check_directives(relative, Some(scope))?;
                     if input.component == "Button" {
-                        actions::resolve(component, &components, scope)?;
+                        actions::resolve(component, components, scope)?;
                     }
                 }
                 Ok::<(), String>(())
@@ -282,27 +394,21 @@ impl ShowCard {
         if !errors.is_empty() {
             return Err(with_property_references(&errors, &references));
         }
-        forms::validate_card(&components, &data, &graph).map_err(|error| {
-            format!("{error} Use card_components for form property references.")
-        })?;
-        let id = Uuid::new_v4();
-        let card = CardPart::BotCard {
-            id,
-            summary: self.summary.trim().to_owned(),
-            catalog_version: CATALOG.catalog_version,
-            messages: Box::new(BotCardMessages::new(
-                id,
-                &CATALOG.protocol_version,
-                &CATALOG.catalog_id,
-                components,
-                data,
-            )),
-        };
-        let size = serialized_size(&card);
-        if size > MAX_CARD_BYTES {
-            return Err("A Bot Card may be at most 64 KiB when serialized.".into());
+        forms::validate_card(components, data, &graph)
+            .map_err(|error| format!("{error} Use card_components for form property references."))
+    }
+}
+
+fn assign_function_catalog(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if fields.contains_key("@call") {
+                fields.insert("catalogId".into(), json!(CATALOG.catalog_id));
+            }
+            fields.values_mut().for_each(assign_function_catalog);
         }
-        Ok((card, size))
+        Value::Array(items) => items.iter_mut().for_each(assign_function_catalog),
+        _ => {}
     }
 }
 
@@ -348,9 +454,30 @@ impl ComponentInput {
                 check_directives(&call["args"], relative, data, 3)?;
             } else {
                 check_directives(value, relative, data, 1)?;
+                if name != "@checks" {
+                    check_display_function(value)?;
+                }
             }
         }
         Ok(())
+    }
+}
+
+// The current catalogs accept calls in display text, check expressions and
+// gesture actions. Numeric and writable inputs only accept literals or paths.
+fn check_display_function(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Object(fields) => {
+            if let Some(name) = fields.get("@call").and_then(Value::as_str) {
+                if CATALOG.functions[name]["returnType"] != "string" {
+                    return Err(format!("Display function '{name}' must return a string."));
+                }
+                return Ok(());
+            }
+            fields.values().try_for_each(check_display_function)
+        }
+        Value::Array(items) => items.iter().try_for_each(check_display_function),
+        _ => Ok(()),
     }
 }
 
@@ -426,6 +553,12 @@ fn check_directives(
                     ));
                 }
             } else if let Some(name) = fields.get("@call") {
+                if fields
+                    .get("catalogId")
+                    .is_some_and(|id| id != &CATALOG.catalog_id)
+                {
+                    return Err("Function catalogId does not declare this function.".into());
+                }
                 check_schema(&CATALOG.definitions["FunctionCall"], value)?;
                 let name = name.as_str().expect("validated function name");
                 let schema = CATALOG.functions.get(name).ok_or_else(|| format!("Unsupported function '{name}'. Use card_components for supported functions."))?;

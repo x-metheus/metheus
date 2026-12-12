@@ -1,0 +1,85 @@
+// Unmodified Apache-2.0 schemas from https://github.com/a2ui-project/a2ui/tree/fa271470695c5b585f2e396ed78c5b9f172a5905/specification/v1_0/json
+import { expect, test } from "bun:test";
+import Ajv from "ajv/dist/2020";
+import { Catalog, MessageProcessor } from "@a2ui/web_core";
+import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
+import { AgentToRendererMessageSchema } from "@a2ui/web_core/v1_0";
+import definition from "./catalog_definition.json";
+import common from "./common_types.json";
+import toRenderer from "./agent_to_renderer.json";
+import toAgent from "./renderer_to_agent.json";
+import basic from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
+import metheus from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
+import surface from "../../../agent-daemon/tests/fixtures/bot-card-surface.json";
+import vectors from "../../../agent-daemon/tests/fixtures/bot-cards.json";
+
+const ajv = new Ajv({ strict: false, validateFormats: false, inlineRefs: false });
+const catalogs = [basic, metheus];
+for (const schema of [common, ...catalogs]) ajv.addSchema(schema);
+// The official message schemas use catalog.json as the negotiated union. Keep
+// each catalog's internal references anchored to its own schema resource.
+ajv.addSchema({
+  $id: new URL("catalog.json", common.$id).href,
+  $defs: {
+    anyComponent: { oneOf: catalogs.map(catalog => ({ $ref: `${catalog.$id}#/$defs/anyComponent` })) },
+    anyFunction: { $ref: `${basic.$id}#/$defs/anyFunction` },
+  },
+});
+
+test("the reviewed catalogs satisfy the official A2UI 1.0 catalog definition", () => {
+  const validate = ajv.compile(definition);
+  expect(Object.keys(basic.components)).toHaveLength(15);
+  expect(Object.keys(metheus.components).sort()).toEqual(["Badge", "Metric", "Table"]);
+  for (const catalog of catalogs) {
+    expect(validate(catalog), JSON.stringify(validate.errors)).toBe(true);
+    expect(catalog.protocolVersion).toBe("1.0");
+    expect(catalog.catalogId).toBe(catalog.$id);
+    for (const [name, fn] of Object.entries(catalog.functions)) {
+      expect(fn.properties["@call"].const).toBe(name);
+      expect(BASIC_FUNCTIONS.find(entry => entry.name === name)?.returnType).toEqual(fn.returnType);
+    }
+  }
+});
+
+test("the official processor resolves the registered catalogs and rejects unknown routing", () => {
+  const schema = Catalog.fromJson(basic);
+  const extension = Catalog.fromJson(metheus);
+  const processor = () => new MessageProcessor([
+    schema.withEntries([...schema.components.values()], BASIC_FUNCTIONS.filter(fn => fn.name !== "openUrl")),
+    extension.withEntries([...extension.components.values()], []),
+  ]);
+  const wire = surface.map(message => AgentToRendererMessageSchema.parse(message));
+  const live = processor();
+  expect(live.processMessagesWithErrors(wire)).toEqual([]);
+  const model = live.model.surfacesMap.get(surface[0]!.createSurface!.surfaceId)!;
+  expect(model.dataModel.get("/build/status")).toBe("Ready");
+  expect(model.sendDataModel).toBe(false);
+  const wrongId = structuredClone(wire);
+  const data = wrongId.at(-1)!;
+  if ("updateDataModel" in data) data.updateDataModel.surfaceId = "wrong";
+  expect(processor().processMessagesWithErrors(wrongId)).not.toHaveLength(0);
+  const wrongCatalog = structuredClone(wire);
+  const update = wrongCatalog[1]!;
+  if ("updateComponents" in update) update.updateComponents.components[0]!.text.catalogId = "unregistered";
+  expect(processor().processMessagesWithErrors(wrongCatalog)).not.toHaveLength(0);
+});
+
+test("the official message schemas accept mixed surfaces, composed forms and standard actions", () => {
+  const agent = ajv.compile(toRenderer);
+  const renderer = ajv.compile(toAgent);
+  for (const message of surface) expect(agent(message), JSON.stringify(agent.errors)).toBe(true);
+  const surfaceId = surface[0]!.createSurface!.surfaceId;
+  for (const { card, error } of vectors) {
+    if (error) continue;
+    const components = card.components.map(({ id, component, properties }) => ({
+      id, component, ...properties, ...(Object.hasOwn(metheus.components, component) && { "@catalogId": metheus.catalogId }),
+    }));
+    const message = { version: "1.0", createSurface: { surfaceId, catalogId: basic.catalogId, components, dataModel: card.data } };
+    expect(agent(message), `${card.summary} ${JSON.stringify(agent.errors)}`).toBe(true);
+  }
+  const action = { version: "1.0", action: { surfaceId, sourceComponentId: "confirm", name: "confirmInventory", context: {}, timestamp: "2027-01-02T03:04:05Z" } };
+  expect(renderer(action)).toBe(true);
+  expect(agent(action)).toBe(false);
+  expect(renderer(surface[0])).toBe(false);
+  expect(agent({ ...surface[0], version: "0.9" })).toBe(false);
+});

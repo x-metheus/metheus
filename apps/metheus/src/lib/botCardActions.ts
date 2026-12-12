@@ -205,15 +205,24 @@ function fixedText(value: unknown, resolve: ResolveBinding) {
   return typeof resolved === "string" ? resolved : undefined;
 }
 
-function validContext(value: unknown, resolve: ResolveBinding): boolean {
-  if (Array.isArray(value)) return value.every(child => validContext(child, resolve));
+// Snapshot fixed context before drafts are applied to the renderer's data model.
+function resolveContext(value: unknown, resolve: ResolveBinding): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map(child => resolveContext(child, resolve));
+    return items.includes(undefined) ? undefined : items;
+  }
   const fields = record(value);
-  if (!fields) return true;
-  if (typeof fields["@path"] === "string") return resolve(fields["@path"]) !== undefined;
-  return !("@call" in fields) && Object.values(fields).every(child => validContext(child, resolve));
+  if (!fields) return value;
+  if (typeof fields["@path"] === "string") return resolve(fields["@path"]);
+  if ("@call" in fields) return;
+  const entries = Object.entries(fields).map(([key, child]) => [key, resolveContext(child, resolve)] as const);
+  return entries.some(([, child]) => child === undefined) ? undefined : Object.fromEntries(entries);
 }
 
-export type BotCardButton = { label: string } & ({ kind: "response" } | { kind: "link"; url: string });
+export type BotCardButton = { label: string } & (
+  | { kind: "response"; event: { name: string; context: Record<string, unknown>; userMessage?: string } }
+  | { kind: "link"; url: string }
+);
 
 // The catalog schema and pointer syntax are checked before resolving button properties.
 export function resolveButton(
@@ -223,9 +232,11 @@ export function resolveButton(
   if (!label || !label.replace(/\p{White_Space}/gu, "")) return;
   const event = responseEvent(component);
   if (event) {
-    if (typeof event.name !== "string" || !event.name.replace(/\p{White_Space}/gu, "") || !validContext(event.context, resolve)
-      || (event.userMessage !== undefined && fixedText(event.userMessage, resolve) === undefined)) return;
-    return { kind: "response", label };
+    const context = record(resolveContext(event.context ?? {}, resolve));
+    const userMessage = fixedText(event.userMessage, resolve);
+    if (typeof event.name !== "string" || !event.name.replace(/\p{White_Space}/gu, "") || !context
+      || (event.userMessage !== undefined && userMessage === undefined)) return;
+    return { kind: "response", label, event: { name: event.name, context, ...(userMessage !== undefined && { userMessage }) } };
   }
   const args = record(record(record(component.action)?.functionCall)?.args);
   const url = fixedText(args?.url, resolve);

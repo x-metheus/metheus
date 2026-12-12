@@ -1,10 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import { ActionMessageSchema } from "@a2ui/web_core/v1_0";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import { act, createElement, Fragment, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
+import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
@@ -1176,7 +1178,7 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   ]);
 });
 
-test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation", async vector => {
+test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   const browser = new Window();
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
@@ -1206,7 +1208,9 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
     const { summary, components, data } = vector.card;
     const surfaceId = `fixture-${vector.name.replaceAll(" ", "-")}`;
     const dataModel = { ...data, largeNumber: 1e20, padding: "" };
-    let displayComponents = components.map(({ id, component, properties }) => ({ id, component, ...properties }));
+    let displayComponents = components.map(({ id, component, properties }) => ({ id, component, ...properties,
+      ...(["Badge", "Metric", "Table"].includes(component) && { "@catalogId": "https://metheus.app/bot-card/extensions/v1" }),
+    }));
     if (vector.name === "batch form") {
       displayComponents = displayComponents.map(component => component.id === "root"
         ? { ...component, children: ["details", "notify", "items", "priority", "date", "confirm", "cancel"] } : component);
@@ -1216,13 +1220,17 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       );
     }
     const displayCard: BotCardPart = {
-      kind: "bot_card", id: surfaceId, summary, catalogVersion: 1,
+      kind: "bot_card", id: surfaceId, summary, catalogVersion: 1, revision: 1,
       messages: [
         { version: "1.0", createSurface: { surfaceId, catalogId: "https://metheus.app/bot-card/v1" } },
         { version: "1.0", updateComponents: { surfaceId, components: displayComponents } },
         { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
       ],
     };
+    if (vector.name === "staged surface") {
+      displayCard.id = stagedSurface[0]!.createSurface!.surfaceId;
+      displayCard.messages = structuredClone(stagedSurface) as BotCardPart["messages"];
+    }
     const message: AgentMessage = {
       ...reply, text: "", cards: vector.name === "display summary" ? [displayCard, card] : [displayCard],
     };
@@ -1254,6 +1262,20 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       return;
     }
     expect(before).not.toBeNull();
+    if (vector.name === "staged surface") {
+      expect(before?.textContent).toBe("Build AtlasReady");
+      reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
+      expect((await render())?.textContent).toBe("Build AtlasReady");
+      for (const catalog of ["https://unknown.example", "https://metheus.app/bot-card/v1"]) {
+        const wrong = structuredClone(displayCard);
+        wrong.messages[1]!.updateComponents!.components[1]!["@catalogId"] = catalog;
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [wrong] }]));
+        expect(await render()).toBeNull();
+      }
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [{ ...displayCard, id: "wrong" }] }]));
+      expect(await render()).toBeNull();
+      return;
+    }
     if (vector.name === "empty templated list") {
       expect(isInteractiveCard(displayCard)).toBe(false);
       expect(before?.querySelectorAll("li")).toHaveLength(0);
@@ -1291,7 +1313,10 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       receipt = Promise.withResolvers<AgentMessage>();
       submitted.length = 0;
       await act(async () => { buttons[1]!.click(); buttons[0]!.click(); });
-      expect(submitted.map(request => request.action)).toEqual([action]);
+      expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({
+        name: "archive", sourceComponentId: action.componentId, surfaceId, context: botAuthored.context,
+        metadata: { extensions: { metheus: { revision: 1, itemIndex: 1, values: action.values } } },
+      });
       await render();
       expect(buttons.every(button => button.disabled)).toBe(true);
       expect(fields.every(field => field.disabled)).toBe(true);
@@ -1365,6 +1390,10 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       await act(async () => tab("Other tab").click());
       expect(noteField()).toBeNull();
       await act(async () => confirm.click());
+      expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({
+        name: "confirmInventory", surfaceId, sourceComponentId: "confirm", context: { originalTargets: ["washers", "bolts"] },
+        metadata: { extensions: { metheus: { revision: 1 } } },
+      });
       const rejected = { code: "card_text_invalid", field: "action.values.note", message: "Operator diagnostic only" } as const;
       await act(async () => receipt.reject(new DaemonError(400, rejected)));
       await render();
@@ -1390,7 +1419,9 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       expect(before!.textContent).toContain("Enter a note.");
       expect(cancel.disabled).toBe(false);
       await act(async () => cancel.click());
-      expect(submitted[0]?.action).toEqual({ componentId: "cancel", values: { note: "" } });
+      expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({
+        sourceComponentId: "cancel", metadata: { extensions: { metheus: { values: { note: "" } } } },
+      });
       await render();
       expect(confirm.disabled).toBe(true);
       expect(field.disabled).toBe(true);
@@ -1426,7 +1457,10 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
       expect(before?.textContent).toContain("Answers are sent to the Bot");
       await act(async () => { button("Use nightly").click(); button("Use stable").click(); });
       expect(submitted).toHaveLength(1);
-      expect(submitted[0]?.action).toEqual({ componentId: "nightly" });
+      expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({
+        sourceComponentId: "nightly", name: "choose", userMessage: "Run against every build",
+        context: { target: { id: "nightly" }, channel: "preview" },
+      });
       await render();
       expect(button("Use nightly").disabled).toBe(true);
       expect(button("Use stable").disabled).toBe(true);

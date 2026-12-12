@@ -200,6 +200,7 @@ mod tests {
                 id: Uuid::nil(),
                 summary: "Build summary".into(),
                 catalog_version: 1,
+                revision: 1,
                 messages: Box::new(BotCardMessages::new(
                     Uuid::nil(),
                     "1.0",

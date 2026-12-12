@@ -20,19 +20,21 @@ const MAX_QUESTIONS: usize = 10;
 const MAX_ANSWER: u32 = 1024;
 
 pub const CATALOG_JSON: &str = include_str!("cards/bot-card-v1.json");
+pub const METHEUS_CATALOG_JSON: &str = include_str!("cards/metheus-v1.json");
 
 /// Reads the current catalog version in both debug and release builds.
-pub(crate) fn catalog_version() -> u32 {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Version {
-        catalog_version: u32,
-    }
-
+pub fn catalog_version() -> u32 {
     static VERSION: LazyLock<u32> = LazyLock::new(|| {
-        serde_json::from_str::<Version>(CATALOG_JSON)
-            .expect("embedded Bot Card catalog must declare a valid version")
-            .catalog_version
+        let version = |source| {
+            let catalog: Value = serde_json::from_str(source).expect("embedded Bot Card catalog");
+            let version = catalog["metadata"]["extensions"]["metheus"]["catalogVersion"]
+                .as_u64()
+                .expect("embedded Bot Card catalog version");
+            u32::try_from(version).expect("valid catalog version")
+        };
+        let version_number = version(CATALOG_JSON);
+        assert_eq!(version_number, version(METHEUS_CATALOG_JSON));
+        version_number
     });
     *VERSION
 }
@@ -54,6 +56,7 @@ pub enum CardPart {
         id: Uuid,
         summary: String,
         catalog_version: u32,
+        revision: u32,
         messages: Box<BotCardMessages>,
     },
 }

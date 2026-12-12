@@ -24,7 +24,39 @@ pub struct ActionSelection {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ActionSubmission {
-    component_id: ComponentId,
+    version: String,
+    action: Action,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Action {
+    surface_id: uuid::Uuid,
+    source_component_id: ComponentId,
+    name: String,
+    user_message: Option<String>,
+    context: serde_json::Map<String, Value>,
+    #[serde(rename = "timestamp")]
+    _timestamp: chrono::DateTime<chrono::FixedOffset>,
+    metadata: ActionMetadata,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionMetadata {
+    extensions: ActionExtensions,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionExtensions {
+    metheus: MetheusAction,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MetheusAction {
+    revision: u32,
     item_index: Option<usize>,
     #[serde(default)]
     values: BTreeMap<String, Value>,
@@ -146,6 +178,7 @@ pub fn resolve(
 pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
+    revision: u32,
     messages: &BotCardMessages,
 ) -> Result<CardResponse, ValidationError> {
     let unavailable = || {
@@ -155,11 +188,18 @@ pub(crate) fn respond(
         )
         .at("action.componentId")
     };
-    let ActionSubmission {
-        component_id,
-        item_index,
-        values,
-    } = submission;
+    let action = submission.action;
+    let component_id = action.source_component_id;
+    let metadata = action.metadata.extensions.metheus;
+    if submission.version != "1.0"
+        || action.surface_id != card.card_id
+        || action.surface_id != messages.surface_id()
+        || revision != metadata.revision
+    {
+        return Err(unavailable());
+    }
+    let item_index = metadata.item_index;
+    let values = metadata.values;
     let components = messages.components();
     let button = components
         .iter()
@@ -191,9 +231,25 @@ pub(crate) fn respond(
             .at("action.itemIndex"));
         }
     };
-    let mut context = resolve(button, components, DataScope::new(data, item))
+    let scope = DataScope::new(data, item);
+    let mut context = resolve(button, components, scope)
         .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?
         .ok_or_else(unavailable)?;
+    // Compare all Bot-authored content against the displayed revision. Only
+    // the reconstructed values may enter the Conversation or approval review.
+    let user_message = resolve_text(&button.property("action")["event"]["userMessage"], scope);
+    if action.name != context.action_name
+        || action.user_message.as_deref() != user_message
+        || context
+            .context
+            .as_ref()
+            .and_then(Value::as_object)
+            .map_or(!action.context.is_empty(), |expected| {
+                expected != &action.context
+            })
+    {
+        return Err(unavailable());
+    }
     let form = super::forms::submit(components, button, data, &graph, item_index, &values)?;
     context.prefilled_values = form.prefilled;
     context.fields = form.fields;

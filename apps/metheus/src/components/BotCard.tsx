@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, 
 import { A2uiSurface, createComponentImplementation } from "@a2ui/react";
 import { Catalog, ExpressionParser, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
-import { CreateSurfaceMessageSchema, UpdateComponentsMessageSchema, UpdateDataModelMessageSchema } from "@a2ui/web_core/v1_0";
+import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
-import { buildCardGraph, forbiddenSegment, instanceKey, supportsBotCardCatalog, validPointer } from "../lib/botCardGraph.ts";
+import { buildCardGraph, forbiddenSegment, instanceKey, readCardSurface, supportsBotCardCatalog, validPointer } from "../lib/botCardGraph.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -30,10 +30,11 @@ import { BotCardIcon } from "./BotCardIcon.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
-const schema = Catalog.fromJson({ ...definition, functions: {} });
+const schema = Catalog.fromJson(definition);
+const extensionSchema = Catalog.fromJson(extension);
 
-function component(name: keyof typeof definition.components) {
-  const api = schema.components.get(name);
+function component(name: keyof typeof definition.components | keyof typeof extension.components) {
+  const api = schema.components.get(name) ?? extensionSchema.components.get(name);
   if (!api) throw new Error(`Missing Bot Card component schema for ${name}`);
   return api;
 }
@@ -126,7 +127,8 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
 
   const { card, messageId, outcome, attempt, disabled, respond, model } = controls;
   const retry = attempt?.card.cardId === card.id && attempt.card.messageId === messageId
-    && attempt.action?.componentId === id && attempt.action.itemIndex === itemIndex ? attempt.action : undefined;
+    && attempt.action?.action.sourceComponentId === id
+    && attempt.action.action.metadata.extensions.metheus.itemIndex === itemIndex ? attempt.action : undefined;
   const pending = outcome === "pending";
   return <Button type="button" size="sm" variant={buttonVariants[variant]}
     className={buttonLayout} disabled={disabled || !pending || (Boolean(attempt) && !retry)}
@@ -143,9 +145,15 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
         if (value !== undefined) values.set(fieldId, value);
       }
       return respond({ card: { messageId, cardId: card.id }, action: {
-        componentId: id,
-        ...(itemIndex === undefined ? {} : { itemIndex }),
-        ...(values.size ? { values: Object.fromEntries(values) } : {}),
+        version: "1.0",
+        action: {
+          ...button.event, surfaceId: card.id, sourceComponentId: id, timestamp: new Date().toISOString(),
+          metadata: { extensions: { metheus: {
+            revision: card.revision,
+            ...(itemIndex === undefined ? {} : { itemIndex }),
+            ...(values.size ? { values: Object.fromEntries(values) } : {}),
+          } } },
+        },
       } });
     }}>
     {retry && !disabled ? translate(locale, "conversation.retryAction", { label: button.label }) : button.label}
@@ -181,7 +189,7 @@ function ValidatedField({ id, itemIndex, kind, props, properties }: Omit<Paramet
   </div>;
 }
 
-const catalog = schema.withEntries([
+const implementations = [
   createComponentImplementation(component("Text"), ({ props }) => <div className={
     props.variant === "caption" ? "text-xs text-muted-foreground" : undefined
   }><AssistantMarkdown text={typeof props.text === "string" ? props.text : ""} /></div>),
@@ -260,11 +268,14 @@ const catalog = schema.withEntries([
     return <BotCardImage key={url} src={url} alt={typeof description === "string" ? description : ""}
       className={cn("rounded-lg", imageVariants[variant], size, imageFits[fit ?? "fill"])} />;
   }),
-], BASIC_FUNCTIONS.filter(fn => Object.hasOwn(definition.functions, fn.name)));
+];
+const catalog = schema.withEntries(implementations.filter(entry => schema.components.has(entry.name)),
+  BASIC_FUNCTIONS.filter(fn => Object.hasOwn(definition.functions, fn.name) && fn.name !== "openUrl"));
+const metheusCatalog = extensionSchema.withEntries(implementations.filter(entry => extensionSchema.components.has(entry.name)), []);
 
-function validDirectives(value: unknown, relative: boolean, resolve?: ResolveBinding, depth = 0): boolean {
+function validDirectives(value: unknown, relative: boolean, resolve?: ResolveBinding, depth = 0, display = false): boolean {
   if (depth > 47) return false;
-  if (Array.isArray(value)) return value.every(child => validDirectives(child, relative, resolve, depth + 1));
+  if (Array.isArray(value)) return value.every(child => validDirectives(child, relative, resolve, depth + 1, display));
   if (!value || typeof value !== "object") return true;
   const fields = Object.entries(value);
   if ("@path" in value) {
@@ -272,13 +283,16 @@ function validDirectives(value: unknown, relative: boolean, resolve?: ResolveBin
     return fields.length === 1 && typeof path === "string" && validPointer(path, relative);
   }
   if ("@call" in value) {
-    if (fields.length !== 2 || typeof value["@call"] !== "string" || !Object.hasOwn(definition.functions, value["@call"])
+    if (fields.length !== ("catalogId" in value ? 3 : 2) || ("catalogId" in value && value.catalogId !== catalog.id)
+      || typeof value["@call"] !== "string" || !catalog.functions.has(value["@call"])
+      || (display && schema.functions.get(value["@call"])?.returnType !== "string")
+      || !schema.functions.get(value["@call"])?.schema.safeParse(record(value)?.args).success
       || !("args" in value) || !value.args || typeof value.args !== "object" || Array.isArray(value.args)
       || !validDirectives(value.args, relative, resolve, depth + 1)) return false;
     return value["@call"] !== "formatString" || ("value" in value.args && validFormatString(value.args.value, resolve));
   }
   return fields.every(([key, child]) => (!key.startsWith("@") || key.startsWith("@@"))
-    && validDirectives(child, relative, resolve, depth + 1));
+    && validDirectives(child, relative, resolve, depth + 1, display));
 }
 
 function validFormatString(template: unknown, resolve?: ResolveBinding): boolean {
@@ -292,7 +306,7 @@ function validFormatString(template: unknown, resolve?: ResolveBinding): boolean
       if (!part || typeof part !== "object") return true;
       if ("path" in part) return typeof part.path === "string" && !part.path.split("/").some(segment => forbiddenSegment.test(segment));
       return "call" in part && typeof part.call === "string" && part.call !== "formatString"
-        && Object.hasOwn(definition.functions, part.call) && "args" in part && !!part.args
+        && catalog.functions.has(part.call) && "args" in part && !!part.args
         && typeof part.args === "object" && Object.values(part.args).every(supported);
     });
   } catch {
@@ -306,25 +320,18 @@ function withinDataDepth(value: unknown, remaining: number): boolean {
 }
 
 function cardSurface(card: BotCardPart) {
-  if (card.messages.length !== 3) return;
-  const create = CreateSurfaceMessageSchema.safeParse(card.messages[0]);
-  const update = UpdateComponentsMessageSchema.safeParse(card.messages[1]);
-  const data = UpdateDataModelMessageSchema.safeParse(card.messages[2]);
-  if (!create.success || !update.success || !data.success) return;
-  const { surfaceId, catalogId, ...options } = create.data.createSurface;
-  const { components } = update.data.updateComponents;
-  const { path, value } = data.data.updateDataModel;
-  if (surfaceId !== card.id || catalogId !== catalog.id || Object.keys(options).length
-    || update.data.updateComponents.surfaceId !== surfaceId || data.data.updateDataModel.surfaceId !== surfaceId
-    || path !== "/" || !value || typeof value !== "object" || Array.isArray(value) || !withinDataDepth(value, 8)
-    || components.length > 200) return;
-  const dataModel = value as Record<string, unknown>;
-
-  for (const { id, component, ...props } of components) {
-    if (!isValidUax31Identifier(id) || !schema.components.get(component)?.schema.safeParse(props).success) return;
+  const state = readCardSurface(card);
+  if (!state || !withinDataDepth(state.dataModel, 8)) return;
+  const { surfaceId, components, dataModel, batches } = state;
+  for (const { id, component, "@catalogId": explicit, ...props } of batches.flat()) {
+    const source = explicit === extension.catalogId ? extensionSchema : schema;
+    if (!isValidUax31Identifier(id) || !source.components.get(component)?.schema.safeParse(props).success) return;
     if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
-    if (component === "Image" && !parseHttpsImageUrl(props.url)) return;
-    if (component === "Table" && (props as ComparisonTable).rows.some(row => row.length !== props.headers.length)) return;
+    if (component === "Image" && (typeof props.url !== "string" || !parseHttpsImageUrl(props.url))) return;
+    if (component === "Table") {
+      const { rows, headers } = props as ComparisonTable;
+      if (rows.some(row => row.length !== headers.length)) return;
+    }
   }
   const graph = buildCardGraph(components, dataModel);
   if (!graph) return;
@@ -338,13 +345,14 @@ function cardSurface(card: BotCardPart) {
       .map((item, index) => ({ index, resolve: bindingResolver(dataModel, item) }));
     if (placement.outside) instances.push({ resolve: bindingResolver(dataModel) });
     const relative = !placement.outside;
-    const { action, "@checks": checks, ...properties } = props;
+    const { action, "@checks": checks, "@catalogId": _catalog, ...properties } = props;
     const call = record(record(action)?.functionCall);
     for (const resolve of instances.length ? instances.map(instance => instance.resolve) : [undefined]) {
-      if (!validDirectives(checks, relative, resolve) || !validDirectives(properties, relative, resolve)
+      if (!validDirectives(checks, relative, resolve) || !validDirectives(properties, relative, resolve, 0, true)
         || !validDirectives(call ? call.args : action, relative, resolve)) return;
     }
     if (component === "Button") {
+      if (typeof props.child !== "string") return;
       for (const { index, resolve } of instances) {
         const button = resolveButton({ component, action }, byId.get(props.child), resolve);
         if (!button) return;
@@ -364,7 +372,7 @@ function cardSurface(card: BotCardPart) {
   }
   // This catalog checks v1.0 directives explicitly. The processor's legacy path scan
   // also treats ordinary fields named path as bindings, including inside literal arguments.
-  const processor = new MessageProcessor([catalog]);
+  const processor = new MessageProcessor([catalog, metheusCatalog]);
   if (processor.processMessagesWithErrors(card.messages).length) return;
   const surface = processor.model.surfacesMap.get(surfaceId);
   if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
@@ -475,11 +483,12 @@ function CurrentBotCard(props: BotCardProps) {
   const feedback = outcome === "pending" ? props.feedback : undefined;
   const problem = feedback?.problem;
   const fieldId = problem && "code" in problem ? problem.field?.match(/^action\.values\.(.+)$/)?.[1] : undefined;
-  const action = feedback?.input.action;
+  const action = feedback?.input.action?.action;
   const placement = fieldId && model.graph.placements.get(fieldId);
   const invalidField = fieldId && model.fields.has(fieldId) && placement ? {
     id: fieldId,
-    itemIndex: action && placement.template === model.graph.placements.get(action.componentId)?.template ? action.itemIndex : undefined,
+    itemIndex: action && placement.template === model.graph.placements.get(action.sourceComponentId)?.template
+      ? action.metadata.extensions.metheus.itemIndex : undefined,
   } : undefined;
   // Bound fields share their root data slot. Literal fields have a separate value per row.
   const fieldKey = (id: string, index?: number) => instanceKey(id, model.fields.get(id)?.path === undefined ? index : undefined);
