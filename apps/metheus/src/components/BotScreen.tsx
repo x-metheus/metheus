@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ScreenController, type Intent } from "./ScreenController.tsx";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
@@ -30,7 +31,7 @@ type Props = { botId: string; scope: ConnectionScope };
 export function BotScreen(props: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(() => !document.hidden);
-  const [viewer, setViewer] = useState<{ open: boolean } | null>(null);
+  const [viewer, setViewer] = useState<{ open: boolean } | Intent | null>(null);
   useEffect(() => {
     let inView = true;
     const update = () => setVisible(inView && !document.hidden);
@@ -46,12 +47,13 @@ export function BotScreen(props: Props) {
     };
   }, []);
   return <div ref={panel} className="min-h-16 shrink-0">
-    {viewer ? <LiveViewer {...props} startDesktop={viewer.open} close={() => setViewer(null)} />
-      : visible && <ScreenView {...props} watch={open => setViewer({ open })} />}
+    {typeof viewer === "string" ? <ScreenController {...props} intent={viewer} close={() => setViewer(null)} />
+      : viewer ? <LiveViewer {...props} startDesktop={viewer.open} close={() => setViewer(null)} takeover={() => setViewer("takeover")} />
+      : visible && <ScreenView {...props} watch={open => setViewer({ open })} control={setViewer} />}
   </div>;
 }
 
-function LiveViewer({ botId, scope, startDesktop, close }: Props & { startDesktop: boolean; close: () => void }) {
+function LiveViewer({ botId, scope, startDesktop, close, takeover }: Props & { startDesktop: boolean; close: () => void; takeover: () => void }) {
   const { locale } = useDisplayLanguage();
   const [actualSize, setActualSize] = useState(false);
   const [attempt, setAttempt] = useState({ open: startDesktop });
@@ -119,6 +121,7 @@ function LiveViewer({ botId, scope, startDesktop, close }: Props & { startDeskto
         <Button className="ms-auto" size="sm" variant="outline" disabled={!view.jpeg} onClick={() => setActualSize(!actualSize)}>
           {translate(locale, actualSize ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>
+        <Button size="sm" disabled={!view.jpeg} onClick={takeover}>{translate(locale, "botScreen.takeover")}</Button>
       </div>
       <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
         {view.jpeg && !hidden ? <img alt={translate(locale, "botScreen.title")} draggable={false}
@@ -140,7 +143,7 @@ function LiveViewer({ botId, scope, startDesktop, close }: Props & { startDeskto
 }
 
 // Keyed by Bot and connection in the drawer. Frames never enter the query or timeline caches.
-function ScreenView({ botId, scope, watch }: Props & { watch: (open: boolean) => void }) {
+function ScreenView({ botId, scope, watch, control }: Props & { watch: (open: boolean) => void; control: (intent: Intent) => void }) {
   const { locale } = useDisplayLanguage();
   const [{ status, preview }, setView] = useState<View>({ status: "checking" });
   const [request, setRequest] = useState<{ action: "probe" | "open" } | null>({ action: "probe" });
@@ -185,6 +188,10 @@ function ScreenView({ botId, scope, watch }: Props & { watch: (open: boolean) =>
     {preview && <img className="w-full rounded-md border" width={320} height={200} alt={translate(locale, "botScreen.preview")}
       src={`data:image/jpeg;base64,${preview}`} onError={() => { setRequest(null); setView({ status: "temporarily_unavailable" }); }} />}
     <div className="flex flex-wrap gap-2">
+      {status === "paused" && <>
+        <Button size="sm" onClick={() => control("reenter")}>{translate(locale, "botScreen.reenter")}</Button>
+        <Button size="sm" variant="outline" onClick={() => control("handback")}>{translate(locale, "botScreen.handback")}</Button>
+      </>}
       {(status === "active" || status === "idle" || status === "lost") &&
         <Button size="sm" onClick={() => watch(status !== "active")}>{translate(locale, "botScreen.watch")}</Button>}
       {watching ? <Button size="sm" variant="outline" onClick={checkAgain}>{translate(locale, "botScreen.stop")}</Button>

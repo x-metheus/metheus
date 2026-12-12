@@ -1,0 +1,155 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
+import { agentDaemon, type ScreenControl, type ScreenInput, type ScreenTransition } from "../lib/agentDaemon.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { ScreenInputSurface } from "./ScreenInputSurface.tsx";
+
+export type Intent = "takeover" | "reenter" | "handback";
+type Props = { botId: string; scope: ConnectionScope; intent: Intent; close: () => void };
+type View = {
+  status: ScreenControl["status"] | "checking" | "occupied" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
+  jpeg?: string;
+};
+
+// Each mount owns a fresh subscription. Only an explicit gesture can start a
+// transition. A stale drawer or a reconnect must never take a new running Bot.
+export function ScreenController({ botId, scope, intent, close }: Props) {
+  const { locale } = useDisplayLanguage();
+  const [view, setView] = useState<View>({ status: "checking" });
+  const [actual, setActual] = useState(false);
+  const actions = useRef<{
+    change: (action: ScreenTransition) => void;
+    send: (event: ScreenInput) => void;
+    disconnect: () => void;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    const stream = new AbortController();
+    const signal = stream.signal;
+    let deadline: ReturnType<typeof setTimeout>;
+    let current: ScreenControl | undefined;
+    let first = true;
+    let accepting = false;
+    let leaving = false;
+    let sending = false;
+    const pending: ScreenInput[] = [];
+
+    function discard() {
+      accepting = false;
+      pending.length = 0;
+      clearTimeout(deadline);
+    }
+    function disconnect() {
+      if (signal.aborted) return;
+      discard();
+      stream.abort();
+      setView({ status: "disconnected" });
+    }
+    function expectUpdate() {
+      clearTimeout(deadline);
+      deadline = setTimeout(disconnect, 10_000);
+    }
+    const post = (grant: ScreenControl, command: ScreenInput | { action: ScreenTransition }) =>
+      agentDaemon.changeScreenControl(botId, AbortSignal.any([signal, AbortSignal.timeout(5000)]), scope, grant, command);
+
+    async function dispatch() {
+      if (sending) return;
+      sending = true;
+      try {
+        while (accepting && current && pending.length) await post(current, pending.shift()!);
+      } catch {
+        if (!leaving) disconnect();
+      } finally {
+        sending = false;
+      }
+    }
+    function send(input: ScreenInput) {
+      if (!accepting || signal.aborted) return;
+      // Serialize authorized input within this grant only. Coalesce moves,
+      // never drop an up event or replay a failed/uncertain delivery.
+      const last = pending.at(-1);
+      if (input.action === "event" && input.event.kind === "move" && last?.action === "event" && last.event.kind === "move") pending.pop();
+      if (pending.length >= 128) return disconnect();
+      pending.push(input);
+      void dispatch();
+    }
+    function change(action: ScreenTransition) {
+      if (signal.aborted || !current) return;
+      discard();
+      leaving = action === "handback";
+      setView({ status: leaving ? "handing_back" : "stopping" });
+      expectUpdate();
+      void post(current, { action }).catch(disconnect);
+    }
+    function receive(update: ScreenControl | string | null) {
+      if (signal.aborted) return;
+      if (typeof update === "string" || update === null) {
+        if (leaving || current?.status !== "controlled" || !current.controller) return;
+        expectUpdate();
+        if (update) {
+          accepting = true;
+          setView({ status: "controlled", jpeg: update });
+        }
+        return;
+      }
+      discard();
+      if (current && current.connection !== update.connection) return disconnect();
+      current = update;
+      const { status, controller, reason } = update;
+      // Closing a viewer triggers a second stop to release held input. A
+      // drawer gesture can arrive during that cleanup. Wait for its result
+      // without ever applying this gesture to a later running session.
+      if (first && (intent === "takeover" || status !== "stopping")) {
+        first = false;
+        if ((intent === "takeover" && status === "running") ||
+          (intent === "reenter" && (status === "paused" || (status === "failed_to_stop" && reason !== "screen_lost")))) return change("takeover");
+        if (intent === "handback" && status === "paused") return change("handback");
+      }
+      if (status === "stopping" || status === "handing_back" || (status === "controlled" && controller)) expectUpdate();
+      if (status === "controlled" && !controller) setView({ status: "occupied" });
+      else if (status === "failed_to_stop" && (reason === "screen_lost" || reason === "storage" || reason === "executor_unavailable" || reason === "handback_unconfirmed")) setView({ status: reason });
+      else setView({ status });
+    }
+    const visibility = () => { if (document.hidden) disconnect(); };
+    document.addEventListener("visibilitychange", visibility);
+    actions.current = { change, send, disconnect };
+    expectUpdate();
+    if (document.hidden) disconnect();
+    else void agentDaemon.controlScreen(botId, signal, scope, receive).then(disconnect, disconnect);
+    return () => {
+      document.removeEventListener("visibilitychange", visibility);
+      actions.current = null;
+      discard();
+      stream.abort();
+    };
+  }, [botId, scope, intent]);
+
+  const retry = ["paused", "failed_to_stop", "storage", "executor_unavailable", "handback_unconfirmed"].includes(view.status);
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
+      <div className="flex flex-wrap items-center gap-3 pe-12">
+        <DialogTitle>{translate(locale, "botScreen.title")}</DialogTitle>
+        <DialogDescription aria-live="polite">{translate(locale, `botScreen.control.${view.status}`)}</DialogDescription>
+        {view.jpeg && <Button className="ms-auto" size="sm" variant="outline" onClick={() => setActual(!actual)}>
+          {translate(locale, actual ? "botScreen.fit" : "botScreen.actualSize")}
+        </Button>}
+        {view.status === "screen_lost" && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
+        {retry && <Button size="sm" onClick={() => actions.current?.change("takeover")}>{translate(locale, "botScreen.reenter")}</Button>}
+        {(view.status === "controlled" || view.status === "paused") &&
+          <Button size="sm" onClick={() => actions.current?.change("handback")}>{translate(locale, "botScreen.handback")}</Button>}
+      </div>
+      <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
+        {view.jpeg ? <ScreenInputSurface jpeg={view.jpeg} actual={actual} send={input => actions.current?.send(input)}
+          disconnect={() => actions.current?.disconnect()} /> :
+          <div className="m-auto flex items-center gap-2" role="status">
+            {["checking", "stopping", "controlled", "handing_back"].includes(view.status) ? <Spinner aria-hidden /> :
+              <Button variant="outline" onClick={close}>{translate(locale, "botScreen.closeViewer")}</Button>}
+          </div>}
+      </div>
+    </DialogContent>
+  </Dialog>;
+}

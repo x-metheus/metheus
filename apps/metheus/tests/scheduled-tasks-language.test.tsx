@@ -179,6 +179,103 @@ test("watching shows changing read-only frames, scales, reconnects and closes wi
   }
 });
 
+test("takeover waits for a grant and private frame, maps fitted input and closes without handing back", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  let events!: ReadableStreamDefaultController<Uint8Array>;
+  let paused = false;
+  const posts: Record<string, unknown>[] = [];
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
+    if (String(url).endsWith("/control")) {
+      const body = JSON.parse(String(init?.body));
+      posts.push(body);
+      return new Response(null, { status: ["takeover", "reopen", "handback"].includes(body.action) ? 202 : 204 });
+    }
+    if (String(url).endsWith("/watch") || String(url).endsWith("/controller")) {
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    return Response.json(paused ? { botComputer: "paused" } : { botComputer: "available", screen: "active" });
+  }) as typeof fetch);
+  const send = (name: string, data: unknown) => act(async () => events.enqueue(new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`)));
+  const connection = crypto.randomUUID();
+  const revision = crypto.randomUUID();
+  const state = (status: string, controller: boolean) => send("control", { connection, revision, status, controller });
+  try {
+    await withPanel([], async browser => {
+      const { document } = browser;
+      const click = (label: string) => act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+      await click("Watch live");
+      await send("frame", { jpeg: "/9j/QQ==" });
+      await click("Take control");
+      await state("running", false);
+      await state("stopping", true);
+      expect(document.body.textContent).toContain("Stopping");
+      expect(document.querySelector("img")).toBeNull();
+      expect(document.querySelector("textarea")).toBeNull();
+      expect(posts).toEqual([{ connection, revision, action: "takeover" }]);
+      await state("controlled", true);
+      expect(document.querySelector("textarea")).toBeNull();
+      await send("frame", { jpeg: "/9j/Qg==" });
+      const image = document.querySelector("img")!;
+      expect(image.getAttribute("src")).toEndWith("/9j/Qg==");
+      image.getBoundingClientRect = () => new browser.DOMRect(10, 20, 640, 600);
+      await act(async () => { image.dispatchEvent(new browser.PointerEvent("pointerdown", { bubbles: true, clientX: 330, clientY: 220, button: 0 })); });
+      expect(posts.at(-1)).toEqual({ connection, revision, action: "event", event: { kind: "button", pressed: true, button: 1, x: 640, y: 200 } });
+      const keyboard = document.querySelector("textarea")!;
+      await act(async () => {
+        keyboard.value = "中文English";
+        keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, data: keyboard.value }));
+      });
+      expect(posts.at(-1)).toEqual({ connection, revision, action: "input", text: "中文English" });
+      await act(async () => {
+        keyboard.value = "输入法";
+        keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, isComposing: true }));
+      });
+      expect(posts.at(-1)?.text).toBe("中文English");
+      await act(async () => {
+        keyboard.dispatchEvent(Object.assign(new browser.CompositionEvent("compositionend", { bubbles: true }), { data: "输入法" }));
+      });
+      expect(posts.at(-1)?.text).toBe("输入法");
+      await act(async () => {
+        image.dispatchEvent(Object.assign(new browser.MouseEvent("wheel", { clientX: 330, clientY: 220 }), { deltaX: 0, deltaY: -120 }));
+      });
+      expect(posts.at(-1)?.event).toEqual({ kind: "wheel", x: 640, y: 200, dx: 0, dy: -1 });
+      paused = true;
+      await click("Close viewer");
+      expect(document.querySelector("img")).toBeNull();
+      expect(document.body.textContent).toContain("Re-enter");
+      expect(posts.some(p => p.action === "handback")).toBe(false);
+      expect(fetcher.mock.calls.find(([url]) => String(url).endsWith("/controller"))?.[1]?.signal?.aborted).toBe(true);
+      await click("Re-enter");
+      const count = posts.length;
+      await state("stopping", false);
+      expect(posts).toHaveLength(count);
+      await state("paused", false);
+      expect(posts.at(-1)?.action).toBe("takeover");
+      await state("failed_to_stop", false);
+      expect(document.body.textContent).toContain("could not confirm");
+      expect(document.querySelector("textarea")).toBeNull();
+      await click("Re-enter");
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_lost" });
+      expect(document.body.textContent).toContain("desktop was lost");
+      await click("Restart screen");
+      expect(posts.at(-1)?.action).toBe("reopen");
+      await state("controlled", true);
+      await send("frame", { jpeg: "/9j/Qw==" });
+      await click("Hand back");
+      expect(posts.at(-1)?.action).toBe("handback");
+      await send("frame", { jpeg: "/9j/RA==" });
+      expect(document.querySelector("img")).toBeNull();
+      await state("running", false);
+      expect(document.body.textContent).toContain("The Bot has control");
+    }, undefined, "en", 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
 test.each(["bot", "connection"])("a %s change ends a queued-then-active viewer and clears the last frame", async change => {
   const restore = installNativeFixture({ baseUrl });
   const frame = new TextEncoder().encode('event: frame\ndata: {"jpeg":"/9j/QQ=="}\n\n');
