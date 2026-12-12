@@ -73,6 +73,36 @@ pub(super) fn project_schemas(
     protected
 }
 
+/// Measure what would remain if a load needed the whole remaining allowance.
+/// Even if the target is impossible, the smallest valid projection can leave
+/// room for a smaller load. Do not truncate the actual outbound request here.
+pub(super) fn admission_cost(
+    history: &Conversation,
+    start: usize,
+    base: u64,
+    target: u64,
+    protected: &[CallId],
+    committed: impl Fn(MessageId) -> bool,
+) -> Option<u64> {
+    if !has_results(&history.messages()[start..]) {
+        return None;
+    }
+    let mut projection = history.clone();
+    compact(
+        &mut projection,
+        start,
+        target.saturating_sub(base),
+        protected,
+        committed,
+    );
+    Some(
+        base + projection.messages()[start..]
+            .iter()
+            .map(message_tokens)
+            .sum::<u64>(),
+    )
+}
+
 /// Fit the current turn into `budget`, after the caller sets aside its fixed context.
 /// Rig's `history` is a request view, so these edits never change the conversation.
 pub(super) fn compact(

@@ -111,6 +111,47 @@ async fn a_follow_up_to_the_same_subagent_does_not_replay_a_previous_turn_schema
 }
 
 #[tokio::test]
+async fn admission_can_excerpt_a_result_just_below_the_compaction_threshold() {
+    for agent in [Agent::Root, Agent::Subagent] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut provider = Provider::start().await;
+        let peer = Mcp::start("lookup").await;
+        peer.state.schema_padding.store(4000, Ordering::SeqCst);
+        let (daemon, workspace) =
+            host_tools::start_for_model(dir.path(), &provider, "gpt-4-32k").await;
+        let dense = format!("{}\n", "🫠".repeat(500)).repeat(7);
+        std::fs::write(workspace.join("dense.txt"), &dense).unwrap();
+        let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+        let bot = daemon.create(&http_client()).await;
+        let (first, mut stream) = agent.start(&daemon, &mut provider, bot_id(&bot)).await;
+        first
+            .tools(&[("dense", "read", json!({"path":"dense.txt"}))])
+            .await;
+        let call = provider.next().await;
+        let full = latest_result(&call);
+        assert_eq!(full.matches('🫠').count(), 3500);
+        let (call, schema) = search(&mut provider, call, "schema", load(&saved, "lookup")).await;
+        assert_eq!(schema["status"], "loaded", "{schema}");
+        assert_eq!(
+            result(&call, "schema")["inputSchema"]["description"],
+            "x".repeat(4000)
+        );
+        assert!(call.body.to_string().contains("Tool result truncated"));
+        if matches!(agent, Agent::Root) {
+            chat_reply(call, &mut stream, "Done.").await;
+        } else {
+            call.text("Done.").await;
+            call.finish().await;
+            let report = provider.next().await;
+            report.text("Done.").await;
+            report.finish().await;
+            assert_eq!(stream.until("committed").await["text"], "Done.");
+        }
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn later_pressure_preserves_complete_schemas_on_each_agent_and_model() {
     for model in ["gpt-4o", "gpt-4-32k"] {
         for agent in [Agent::Root, Agent::Subagent, Agent::Run] {

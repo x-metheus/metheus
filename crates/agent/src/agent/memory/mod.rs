@@ -326,7 +326,16 @@ impl PrepareMemory<'_, '_> {
         });
         let fixed = fixed_before_tools + live;
         if let Some(visibility) = visibility.as_deref_mut() {
-            visibility.budget(input, fixed);
+            visibility.budget(input, fixed, |target| {
+                tool_context::admission_cost(
+                    history,
+                    past,
+                    fixed_before_tools,
+                    target,
+                    &protected,
+                    |id| sources.committed_message(id).is_some(),
+                )
+            });
         }
         let deadline = read
             .as_ref()
@@ -554,12 +563,20 @@ fn fit_subagent_tool_context(
                 continue;
             }
         }
-        // Charge the fitted request. The unabridged history can still contain
-        // several windows of ordinary results even after a successful fit.
         if let Some(mut visibility) = visibility {
-            let fixed = prompt_tokens(prompt, tools.as_deref())
-                + history.messages().iter().map(message_tokens).sum::<u64>();
-            visibility.budget(limit, fixed);
+            let base = prompt_tokens(prompt, tools.as_deref())
+                + history.messages()[..past]
+                    .iter()
+                    .map(message_tokens)
+                    .sum::<u64>();
+            let fixed = base
+                + history.messages()[past..]
+                    .iter()
+                    .map(message_tokens)
+                    .sum::<u64>();
+            visibility.budget(limit, fixed, |target| {
+                tool_context::admission_cost(history, past, base, target, &protected, |_| false)
+            });
         }
     }
 }

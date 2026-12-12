@@ -207,12 +207,23 @@ impl Visibility {
 
     /// Fit already counts visible definitions in `fixed`. Apply the cumulative
     /// quarter-window cap separately and leave room for the search call/result.
-    pub(super) fn budget(&mut self, limit: u64, fixed: u64) {
+    pub(super) fn budget(
+        &mut self,
+        limit: u64,
+        fixed: u64,
+        compact: impl FnOnce(u64) -> Option<u64>,
+    ) {
         const CALL_RESERVE: u64 = 512;
         let charged: u64 = self.loaded.values().map(|loaded| loaded.cost).sum();
-        self.remaining = (limit / 4)
-            .saturating_sub(charged)
-            .min(limit.saturating_sub(fixed).saturating_sub(CALL_RESERVE));
+        let allowance = (limit / 4).saturating_sub(charged);
+        let available = limit.saturating_sub(CALL_RESERVE);
+        let target = available.saturating_sub(allowance);
+        let cost = if allowance > 0 && fixed > target {
+            compact(target).unwrap_or(fixed).min(fixed)
+        } else {
+            fixed
+        };
+        self.remaining = allowance.min(available.saturating_sub(cost));
     }
 
     fn search(
