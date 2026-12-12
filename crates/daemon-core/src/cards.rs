@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod decisions;
 pub mod forms;
 pub mod graph;
 pub(crate) mod response;
@@ -58,6 +59,8 @@ pub enum CardPart {
         summary: String,
         catalog_version: u32,
         revision: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        responses: Vec<decisions::ResponseRule>,
         messages: Box<BotCardMessages>,
     },
 }
@@ -88,18 +91,25 @@ impl CardPart {
     }
 
     pub(crate) fn is_blocking(&self) -> bool {
-        match self {
-            Self::Question { blocking, .. } => *blocking,
-            Self::BotCard { .. } => self.is_interactive(),
-        }
+        self.requests().iter().any(|request| request.blocking)
     }
 
     pub fn is_interactive(&self) -> bool {
+        !self.requests().is_empty()
+    }
+
+    pub(crate) fn requests(&self) -> Vec<decisions::Request<'_>> {
         match self {
-            Self::Question { .. } => true,
-            Self::BotCard { messages, .. } => {
-                graph::has_rendered_response_button(messages.components(), messages.data())
-            }
+            Self::Question { blocking, .. } => vec![decisions::Request {
+                group_id: "",
+                blocking: *blocking,
+                repeatable: false,
+            }],
+            Self::BotCard {
+                messages,
+                responses,
+                ..
+            } => decisions::available(messages, responses),
         }
     }
 }
@@ -483,6 +493,13 @@ pub struct CardResponse {
 }
 
 impl CardResponse {
+    pub(crate) fn group_id(&self) -> &str {
+        match &self.selection {
+            Selection::Action(action) => &action.group_id,
+            Selection::Single(_) | Selection::Form(_) => "",
+        }
+    }
+
     pub fn is_text_only(&self) -> bool {
         !self.entered_values.is_empty()
             && match &self.selection {

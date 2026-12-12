@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
+import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import { A2uiSurface, createComponentImplementation } from "@a2ui/react";
 import { Catalog, ExpressionParser, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
@@ -95,10 +95,11 @@ function CardTabTitle({ title, index }: { title: unknown; index: number }) {
   });
 }
 
-type BotCardProps = ConversationCard<BotCardPart> & CardControls;
+type BotCardProps = ConversationCard<BotCardPart> & Pick<CardControls, "disabled" | "respond" | "reload">;
 type CardModel = NonNullable<ReturnType<typeof cardSurface>>;
 const CardActions = createContext<(BotCardProps & {
   model: CardModel;
+  feedback: CardControls["feedback"];
   noticeId: string | undefined;
   invalidField: { id: string; itemIndex: number | undefined } | undefined;
   reportVisibleProblem: (problem: DisplayProblem | undefined) => void;
@@ -125,11 +126,15 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
     {linkError && <ProblemDisplay problem={linkError} variant="inline" className="text-sm text-destructive" />}
   </>;
 
-  const { card, messageId, outcome, attempt, disabled, respond, model } = controls;
+  const { card, messageId, respond, model } = controls;
+  const rule = card.responses?.find(rule => rule.componentId === id);
+  const decision = rule && controls.decisions?.get(rule.groupId);
+  const attempt = decision?.attempt;
+  const disabled = controls.disabled || decision?.submitting;
   const retry = attempt?.card.cardId === card.id && attempt.card.messageId === messageId
     && attempt.action?.action.sourceComponentId === id
     && attempt.action.action.metadata.extensions.metheus.itemIndex === itemIndex ? attempt.action : undefined;
-  const pending = outcome === "pending";
+  const pending = decision?.available;
   return <Button type="button" size="sm" variant={buttonVariants[variant]}
     className={buttonLayout} disabled={disabled || !pending || (Boolean(attempt) && !retry)}
     aria-describedby={controls.noticeId}
@@ -157,6 +162,7 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
       } });
     }}>
     {retry && !disabled ? translate(locale, "conversation.retryAction", { label: button.label }) : button.label}
+    {decision?.outcome === "skipped" && controls.outcome === "pending" && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
   </Button>;
 }
 
@@ -488,11 +494,15 @@ function CurrentBotCard(props: BotCardProps) {
     }
     model.surface.dataModel.set("", filled);
   }, [model, outcome, values]);
-  if (isActionResponse(outcome)) return <ActionAnswer answer={outcome} summary={card.summary} />;
+  const groups = [...(props.decisions ?? [])];
+  const hasLocalLinks = model && [...model.buttons.values()].some(button => button.kind === "link");
+  if (isActionResponse(outcome) && groups.length === 1 && !hasLocalLinks) {
+    return <ActionAnswer answer={outcome} summary={card.summary} />;
+  }
   if (!model) return null;
-  const skipped = outcome === "skipped";
+  const skipped = outcome === "skipped" && groups.every(([, group]) => group.outcome === "skipped");
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;
-  const feedback = outcome === "pending" ? props.feedback : undefined;
+  const feedback = groups.find(([, group]) => group.feedback)?.[1].feedback;
   const problem = feedback?.problem;
   const fieldId = problem && "code" in problem ? problem.field?.match(/^action\.values\.(.+)$/)?.[1] : undefined;
   const action = feedback?.input.action?.action;
@@ -510,14 +520,24 @@ function CurrentBotCard(props: BotCardProps) {
     <CardActions.Provider value={{ ...props, feedback, model, noticeId, invalidField, reportVisibleProblem }}>
       <BotCardForm.Provider value={{ data: model.data,
         value: (id, index) => skipped ? undefined : values.get(fieldKey(id, index)),
-        disabled: props.disabled || Boolean(props.attempt) || outcome !== "pending",
+        disabled: props.disabled || !groups.some(([, group]) => group.available && !group.attempt),
         setValue: (id, index, value) => setValues(previous => new Map(previous).set(fieldKey(id, index), value)),
       }}>
         <A2uiSurface surface={model.surface} />
       </BotCardForm.Provider>
     </CardActions.Provider>
-    {feedback && feedback.problem !== visibleFieldProblem && <ProblemDisplay problem={feedback.problem}
-      actions={{ ...(props.reload && { reload: props.reload }), retry: () => void props.respond(feedback.input) }} busy={props.disabled} />}
+    {groups.map(([id, { feedback, outcome, submitting }]) => {
+      const event = feedback?.input.action?.action;
+      const label = event && model.buttons.get(instanceKey(event.sourceComponentId, event.metadata.extensions.metheus.itemIndex))?.label;
+      return <Fragment key={id}>
+        {isActionResponse(outcome) && <ActionAnswer answer={outcome} />}
+        {feedback && feedback.problem !== visibleFieldProblem && <div role="group" aria-label={label}>
+          {groups.length > 1 && <CardDescription>{label}</CardDescription>}
+          <ProblemDisplay problem={feedback.problem} busy={props.disabled || submitting}
+            actions={{ ...(props.reload && { reload: props.reload }), retry: () => void props.respond(feedback.input) }} />
+        </div>}
+      </Fragment>;
+    })}
     {noticeId && <CardDescription id={noticeId}>{translate(locale, "conversation.card.answerNotice")}</CardDescription>}
   </section>;
 }

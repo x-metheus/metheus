@@ -1276,6 +1276,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     }
     const displayCard: BotCardPart = {
       kind: "bot_card", id: surfaceId, summary, catalogVersion: 1, revision: 1,
+      ...(vector.card.responses && { responses: vector.card.responses as NonNullable<BotCardPart["responses"]> }),
       messages: [
         { version: "1.0", createSurface: { surfaceId, catalogId: "https://metheus.app/bot-card/v1" } },
         { version: "1.0", updateComponents: { surfaceId, components: displayComponents } },
@@ -1302,10 +1303,8 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       await act(async () => root.render(inEnglish(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
-          part.cards?.map(({ card, messageId, outcome }) => card.kind === "bot_card" && createElement(BotCard, {
-            key: card.id, card, messageId, outcome,
-            disabled: Boolean(feed.cardSubmissions.get(card.id)?.submitting), attempt: feed.cardSubmissions.get(card.id)?.request,
-            feedback: feed.cardResponseFeedback.get(card.id),
+          part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind === "bot_card" && createElement(BotCard, {
+            key: card.id, card, messageId, outcome, decisions, disabled: false,
             respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
           })));
       })))));
@@ -1335,6 +1334,78 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [invalid] }]));
         expect(Boolean(await render())).toBe(false);
       }
+      return;
+    }
+    if (vector.name === "independent actions") {
+      const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
+      const ship = button("Ship");
+      const hold = button("Hold");
+      const refresh = button("Refresh");
+      expect(container.ownerDocument.getElementById(refresh.getAttribute("aria-describedby")!)?.textContent).toContain("kept in the Conversation");
+      await act(async () => ship.click());
+      const first = receipt;
+      receipt = Promise.withResolvers<AgentMessage>();
+      await render();
+      expect(button("Hold").disabled).toBe(true);
+      expect(refresh.disabled).toBe(false);
+      await act(async () => refresh.click());
+      expect(submitted).toHaveLength(2);
+      await act(async () => {
+        first.reject(new Error("lost acknowledgment"));
+        receipt.reject(new DaemonError(400, { code: "card_text_invalid", message: "diagnostic" }));
+      });
+      await render();
+      expect(before!.querySelectorAll('[data-slot="alert"]')).toHaveLength(2);
+      expect(before!.querySelector('[role="group"][aria-label="Ship"]')?.textContent).toContain("Try again");
+      expect(before!.querySelector('[role="group"][aria-label="Refresh"]')?.textContent).toContain("Enter text");
+      expect(refresh.disabled).toBe(false);
+      expect(button("Hold").disabled).toBe(true);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => button("Try again").click());
+      expect(submitted[2]).toEqual(submitted[0]!);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "ship", groupId: "release" },
+        enteredValues: {}, botAuthored: { actionName: "deploy", label: "Ship" },
+      } };
+      receipt.resolve(response);
+      applyConversationFrame(feed, messageFrame("22", "2", response));
+      await render();
+      expect(before!.querySelectorAll('[data-slot="alert"]')).toHaveLength(1);
+      expect(before!.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("Ship");
+      expect(button("Hold")?.disabled ?? true).toBe(true);
+      expect(refresh.disabled).toBe(false);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => refresh.click());
+      const refreshed: AgentMessage = { ...answer, id: 12, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "refresh", groupId: "monitor" },
+        enteredValues: {}, botAuthored: { actionName: "poll", label: "Refresh" },
+      } };
+      await act(async () => receipt.resolve(refreshed));
+      await render();
+      expect(refresh.disabled).toBe(false);
+      expect(before!.querySelectorAll('[aria-label="Answered Bot Card"]')).toHaveLength(2);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => refresh.click());
+      expect(submitted).toHaveLength(5);
+      expect(submitted[4]?.requestId).not.toBe(submitted[3]?.requestId);
+      await act(async () => receipt.reject(new Error("lost acknowledgment")));
+      const snapshot = messageSnapshot([message, plain]);
+      const source = snapshot.items[0]!;
+      snapshot.items[0] = { ...source, kind: "message", message, settled: true, cardStates: [
+        { cardId: displayCard.id, groupId: "release", outcome: "skipped" },
+        { cardId: displayCard.id, groupId: "monitor", outcome: refreshed.cardResponse!, repeatRequestId: submitted[3]!.requestId },
+      ] };
+      reconcileConversationSnapshot(feed, snapshot);
+      await render();
+      expect(hold.disabled).toBe(true);
+      expect(before!.textContent).toContain("Skipped");
+      expect(before!.querySelectorAll('[data-slot="alert"]')).toHaveLength(1);
+      const latest = snapshot.items[0]!;
+      if (latest.kind === "message") latest.cardStates![1]!.repeatRequestId = submitted[4]!.requestId;
+      reconcileConversationSnapshot(feed, snapshot);
+      await render();
+      expect(before!.querySelectorAll('[data-slot="alert"]')).toHaveLength(0);
+      expect(button("Refresh").disabled).toBe(false);
       return;
     }
     if (vector.name === "empty templated list") {
@@ -1390,7 +1461,8 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       await act(async () => retry.click());
       expect(submitted).toHaveLength(2);
       expect(submitted[1]).toEqual(submitted[0]!);
-      const { values: _, ...selection } = action;
+      const { values: _, ...selected } = action;
+      const selection = { ...selected, groupId: "archive" };
       const response: AgentMessage = { ...answer, cardResponse: {
         card: { messageId: message.id, cardId: displayCard.id }, selection, enteredValues, botAuthored,
       } };
@@ -1429,7 +1501,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         ["pending", "Pending"], ["skipped", "Skipped"], [storedResponse, "Answered"],
       ] as const) {
         snapshot.items[0] = { ...opened, kind: "message", message: oldMessage,
-          settled: outcome !== "pending", cardStates: [{ cardId: oldCard.id, outcome }] };
+          settled: outcome !== "pending", cardStates: [{ cardId: oldCard.id, groupId: "archive", outcome }] };
         reconcileConversationSnapshot(feed, snapshot);
         const degraded = await render();
         expect(degraded?.textContent).toContain(summary);
@@ -1495,7 +1567,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(confirm.disabled).toBe(true);
       expect(field.disabled).toBe(true);
       const response: AgentMessage = { ...answer, cardResponse: {
-        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "cancel" },
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "cancel", groupId: "inventory" },
         enteredValues: { note: { value: "" } }, botAuthored: { actionName: "cancel", label: "Cancel" },
       } };
       receipt.resolve(response);
@@ -1535,14 +1607,15 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(button("Use stable").disabled).toBe(true);
       expect(button("Open docs").disabled).toBe(false);
       const response: AgentMessage = { ...answer, cardResponse: {
-        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "nightly" },
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "nightly", groupId: "channel" },
         enteredValues: {}, botAuthored: { actionName: "choose", label: "Use nightly" },
       } };
       applyConversationFrame(feed, messageFrame("22", "2", response));
       receipt.resolve(response);
       await render();
       expect(container.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("Use nightly");
-      expect(container.textContent).not.toContain("Use stable");
+      expect(button("Use stable").disabled).toBe(true);
+      expect(button("Open docs").disabled).toBe(false);
       expect(container.textContent).not.toContain(answer.text);
 
       reconcileConversationSnapshot(feed, messageSnapshot([message, plain]));
