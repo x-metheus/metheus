@@ -112,31 +112,25 @@ struct Catalog {
 struct ShowCard {
     components: Vec<ComponentInput>,
     data: Map<String, Value>,
-    /// Optional ordered replacements by component ID or data updates by JSON Pointer.
+    // Avoid repeating the component schema and enum in every model request.
+    // Serde still checks each update against SurfaceUpdate before staging.
+    /// Ordered {components} or {path, value} changes.
     #[serde(default)]
+    #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// One sentence describing what the card shows.
     summary: String,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum SurfaceUpdate {
-    Components {
-        /// Same shape as the top-level components.
-        #[schemars(with = "Vec<Map<String, Value>>")]
-        components: Vec<ComponentInput>,
-    },
-    Data {
-        path: String,
-        value: Value,
-    },
+    Components { components: Vec<ComponentInput> },
+    Data { path: String, value: Value },
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentInput {
-    /// Unique component ID. Use `root` for the card's entry point.
     id: String,
     #[schemars(schema_with = "component_names")]
     component: String,
@@ -165,7 +159,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a visual or interactive Bot Card rooted at 'root'. Pair Icon with Text. Use ask_question for simple choices or short answers.",
+        "Compose UI with unique IDs, starting at root. Pair Icons with Text.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -174,7 +168,7 @@ pub(super) fn register(app: &mut App) {
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Look up unfamiliar show_card properties or @call arguments by name. Reuse earlier definitions. No lookup for ask_question.",
+        "Look up missing show_card schemas by name. Skip for ask_question.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
