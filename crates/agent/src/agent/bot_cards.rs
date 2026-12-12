@@ -392,6 +392,8 @@ impl ShowCard {
                     input.check_directives(relative, Some(scope))?;
                     if input.component == "Button" {
                         actions::resolve(component, components, scope)?;
+                    } else if input.component == "Table" {
+                        input.check_table(scope)?;
                     }
                 }
                 Ok::<(), String>(())
@@ -441,20 +443,71 @@ impl ComponentInput {
                 }
             }
             "Table" => {
-                let headers = self.properties["headers"]
-                    .as_array()
-                    .expect("validated Table headers");
-                let rows = self.properties["rows"]
-                    .as_array()
-                    .expect("validated Table rows");
-                if rows
-                    .iter()
-                    .any(|row| row.as_array().expect("validated Table row").len() != headers.len())
-                {
-                    return Err("Each Table row must have one cell per header.".into());
+                for column in self.table_columns() {
+                    if ["field", "label"].iter().any(|key| {
+                        column[*key]
+                            .as_str()
+                            .is_none_or(|text| text.trim().is_empty())
+                    }) {
+                        return Err("Table columns need a nonblank field and label.".into());
+                    }
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn table_columns(&self) -> &[Value] {
+        self.properties["columns"]
+            .as_array()
+            .expect("validated Table columns")
+    }
+
+    fn check_table(&self, scope: DataScope<'_>) -> Result<(), String> {
+        let path = self.properties["rows"]["@path"]
+            .as_str()
+            .expect("validated Table binding");
+        let rows = scope
+            .pointer(path)
+            .and_then(Value::as_array)
+            .ok_or("Bind Table rows to an array of records.")?;
+        let columns = self.table_columns();
+        let key = self.properties.get("rowKey").and_then(Value::as_str);
+        let mut keys = HashSet::new();
+        for row in rows {
+            let row = row
+                .as_object()
+                .ok_or("Bind Table rows to an array of records.")?;
+            if let Some(key) = key
+                && !row
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.trim().is_empty() && keys.insert(id))
+            {
+                return Err("Table row keys must be unique nonempty strings.".into());
+            }
+            for column in columns {
+                let field = column["field"].as_str().expect("validated Table field");
+                let Some(value) = row.get(field).filter(|value| !value.is_null()) else {
+                    continue;
+                };
+                let valid = match column["format"].as_str() {
+                    Some("number" | "percent") => value.is_number(),
+                    Some("date") => value.as_str().is_some_and(|text| {
+                        text.len() == 10
+                            && text
+                                .parse::<chrono::NaiveDate>()
+                                .is_ok_and(|date| date.to_string() == text)
+                    }),
+                    _ => value.is_string(),
+                };
+                if !valid {
+                    return Err(format!(
+                        "Invalid Table cell for field '{field}'. Check its column format."
+                    ));
+                }
+            }
         }
         Ok(())
     }

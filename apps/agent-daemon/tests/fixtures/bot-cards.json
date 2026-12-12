@@ -89,13 +89,13 @@
     "name": "comparison tabs",
     "card": {
       "summary": "Plan comparison",
-      "data": { "planCount": 0 },
+      "data": { "planCount": 0, "plans": [{ "name": "Team", "seats": 10 }] },
       "components": [
         { "id": "root", "component": "Tabs", "properties": { "tabs": [{ "title": { "@path": "/planCount" }, "child": "overview" }, { "title": "Chart", "child": "chart" }] } },
         { "id": "overview", "component": "Column", "properties": { "children": ["status", "statusLabel", "comparison"] } },
         { "id": "status", "component": "Icon", "properties": { "name": "check" } },
         { "id": "statusLabel", "component": "Text", "properties": { "text": "Plans verified" } },
-        { "id": "comparison", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team", 10]] } },
+        { "id": "comparison", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Plan" }, { "field": "seats", "label": "Seats", "format": "number" }], "rows": { "@path": "/plans" } } },
         { "id": "chart", "component": "Image", "properties": { "url": "https://example.com/chart.png", "description": "Plan chart" } }
       ]
     }
@@ -125,9 +125,55 @@
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": "https://" } }] }
   },
   {
-    "name": "uneven table row",
-    "error": "one cell per header",
-    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team"]] } }] }
+    "name": "build table",
+    "card": {
+      "summary": "Builds",
+      "data": { "builds": [
+        { "id": "a", "name": "Alpha", "checks": 1000, "rate": 0.125, "date": "2026-12-01", "status": "Ready" },
+        { "id": "b", "name": "Beta", "checks": 10, "rate": null, "status": "Failed" },
+        { "id": "c", "name": "Gamma", "checks": 2, "status": "Failed" },
+        { "id": "d", "name": "Delta", "status": "Ready" }
+      ] },
+      "components": [{ "id": "root", "component": "Table", "properties": {
+        "rows": { "@path": "/builds" }, "rowKey": "id", "pageSize": 2,
+        "columns": [
+          { "field": "name", "label": "Build" },
+          { "field": "checks", "label": "Checks", "format": "number", "align": "end" },
+          { "field": "rate", "label": "Coverage", "format": "percent" },
+          { "field": "date", "label": "Completed", "format": "date" },
+          { "field": "status", "label": "Status", "format": "badge", "variant": "secondary", "align": "center" }
+        ]
+      } }]
+    }
+  },
+  {
+    "name": "empty table",
+    "card": { "summary": "Build queue", "data": { "items": [] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Build" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "blank table label",
+    "error": "nonblank",
+    "card": { "summary": "Invalid", "data": { "items": [] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "  " }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "nested table cell",
+    "error": "Invalid Table cell",
+    "card": { "summary": "Invalid", "data": { "items": [{ "name": { "child": "nested" } }] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Name" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "invalid table date",
+    "error": "Invalid Table cell",
+    "card": { "summary": "Invalid", "data": { "items": [{ "day": "2026-02-30" }] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "day", "label": "Date", "format": "date" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "duplicate table keys",
+    "error": "unique nonempty strings",
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }, { "id": "a" }] }, "components": [{ "id": "root", "component": "Table", "properties": { "rowKey": "id", "columns": [{ "field": "id", "label": "ID" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "unbound table rows",
+    "error": "array of records",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Name" }], "rows": { "@path": "/items" } } }] }
   },
   {
     "name": "unknown icon name",
