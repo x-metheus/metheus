@@ -9,7 +9,8 @@
 //!
 //! `op: "windows"` includes the discovered `revision`. Only return `windows` (an array
 //! of titles) while the requested Bot owns the screen and the revision still matches.
-//! The daemon never passes device credentials, paths or display selectors to this API.
+//! User work names paths on the Bot Computer only. Never pass daemon credentials,
+//! daemon file handles or display selectors to this API.
 
 //! For `stop` and `resume`, compare `revision` at dispatch, fence old requests
 //! including queued input, and install `next_revision`. Probe a paused screen with
@@ -20,6 +21,7 @@
 //! On resume drain human input before replying `available` with the new revision.
 
 mod control;
+pub mod work;
 pub use control::{Action, ControlError, Controls};
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,7 @@ enum State {
     Available {
         revision: Uuid,
         windows: Option<Vec<String>>,
+        result: Option<work::Output>,
     },
 }
 
@@ -133,7 +136,9 @@ impl BotComputer {
             .ok_or(BotComputerStatus::Paused)?;
         match reply {
             Some(State::Paused { .. }) => Err(BotComputerStatus::Paused),
-            Some(State::Available { revision, windows }) => Ok((revision, windows)),
+            Some(State::Available {
+                revision, windows, ..
+            }) => Ok((revision, windows)),
             _ => Err(BotComputerStatus::TemporarilyUnavailable),
         }
     }
@@ -154,14 +159,20 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
     use tokio::net::UnixStream;
 
     // Bound the entire exchange, including connect and partial or unterminated responses.
-    tokio::time::timeout(Duration::from_secs(1), async {
+    let (seconds, limit) = match request["op"].as_str() {
+        Some("shell") => (35, 256 * 1024),
+        Some("attach") => (5, 2 * 1024 * 1024),
+        Some("read" | "write" | "edit") => (5, 512 * 1024),
+        _ => (1, 64 * 1024),
+    };
+    tokio::time::timeout(Duration::from_secs(seconds), async {
         let mut stream = UnixStream::connect(socket).await.ok()?;
         stream
             .write_all(format!("{request}\n").as_bytes())
             .await
             .ok()?;
         let mut bytes = Vec::new();
-        BufReader::new(stream.take(64 * 1024))
+        BufReader::new(stream.take(limit))
             .read_until(b'\n', &mut bytes)
             .await
             .ok()?;

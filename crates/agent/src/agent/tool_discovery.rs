@@ -171,21 +171,19 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
-    pub(super) fn computer_access(&self) -> Option<super::bot_computer::Access> {
-        self.computer.filter(|_| {
-            self.loaded
-                .contains_key(&(Source::Builtin, super::bot_computer::WINDOWS.into()))
-        })
+    pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
+        self.computer
+            .filter(|_| self.loaded.contains_key(&(Source::Builtin, name.into())))
     }
 
     pub(super) fn update_computer(&mut self, access: Option<super::bot_computer::Access>) {
-        let name = super::bot_computer::WINDOWS;
+        use super::bot_computer::is_computer_tool;
         if self.computer != access {
-            self.reconcile(|tool| tool != name);
+            self.reconcile(|tool| !is_computer_tool(tool));
             self.computer = access;
         }
         if access.is_none() {
-            self.eligible.retain(|d| d.native.name != name);
+            self.eligible.retain(|d| !is_computer_tool(d.native.name));
         }
     }
 

@@ -31,7 +31,8 @@ def start_executor():
             user=12001, group=12001, extra_groups=[], pass_fds=(listener.fileno(),),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             env={"HOME": desktop, "USER": "desktop", "LOGNAME": "desktop", "LANG": "C.UTF-8",
-                 "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash"},
+                 "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash",
+                 "UV_PYTHON_INSTALL_DIR": "/opt/desktop/python"},
         )
     os.setuid(12000)
     return worker

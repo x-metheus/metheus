@@ -4,6 +4,7 @@ use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_daemon_core::{
     approvals::{Check, Proposal, ReviewArguments, Source},
+    attachments::Stored,
     bot_computer::BotComputer,
     store::Store,
 };
@@ -24,10 +25,17 @@ use super::{
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     recovery::Journal,
+    staged_reply::StagedReply,
     tool_discovery::{Loading, Native, Visibility},
 };
 
+pub(super) mod work;
+
 pub(super) const WINDOWS: &str = "bot_computer_windows";
+
+pub(super) fn is_computer_tool(name: &str) -> bool {
+    name == WINDOWS || work::operation(name).is_some()
+}
 
 #[derive(Resource)]
 pub(super) struct Computer(pub(super) BotComputer);
@@ -70,6 +78,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
         .add_observer(observed)
         .register_required_components::<Turn, Observations>()
         .add_systems(AgentPass, protect_results.in_set(GateSystems::After));
+    work::install(app);
     Native::shared(
         Loading::Deferred,
         WINDOWS,
@@ -93,10 +102,10 @@ struct Origin<'w, 's> {
 }
 
 impl Origin<'_, '_> {
-    fn resolve(&self, call: Entity, agent: Entity) -> Option<(Access, Option<Source>)> {
+    fn resolve(&self, call: Entity, agent: Entity, name: &str) -> Option<(Access, Option<Source>)> {
         let (&CallOf(turn), origin) = self.calls.get(call).ok()?;
         let (&TurnOf(owner), visibility) = self.turns.get(turn).ok()?;
-        let access = visibility.computer_access()?;
+        let access = visibility.computer_access(name)?;
         if owner != agent || owning_bot(owner, &self.agents)? != access.bot {
             return None;
         }
@@ -116,7 +125,7 @@ fn called(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, source)) = origin.resolve(called.call, called.agent) else {
+    let Some((access, source)) = origin.resolve(called.call, called.agent, WINDOWS) else {
         call.insert(Outcome::refused(UNAVAILABLE));
         return;
     };
@@ -128,7 +137,10 @@ fn called(
             .while_running(access.bot, access.control, attempt)
             .await
         {
-            Some(result) => result,
+            Some(result) => result.map(|windows| Observed {
+                text: serde_json::json!({"windows":windows}).to_string(),
+                attachment: None,
+            }),
             None => {
                 computer.wait_for_handback(access.bot).await;
                 Err(INTERRUPTED)
@@ -151,23 +163,32 @@ fn called(
 
 struct Observation {
     access: Access,
-    result: Result<Vec<String>, &'static str>,
+    result: Result<Observed, &'static str>,
+}
+
+struct Observed {
+    text: String,
+    attachment: Option<Stored>,
 }
 
 fn observed(
     ready: On<Add<Done<Observation>>>,
-    calls: Query<(&CallOf, &Done<Observation>, &ToolRequest), Without<Outcome>>,
-    mut turns: Query<(&mut Visibility, &mut Observations), Without<TurnOutcome>>,
+    mut calls: Query<(&CallOf, &mut Done<Observation>, &ToolRequest), Without<Outcome>>,
+    mut turns: Query<(&mut Visibility, &mut Observations, &Turn, &TurnOf), Without<TurnOutcome>>,
+    mut staged: Query<&mut StagedReply>,
     computer: Res<Computer>,
     mut commands: Commands,
 ) {
-    let Ok((&CallOf(turn), Done(observation), request)) = calls.get(ready.entity) else {
+    let Ok((&CallOf(turn), mut done, request)) = calls.get_mut(ready.entity) else {
         return;
     };
-    let Ok((mut visibility, mut observations)) = turns.get_mut(turn) else {
+    let observation = &mut done.0;
+    let Ok((mut visibility, mut observations, turn, &TurnOf(agent))) = turns.get_mut(turn) else {
         return;
     };
-    let outcome = if visibility.computer_access() != Some(observation.access) {
+    let outcome = if visibility.computer_access(request.call.function.name.as_str())
+        != Some(observation.access)
+    {
         Outcome::refused(UNAVAILABLE)
     } else if computer.0.automation_revision(observation.access.bot)
         != Some(observation.access.control)
@@ -175,13 +196,36 @@ fn observed(
         visibility.update_computer(None);
         Outcome::refused(INTERRUPTED)
     } else {
-        match &observation.result {
-            Ok(windows) => {
+        match &mut observation.result {
+            Ok(result) => {
+                if let Some(file) = result.attachment.take() {
+                    let stage = |staged: &mut StagedReply| {
+                        staged.attach_computer_file(
+                            turn.index,
+                            file,
+                            computer.0.clone(),
+                            observation.access,
+                        )
+                    };
+                    let attached = if let Ok(mut reply) = staged.get_mut(agent) {
+                        stage(&mut reply)
+                    } else {
+                        let mut reply = StagedReply::new(turn.index);
+                        let attached = stage(&mut reply);
+                        commands.entity(agent).insert(reply);
+                        attached
+                    };
+                    if !attached {
+                        commands
+                            .entity(ready.entity)
+                            .insert(Outcome::refused("Reply attachment limit reached."));
+                        return;
+                    }
+                }
                 observations
                     .0
                     .push((request.call.id.clone(), observation.access));
-                ToolResult::success(serde_json::json!({"windows":windows}).to_string().into())
-                    .into()
+                ToolResult::success(std::mem::take(&mut result.text).into()).into()
             }
             Err(message) => {
                 visibility.update_computer(None);
@@ -226,7 +270,7 @@ fn protect_results(
             };
             let expired = |part: &UserContent| {
                 part.as_tool_result().is_some_and(|result| {
-                    result.name.as_str() == WINDOWS && stale.contains(&&result.call)
+                    is_computer_tool(result.name.as_str()) && stale.contains(&&result.call)
                 })
             };
             if !content.iter().any(expired) {

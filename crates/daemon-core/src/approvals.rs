@@ -446,6 +446,37 @@ pub async fn settle_review(
     }
 }
 
+/// General user commands can change shared runtime defaults, even indirectly
+/// through scripts. Bind consent to this one operation, including its directory.
+pub async fn authorize_computer_work(
+    store: &Store,
+    bot: Uuid,
+    tool: &str,
+    operation: String,
+) -> Result<Option<Authorization>> {
+    let (revision, _, bot_name, _, _) = store.approval_context(bot, None).await?;
+    let event = Event {
+        id: Uuid::new_v4(),
+        bot,
+        bot_name,
+        target: "bot_computer".into(),
+        tool: tool.into(),
+        operation,
+        status: Status::Pending,
+        reason: activity_problems::problem(
+            Problem::ApprovalRequestUnverified,
+            "Confirm this operation on the shared Bot Computer.",
+        )
+        .into(),
+        resolution: None,
+        credential_detail: None,
+        outcome_unknown: None,
+    };
+    Ok(ask(store, event, Some(revision), Check::bot_exists(bot))
+        .await?
+        .then_some(Authorization::Once(revision)))
+}
+
 /// A read, Run All or a destination approval does not grant permission to move
 /// data. Ask once for this exact transfer, without sending its contents for review.
 pub async fn authorize_transfer(

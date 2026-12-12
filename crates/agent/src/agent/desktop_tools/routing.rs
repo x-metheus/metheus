@@ -127,7 +127,11 @@ impl<'a> Selection<'a> {
         function: &ToolFunction,
         devices: &[Device],
     ) -> bool {
-        if destination == Environment::Computer || self.single_environment().is_some() {
+        let name = function.name.as_str();
+        let computer_tool = super::computer_operation(name);
+        if (destination == Environment::Computer && computer_tool.is_none())
+            || self.single_environment().is_some()
+        {
             return true;
         }
         let matches = |scope: &str| {
@@ -142,6 +146,22 @@ impl<'a> Selection<'a> {
                 }
                 if target != destination {
                     return false;
+                }
+                if target == Environment::Computer
+                    && let Some(tool) = computer_tool
+                {
+                    let action = operation_tool(&clause).or_else(|| {
+                        let operation = clause.trim_start_matches("然后");
+                        let operation =
+                            ["在bot电脑上", "在bot 电脑上", "在bot电脑里", "在bot 电脑里"]
+                                .iter()
+                                .find_map(|prefix| operation.strip_prefix(prefix))
+                                .unwrap_or(operation);
+                        chinese_operation(operation).map(|(action, _)| action)
+                    });
+                    if action != Some(tool) {
+                        return false;
+                    }
                 }
                 if target == Environment::Workspace {
                     let tool = if function.name.as_str() == ATTACH_IMAGES {
@@ -159,7 +179,6 @@ impl<'a> Selection<'a> {
             }
             found
         };
-        let name = function.name.as_str();
         if name == ATTACH_IMAGES {
             return function
                 .arguments
@@ -173,8 +192,11 @@ impl<'a> Selection<'a> {
                     })
                 });
         }
-        source_scope(function, super::native_tool(name).unwrap_or(name))
-            .is_some_and(|scope| matches(&scope))
+        source_scope(
+            function,
+            super::native_tool(name).or(computer_tool).unwrap_or(name),
+        )
+        .is_some_and(|scope| matches(&scope))
     }
 
     pub(super) fn refusal(&self) -> &'static str {

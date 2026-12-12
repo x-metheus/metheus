@@ -1,0 +1,155 @@
+"""One bounded operation as the desktop user. No display or daemon environment."""
+
+import base64
+import ctypes
+import json
+import os
+from pathlib import Path
+import secrets
+import selectors
+import stat
+import signal
+import subprocess
+import sys
+import time
+
+
+stopping = False
+
+
+def stop(*_):
+    global stopping
+    stopping = True
+
+
+def reap():
+    # Linux reparents orphaned grandchildren to this dedicated subreaper, even
+    # if they started a new session. Do not acknowledge cleanup until ECHILD.
+    pid = os.getpid()
+    children = Path(f'/proc/{pid}/task/{pid}/children')
+    while True:
+        try:
+            if os.waitpid(-1, os.WNOHANG)[0]:
+                continue
+        except ChildProcessError:
+            return
+        for child in children.read_text().split():
+            try:
+                os.kill(int(child), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        # A fork concurrent with a kill can add another adopted child.
+        time.sleep(0.005)
+
+
+def shell(message):
+    # PR_SET_CHILD_SUBREAPER is per process. Never sweep by uid or kill another
+    # Bot's jobs. If adoption fails, refuse to start even a short command.
+    if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
+        raise OSError('subreaper unavailable')
+    cwd = Path(message.get('cwd') or '.')
+    if cwd.is_absolute() or '..' in cwd.parts or not cwd.resolve().is_relative_to(Path.home()):
+        raise ValueError('invalid directory')
+    deadline = time.monotonic() + 30
+    output = bytearray()
+    process = subprocess.Popen(['/bin/bash', '--noprofile', '--norc', '-c', message['command']],
+                               cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while not stopping and time.monotonic() < deadline:
+                if selector.select(0.05):
+                    chunk = os.read(process.stdout.fileno(), 8192)
+                    if chunk:
+                        output.extend(chunk)
+                        if len(output) > 32768:
+                            return None
+                        continue
+                    selector.unregister(process.stdout)
+                if process.poll() is not None and not selector.get_map():
+                    return dict(kind='shell', exit_code=process.returncode, output=output.decode())
+    finally:
+        process.stdout.close()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        try:
+            reap()
+        except OSError as error:
+            raise RuntimeError('unable to confirm child cleanup') from error
+
+
+def read_file(name, limit):
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as file:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('not a regular file')
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('file too large')
+    return data
+
+
+def files(message):
+    path = Path(message['path'])
+    if path.is_absolute() or '..' in path.parts or not path.name:
+        return None
+    # This helper owns its cwd. Pin each directory before opening the next
+    # component so a concurrent symlink replacement cannot redirect a read.
+    for directory in path.parts[:-1]:
+        fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fchdir(fd)
+        finally:
+            os.close(fd)
+    name, op = path.name, message['op']
+    limit = 64 * 1024
+    if op == 'attach':
+        return dict(kind=op, data=base64.b64encode(read_file(name, 1024 * 1024)).decode())
+    if op == 'read':
+        return dict(kind=op, content=read_file(name, limit).decode())
+    if op == 'write':
+        data = message['content'].encode()
+    elif op == 'edit':
+        original = read_file(name, limit).decode()
+        old = message['old_text']
+        if not old or original.count(old) != 1:
+            return None
+        data = original.replace(old, message['new_text']).encode()
+    else:
+        return None
+    if len(data) > limit:
+        return None
+    try:
+        mode = os.lstat(name).st_mode
+        if not stat.S_ISREG(mode):
+            return None
+    except FileNotFoundError:
+        mode = 0o600
+    temporary = '.metheus-' + secrets.token_hex(16)
+    with open(temporary, 'xb') as file:
+        try:
+            file.write(data)
+            file.flush()
+            os.fchmod(file.fileno(), mode & 0o700)
+            if stopping:
+                return None
+            os.replace(temporary, name)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    if read_file(name, limit) != data:
+        return None
+    return dict(kind=op, bytes=len(data))
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, stop)
+    message = json.load(sys.stdin)
+    result = None
+    try:
+        if not stopping:
+            result = shell(message) if message['op'] == 'shell' else files(message)
+    except (ValueError, OSError):
+        pass
+    print(json.dumps(None if stopping else result))

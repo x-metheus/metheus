@@ -6,6 +6,8 @@
 !apps/metheus/src-tauri/Cargo.toml
 !deploy/agent-daemon/haproxy.cfg
 !deploy/agent-daemon/serve.py
+!deploy/agent-daemon/runtimes.py
+!deploy/agent-daemon/work.py
 !deploy/agent-daemon/screens.py
 !deploy/agent-daemon/display.py
 !deploy/agent-daemon/pair-device
