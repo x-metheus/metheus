@@ -69,6 +69,7 @@
     "name": "local list functions",
     "card": {
       "summary": "Ranked choices", "data": { "items": ["Tea", "Coffee"], "note": "Hot" },
+      "responses": [{ "componentId": "send", "groupId": "send", "blocking": true, "lifetime": "single_use" }],
       "components": [
         { "id": "root", "component": "Column", "properties": { "children": ["items", "positions", "note", "preview", "send"] } },
         { "id": "items", "component": "List", "properties": { "children": { "componentId": "item", "path": "/items" } } },

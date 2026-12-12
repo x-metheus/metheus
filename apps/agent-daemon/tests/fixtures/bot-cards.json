@@ -290,7 +290,8 @@
     "name": "whole data model in nested action context",
     "schemaError": false,
     "error": "entire data model",
-    "card": { "summary": "Invalid", "data": { "unrelated": "Private default" }, "components": [
+    "card": { "summary": "Invalid", "data": { "unrelated": "Private default" },
+      "responses": [{ "componentId": "root", "groupId": "submit", "blocking": true, "lifetime": "single_use" }], "components": [
       { "id": "root", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "submit", "context": { "copy": { "@path": "" } } } } } },
       { "id": "label", "component": "Text", "properties": { "text": "Submit" } }
     ] }
