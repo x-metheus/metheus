@@ -69,6 +69,16 @@ pub(crate) async fn complete_linux_verification(daemon: &Daemon, bot: &str, requ
     control.expect("controlled").await;
     let frame = control.events.until("frame").await;
     assert!(frame["jpeg"].as_str().unwrap().starts_with("/9j/"));
+    // Opening a tab focuses the address bar. Click the verification field
+    // covering the middle of the screen, just as a viewer must do.
+    for pressed in [true, false] {
+        let response = http_client().post(&control.url).bearer_auth(&control.token)
+            .json(&json!({
+                "connection": control.state["connection"], "revision": control.state["revision"],
+                "action":"event", "event":{"kind":"button", "button":1, "x":640, "y":400, "pressed":pressed}
+            })).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
     assert_eq!(control.change("input").await, StatusCode::NO_CONTENT);
     assert_eq!(control.change("handback").await, StatusCode::ACCEPTED);
     control.expect("handing_back").await;
