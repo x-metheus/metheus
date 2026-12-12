@@ -219,6 +219,8 @@ pub enum ReviewArguments {
     },
     PublicWeb(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
+    WorkspaceWrite(crate::host_tools::WorkspaceWrite),
+    WorkspaceShell(crate::host_tools::WorkspaceShell),
     DaemonHost(Value),
 }
 
@@ -285,7 +287,10 @@ pub fn bypasses_review(settings: &Settings, proposal: &Proposal) -> bool {
     settings.mode == Mode::RunAll
         && matches!(
             &proposal.arguments,
-            ReviewArguments::DaemonHost(_) | ReviewArguments::WorkspaceEdit(_)
+            ReviewArguments::DaemonHost(_)
+                | ReviewArguments::WorkspaceEdit(_)
+                | ReviewArguments::WorkspaceWrite(_)
+                | ReviewArguments::WorkspaceShell(_)
         )
 }
 

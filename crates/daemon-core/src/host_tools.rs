@@ -3,10 +3,11 @@
 mod credential_files;
 pub mod shell;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
-use metheus_local_tools::EditArgs;
+use metheus_local_tools::{EditArgs, ShellArgs, WriteArgs};
 use serde_json::{Map, Value};
 
 pub use self::credential_files::CredentialFiles;
@@ -19,6 +20,77 @@ pub const WRITE: &str = "write";
 pub const SHELL: &str = "shell";
 pub const NAMES: [&str; 4] = [READ, EDIT, WRITE, SHELL];
 
+pub(crate) fn default_shell_directory(cwd: &str) -> bool {
+    matches!(cwd, "" | "." | "./")
+}
+
+fn valid_file_path(path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|path| !path.is_empty() && !path.contains('\0'))
+}
+
+/// A shell command relative to the Agent Workspace. Resolve its directory
+/// again at dispatch, after approval, before running the process.
+#[derive(Clone)]
+pub struct WorkspaceShell(Arc<ShellArgs>);
+
+impl WorkspaceShell {
+    pub fn new(mut args: ShellArgs) -> Result<Self> {
+        ensure!(
+            args.timeout_secs != Some(0),
+            "timeout_secs must be at least 1; leave it out to wait until the command ends"
+        );
+        ensure!(!args.command.contains('\0'), "Invalid shell command.");
+        if let Some(cwd) = &args.cwd {
+            let cwd = cwd
+                .to_str()
+                .filter(|cwd| !cwd.contains('\0'))
+                .ok_or_else(|| anyhow::anyhow!("Invalid shell working directory."))?;
+            if default_shell_directory(cwd) {
+                args.cwd = None;
+            }
+        }
+        Ok(Self(Arc::new(args)))
+    }
+
+    pub fn args(&self) -> &ShellArgs {
+        &self.0
+    }
+
+    pub fn directory(&self) -> &Path {
+        self.0.cwd.as_deref().unwrap_or_else(|| Path::new("."))
+    }
+
+    pub fn into_args(self, directory: PathBuf) -> ShellArgs {
+        ShellArgs {
+            cwd: Some(directory),
+            ..Arc::unwrap_or_clone(self.0)
+        }
+    }
+}
+
+/// A validated full-file replacement shared by review, recovery and execution.
+#[derive(Clone)]
+pub struct WorkspaceWrite(Arc<WriteArgs>);
+
+impl WorkspaceWrite {
+    pub fn new(args: WriteArgs) -> Result<Self> {
+        ensure!(
+            valid_file_path(&args.path),
+            "The write needs a valid path in the Agent Workspace."
+        );
+        Ok(Self(Arc::new(args)))
+    }
+
+    pub fn args(&self) -> &WriteArgs {
+        &self.0
+    }
+
+    pub fn into_args(self) -> WriteArgs {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
 /// An edit checked independently of the target's current contents. Approval
 /// and recovery share this immutable batch until execution takes ownership.
 #[derive(Clone)]
@@ -27,9 +99,7 @@ pub struct WorkspaceEdit(Arc<EditArgs>);
 impl WorkspaceEdit {
     pub fn new(args: EditArgs) -> Result<Self> {
         ensure!(
-            args.path
-                .to_str()
-                .is_some_and(|path| !path.is_empty() && !path.contains('\0')),
+            valid_file_path(&args.path),
             "The edit needs a valid path in the Agent Workspace."
         );
         args.validate_replacements()?;

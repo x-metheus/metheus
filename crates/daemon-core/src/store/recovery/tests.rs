@@ -1,9 +1,28 @@
 use chrono::{Duration, Utc};
+use metheus_local_tools::{ShellArgs, WriteArgs};
 use serde_json::json;
 
 use super::*;
+use crate::host_tools::{WorkspaceShell, WorkspaceWrite};
 use crate::store::History;
 use crate::store::scheduled_tasks::Report;
+
+fn write(path: &str) -> WorkspaceWrite {
+    WorkspaceWrite::new(WriteArgs {
+        path: path.into(),
+        content: "sample private payload".into(),
+    })
+    .unwrap()
+}
+
+fn shell(cwd: Option<&str>, timeout_secs: Option<u64>) -> WorkspaceShell {
+    WorkspaceShell::new(ShellArgs {
+        command: "update-report".into(),
+        cwd: cwd.map(Into::into),
+        timeout_secs,
+    })
+    .unwrap()
+}
 
 #[tokio::test]
 async fn effect_storage_errors_preserve_the_cause_and_hide_it_from_diagnostics() {
@@ -281,12 +300,10 @@ async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_comp
         let store = store.clone();
         async move {
             store
-                .prepare_effect(
+                .prepare_workspace_write(
                     bot,
                     Some(ReceiptOwner::ScheduledRun(run)),
-                    EffectScope::Daemon,
-                    "write".into(),
-                    json!({"path":"report"}),
+                    &write("report"),
                 )
                 .await
                 .unwrap()
@@ -374,14 +391,10 @@ async fn scheduled_receipts_clear_on_both_terminal_outcomes() {
             .run
             .unwrap();
         let owner = ReceiptOwner::ScheduledRun(run.id);
-        let prepare = |path| {
-            store.prepare_effect(
-                bot,
-                Some(owner),
-                EffectScope::Daemon,
-                "write".into(),
-                json!({"path": path}),
-            )
+        let prepare = async |path| {
+            store
+                .prepare_workspace_write(bot, Some(owner), &write(path))
+                .await
         };
         let completed = prepare("report")
             .await
@@ -437,15 +450,8 @@ async fn dispatch_distinguishes_running_and_unknown_and_records_only_clean_effec
     let bot = store.create_bot("Worker".into()).await.unwrap().id;
     let turn = Uuid::new_v4();
     let owner = ReceiptOwner::Turn(turn);
-    let prepare = || {
-        store.prepare_effect(
-            bot,
-            Some(owner),
-            EffectScope::Daemon,
-            "write".into(),
-            json!({"path":"/workspace/report", "content":"sample private payload"}),
-        )
-    };
+    let report = write("/workspace/report");
+    let prepare = || store.prepare_workspace_write(bot, Some(owner), &report);
     let permit = prepare().await.unwrap();
     let raced = prepare().await.unwrap();
     let original = permit.reserve(&store, |_| Ok(true)).await.unwrap();
@@ -457,6 +463,20 @@ async fn dispatch_distinguishes_running_and_unknown_and_records_only_clean_effec
         raced.reserve(&store, |_| Ok(true)).await.err(),
         Some(DispatchError::AlreadyRunning)
     ));
+    let changed = WorkspaceWrite::new(WriteArgs {
+        path: report.args().path.clone(),
+        content: "sample private payload\n".into(),
+    })
+    .unwrap();
+    for distinct in [write("/workspace/other"), changed] {
+        assert!(
+            !store
+                .prepare_workspace_write(bot, Some(owner), &distinct)
+                .await
+                .unwrap()
+                .requires_confirmation()
+        );
+    }
     // Dropping the serving future can happen between the external write and its result.
     drop(original);
     assert!(matches!(
@@ -514,8 +534,8 @@ async fn filesystem_approval_check_runs_before_locking_the_store_for_dispatch() 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
     let bot = store.create_bot("Worker".into()).await.unwrap().id;
-    let prepare =
-        || store.prepare_effect(bot, None, EffectScope::Daemon, "write".into(), json!({}));
+    let report = write("report");
+    let prepare = || store.prepare_workspace_write(bot, None, &report);
     let check = |current| {
         let store = store.clone();
         Check::database(|_| Ok(true)).with_filesystem(move || {
@@ -559,17 +579,29 @@ async fn filesystem_approval_check_runs_before_locking_the_store_for_dispatch() 
 }
 
 #[tokio::test]
-async fn raw_workspace_edits_cannot_obtain_a_dispatch_permit() {
+async fn raw_builtin_mutations_cannot_obtain_a_dispatch_permit() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
     let bot = store.create_bot("Worker".into()).await.unwrap().id;
-    let arguments = json!({"path":"report.txt", "edits":[]});
-    assert!(
-        store
-            .prepare_effect(bot, None, EffectScope::Daemon, "edit".into(), arguments)
-            .await
-            .is_err()
-    );
+    for (scope, name) in [
+        (EffectScope::Daemon, "edit"),
+        (EffectScope::Daemon, "write"),
+        (EffectScope::Daemon, "shell"),
+        (
+            EffectScope::Http {
+                binding_fingerprint: [0; 32],
+            },
+            "http_request",
+        ),
+    ] {
+        assert!(
+            store
+                .prepare_effect(bot, None, scope, name.into(), json!({}))
+                .await
+                .is_err(),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -638,107 +670,188 @@ async fn workspace_edit_guards_distinguish_path_text_order_and_replacement_scope
 }
 
 #[tokio::test]
-async fn equivalent_shell_arguments_share_in_flight_and_unknown_guards() {
-    use super::dispatch::{DispatchError, Settlement};
+async fn http_receipts_keep_the_request_and_credential_bindings_private() {
+    use super::dispatch::{HttpMutation, Settlement};
+    use std::collections::BTreeMap;
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
     let bot = store.create_bot("Worker".into()).await.unwrap().id;
-    let prepare =
-        |arguments| store.prepare_effect(bot, None, EffectScope::Daemon, "shell".into(), arguments);
-    let omitted = json!({"command": "update-report"});
-    let explicit =
-        json!({"command": "update-report", "credentials": [], "cwd": ".", "timeout_secs": null});
-    let original = prepare(explicit.clone())
+    let owner = ReceiptOwner::Turn(Uuid::new_v4());
+    let url = "https://private.example/report";
+    let credentials = [format!("vault:{}", Uuid::new_v4())];
+    let headers = BTreeMap::from([(
+        "Authorization".into(),
+        format!("Bearer {{{{secret:{}.token}}}}", credentials[0]),
+    )]);
+    let query = BTreeMap::from([("account".into(), "private-account".into())]);
+    let request = HttpMutation {
+        method: &reqwest::Method::POST,
+        destination: &url::Url::parse(url).unwrap(),
+        url,
+        headers: &headers,
+        query: &query,
+        body: Some("private-payload"),
+        credentials: &credentials,
+    };
+    store
+        .prepare_http_mutation(bot, Some(owner), request)
         .await
+        .unwrap()
+        .reserve(&store, |_| Ok(true))
+        .await
+        .unwrap()
+        .settle(Settlement::Completed)
+        .await
+        .unwrap();
+    drop(store);
+    Store::open(file.path())
+        .unwrap()
+        .with_connection(move |db| {
+            let receipts = effect_receipts(db, bot, owner)?;
+            assert_eq!(receipts.len(), 1);
+            let effect = &receipts[0].effect;
+            assert_eq!(effect.operation(), "http_request");
+            let stored = serde_json::to_string(effect)?;
+            for value in [
+                "private.example",
+                "Authorization",
+                "private-account",
+                "private-payload",
+                &credentials[0],
+            ] {
+                assert!(!stored.contains(value));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn target_device_shell_guards_isolate_device_and_ordered_field_bindings() {
+    use super::dispatch::{DispatchError, Settlement};
+    use crate::credential_attachments::Attachment;
+    use metheus_protocol::target_device::{Operation, ShellArgs};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let device = Uuid::new_v4();
+    let operation = Operation::Shell(ShellArgs {
+        command: "update-report".into(),
+        cwd: Some("Documents".into()),
+        timeout_secs: Some(30),
+    });
+    let handle = format!("vault:{}", Uuid::new_v4());
+    let fields = ["token", "account"].map(|field| Attachment {
+        handle: handle.clone(),
+        field: field.into(),
+    });
+    let prepare = async |device, fields: &[Attachment]| {
+        store
+            .prepare_desktop_effect(bot, None, device, &operation, fields)
+            .await
+    };
+    let running = prepare(device, &fields)
+        .await
+        .unwrap()
         .unwrap()
         .reserve(&store, |_| Ok(true))
         .await
         .unwrap();
     assert!(matches!(
-        prepare(omitted.clone()).await,
+        prepare(device, &fields).await,
         Err(DispatchError::AlreadyRunning)
     ));
-    original.settle(Settlement::Unknown).await.unwrap();
+    let mut reversed = fields.clone();
+    reversed.reverse();
+    for (target, credentials) in [
+        (Uuid::new_v4(), fields.as_slice()),
+        (device, &reversed),
+        (device, &[]),
+    ] {
+        assert!(
+            !prepare(target, credentials)
+                .await
+                .unwrap()
+                .unwrap()
+                .requires_confirmation()
+        );
+    }
+    running.settle(Settlement::Unknown).await.unwrap();
     assert!(matches!(
-        prepare(omitted).await,
+        prepare(device, &fields).await,
         Err(DispatchError::OutcomeUnknown)
     ));
-    let repeat = prepare(explicit).await.unwrap();
+}
+
+#[tokio::test]
+async fn equivalent_shell_arguments_share_in_flight_and_unknown_guards_across_restart() {
+    use super::dispatch::{DispatchError, Settlement};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let original = store
+        .prepare_workspace_shell(bot, None, &shell(Some("."), None), &[])
+        .await
+        .unwrap()
+        .reserve(&store, |_| Ok(true))
+        .await
+        .unwrap();
+    for cwd in [None, Some(""), Some("./")] {
+        assert!(matches!(
+            store
+                .prepare_workspace_shell(bot, None, &shell(cwd, None), &[])
+                .await,
+            Err(DispatchError::AlreadyRunning)
+        ));
+    }
+    for distinct in [
+        shell(Some("elsewhere"), None),
+        shell(None, Some(1)),
+        WorkspaceShell::new(ShellArgs::new("other")).unwrap(),
+    ] {
+        assert!(
+            !store
+                .prepare_workspace_shell(bot, None, &distinct, &[])
+                .await
+                .unwrap()
+                .requires_confirmation()
+        );
+    }
+    // Keep the original reservation idle through recovery. Dropping it earlier
+    // would schedule a competing cancellation write from the old Store.
+    let restarted = Store::open(file.path()).unwrap();
+    let command = shell(None, None);
+    let prepare = || restarted.prepare_workspace_shell(bot, None, &command, &[]);
+    assert!(matches!(
+        prepare().await,
+        Err(DispatchError::OutcomeUnknown)
+    ));
+    let repeat = prepare().await.unwrap();
     assert!(repeat.requires_confirmation());
     repeat
-        .reserve(&store, |_| Ok(true))
+        .reserve(&restarted, |_| Ok(true))
         .await
         .unwrap()
         .settle(Settlement::Rejected)
         .await
         .unwrap();
     assert!(matches!(
-        prepare(json!({"command": "update-report"})).await,
+        prepare().await,
         Err(DispatchError::OutcomeUnknown)
     ));
-    assert!(
-        !prepare(json!({"command": "update-report", "cwd": "elsewhere"}))
-            .await
-            .unwrap()
-            .requires_confirmation()
-    );
-}
+    drop(restarted);
 
-#[tokio::test]
-async fn shell_dispatch_preserves_guards_and_receipts_already_keyed_with_explicit_defaults() {
-    use super::dispatch::DispatchError;
-
-    let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
-    let bot = store.create_bot("Worker".into()).await.unwrap().id;
-    let owner = ReceiptOwner::Turn(Uuid::new_v4());
-    let arguments = json!({"command": "update-report"});
-    let guard = GuardId {
-        bot,
-        call: Uuid::new_v4(),
-    };
-    store.with_connection(move |db| {
-        let tx = db.transaction()?;
-        let key = fingerprint_key(&tx)?;
-        let legacy = fingerprint_effect(&key, EffectScope::Daemon, "shell", json!({
-            "command": "update-report", "credentials": [], "cwd": null, "timeout_secs": null,
-        }))?;
-        insert_guard(&tx, guard, &legacy, None, GuardState::OutcomeUnknown)?;
-        record_effect_receipt(&tx, bot, owner, &EffectReceipt { effect: legacy.clone(), completed_at: 10 })?;
-        require_confirmation(&tx, bot, owner, &legacy)?;
-        let canonical = effect_key(&tx, EffectScope::Daemon, "shell", json!({"command": "update-report"}))?;
-        record_effect_receipt(&tx, bot, owner, &EffectReceipt { effect: canonical, completed_at: 20 })?;
-        tx.commit()?;
-        Ok(())
-    }).await.unwrap();
-
-    let prepare = || {
-        store.prepare_effect(
-            bot,
-            Some(owner),
-            EffectScope::Daemon,
-            "shell".into(),
-            arguments.clone(),
-        )
-    };
+    let prepare = || store.prepare_workspace_shell(bot, None, &command, &[]);
     assert!(matches!(
         prepare().await,
         Err(DispatchError::OutcomeUnknown)
     ));
-    store
-        .with_connection(move |db| {
-            let tx = db.transaction()?;
-            assert!(clear_guard(&tx, guard)?);
-            let receipts = effect_receipts(&tx, bot, owner)?;
-            assert_eq!(receipts.len(), 1);
-            assert_eq!(receipts[0].completed_at, 10);
-            tx.commit()?;
-            Ok(())
-        })
-        .await
-        .unwrap();
     assert!(prepare().await.unwrap().requires_confirmation());
+    drop(original);
 }
 
 #[tokio::test]
@@ -764,15 +877,8 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
     })).unwrap()).await.unwrap()).unwrap();
     let handle = saved["handle"].as_str().unwrap();
     let revision = saved["revision"].as_i64().unwrap();
-    let prepare = || {
-        store.prepare_effect(
-            bot,
-            None,
-            EffectScope::Daemon,
-            "shell".into(),
-            json!({"command":"update-report"}),
-        )
-    };
+    let command = shell(None, None);
+    let prepare = || store.prepare_workspace_shell(bot, None, &command, &[]);
     prepare()
         .await
         .unwrap()

@@ -5,10 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use metheus_credential_redaction::Scrubber;
-use metheus_local_tools::ShellArgs;
-use rig_core::tool::{
-    ExitStatus, Tool, ToolContext, ToolErrorKind, ToolExecutionError, args_schema,
-};
+use rig_core::tool::{Tool, ToolContext, ToolExecutionError, args_schema};
 use rig_harness::prelude::CallPlace;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -19,7 +16,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::resolve;
-use super::shell::{publish, shell_error};
+use super::shell::{publish, settlement, shell_error};
 use crate::agent::AbortOnDrop;
 use crate::agent::tool_errors::{dispatch_error, protection_error, reference_error};
 use metheus_daemon_core::activity_problems::{EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL};
@@ -30,8 +27,8 @@ use metheus_daemon_core::ephemeral_credentials::{
 };
 use metheus_daemon_core::host_tools::{CredentialFiles, SHELL, UNATTENDED, shell};
 use metheus_daemon_core::store::Store;
+use metheus_daemon_core::store::recovery::ReceiptOwner;
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, Settlement};
-use metheus_daemon_core::store::recovery::{EffectScope, ReceiptOwner};
 use metheus_daemon_core::store::vault::{
     References, ResolvedCredential, SavedRevisions, VaultStore,
 };
@@ -64,7 +61,6 @@ pub(crate) struct CredentialShell {
     pub(crate) scope: Option<CredentialScope>,
     pub(crate) unattended: bool,
     pub(crate) owner: Option<ReceiptOwner>,
-    pub(crate) arguments: Value,
     pub(crate) files: Option<CredentialFiles>,
 }
 
@@ -87,18 +83,12 @@ impl Tool for CredentialShell {
         context: &mut ToolContext,
         args: Args,
     ) -> Result<String, ToolExecutionError> {
-        let Args {
-            command,
-            cwd,
-            timeout_secs,
-            credentials,
-        } = args;
         if self.place.overlaid {
             return Err(ToolExecutionError::refused(
                 "Shell cannot run in a Workspace overlay.",
             ));
         }
-        if credentials.is_empty() {
+        if args.credentials.is_empty() {
             return Err(ToolExecutionError::invalid_args(
                 "Expected credential attachments.",
             ));
@@ -115,15 +105,11 @@ impl Tool for CredentialShell {
                 ));
         }
         let files = self.files.as_ref().ok_or_else(files_unavailable)?;
-        if timeout_secs == Some(0) {
-            return Err(ToolExecutionError::invalid_args(
-                "timeout_secs must be at least 1; leave it out to wait until the command ends",
-            ));
-        }
+        let (command, credentials) = args.into_shell()?;
         let references = references(&credentials).map_err(reference_error)?;
-        let path = PathBuf::from(cwd.as_deref().unwrap_or("."));
+        let path = command.directory().to_owned();
         let canonical = resolve(&self.place, &path)?;
-        let operation = format!("{canonical:?}\n{command}");
+        let operation = format!("{canonical:?}\n{}", command.args().command);
         let approved = self.clone();
         let checked_path = path.clone();
         let dispatch_path = path.clone();
@@ -131,13 +117,7 @@ impl Tool for CredentialShell {
         let task = self.runtime.spawn(async move {
             let effect = approved
                 .store
-                .prepare_effect(
-                    approved.bot,
-                    approved.owner,
-                    EffectScope::Daemon,
-                    SHELL.into(),
-                    approved.arguments.clone(),
-                )
+                .prepare_workspace_shell(approved.bot, approved.owner, &command, &credentials)
                 .await
                 .map_err(|error| dispatch_error(&error))?;
             approved
@@ -150,10 +130,10 @@ impl Tool for CredentialShell {
                     effect.requires_confirmation(),
                 )
                 .await
-                .map(|resolved| (credentials, resolved, effect))
+                .map(|resolved| (command, credentials, resolved, effect))
         });
         let _abort = AbortOnDrop(task.abort_handle());
-        let (credentials, (resolved, revisions), effect) =
+        let (command, credentials, (resolved, revisions), effect) =
             task.await.map_err(|_| approval_unavailable())??;
         if resolve(&self.place, &path)? != canonical {
             return Err(ToolExecutionError::refused(
@@ -211,19 +191,14 @@ impl Tool for CredentialShell {
             .map_err(|_| approval_unavailable())?
             .map_err(|error| dispatch_error(&error))?;
         let place = self.place.clone();
+        let timeout_secs = command.args().timeout_secs;
         let execution = self.runtime.spawn(async move {
             // The process future owns the lease through cancellation and output capture.
             let _lease = lease;
             if !resolve(&place, &path).is_ok_and(|current| current == canonical) {
                 return Err(DispatchError::Stale);
             }
-            Ok(shell
-                .run(ShellArgs {
-                    command,
-                    cwd: Some(canonical),
-                    timeout_secs,
-                })
-                .await)
+            Ok(shell.run(command.into_args(canonical)).await)
         });
         let _abort = AbortOnDrop(execution.abort_handle());
         let run = match execution
@@ -243,25 +218,7 @@ impl Tool for CredentialShell {
         let output = run
             .map_err(shell_error)
             .and_then(|run| publish(context, run, timeout_secs));
-        let settlement = match &output {
-            Ok(_)
-                if matches!(
-                    context.result::<ExitStatus>(),
-                    Ok(Some(ExitStatus::Exited(_)))
-                ) =>
-            {
-                Settlement::Completed
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied
-                ) =>
-            {
-                Settlement::Rejected
-            }
-            _ => Settlement::Unknown,
-        };
+        let settlement = settlement(context, &output);
         let settle = self.runtime.spawn(reservation.settle(settlement));
         settle
             .await
