@@ -276,13 +276,13 @@ pub(super) fn is_detached(db: &Connection, bot: Uuid, run: Uuid) -> rusqlite::Re
 impl Store {
     /// Check that a queued Precheck has not been cancelled before dispatch.
     pub fn precheck_is_active(&self, run: Uuid) -> Result<bool> {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         Ok(is_checking(&db.connection, run, None)?)
     }
 
     /// Recheck durable eligibility at Rig's Action spawn gate.
     pub fn precheck_action_is_active(&self, run: Uuid) -> Result<bool> {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         Ok(db.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM scheduled_precheck_runs WHERE id = ?1 AND stage = 'action')",
             [run.as_bytes()],

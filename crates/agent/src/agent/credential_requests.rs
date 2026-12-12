@@ -1,5 +1,6 @@
 //! The interactive tool and its Rig call lifetime.
 
+use super::tool_discovery::{Loading, Native};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
@@ -12,7 +13,7 @@ use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools, owning_bot};
+use super::conversation::{BotAgent, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
@@ -29,10 +30,18 @@ pub(super) use metheus_daemon_core::credential_requests::TOOL as NAME;
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
 
 pub(super) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(NAME);
+    Native::shared(
+        Loading::Deferred,
+        NAME,
+        "Ask the user to enter or choose a credential securely",
+    )
+    .aliases(&[
+        "one-time credential",
+        "request a secret",
+        "请求凭据",
+        "一次性密钥",
+    ])
+    .register(app);
     app.add_open_tool(
         NAME,
         "Pause for the user to enter a one-time credential, save one to the Credential Vault or choose a saved one. \

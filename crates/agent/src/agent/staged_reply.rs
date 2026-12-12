@@ -22,7 +22,9 @@ pub(super) const CARD_TOOLS: &[&str] = &[
 ];
 
 const REPLY_GUIDANCE: &str = "Honor this turn's format. Prefer the simplest fit. Keep code, diffs, static tables, \
-    standalone images and attachments native. Simple follow-ups in prose. One submission path per decision, unrelated ones separate. \
+    standalone images and attachments native. Simple follow-ups in prose. Use tool_search to load ask_question for choices or short answers, \
+    show_card for charts, record actions or coordinated inputs, card_components only for missing schemas or examples. \
+    One submission path per decision, unrelated ones separate. \
     Block only for necessary input. Offer useful visuals and only feasible, permitted actions (usually 1–3 suggestions, one primary per group). \
     Use dedicated approvals and credential requests. State missing data, known timestamps, staleness and estimate basis. \
     Label simulated data and use it only for explicitly requested examples or prototypes. \

@@ -207,7 +207,7 @@ async fn offline_backup_restores_only_one_active_deployment() {
         StatusCode::UNAUTHORIZED
     );
     let rotated_client = unauthenticated_client();
-    let conversation: Value = rotated_client
+    let snapshot: Value = rotated_client
         .get(&endpoint)
         .bearer_auth(&token)
         .send()
@@ -218,7 +218,10 @@ async fn offline_backup_restores_only_one_active_deployment() {
         .json()
         .await
         .unwrap();
-    assert_eq!(conversation, restored_conversation);
+    assert_eq!(
+        Daemon::conversation_from_snapshot(&snapshot),
+        restored_conversation
+    );
     let saved_settings = rotated_client
         .get(format!("{}/settings", daemon.url))
         .bearer_auth(&token)

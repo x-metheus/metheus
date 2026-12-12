@@ -7,7 +7,8 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
 use super::host_tools::pair;
-use super::scheduled_tasks::{chat_tool, tool_definition};
+use super::scheduled_tasks::chat_tool;
+use super::tool_discovery_search::{external::unavailable, load_native};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, assert_secret_free,
     bot_id, chat_reply, http_client, settings_command, settings_json, timeline_items, transcript,
@@ -192,11 +193,9 @@ async fn credential_requests_sync_across_paired_clients() {
     let mut input = login();
     input["allowed_hosts"] = json!(["https://API.example.test:443"]);
     input["fields"] = json!([{"name":"username", "label":"Username", "secret":true}]);
-    provider
-        .next()
-        .await
-        .tools(&[("capture", TOOL, input)])
-        .await;
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, TOOL).await;
+    call.tools(&[("capture", TOOL, input)]).await;
     let pending = request(&mut owner_events, "pending").await;
     let id = &pending["id"];
     assert_eq!(
@@ -814,6 +813,8 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
         (second, first)
     };
     let agent = root.started_agent().to_owned();
+    let child = unavailable(&mut provider, child, "desktop_shell").await;
+    let child = load_native(&mut provider, child, TOOL).await;
     child.tools(&[("capture", TOOL, login())]).await;
     let pending = request(&mut events, "pending").await;
     assert_eq!(request(&mut other_sync, "pending").await, pending);
@@ -913,7 +914,7 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
         .unwrap();
     assert_eq!(triggered.status(), StatusCode::ACCEPTED);
     let call = provider.next().await;
-    assert!(tool_definition(&call, TOOL).is_some());
+    let call = unavailable(&mut provider, call, TOOL).await;
     call.tools(&[("unattended", TOOL, login())]).await;
     let notification = alerts.until("device_notification").await;
     assert_eq!(notification["kind"], "actionable_failure");

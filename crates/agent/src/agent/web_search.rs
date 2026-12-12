@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::tool_discovery::{Loading, Native};
 use anyhow::Result;
 use reqwest::Client;
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult};
@@ -15,7 +16,7 @@ use metheus_daemon_core::store::Store;
 use metheus_daemon_core::web_search::{Args, Failure, NAME, execute, search_client, send};
 
 use super::approvals::authorize_attempt;
-use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
+use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::spawn_tool_answer;
 
@@ -43,10 +44,9 @@ pub(crate) fn register(app: &mut App, store: &Store) -> Result<()> {
         },
         called,
     );
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(NAME);
+    Native::shared(Loading::Deferred, NAME, "Search the web")
+        .aliases(&["internet", "搜索网页", "网页搜索", "网页"])
+        .register(app);
     Ok(())
 }
 

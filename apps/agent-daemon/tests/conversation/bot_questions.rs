@@ -90,13 +90,7 @@ pub(super) fn assert_delivered(call: &ProviderCall, response: &Value) {
 }
 
 async fn ask(provider: &mut Provider, call: ProviderCall) -> ProviderCall {
-    assert!(
-        call.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["function"]["name"] == "ask_question")
-    );
+    let call = super::tool_discovery_search::load_native(provider, call, "ask_question").await;
     call.tools(&[("question", "ask_question", question())])
         .await;
     provider.next().await
@@ -159,7 +153,15 @@ async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duti
             .await,
     );
     let call = provider.next().await;
-    // Both tools point to the alternative at the decision boundary, without discovery.
+    let guidance = super::user_memory::system_prompt(&call);
+    for name in ["ask_question", "show_card", "card_components"] {
+        assert!(guidance.contains(name), "missing {name} in {guidance}");
+        assert!(tool_definition(&call, name).is_none());
+    }
+    let call = super::tool_discovery_search::load_native(&mut provider, call, "ask_question").await;
+    let call = super::tool_discovery_search::load_native(&mut provider, call, "show_card").await;
+    assert!(tool_definition(&call, "card_components").is_none());
+    // Each definition points to the alternative without a catalog lookup.
     for (tool, alternative) in [("ask_question", "show_card"), ("show_card", "ask_question")] {
         assert!(
             tool_definition(&call, tool).unwrap()["description"]

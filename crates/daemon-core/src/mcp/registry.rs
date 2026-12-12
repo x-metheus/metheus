@@ -13,12 +13,12 @@ use uuid::Uuid;
 use crate::approvals::Source;
 use crate::config::{McpOAuthConfig, McpReadTool};
 use crate::ephemeral_credentials::SecretValue;
-use crate::store::Store;
+use crate::store::{Store, mcp::Publication};
 
-use super::Definition;
 use super::authorization::{AuthorizationAttempts, OAuthSettings, Refreshes};
 use super::catalog::{AuthorizationUnavailable, CatalogEntry, CatalogInfo, Identity, Official};
-use super::client::{Error as HttpError, Session, Sessions, endpoint};
+use super::client::{Error as HttpError, Session, SessionKey, Sessions, endpoint};
+use super::{Definition, ToolSummary};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -86,7 +86,7 @@ pub struct Configuration {
     pub(crate) permission: Permission,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Binding {
     pub(crate) connection: Uuid,
     pub(crate) connection_revision: i64,
@@ -125,15 +125,30 @@ impl Metadata {
     }
 }
 
-pub struct Entry {
+#[derive(Deserialize, Serialize)]
+pub struct ConnectionMetadata {
+    pub status: Status,
+    pub oauth_grant: bool,
+}
+
+impl From<&Metadata> for ConnectionMetadata {
+    fn from(metadata: &Metadata) -> Self {
+        Self {
+            status: metadata.status,
+            oauth_grant: metadata.oauth_grant,
+        }
+    }
+}
+
+pub struct Entry<M = Metadata> {
     pub(crate) binding: Binding,
     pub(crate) revision: i64,
     pub(crate) configuration: Configuration,
-    pub(crate) metadata: Metadata,
+    pub(crate) metadata: M,
     pub(crate) has_credential: bool,
 }
 
-impl Entry {
+impl<M> Entry<M> {
     pub(super) fn official_app(&self) -> Option<Uuid> {
         self.configuration.official_app
     }
@@ -141,7 +156,9 @@ impl Entry {
     pub(crate) fn belongs_to(&self, app: Uuid) -> bool {
         self.official_app() == Some(app) && self.configuration.identity.is_some()
     }
+}
 
+impl Entry {
     pub(crate) fn retry_scope_start(&self) -> i64 {
         if self.official_app().is_some_and(|app| self.belongs_to(app)) {
             1
@@ -354,17 +371,45 @@ pub struct Registry(Arc<Connections>);
 struct Connections {
     store: Store,
     sessions: Sessions,
-    reads: Vec<ReviewedRead>,
+    reads: ReadReviews,
     official: Official,
     oauth: OAuthSettings,
     authorization: AuthorizationAttempts,
     refreshes: Refreshes,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct ReadReviews(Arc<[ReviewedRead]>);
+
 struct ReviewedRead {
     endpoint: String,
     name: String,
     input_schema: Value,
+    fingerprint: String,
+}
+
+impl ReadReviews {
+    // Only a complete definition can establish a match, including at execution.
+    pub(crate) fn evidence(&self, endpoint: &str, tool: &Definition) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|read| {
+                read.endpoint == endpoint
+                    && read.name == tool.name
+                    && read.input_schema == tool.input_schema
+            })
+            .map(|read| read.fingerprint.as_str())
+    }
+
+    pub(super) fn verifies(&self, endpoint: &str, tool: &ToolSummary) -> bool {
+        tool.review.as_ref().is_some_and(|fingerprint| {
+            self.0.iter().any(|read| {
+                read.endpoint == endpoint
+                    && read.name == tool.name
+                    && read.fingerprint == *fingerprint
+            })
+        })
+    }
 }
 
 impl Registry {
@@ -389,7 +434,14 @@ impl Registry {
                     input_schema["type"] == "object" && !read.name.is_empty(),
                     "invalid reviewed MCP definition"
                 );
+                // Bind persisted evidence to this exact review across daemon upgrades.
+                let fingerprint = crate::precheck::sha256_hex(&serde_json::to_vec(&(
+                    endpoint.as_str(),
+                    &read.name,
+                    &input_schema,
+                ))?);
                 Ok(ReviewedRead {
+                    fingerprint,
                     endpoint: endpoint.into(),
                     name: read.name,
                     input_schema,
@@ -399,7 +451,7 @@ impl Registry {
         Ok(Self(Arc::new(Connections {
             store,
             sessions: Sessions::default(),
-            reads,
+            reads: ReadReviews(reads.into()),
             official,
             oauth,
             authorization: AuthorizationAttempts::default(),
@@ -454,9 +506,7 @@ impl Registry {
             .await?
             .ok_or(SettingsError::AppNotFound)?;
         if let Some(old) = old {
-            self.0
-                .sessions
-                .discard(old.connection, old.connection_revision);
+            self.discard_transport(old);
         }
         Ok(self.summary(entry))
     }
@@ -481,9 +531,7 @@ impl Registry {
             .delete_mcp(id, None)
             .await?
             .ok_or(SettingsError::AppNotFound)?;
-        self.0
-            .sessions
-            .discard(old.connection, old.connection_revision);
+        self.discard_transport(old);
         Ok(())
     }
 
@@ -531,18 +579,16 @@ impl Registry {
             .delete_mcp(connection, Some(service.default_entry()))
             .await?
             .ok_or(SettingsError::ConnectionNotFound)?;
-        self.0
-            .sessions
-            .discard(old.connection, old.connection_revision);
+        self.discard_transport(old);
         Ok(())
     }
 
+    pub(super) fn reviews(&self) -> &ReadReviews {
+        &self.0.reads
+    }
+
     pub(super) fn is_read(&self, endpoint: &str, tool: &Definition) -> bool {
-        self.0.reads.iter().any(|read| {
-            read.endpoint == endpoint
-                && read.name == tool.name
-                && read.input_schema == tool.input_schema
-        })
+        self.reviews().evidence(endpoint, tool).is_some()
     }
 
     fn tool_summaries(&self, endpoint: &str, tools: Vec<Definition>) -> Vec<ToolInfo> {
@@ -557,6 +603,19 @@ impl Registry {
                 }
             })
             .collect()
+    }
+
+    /// Local prerequisites shared by Settings, account browsing and Tool Discovery.
+    /// Execution still obtains and verifies the live grant under the refresh lock.
+    pub(super) fn official_authorized(
+        &self,
+        app: &CatalogEntry,
+        config: &Configuration,
+        metadata: &ConnectionMetadata,
+    ) -> bool {
+        self.oauth_settings().app(app).is_some()
+            && metadata.oauth_grant
+            && config.endpoint == app.endpoint()
     }
 
     fn official_summary(
@@ -581,10 +640,11 @@ impl Registry {
             .filter(|entry| entry.belongs_to(app.id))
             .map(|entry| ConnectionDetail {
                 id: entry.binding.connection,
-                status: if configured
-                    && entry.metadata.oauth_grant
-                    && entry.configuration.endpoint == app.endpoint()
-                {
+                status: if self.official_authorized(
+                    app,
+                    &entry.configuration,
+                    &ConnectionMetadata::from(&entry.metadata),
+                ) {
                     entry.metadata.status
                 } else {
                     Status::AuthorizationRequired
@@ -629,92 +689,142 @@ impl Registry {
         &self,
         entry: &Entry,
     ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<SecretValue>)>> {
-        let binding = entry.binding;
-        if entry.configuration.authentication == Authentication::OAuth {
-            let registry = self.clone();
-            // An issuer may consume a rotating refresh token before returning it.
-            // Keep discovery and durable rotation alive if the requesting client leaves.
-            return tokio::spawn(async move {
-                let _refresh = registry.refreshes().lock(binding.connection).await;
-                registry.discover_current(binding).await
-            })
-            .await?;
-        }
-        self.discover_current(binding).await
+        let refresh = self.refreshes().lock(entry.binding.connection).await;
+        Ok(self
+            .discover_current(entry, ListingPolicy::Live, refresh)
+            .await?
+            .map(|result| (result.entry, result.session, result.credential)))
     }
 
-    async fn discover_current(
+    pub(super) async fn discover_current(
         &self,
-        expected: Binding,
-    ) -> Result<Option<(Entry, Option<Arc<Session>>, Option<SecretValue>)>> {
+        selected: &Entry,
+        policy: ListingPolicy,
+        refresh: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<Option<Listing>> {
+        let expected = selected.binding;
         let Some((entry, stored_credential)) =
             self.0.store.mcp_snapshot(expected.connection).await?
         else {
             return Ok(None);
         };
         let binding = entry.binding;
-        if binding != expected {
+        if binding != expected || entry.revision != selected.revision {
             return Ok(None);
         }
         if entry.configuration.authentication != Authentication::None && stored_credential.is_none()
         {
-            return Ok(Some((entry, None, None)));
+            return Ok(Some(Listing {
+                entry,
+                session: None,
+                credential: None,
+                authorization: None,
+            }));
         }
         let oauth = entry.configuration.authentication == Authentication::OAuth;
-        let credential = if oauth {
-            self.oauth_access(&entry).await.map(Some)
+        // Only the rotating token exchange needs to outlive cancellation.
+        // Keep the guard until publication so a later traversal cannot overtake us.
+        let (entry, credential, _refresh) = if oauth {
+            let registry = self.clone();
+            tokio::spawn(async move {
+                let credential = registry.oauth_access(&entry).await.map(Some);
+                (entry, credential, refresh)
+            })
+            .await?
         } else {
-            Ok(stored_credential)
+            (entry, Ok(stored_credential), refresh)
         };
+        // OAuth access may have rotated the grant under the connection lock.
+        // Bind the listing to the resulting scope before contacting the peer.
+        let Some(scope) = self
+            .store()
+            .mcp_directory_scope(binding, entry.revision)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let authorization = scope.authorization;
+        if matches!(policy, ListingPolicy::ReuseFresh)
+            && scope.fresh
+            && credential.is_ok()
+            && entry.metadata.status == Status::Connected
+        {
+            return Ok(Some(Listing {
+                entry,
+                session: None,
+                credential: None,
+                authorization: Some(authorization),
+            }));
+        }
         let (discovered, credential) = match credential {
             Ok(credential) => (
-                self.fetch_tools(&entry, credential.as_ref().map(SecretValue::expose))
-                    .await,
+                self.fetch_tools(
+                    &entry,
+                    authorization,
+                    credential.as_ref().map(SecretValue::expose),
+                )
+                .await,
                 credential,
             ),
             Err(error) => (Err(error), None),
         };
-        let (status, tools, session, token_rejected) = match discovered {
-            Ok((session, tools)) => (Status::Connected, Some(tools), Some(session), false),
-            Err(error) => {
-                let rejected = oauth
-                    && (error == HttpError::TokenRejected
-                        || (error == HttpError::Unavailable
-                            && credential.is_none()
-                            && entry.metadata.oauth_token_rejected));
-                (http_status(error, oauth), None, None, rejected)
+        let (publication, session) = match discovered {
+            Ok((session, tools, expires)) => (
+                Publication::Connected {
+                    tools,
+                    reviews: self.reviews().clone(),
+                    expires,
+                },
+                Some(session),
+            ),
+            Err(HttpError::Unavailable)
+                if oauth && credential.is_none() && entry.metadata.oauth_token_rejected =>
+            {
+                (Publication::RefreshUnavailableAfterRejection, None)
             }
+            Err(error) => (
+                failed_listing(error, entry.configuration.authentication),
+                None,
+            ),
         };
         let refreshed = self
             .0
             .store
-            .refresh_mcp(binding, status, tools, token_rejected)
+            .publish_mcp(binding, authorization, Some(scope.generation), publication)
             .await?;
-        if refreshed.is_none() {
-            self.0
-                .sessions
-                .discard(binding.connection, binding.connection_revision);
-        }
-        Ok(refreshed.map(|entry| (entry, session, credential)))
+        Ok(refreshed.map(|entry| Listing {
+            entry,
+            session,
+            credential,
+            authorization: Some(authorization),
+        }))
     }
 
-    async fn fetch_tools(&self, entry: &Entry, credential: Option<&str>) -> ToolDiscovery {
+    async fn fetch_tools(
+        &self,
+        entry: &Entry,
+        authorization: Uuid,
+        credential: Option<&str>,
+    ) -> ToolDiscovery {
         let binding = entry.binding;
         let session = self
             .0
             .sessions
-            .session(
-                binding.connection,
-                binding.connection_revision,
+            .authorized(
+                SessionKey {
+                    binding,
+                    authorization,
+                },
+                Some(self.store()),
                 &entry.configuration.endpoint,
                 credential,
             )
             .await?;
-        let mut tools = session.tools().await?;
+        let (mut tools, expires) = session.listing().await?;
         if let Some(key) = credential {
             redact_tools(&mut tools, key);
         }
-        Ok((session, tools))
+        Ok((session, tools, expires))
     }
 
     pub(super) async fn resolve(
@@ -852,9 +962,7 @@ impl Registry {
     }
 
     pub(super) fn discard_transport(&self, binding: Binding) {
-        self.0
-            .sessions
-            .discard(binding.connection, binding.connection_revision);
+        self.0.sessions.discard(binding);
     }
 
     pub(super) async fn probe_authorized(
@@ -876,8 +984,9 @@ impl Registry {
         binding: Binding,
         session: &Arc<Session>,
         error: HttpError,
-        oauth: bool,
+        authentication: Authentication,
     ) {
+        let oauth = authentication == Authentication::OAuth;
         if oauth && error == HttpError::ScopeDenied {
             return;
         }
@@ -886,26 +995,41 @@ impl Registry {
         } else {
             None
         };
-        if self
-            .0
-            .sessions
-            .discard_current(binding.connection, binding.connection_revision, session)
-        {
+        if let Some(authorization) = self.0.sessions.discard_current(binding, session) {
             let _ = self
                 .0
                 .store
-                .refresh_mcp(
+                .publish_mcp(
                     binding,
-                    http_status(error, oauth),
+                    authorization,
                     None,
-                    oauth && error == HttpError::TokenRejected,
+                    failed_listing(error, authentication),
                 )
                 .await;
         }
     }
 }
 
-type ToolDiscovery = Result<(Arc<Session>, Vec<Definition>), HttpError>;
+pub(super) enum ListingPolicy {
+    Live,
+    ReuseFresh,
+}
+
+pub(super) struct Listing {
+    pub(super) entry: Entry,
+    pub(super) authorization: Option<Uuid>,
+    session: Option<Arc<Session>>,
+    credential: Option<SecretValue>,
+}
+
+impl Listing {
+    pub(super) fn is_cached(&self) -> bool {
+        self.authorization.is_some() && self.session.is_none()
+    }
+}
+
+type ToolDiscovery =
+    Result<(Arc<Session>, Vec<Definition>, Option<tokio::time::Instant>), HttpError>;
 
 fn redact_tools(tools: &mut Vec<Definition>, key: &str) {
     tools.retain(|tool| !tool.name.contains(key) && !contains_credential(&tool.input_schema, key));
@@ -918,13 +1042,14 @@ fn redact_tools(tools: &mut Vec<Definition>, key: &str) {
     }
 }
 
-fn http_status(error: HttpError, oauth: bool) -> Status {
-    if matches!(error, HttpError::Authorization | HttpError::TokenRejected)
-        || (!oauth && error == HttpError::ScopeDenied)
-    {
-        Status::AuthorizationRequired
-    } else {
-        Status::Unavailable
+fn failed_listing(error: HttpError, authentication: Authentication) -> Publication {
+    match (error, authentication) {
+        (HttpError::TokenRejected, Authentication::OAuth) => Publication::TokenRejected,
+        (HttpError::ScopeDenied, Authentication::OAuth) => Publication::Unavailable,
+        (HttpError::Authorization | HttpError::TokenRejected | HttpError::ScopeDenied, _) => {
+            Publication::AuthorizationRequired
+        }
+        _ => Publication::Unavailable,
     }
 }
 

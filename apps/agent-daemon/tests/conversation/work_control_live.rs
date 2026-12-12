@@ -225,7 +225,7 @@ async fn route(
                     State((gateway.held.clone(), ObserverReplies::Scripted)),
                     uri,
                     headers,
-                    Json(body),
+                    body.to_string().into(),
                 )
                 .await;
             }

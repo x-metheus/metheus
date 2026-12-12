@@ -9,6 +9,7 @@ on:
       - 'tools/memory-eval/**'
       - 'tools/repo-invariants/**'
       - 'tools/rig-acl/**'
+      - 'tools/verify-daemon/**'
       - 'docs/**'
       - '*.md'
       - 'Cargo.toml'
@@ -61,7 +62,8 @@ jobs:
       - run: cargo test --locked -p metheus-daemon-core --all-features
       - run: cargo test --locked -p metheus-daemon-core --no-default-features
       - run: cargo test --locked -p metheus-agent
-      - run: cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging
+      - run: mise run test-daemon-default
+      - run: mise run test-daemon-recovery
   windows-check:
     runs-on: windows-latest
     steps:
@@ -96,6 +98,8 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - run: python3 -B -m unittest discover -s tools/memory-eval -p 'test_*.py'
+        working-directory: .
+      - run: python3 -B -m unittest discover -s tools/verify-daemon -p 'test_*.py'
         working-directory: .
       - run: python3 tools/repo-invariants/check.py
         working-directory: .

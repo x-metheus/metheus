@@ -1,6 +1,8 @@
 #[cfg(unix)]
 #[path = "backup_restore.rs"]
 mod backup_restore;
+#[path = "scheduled_tasks/discovery.rs"]
+pub(super) mod discovery;
 #[path = "scheduled_tasks/precheck_failures.rs"]
 mod precheck_failures;
 #[path = "scheduled_tasks/questions.rs"]
@@ -8,7 +10,7 @@ mod questions;
 #[path = "scheduled_tasks/settlement.rs"]
 mod settlement;
 #[path = "scheduled_tasks/webhooks.rs"]
-mod webhooks;
+pub(super) mod webhooks;
 
 use chrono::{DateTime, Datelike, Duration as Span, Utc};
 use reqwest::{Client, StatusCode};
@@ -33,7 +35,8 @@ pub(super) fn tool_definition<'a>(call: &'a ProviderCall, name: &str) -> Option<
 }
 
 fn assert_discovery_offer(call: &ProviderCall) {
-    assert!(tool_definition(call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(call, "tool_search").is_some());
+    assert!(tool_definition(call, DISCOVER_TOOL).is_none());
     assert!(tool_definition(call, TOOL).is_none());
 }
 
@@ -273,6 +276,34 @@ async fn scheduled_task_discovery_is_scoped_to_a_bot_turn() {
     daemon.stop().await;
 }
 
+pub(super) async fn messages_tool(call: ProviderCall, id: &str, name: &str, args: Value) {
+    for frame in [
+        json!({"type":"message_start", "message":{"id":"msg_discovery", "type":"message",
+            "role":"assistant", "model":call.body["model"], "content":[], "stop_reason":null,
+            "stop_sequence":null, "usage":{"input_tokens":3, "output_tokens":1}}}),
+        json!({"type":"content_block_start", "index":0, "content_block":{
+            "type":"tool_use", "id":id, "name":name, "input":{}}}),
+    ] {
+        call.frame(frame.to_string()).await;
+    }
+    if args != json!({}) {
+        call.frame(
+            json!({"type":"content_block_delta", "index":0, "delta":{
+            "type":"input_json_delta", "partial_json":args.to_string()}})
+            .to_string(),
+        )
+        .await;
+    }
+    for frame in [
+        json!({"type":"content_block_stop", "index":0}),
+        json!({"type":"message_delta", "delta":{"stop_reason":"tool_use", "stop_sequence":null},
+            "usage":{"output_tokens":2}}),
+        json!({"type":"message_stop"}),
+    ] {
+        call.frame(frame.to_string()).await;
+    }
+}
+
 #[tokio::test]
 async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages() {
     const MODEL: &str = "claude-haiku-4-5";
@@ -293,20 +324,7 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
     let call = provider.next().await;
     call.assert_request(super::MESSAGES_PATH, MODEL, super::ANTHROPIC_KEY);
     assert_discovery_offer(&call);
-    for frame in [
-        json!({"type":"message_start", "message":{"id":"msg_discovery", "type":"message",
-            "role":"assistant", "model":MODEL, "content":[], "stop_reason":null,
-            "stop_sequence":null, "usage":{"input_tokens":3, "output_tokens":1}}}),
-        json!({"type":"content_block_start", "index":0, "content_block":{
-            "type":"tool_use", "id":"toolu_discovery", "name":DISCOVER_TOOL, "input":{}}}),
-        json!({"type":"content_block_stop", "index":0}),
-        json!({"type":"message_delta", "delta":{"stop_reason":"tool_use", "stop_sequence":null},
-            "usage":{"output_tokens":2}}),
-        json!({"type":"message_stop"}),
-    ] {
-        call.frame(frame.to_string()).await;
-    }
-    drop(call);
+    messages_tool(call, "toolu_discovery", DISCOVER_TOOL, json!({})).await;
     let continued = provider.next().await;
     assert!(
         tool_definition(&continued, TOOL).unwrap()["input_schema"]["required"]
@@ -397,8 +415,27 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     assert_eq!(brief_data(&run), finding);
     assert!(tool_definition(&run, DISCOVER_TOOL).is_none());
     assert!(tool_definition(&run, TOOL).is_none());
-    assert!(tool_definition(&run, "read").is_some());
+    assert!(tool_definition(&run, "read").is_none());
     assert!(tool_definition(&run, "write").is_none());
+    let initial = run.body["tools"].clone();
+    let mut run = run;
+    for (name, status) in [
+        ("write", "no_match"),
+        (TOOL, "no_match"),
+        ("read", "summaries"),
+    ] {
+        let (next, result) = discovery::search(
+            &mut provider,
+            run,
+            &format!("lookup_{name}"),
+            json!({"query":name,"summaries_only":true}),
+        )
+        .await;
+        assert_eq!(result["status"], status, "{result}");
+        assert_eq!(next.body["tools"], initial);
+        run = next;
+    }
+    let run = super::tool_discovery_search::load_native(&mut provider, run, "read").await;
     run.tools(&[(
         "write",
         "write",
@@ -801,7 +838,8 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     )])
     .await;
     let call = provider.next().await;
-    assert!(super::host_tools::latest_result(&call).contains(DISCOVER_TOOL));
+    let guidance = super::host_tools::latest_result(&call);
+    assert!(guidance.contains("tool_search") && guidance.contains(DISCOVER_TOOL));
     chat_reply(
         call,
         &mut stream,
@@ -1992,7 +2030,7 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
 
 async fn stage_chart(provider: &mut Provider) -> ProviderCall {
     let run = provider.next().await;
-    assert!(tool_definition(&run, "attach_images").is_some());
+    let run = super::tool_discovery_search::load_native(provider, run, "attach_images").await;
     assert!(tool_definition(&run, "write").is_none());
     run.text("I am collecting the chart for findings validation.")
         .await;

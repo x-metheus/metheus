@@ -539,10 +539,7 @@ async fn filesystem_approval_check_runs_before_locking_the_store_for_dispatch() 
     let check = |current| {
         let store = store.clone();
         Check::database(|_| Ok(true)).with_filesystem(move || {
-            assert!(
-                store.db.try_lock().is_ok(),
-                "filesystem work holds the store mutex"
-            );
+            assert!(store.db.available(), "filesystem work holds the database");
             current
         })
     };

@@ -20,6 +20,28 @@ use metheus_daemon_core::shutdown::Drain;
 use metheus_daemon_core::store::MessageInput;
 use metheus_daemon_core::store::work::{Settlement, UserMessageSource};
 
+#[tokio::test]
+async fn every_rig_tool_needs_a_loading_policy_even_if_no_agent_has_access() {
+    use crate::agent::tool_discovery::ConversationTools;
+    use rig_core::completion::ToolDefinition;
+    use rig_core::message::ToolName;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let (writer, _commands) = conversation_writer::channel();
+    let (_, pending) = mpsc::unbounded_channel();
+    let mut app = headless_app(pending, writer, Handle::current(), scratch.path(), &store);
+    ConversationTools::validate(app.world_mut()).unwrap();
+    app.world_mut().spawn(ToolDef(Arc::new(ToolDefinition::new(
+        ToolName::new("unclassified").unwrap(),
+        "A new tool",
+        serde_json::json!({"type":"object"}),
+    ))));
+    let error = ConversationTools::validate(app.world_mut()).unwrap_err();
+    assert!(error.to_string().contains("unclassified"), "{error}");
+}
+
 #[test]
 fn submission_enqueues_before_waking_and_preserves_the_reply_channels() {
     let (commands, receiver) = mpsc::unbounded_channel();

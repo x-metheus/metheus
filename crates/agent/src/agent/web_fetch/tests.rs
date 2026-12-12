@@ -12,24 +12,21 @@ use uuid::Uuid;
 
 use super::page::page;
 use super::{Call, Failure, register};
-use crate::agent::conversation::ConversationTools;
+use crate::agent::tool_discovery::ConversationTools;
 use metheus_daemon_core::approvals::{self, Decision, Event, Status};
 use metheus_daemon_core::store::Store;
 
 #[test]
 fn registers_a_shared_read_without_search_configuration() {
     let mut app = App::new();
-    app.insert_resource(ConversationTools {
-        shared: Vec::new(),
-        root_only: Vec::new(),
-    });
+    app.init_resource::<ConversationTools>();
     register(&mut app);
     let world = app.world_mut();
     assert!(
         world
             .resource::<ConversationTools>()
-            .shared
-            .contains(&"web_fetch")
+            .shared()
+            .any(|name| name == "web_fetch")
     );
     let mut tools = world.query::<(&ToolDef, &Footprint)>();
     assert!(tools.iter(world).any(|(tool, footprint)| {

@@ -1,3 +1,4 @@
+use super::tool_discovery_search::load_native;
 use super::{Daemon, Provider, ProviderCall, ReplyStream, bot_id, http_client};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -38,6 +39,7 @@ async fn requested_examples_commit_through_the_advertised_reply_tools() {
         let bot = daemon.create(&client).await;
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), prompt).await);
         let call = provider.next().await;
+        let call = load_native(&mut provider, call, "card_components").await;
         let lookup = tool_definition(&call, "card_components").unwrap();
         assert!(
             lookup["parameters"]["properties"]["example"]["enum"]
@@ -53,6 +55,7 @@ async fn requested_examples_commit_through_the_advertised_reply_tools() {
         let example = &result["example"];
         let tool = example["tool"].as_str().unwrap();
         let args = &example["arguments"];
+        let call = load_native(&mut provider, call, tool).await;
         assert!(tool_definition(&call, tool).is_some());
         call.tools(&[("example", tool, args.clone())]).await;
         let call = provider.next().await;
@@ -108,6 +111,8 @@ async fn small_card_gets_only_the_requested_schemas_and_their_dependencies() {
             .await,
     );
     let call = provider.next().await;
+    let call = load_native(&mut provider, call, "show_card").await;
+    let call = load_native(&mut provider, call, "card_components").await;
     let show_card = call.body["tools"]
         .as_array()
         .unwrap()
@@ -177,7 +182,8 @@ async fn bound_form_can_extend_a_lookup_without_repeating_visible_definitions() 
             )
             .await,
     );
-    let mut call = provider.next().await;
+    let call = provider.next().await;
+    let mut call = load_native(&mut provider, call, "card_components").await;
     for (id, args, message) in [
         (
             "component",

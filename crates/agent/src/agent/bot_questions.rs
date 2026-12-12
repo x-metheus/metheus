@@ -4,17 +4,16 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::conversation::ConversationTools;
 use super::staged_reply::{ReplyAccess, StagedReply, restrict_card_tools};
+use super::tool_discovery::{Eligibility, Loading, Native};
 use metheus_daemon_core::cards::{CardPart, Question, QuestionForm};
 
 pub(crate) const ASK_QUESTION: &str = "ask_question";
 
 pub(super) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(ASK_QUESTION);
+    Native::shared(Loading::Deferred, ASK_QUESTION, "Ask the user a question")
+        .aliases(&["ask a question", "clarify", "提问", "询问用户"])
+        .register(app);
     app.add_open_tool(
         ASK_QUESTION,
         "Group ordinary choices and short answers without lookup. Use show_card for visual choices. \
@@ -22,7 +21,7 @@ pub(super) fn register(app: &mut App) {
         ToolOptions::default(),
         stage_question,
     )
-    .add_systems(AgentPass, restrict_card_tools.in_set(PrepareSystems::Edit));
+    .add_systems(AgentPass, restrict_card_tools.in_set(Eligibility));
 }
 
 #[derive(Deserialize, JsonSchema)]

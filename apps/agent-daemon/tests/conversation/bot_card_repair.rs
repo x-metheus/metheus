@@ -1,4 +1,6 @@
 use super::bot_cards::expect_tool_result;
+use super::scheduled_tasks::tool_definition;
+use super::tool_discovery_search::load_native;
 use super::{Daemon, FULL_CONTEXT_MODEL, Provider, ReplyStream, bot_id, http_client};
 use serde_json::{Value, json};
 
@@ -26,12 +28,11 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
     let append = json!({"command":"printf x >> builds.txt"});
     #[cfg(windows)]
     let append = json!({"command":"Add-Content -LiteralPath builds.txt -Value x -NoNewline"});
-    provider
-        .next()
-        .await
-        .tools(&[("write", "shell", append.clone())])
-        .await;
-    let initial = provider.next().await;
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "shell").await;
+    call.tools(&[("write", "shell", append.clone())]).await;
+    let call = provider.next().await;
+    let initial = load_native(&mut provider, call, "show_card").await;
     let log = workspace.join("builds.txt");
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "x");
     let mut invalid = card(json!({"@path":"/status"}));
@@ -47,16 +48,24 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
     expect_tool_result(&first, "bad", "raw HTML");
     expect_tool_result(&first, "bad", "DynamicString");
     expect_tool_result(&first, "bad", "2 corrections");
-    assert!(
-        first.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tool| matches!(
-                tool["function"]["name"].as_str(),
-                Some("show_card" | "card_components" | "ask_question")
-            ))
+    assert_eq!(first.body["tools"].as_array().unwrap().len(), 2);
+    assert!(tool_definition(&first, "tool_search").is_some());
+    let show = tool_definition(&first, "show_card").unwrap();
+    assert_eq!(
+        show["parameters"]["properties"]["repair_id"]["enum"],
+        json!([super::card_recall::result(&first, "bad")["repair_id"]])
     );
+    let first = load_native(&mut provider, first, "card_components").await;
+    first.tools(&[
+        ("reference", "card_components", json!({"components":["Badge"]})),
+        ("blocked", "tool_search", json!({"query":"shell"})),
+        ("external", "tool_search", json!({"query":"inventory", "source":"mcp", "intent":"discover", "target":"inventory"})),
+    ]).await;
+    let first = provider.next().await;
+    expect_tool_result(&first, "reference", "Badge");
+    expect_tool_result(&first, "blocked", "no_match");
+    expect_tool_result(&first, "external", "Do not repeat work");
+    assert!(tool_definition(&first, "shell").is_none());
     first
         .tools(&[
             ("repeat", "shell", append.clone()),
@@ -75,22 +84,20 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
     expect_tool_result(&fallback, "last", "Markdown");
     expect_tool_result(&fallback, "last", "question");
     assert_eq!(fallback.body["tool_choice"], "none");
-    assert!(
-        fallback.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tool| tool["function"]["name"] == "card_components")
-    );
+    assert_eq!(fallback.body["tools"].as_array().unwrap().len(), 1);
+    assert!(tool_definition(&fallback, "tool_search").is_some());
     // Ignore the tool list deliberately. No fourth generation or repeated work may run.
     fallback
         .tools(&[
             ("late", "show_card", card(json!("Too late"))),
             ("repeat_again", "shell", append),
+            ("reload", "tool_search", json!({"query":"show_card"})),
         ])
         .await;
     let done = provider.next().await;
     expect_tool_result(&done, "late", "Markdown");
+    expect_tool_result(&done, "reload", "Markdown");
+    assert_eq!(done.body["tool_choice"], "none");
     let text = "Build **passed** and was recorded. Where should I deploy it?";
     done.text(text).await;
     done.finish().await;

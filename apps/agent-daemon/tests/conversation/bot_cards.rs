@@ -28,6 +28,10 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Show the build summary.").await);
     let call = provider.next().await;
+    let call =
+        super::tool_discovery_search::load_native(&mut provider, call, "card_components").await;
+    let call = super::tool_discovery_search::load_native(&mut provider, call, "show_card").await;
+    let loaded = call.body["tools"].to_string();
     let tools = call.body["tools"].as_array().unwrap();
     let tool = |name| tools.iter().find(|tool| tool["function"]["name"] == name);
     assert!(tool("card_components").is_some());
@@ -66,6 +70,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     )])
     .await;
     let call = provider.next().await;
+    assert_eq!(call.body["tools"].to_string(), loaded);
     let reference = call.last_message()["content"].as_str().unwrap();
     for expected in [
         "axis",
