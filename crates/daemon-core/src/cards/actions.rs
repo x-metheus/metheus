@@ -221,6 +221,7 @@ struct Decision<'a> {
     template: Option<(&'a str, &'a str, &'a str)>,
     action: ActionContext,
     checks: &'a Value,
+    accessibility: [&'a Value; 2],
     fields: BTreeMap<&'a str, &'a BotCardComponent>,
     bindings: BTreeMap<&'a str, Option<&'a Value>>,
 }
@@ -257,9 +258,19 @@ fn decision<'a>(
     let action = resolve(button, components, scope)
         .map_err(|_| changed())?
         .ok_or_else(changed)?;
+    let label = components
+        .iter()
+        .find(|component| button.property("child") == component.id.as_str())
+        .ok_or_else(changed)?;
     let checks = button.property("@checks");
+    let accessibility = [
+        button.property("@accessibility"),
+        label.property("@accessibility"),
+    ];
     let mut paths = BTreeSet::new();
-    super::forms::collect_bindings(checks, &mut paths);
+    for property in [checks].into_iter().chain(accessibility) {
+        super::forms::collect_bindings(property, &mut paths);
+    }
     let mut fields = BTreeMap::new();
     for field in &rule.field_ids {
         let component = components
@@ -280,6 +291,7 @@ fn decision<'a>(
         template: placement.identity(),
         action,
         checks,
+        accessibility,
         fields,
         bindings,
     })

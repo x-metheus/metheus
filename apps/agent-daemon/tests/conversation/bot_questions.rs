@@ -1120,6 +1120,88 @@ async fn stale_build_cannot_target_a_replacement_row_or_changed_operation() {
 }
 
 #[tokio::test]
+async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_edits() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut form = super::bot_cards::fixture("batch form");
+    for rule in form["responses"].as_array_mut().unwrap() {
+        rule["blocking"] = json!(false);
+    }
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Show inventory.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("inventory", "show_card", form.clone())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let card = &committed["cards"][0]["id"];
+    let action = super::bot_cards::action_message(
+        card,
+        "confirm",
+        "confirmInventory",
+        json!({"originalTargets":["washers","bolts"]}),
+        json!({"values":{"note":"Edited note"}}),
+    );
+    let request = json!({"requestId":Uuid::new_v4(),"card":{"messageId":committed["id"],"cardId":card},"action":action});
+    let component = |id: &str| {
+        form["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap()
+    };
+    let mut choices = component("items").clone();
+    choices["properties"]["options"][2]["label"] = json!("Nuts");
+    let mut changed = component("confirm").clone();
+    changed["properties"]["action"]["event"]["userMessage"] = json!("Change all stock");
+    let mut renamed = component("confirm").clone();
+    renamed["properties"]["@accessibility"] = json!({"label":"Remove inventory"});
+    let submit = || answer(&client, &daemon, id, SETTINGS_TOKEN, &request).send();
+    for (base, updates) in [
+        (1, json!([{"path":"/form/note","value":"Updated default"}])),
+        (
+            2,
+            json!([{"path":"/form/note","value":"Quarterly review"},{"components":[choices]}]),
+        ),
+        (3, json!([{"components":[component("items"),changed]}])),
+        (4, json!([{"components":[renamed]}])),
+    ] {
+        refresh_builds(&daemon, &mut provider, id, card, base, updates).await;
+        let response = submit().await.unwrap();
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["code"],
+            "card_action_unavailable",
+            "revision {}",
+            base + 1
+        );
+    }
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        5,
+        json!([{"components":[component("confirm")]}]),
+    )
+    .await;
+    let response = accepted(submit().await.unwrap()).await;
+    assert_eq!(
+        response["cardResponse"]["botAuthored"]["prefilledValues"]["note"],
+        "Quarterly review"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
     use super::host_tools::{APPEND_FIXTURE, latest_result, start_for_model, tool};
     for removed in [false, true] {
