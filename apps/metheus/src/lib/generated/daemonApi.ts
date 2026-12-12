@@ -11,7 +11,7 @@ export type ActionContext = {
 };
 
 export type ActionSelection = {
-	componentId: string,
+	componentId: ComponentId,
 	itemIndex?: number,
 };
 
@@ -79,6 +79,15 @@ export type BotApproval = {
 
 export type BotAuthored = { prompt: string; optionLabel: string } | QuestionContext[] | ActionContext;
 
+/**  A catalog component with its catalog-specific properties at the same level. */
+export type BotCardComponent = {
+	id: ComponentId,
+	component: string,
+} & { [key in string]: Value };
+
+/**  A complete surface in renderer order. A Bot Card always initializes its data at the root. */
+export type BotCardMessages = [CreateSurfaceMessage, UpdateComponentsMessage, UpdateDataModelMessage];
+
 export type BotPermissionMode = "automatic_review" | "run_all";
 
 export type BotPermissionSettings = {
@@ -98,7 +107,7 @@ export type CardPart = {
 	kind: "question",
 } & {
 	id: string,
-} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; messages: [Value, Value, Value] };
+} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; messages: BotCardMessages };
 
 export type CardResponse = {
 	card: CardLink,
@@ -113,6 +122,9 @@ export type CardState = {
 };
 
 export type CardStatus = "pending" | "skipped";
+
+/**  Identifier scoped to one Bot Card, also used to select a response button. */
+export type ComponentId = string;
 
 export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest };
 
@@ -129,6 +141,16 @@ export type ConversationSnapshot = {
 export type ConversationTimelinePage = {
 	items: Item[],
 	hasEarlier: boolean,
+};
+
+export type CreateSurface = {
+	surfaceId: string,
+	catalogId: string,
+};
+
+export type CreateSurfaceMessage = {
+	version: string,
+	createSurface: CreateSurface,
 };
 
 /**  Metadata shown before a tool can use a credential. */
@@ -548,6 +570,27 @@ export type SingleSelection = {
 export type StoredCredentials = {
 	openai: boolean,
 	anthropic: boolean,
+};
+
+export type UpdateComponents = {
+	surfaceId: string,
+	components: BotCardComponent[],
+};
+
+export type UpdateComponentsMessage = {
+	version: string,
+	updateComponents: UpdateComponents,
+};
+
+export type UpdateDataModel = {
+	surfaceId: string,
+	path: string,
+	value: Value,
+};
+
+export type UpdateDataModelMessage = {
+	version: string,
+	updateDataModel: UpdateDataModel,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
