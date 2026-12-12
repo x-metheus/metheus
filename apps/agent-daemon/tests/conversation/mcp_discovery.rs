@@ -350,7 +350,7 @@ async fn targeted_choices_are_bounded_and_follow_live_definition_changes_and_fai
         "inventory",
         ToolPages::Script {
             modern: true,
-            pages: vec![catalog, page("replacement"), Value::Null, Value::Null],
+            pages: vec![catalog, page("replacement"), Value::Null, page("recovered")],
         },
     )
     .await;
@@ -376,9 +376,25 @@ async fn targeted_choices_are_bounded_and_follow_live_definition_changes_and_fai
     assert_eq!(traffic(&peer), [1, 2, 0]);
     let detail = app(&daemon, Method::GET, &route, None).await;
     assert_eq!(detail["status"], "unavailable");
-    let (call, result) = search(&mut provider, call, "failed", args).await;
-    assert_eq!(result["status"], "unavailable");
-    assert!(result.get("candidates").is_none());
+    assert_eq!(traffic(&peer), [1, 3, 0]);
+    let mut call = call;
+    for intent in ["discover", "load"] {
+        let (next, result) = search(
+            &mut provider,
+            call,
+            intent,
+            json!({
+                "query":"replacement", "target":saved["id"], "intent":intent
+            }),
+        )
+        .await;
+        assert_eq!(result["status"], "unavailable");
+        assert!(result.get("candidates").is_none());
+        assert_eq!(traffic(&peer), [1, 3, 0]);
+        call = next;
+    }
+    let detail = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(detail["tools"][0]["name"], "recovered");
     assert_eq!(traffic(&peer), [1, 4, 0]);
     chat_reply(call, &mut stream, "Unavailable.").await;
     daemon.stop().await;

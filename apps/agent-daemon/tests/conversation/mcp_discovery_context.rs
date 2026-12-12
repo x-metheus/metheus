@@ -111,6 +111,47 @@ async fn a_follow_up_to_the_same_subagent_does_not_replay_a_previous_turn_schema
 }
 
 #[tokio::test]
+async fn admission_can_excerpt_a_result_just_below_the_compaction_threshold() {
+    for agent in [Agent::Root, Agent::Subagent] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut provider = Provider::start().await;
+        let peer = Mcp::start("lookup").await;
+        peer.state.schema_padding.store(4000, Ordering::SeqCst);
+        let (daemon, workspace) =
+            host_tools::start_for_model(dir.path(), &provider, "gpt-4-32k").await;
+        let dense = format!("{}\n", "🫠".repeat(500)).repeat(7);
+        std::fs::write(workspace.join("dense.txt"), &dense).unwrap();
+        let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+        let bot = daemon.create(&http_client()).await;
+        let (first, mut stream) = agent.start(&daemon, &mut provider, bot_id(&bot)).await;
+        first
+            .tools(&[("dense", "read", json!({"path":"dense.txt"}))])
+            .await;
+        let call = provider.next().await;
+        let full = latest_result(&call);
+        assert_eq!(full.matches('🫠').count(), 3500);
+        let (call, schema) = search(&mut provider, call, "schema", load(&saved, "lookup")).await;
+        assert_eq!(schema["status"], "loaded", "{schema}");
+        assert_eq!(
+            result(&call, "schema")["inputSchema"]["description"],
+            "x".repeat(4000)
+        );
+        assert!(call.body.to_string().contains("Tool result truncated"));
+        if matches!(agent, Agent::Root) {
+            chat_reply(call, &mut stream, "Done.").await;
+        } else {
+            call.text("Done.").await;
+            call.finish().await;
+            let report = provider.next().await;
+            report.text("Done.").await;
+            report.finish().await;
+            assert_eq!(stream.until("committed").await["text"], "Done.");
+        }
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn later_pressure_preserves_complete_schemas_on_each_agent_and_model() {
     for model in ["gpt-4o", "gpt-4-32k"] {
         for agent in [Agent::Root, Agent::Subagent, Agent::Run] {
@@ -191,6 +232,10 @@ async fn impossible_later_context_never_dispatches_a_partial_request_or_replays_
         let mut draft = peer.draft();
         draft["permission"] = json!("always_allow");
         let saved = app(&daemon, Method::POST, "", Some(draft)).await;
+        // A lost write response may mark its connection unavailable. Keep the
+        // second load independent of that notification and eligible for admission.
+        let other = Mcp::start("lookup").await;
+        let second = app(&daemon, Method::POST, "", Some(other.draft())).await;
         let client = http_client();
         let bot = daemon.create(&client).await;
         let id = bot_id(&bot);
@@ -217,7 +262,7 @@ async fn impossible_later_context_never_dispatches_a_partial_request_or_replays_
         call.tools(&[(
             "oversized",
             "tool_search",
-            load(&saved, &format!("lookup{}", " ".repeat(80000))),
+            load(&second, &format!("lookup{}", " ".repeat(80000))),
         )])
         .await;
         match agent {
@@ -261,6 +306,7 @@ async fn impossible_later_context_never_dispatches_a_partial_request_or_replays_
         }
         daemon.stop().await;
         assert_eq!(peer.calls(), 1);
+        assert_eq!(traffic(&other), [1, 1, 0]);
         assert!(provider.calls.is_empty());
     }
 }
@@ -296,6 +342,43 @@ async fn compacts_a_mixed_parallel_exchange_without_orphaning_the_schema() {
         "x".repeat(1400)
     );
     assert!(!call.body["messages"].to_string().contains("\"noise\""));
+    chat_reply(call, &mut stream, "Done.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn parallel_discovery_and_load_do_not_retry_a_failed_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::with_pages(
+        "lookup",
+        ToolPages::Script {
+            modern: true,
+            pages: vec![Value::Null, page("lookup")],
+        },
+    )
+    .await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("load", "tool_search", load(&saved, "lookup")),
+            (
+                "browse",
+                "tool_search",
+                json!({"query":"", "intent":"discover", "target":saved["id"]}),
+            ),
+        ])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(traffic(&peer), [1, 1, 0]);
+    for id in ["load", "browse"] {
+        assert_eq!(result(&call, id)["status"], "unavailable");
+    }
     chat_reply(call, &mut stream, "Done.").await;
     daemon.stop().await;
 }
@@ -416,6 +499,66 @@ async fn a_refresh_revokes_only_changed_definitions_on_the_same_connection() {
     assert!(!call.body.to_string().contains("obsolete-schema"));
     chat_reply(call, &mut stream, "Done.").await;
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn private_summaries_expire_without_pressure_on_revocation_or_rotation() {
+    for change in ["revoke", "rotate"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut provider = Provider::start().await;
+        let peer = Mcp::start("private_sku_lookup").await;
+        let (daemon, _) = start(dir.path(), &provider, &peer).await;
+        let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+        let bot = daemon.create(&http_client()).await;
+        let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+        let mut call = provider.next().await;
+        for (id, local) in [("remote", false), ("offline", true)] {
+            let (next, _) = search(
+                &mut provider,
+                call,
+                id,
+                json!({
+                    "query":"sku", "target":saved["id"], "intent":"discover", "summaries_only":local
+                }),
+            )
+            .await;
+            assert_eq!(
+                result(&next, id)["candidates"][0]["name"],
+                "private_sku_lookup"
+            );
+            call = next;
+        }
+        let mut draft = peer.draft();
+        if change == "revoke" {
+            draft["permission"] = json!("blocked");
+        } else {
+            draft["credential"] = json!(REFRESHED);
+        }
+        app(
+            &daemon,
+            Method::PUT,
+            &format!("/{}", saved["id"].as_str().unwrap()),
+            Some(draft),
+        )
+        .await;
+        let (next, _) = search(
+            &mut provider,
+            call,
+            "other",
+            json!({"query":"read", "source":"builtin"}),
+        )
+        .await;
+        assert!(
+            !next.body.to_string().contains("private_sku_lookup"),
+            "{change}"
+        );
+        for id in ["remote", "offline"] {
+            assert_eq!(result(&next, id)["status"], "changed");
+        }
+        assert_eq!(traffic(&peer), [1, 1, 0]);
+        chat_reply(next, &mut stream, "Done.").await;
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]

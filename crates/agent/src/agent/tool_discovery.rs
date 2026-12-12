@@ -7,7 +7,10 @@ mod search;
 
 use metheus_daemon_core::{
     execution_scope::ExecutionScope,
-    mcp::{CALL, search::DefinitionScope},
+    mcp::{
+        CALL,
+        search::{DefinitionScope, SummaryScope},
+    },
 };
 use rig_core::completion::ToolDefinition;
 use rig_core::message::CallId;
@@ -81,6 +84,7 @@ struct Loaded {
 pub(super) struct Visibility {
     eligible: Vec<Definition>,
     loaded: BTreeMap<ToolId, Loaded>,
+    summaries: Vec<(CallId, SummaryScope)>,
     remaining: u64,
     scope: Option<ExecutionScope>,
     // Each request starts from Rig's unedited conversation. Remember which
@@ -169,6 +173,13 @@ impl Visibility {
     fn reconcile(&mut self, available: impl Fn(&str) -> bool) {
         let eligible =
             |name: &str| available(name) && self.eligible.iter().any(|d| d.native.name == name);
+        self.summaries.retain(|(call, scope)| {
+            if eligible(CALL) && scope.current() {
+                return true;
+            }
+            self.revoked.push(call.clone());
+            false
+        });
         self.loaded.retain(|(_, name), loaded| {
             let keep = match &loaded.schema {
                 Some((call, scope)) if !eligible(CALL) || !scope.current() => {
@@ -196,12 +207,23 @@ impl Visibility {
 
     /// Fit already counts visible definitions in `fixed`. Apply the cumulative
     /// quarter-window cap separately and leave room for the search call/result.
-    pub(super) fn budget(&mut self, limit: u64, fixed: u64) {
+    pub(super) fn budget(
+        &mut self,
+        limit: u64,
+        fixed: u64,
+        compact: impl FnOnce(u64) -> Option<u64>,
+    ) {
         const CALL_RESERVE: u64 = 512;
         let charged: u64 = self.loaded.values().map(|loaded| loaded.cost).sum();
-        self.remaining = (limit / 4)
-            .saturating_sub(charged)
-            .min(limit.saturating_sub(fixed).saturating_sub(CALL_RESERVE));
+        let allowance = (limit / 4).saturating_sub(charged);
+        let available = limit.saturating_sub(CALL_RESERVE);
+        let target = available.saturating_sub(allowance);
+        let cost = if allowance > 0 && fixed > target {
+            compact(target).unwrap_or(fixed).min(fixed)
+        } else {
+            fixed
+        };
+        self.remaining = allowance.min(available.saturating_sub(cost));
     }
 
     fn search(
@@ -245,6 +267,11 @@ impl Visibility {
                 .and_then(|target| mcp::index_status(target, &entries))
                 .unwrap_or_else(|| json!({"status":"no_match", "hint":"Try another name or remove a selector."})),
             Selection::Reply(reply) => reply,
+            Selection::McpSummaries(reply) => {
+                let Some((directory, call)) = lookup else { return changed() };
+                self.summaries.push((call.clone(), directory.summary_scope()));
+                reply
+            }
             Selection::Load(candidate) => {
                 let status = if let Some(entry) = candidate.mcp {
                     let Some((directory, call)) = lookup else { return changed() };

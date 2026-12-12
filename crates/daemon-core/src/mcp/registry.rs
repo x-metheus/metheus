@@ -13,11 +13,11 @@ use uuid::Uuid;
 use crate::approvals::Source;
 use crate::config::{McpOAuthConfig, McpReadTool};
 use crate::ephemeral_credentials::SecretValue;
-use crate::store::{Store, mcp::ListingTime};
+use crate::store::{Store, mcp::Publication};
 
 use super::authorization::{AuthorizationAttempts, OAuthSettings, Refreshes};
 use super::catalog::{AuthorizationUnavailable, CatalogEntry, CatalogInfo, Identity, Official};
-use super::client::{Error as HttpError, Session, Sessions, endpoint};
+use super::client::{Error as HttpError, Session, SessionKey, Sessions, endpoint};
 use super::{Definition, ToolSummary};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -86,7 +86,7 @@ pub struct Configuration {
     pub(crate) permission: Permission,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Binding {
     pub(crate) connection: Uuid,
     pub(crate) connection_revision: i64,
@@ -506,9 +506,7 @@ impl Registry {
             .await?
             .ok_or(SettingsError::AppNotFound)?;
         if let Some(old) = old {
-            self.0
-                .sessions
-                .discard(old.connection, old.connection_revision);
+            self.discard_transport(old);
         }
         Ok(self.summary(entry))
     }
@@ -533,9 +531,7 @@ impl Registry {
             .delete_mcp(id, None)
             .await?
             .ok_or(SettingsError::AppNotFound)?;
-        self.0
-            .sessions
-            .discard(old.connection, old.connection_revision);
+        self.discard_transport(old);
         Ok(())
     }
 
@@ -583,9 +579,7 @@ impl Registry {
             .delete_mcp(connection, Some(service.default_entry()))
             .await?
             .ok_or(SettingsError::ConnectionNotFound)?;
-        self.0
-            .sessions
-            .discard(old.connection, old.connection_revision);
+        self.discard_transport(old);
         Ok(())
     }
 
@@ -611,6 +605,19 @@ impl Registry {
             .collect()
     }
 
+    /// Local prerequisites shared by Settings, account browsing and Tool Discovery.
+    /// Execution still obtains and verifies the live grant under the refresh lock.
+    pub(super) fn official_authorized(
+        &self,
+        app: &CatalogEntry,
+        config: &Configuration,
+        metadata: &ConnectionMetadata,
+    ) -> bool {
+        self.oauth_settings().app(app).is_some()
+            && metadata.oauth_grant
+            && config.endpoint == app.endpoint()
+    }
+
     fn official_summary(
         &self,
         app: &CatalogEntry,
@@ -633,10 +640,11 @@ impl Registry {
             .filter(|entry| entry.belongs_to(app.id))
             .map(|entry| ConnectionDetail {
                 id: entry.binding.connection,
-                status: if configured
-                    && entry.metadata.oauth_grant
-                    && entry.configuration.endpoint == app.endpoint()
-                {
+                status: if self.official_authorized(
+                    app,
+                    &entry.configuration,
+                    &ConnectionMetadata::from(&entry.metadata),
+                ) {
                     entry.metadata.status
                 } else {
                     Status::AuthorizationRequired
@@ -760,37 +768,29 @@ impl Registry {
             ),
             Err(error) => (Err(error), None),
         };
-        let (status, tools, session, expires, token_rejected) = match discovered {
+        let (publication, session) = match discovered {
             Ok((session, tools, expires)) => (
-                Status::Connected,
-                Some(tools),
+                Publication::Connected {
+                    tools,
+                    reviews: self.reviews().clone(),
+                    expires,
+                },
                 Some(session),
-                expires,
-                false,
             ),
-            Err(error) => {
-                let rejected = oauth
-                    && (error == HttpError::TokenRejected
-                        || (error == HttpError::Unavailable
-                            && credential.is_none()
-                            && entry.metadata.oauth_token_rejected));
-                (http_status(error, oauth), None, None, None, rejected)
+            Err(HttpError::Unavailable)
+                if oauth && credential.is_none() && entry.metadata.oauth_token_rejected =>
+            {
+                (Publication::RefreshUnavailableAfterRejection, None)
             }
+            Err(error) => (
+                failed_listing(error, entry.configuration.authentication),
+                None,
+            ),
         };
         let refreshed = self
             .0
             .store
-            .publish_mcp(
-                binding,
-                authorization,
-                status,
-                tools.map(|tools| (tools, self.reviews().clone())),
-                ListingTime {
-                    generation: Some(scope.generation),
-                    expires,
-                },
-                token_rejected,
-            )
+            .publish_mcp(binding, authorization, Some(scope.generation), publication)
             .await?;
         Ok(refreshed.map(|entry| Listing {
             entry,
@@ -811,11 +811,10 @@ impl Registry {
             .0
             .sessions
             .authorized(
-                (
-                    binding.connection,
-                    binding.connection_revision,
+                SessionKey {
+                    binding,
                     authorization,
-                ),
+                },
                 Some(self.store()),
                 &entry.configuration.endpoint,
                 credential,
@@ -963,9 +962,7 @@ impl Registry {
     }
 
     pub(super) fn discard_transport(&self, binding: Binding) {
-        self.0
-            .sessions
-            .discard(binding.connection, binding.connection_revision);
+        self.0.sessions.discard(binding);
     }
 
     pub(super) async fn probe_authorized(
@@ -987,8 +984,9 @@ impl Registry {
         binding: Binding,
         session: &Arc<Session>,
         error: HttpError,
-        oauth: bool,
+        authentication: Authentication,
     ) {
+        let oauth = authentication == Authentication::OAuth;
         if oauth && error == HttpError::ScopeDenied {
             return;
         }
@@ -997,21 +995,15 @@ impl Registry {
         } else {
             None
         };
-        if let Some(authorization) = self.0.sessions.discard_current(
-            binding.connection,
-            binding.connection_revision,
-            session,
-        ) {
+        if let Some(authorization) = self.0.sessions.discard_current(binding, session) {
             let _ = self
                 .0
                 .store
                 .publish_mcp(
                     binding,
                     authorization,
-                    http_status(error, oauth),
                     None,
-                    ListingTime::default(),
-                    oauth && error == HttpError::TokenRejected,
+                    failed_listing(error, authentication),
                 )
                 .await;
         }
@@ -1050,13 +1042,14 @@ fn redact_tools(tools: &mut Vec<Definition>, key: &str) {
     }
 }
 
-fn http_status(error: HttpError, oauth: bool) -> Status {
-    if matches!(error, HttpError::Authorization | HttpError::TokenRejected)
-        || (!oauth && error == HttpError::ScopeDenied)
-    {
-        Status::AuthorizationRequired
-    } else {
-        Status::Unavailable
+fn failed_listing(error: HttpError, authentication: Authentication) -> Publication {
+    match (error, authentication) {
+        (HttpError::TokenRejected, Authentication::OAuth) => Publication::TokenRejected,
+        (HttpError::ScopeDenied, Authentication::OAuth) => Publication::Unavailable,
+        (HttpError::Authorization | HttpError::TokenRejected | HttpError::ScopeDenied, _) => {
+            Publication::AuthorizationRequired
+        }
+        _ => Publication::Unavailable,
     }
 }
 

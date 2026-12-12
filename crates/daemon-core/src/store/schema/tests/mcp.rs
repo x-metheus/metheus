@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{MIGRATIONS, initialize};
 use crate::ephemeral_credentials::SecretValue;
-use crate::mcp::{Permission, Registry, Status};
+use crate::mcp::{Permission, Registry};
 use crate::store::Store;
 
 fn registry(file: &NamedTempFile) -> Registry {
@@ -99,12 +99,7 @@ async fn existing_accounts_stay_grouped_and_rotation_invalidates_only_one_direct
     for (entry, detail) in legacy.iter().zip(store.list_mcp().await.unwrap()) {
         assert_eq!(detail.metadata.tools.len(), 1);
         store
-            .refresh_mcp(
-                detail.binding,
-                Status::Connected,
-                Some((entry.authorization, detail.metadata.tools)),
-                false,
-            )
+            .refresh_mcp(detail.binding, entry.authorization, detail.metadata.tools)
             .await
             .unwrap()
             .unwrap();
@@ -112,6 +107,19 @@ async fn existing_accounts_stay_grouped_and_rotation_invalidates_only_one_direct
     let before = store.mcp_directory().await.unwrap();
     assert_eq!(before[0].tools.as_ref().unwrap()[0].name, "work_private");
     assert_eq!(before[1].tools.as_ref().unwrap()[0].name, "home_private");
+    // Retained grants and summaries cannot authorize either browsing path
+    // when the official OAuth client is absent after restart.
+    let directory = migrated.search_directory(Default::default()).await.unwrap();
+    let accounts = directory.current().unwrap();
+    assert_eq!(accounts.len(), 2);
+    for account in accounts {
+        assert!(matches!(
+            account.index,
+            crate::mcp::search::Index::Unavailable
+        ));
+        assert!(account.tools.is_empty());
+        assert!(account.account.is_none());
+    }
     let binding = before[0].connection.binding;
     assert!(
         store
@@ -142,12 +150,7 @@ async fn existing_accounts_stay_grouped_and_rotation_invalidates_only_one_direct
     assert!(
         reopened
             .store()
-            .refresh_mcp(
-                binding,
-                Status::Connected,
-                Some((before[0].authorization, old_tools.clone())),
-                false
-            )
+            .refresh_mcp(binding, before[0].authorization, old_tools.clone())
             .await
             .unwrap()
             .is_none()
@@ -159,12 +162,7 @@ async fn existing_accounts_stay_grouped_and_rotation_invalidates_only_one_direct
     );
     reopened
         .store()
-        .refresh_mcp(
-            binding,
-            Status::Connected,
-            Some((after[0].authorization, old_tools)),
-            false,
-        )
+        .refresh_mcp(binding, after[0].authorization, old_tools)
         .await
         .unwrap()
         .unwrap();

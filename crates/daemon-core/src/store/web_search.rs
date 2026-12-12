@@ -205,10 +205,7 @@ pub(super) fn configured(db: &Connection) -> bool {
 impl Store {
     /// Discovery needs only provider availability. Resolve keys separately at execution.
     pub fn has_web_search_provider(&self) -> bool {
-        self.db
-            .lock()
-            .expect("SQLite connection lock poisoned")
-            .web_search_configured
+        self.db.checkout().is_ok_and(|db| db.web_search_configured)
     }
 
     /// Reads the latest effective credentials for a tool invocation.

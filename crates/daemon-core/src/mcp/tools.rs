@@ -96,11 +96,10 @@ impl Registry {
             "status": metadata.status});
         if let Some(app) = config.official_app {
             result["connection"] = json!(id);
-            if self.official_app(app).is_none_or(|catalog| {
-                self.oauth_settings().app(catalog).is_none()
-                    || !metadata.oauth_grant
-                    || config.endpoint != catalog.endpoint()
-            }) {
+            if self
+                .official_app(app)
+                .is_none_or(|catalog| !self.official_authorized(catalog, config, metadata))
+            {
                 result["status"] = json!(Status::AuthorizationRequired);
             }
         }
@@ -404,7 +403,7 @@ impl Registry {
                 binding,
                 &session,
                 *error,
-                entry.configuration.authentication == Authentication::OAuth,
+                entry.configuration.authentication,
             )
             .await;
         }

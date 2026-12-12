@@ -1,6 +1,7 @@
 mod approvals;
 pub mod autonomous_tasks;
 mod card_responses;
+mod connection;
 mod credential_requests;
 mod devices;
 pub mod events;
@@ -32,8 +33,8 @@ pub use subagents::SubagentFailure;
 pub use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -316,9 +317,10 @@ impl Database {
 
 #[derive(Clone)]
 pub struct Store {
-    db: Arc<Mutex<Database>>,
+    db: Arc<connection::Slot>,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
+    desktop_devices: watch::Sender<Arc<[Device]>>,
     changes: watch::Sender<u64>,
     pub(crate) mcp_directory_changes: watch::Sender<()>,
     live: Arc<events::LiveReplies>,
@@ -374,7 +376,8 @@ impl Store {
         }));
         Ok(Self {
             mcp_directory_changes,
-            db: Arc::new(Mutex::new(Database {
+            desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
+            db: Arc::new(connection::Slot::new(Database {
                 web_search_configured: web_search::configured(&connection),
                 connection,
                 settings,
@@ -394,9 +397,12 @@ impl Store {
         })
     }
 
-    /// Serialize detached runtime admission with selection changes under the same store lock.
+    /// Serialize detached runtime admission with selection changes.
     pub fn admit_execution(&self) -> ActiveExecution {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self
+            .db
+            .checkout()
+            .expect("execution requires a healthy Store");
         ActiveExecution::admit(&db.active_executions)
     }
 
@@ -409,7 +415,7 @@ impl Store {
         let db = self.db.clone();
         // A cancelled async caller can leave its blocking SQLite operation in progress.
         let _ = tokio::task::spawn_blocking(move || {
-            drop(db.lock().expect("SQLite connection lock poisoned"));
+            drop(db.checkout());
         })
         .await;
     }
@@ -904,7 +910,7 @@ impl Store {
         let db = self.db.clone();
         let shutdown = self.shutdown().clone();
         tokio::task::spawn_blocking(move || {
-            let mut db = db.lock().expect("SQLite connection lock poisoned");
+            let mut db = db.checkout()?;
             anyhow::ensure!(!shutdown.storage_closed(), "daemon_shutting_down");
             operation(&mut db)
         })

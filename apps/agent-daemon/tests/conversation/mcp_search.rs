@@ -338,6 +338,7 @@ async fn assert_revoked(provider: &mut Provider, call: ProviderCall, saved: &Val
     .await;
     assert_eq!(result["status"], "no_match", "{result}");
     assert!(!result.to_string().contains("find_item"));
+    assert!(!call.body.to_string().contains("Find a fixture item"));
     assert_eq!(peer.discoveries(), before[1] + 1);
     let (call, result) = lookup(
         provider,
@@ -404,8 +405,19 @@ async fn read_only_direct_call_needs_no_search_and_schema_changes_revoke_the_rea
         }),
     )
     .await;
-    assert_eq!(result["status"], "no_match", "{result}");
+    assert_eq!(result["status"], "stale", "{result}");
+    assert!(result.get("candidates").is_none());
     assert_eq!(traffic(&peer), before);
+    let (call, _) = lookup(
+        &mut provider,
+        call,
+        "child_verified",
+        json!({
+            "query":"find_item", "intent":"discover", "target":saved["id"]
+        }),
+    )
+    .await;
+    assert!(call.body.to_string().contains("Find a fixture item"));
     peer.state.schema_padding.store(1, Ordering::SeqCst);
     assert_revoked(&mut provider, call, &saved, &peer).await;
     daemon.stop().await;
@@ -494,7 +506,9 @@ async fn tool_discovery_read_only_run_never_offers_an_unverified_tool() {
         ("target", json!({"query":"change_item", "target":target})),
     ] {
         let (next, result) = lookup(&mut provider, call, id, args).await;
-        assert_eq!(result["status"], "no_match", "{result}");
+        let expected = if id == "target" { "stale" } else { "no_match" };
+        assert_eq!(result["status"], expected, "{result}");
+        assert!(result.get("candidates").is_none());
         assert!(next.body["tools"] == initial);
         call = next;
     }

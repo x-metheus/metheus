@@ -94,10 +94,25 @@ impl<'a> Entry<'a> {
     }
 }
 
+// Resolve the owner only for discovery and index diagnostics. Candidate
+// selection still compares the entire tool ID, including its name hash.
+fn selector_owner(target: &str) -> Option<uuid::Uuid> {
+    let owner = match target.split_once(':') {
+        Some((connection, tool)) => {
+            uuid::Uuid::try_parse(tool).ok()?;
+            connection
+        }
+        None => target,
+    };
+    uuid::Uuid::try_parse(owner).ok()
+}
+
 pub(super) fn index_status(target: &str, entries: &[Entry<'_>]) -> Option<Value> {
-    let mut apps = entries
-        .iter()
-        .filter(|e| e.tool.is_none() && e.in_app(target));
+    let owner = selector_owner(target)?;
+    let mut apps = entries.iter().filter(|e| {
+        e.tool.is_none()
+            && (owner == e.app.connection || (!target.contains(':') && owner == e.app.id))
+    });
     let app = apps.next()?.app;
     if apps.next().is_some() {
         return Some(json!({"status":"ambiguous", "hint":"Ask the user which account to use."}));
@@ -152,16 +167,7 @@ pub(super) fn search(
         if let Some((target, account, source)) = target {
             let id = target
                 .as_deref()
-                .and_then(|target| {
-                    let id = match target.split_once(':') {
-                        Some((id, tool)) => {
-                            uuid::Uuid::try_parse(tool).ok()?;
-                            id
-                        }
-                        None => target,
-                    };
-                    uuid::Uuid::try_parse(id).ok()
-                })
+                .and_then(selector_owner)
                 .ok_or(DiscoveryError::Unavailable)?;
             registry
                 .discover_directory(id, account.as_deref(), source, mode)

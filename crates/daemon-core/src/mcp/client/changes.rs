@@ -4,31 +4,28 @@
 use rmcp::ClientHandler;
 use rmcp::model::{ClientConfig, ProtocolVersion, ServerNotification, SubscriptionFilter};
 use rmcp::service::{NotificationContext, RoleClient, RunningService};
-use uuid::Uuid;
 
-use super::client_info;
+use super::{SessionKey, client_info};
 use crate::store::Store;
 
 #[derive(Clone)]
 pub(super) struct ToolChanges {
     store: Store,
-    connection: Uuid,
-    authorization: Uuid,
+    key: SessionKey,
 }
 
 impl ToolChanges {
-    pub(super) fn new(store: &Store, connection: Uuid, authorization: Uuid) -> Self {
+    pub(super) fn new(store: &Store, key: SessionKey) -> Self {
         Self {
             store: store.clone(),
-            connection,
-            authorization,
+            key,
         }
     }
 
     pub(super) async fn invalidate(&self) {
         if self
             .store
-            .invalidate_mcp_tools(self.connection, self.authorization)
+            .invalidate_mcp_tools(self.key.binding.connection, self.key.authorization)
             .await
             .is_err()
         {

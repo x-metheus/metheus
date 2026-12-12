@@ -28,7 +28,7 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use url::Url;
 use uuid::Uuid;
 
-use super::Definition;
+use super::{Binding, Definition};
 use crate::store::Store;
 use changes::ToolChanges;
 use http::Http;
@@ -97,9 +97,14 @@ fn transport_error(error: &rmcp::transport::DynamicTransportError) -> Option<Err
     }
 }
 
-type Key = (Uuid, i64, Uuid);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct SessionKey {
+    pub(super) binding: Binding,
+    pub(super) authorization: Uuid,
+}
+
 type Entry = OnceCell<Result<Arc<Session>, Error>>;
-type Entries = Mutex<HashMap<Key, Arc<Entry>>>;
+type Entries = Mutex<HashMap<SessionKey, Arc<Entry>>>;
 
 pub(super) struct Sessions {
     entries: Arc<Entries>,
@@ -126,13 +131,19 @@ impl Sessions {
         endpoint: &str,
         credential: Option<&str>,
     ) -> Result<Arc<Session>, Error> {
-        self.authorized((id, revision, Uuid::nil()), None, endpoint, credential)
-            .await
+        let key = SessionKey {
+            binding: Binding {
+                connection: id,
+                connection_revision: revision,
+            },
+            authorization: Uuid::nil(),
+        };
+        self.authorized(key, None, endpoint, credential).await
     }
 
     pub(super) async fn authorized(
         &self,
-        key: Key,
+        key: SessionKey,
         store: Option<&Store>,
         endpoint: &str,
         credential: Option<&str>,
@@ -165,7 +176,7 @@ impl Sessions {
                         endpoint,
                         credential,
                         self.request_timeout,
-                        store.map(|store| ToolChanges::new(store, key.0, key.2)),
+                        store.map(|store| ToolChanges::new(store, key)),
                     ),
                 )
                 .await
@@ -194,30 +205,24 @@ impl Sessions {
         session.tools().await
     }
 
-    pub(super) fn discard(&self, id: Uuid, revision: i64) {
+    pub(super) fn discard(&self, binding: Binding) {
         self.entries
             .lock()
             .expect("MCP session cache poisoned")
-            .retain(|&(connection, rev, _), _| connection != id || rev != revision);
+            .retain(|key, _| key.binding != binding);
     }
 
-    pub(super) fn discard_current(
-        &self,
-        id: Uuid,
-        revision: i64,
-        session: &Arc<Session>,
-    ) -> Option<Uuid> {
+    pub(super) fn discard_current(&self, binding: Binding, session: &Arc<Session>) -> Option<Uuid> {
         let mut entries = self.entries.lock().expect("MCP session cache poisoned");
         if let Some(key) = entries.iter().find_map(|(&key, entry)| {
-            (key.0 == id
-                && key.1 == revision
+            (key.binding == binding
                 && matches!(entry.get(), Some(Ok(current)) if Arc::ptr_eq(current, session)))
             .then_some(key)
         }) {
             let removed = entries.remove(&key);
             drop(entries);
             drop(removed);
-            return Some(key.2);
+            return Some(key.authorization);
         }
         None
     }
@@ -240,7 +245,12 @@ fn idle_remaining(entry: &Arc<Entry>, idle_timeout: Duration) -> Duration {
     }
 }
 
-async fn expire_idle(entries: Weak<Entries>, key: Key, expected: Weak<Entry>, idle: Duration) {
+async fn expire_idle(
+    entries: Weak<Entries>,
+    key: SessionKey,
+    expected: Weak<Entry>,
+    idle: Duration,
+) {
     let mut remaining = idle;
     loop {
         sleep(remaining).await;

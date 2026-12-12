@@ -2,7 +2,7 @@
 //! remote definitions are needed to decide whether to offer an application.
 
 use super::registry::{ListingPolicy, SelectionError};
-use super::{Authentication, DirectoryEntry, Permission, Registry, Status, ToolSummary};
+use super::{Authentication, DirectoryEntry, Entry, Permission, Registry, Status, ToolSummary};
 use crate::approvals::Source;
 use crate::execution_scope::PermissionMode;
 use anyhow::Result;
@@ -51,6 +51,23 @@ pub enum DiscoveryError {
     Storage,
 }
 
+// A rejected OAuth access token can still be refreshed under the connection
+// lock. Other failed connections need explicit recovery in Settings.
+fn check_discovery(entry: &Entry) -> Result<(), DiscoveryError> {
+    let available = match entry.metadata.status {
+        Status::Connected | Status::NotConnected => true,
+        Status::AuthorizationRequired => {
+            entry.configuration.authentication == Authentication::OAuth
+                && entry.metadata.oauth_token_rejected
+        }
+        Status::Unavailable => false,
+    };
+    if !available || entry.configuration.permission == Permission::Blocked {
+        return Err(DiscoveryError::Unavailable);
+    }
+    Ok(())
+}
+
 impl From<anyhow::Error> for DiscoveryError {
     fn from(_: anyhow::Error) -> Self {
         Self::Storage
@@ -82,12 +99,25 @@ impl DefinitionScope {
     }
 }
 
-/// A snapshot that expires when the underlying directory changes.
-pub struct Directory {
+/// Validity of a bounded candidate list, without retaining any catalog data.
+#[derive(Clone)]
+pub struct SummaryScope {
     changes: watch::Receiver<()>,
-    scopes: HashMap<String, Weak<()>>,
     // Time can invalidate a cached read even without a directory write.
     expires: Option<Instant>,
+}
+
+impl SummaryScope {
+    pub fn current(&self) -> bool {
+        matches!(self.changes.has_changed(), Ok(false))
+            && self.expires.is_none_or(|expiry| expiry > Instant::now())
+    }
+}
+
+/// A snapshot that expires when the underlying directory changes.
+pub struct Directory {
+    scope: SummaryScope,
+    scopes: HashMap<String, Weak<()>>,
     applications: Vec<Application>,
     // Only a targeted traversal can supply definitions. Offline searches
     // neither decode them nor treat a cached summary as authority to load.
@@ -97,12 +127,11 @@ pub struct Directory {
 impl Directory {
     /// Check again when accepting the result in the originating Agent's turn.
     pub fn current(&self) -> Option<&[Application]> {
-        if self.changes.has_changed().ok()?
-            || self.expires.is_some_and(|expiry| expiry <= Instant::now())
-        {
-            return None;
-        }
-        Some(&self.applications)
+        self.scope.current().then_some(&self.applications)
+    }
+
+    pub fn summary_scope(&self) -> SummaryScope {
+        self.scope.clone()
     }
 
     /// Track a selected schema without retaining the directory or its credentials.
@@ -148,8 +177,7 @@ impl Registry {
             }
         }
         Ok(Directory {
-            changes,
-            expires,
+            scope: SummaryScope { changes, expires },
             applications,
             scopes: HashMap::new(),
             definitions: Vec::new(),
@@ -177,11 +205,10 @@ impl Registry {
         let connection = (app != target).then(|| target.to_string());
         let resolve = || self.resolve(app, account, connection.as_deref(), source);
         let entry = resolve().await?;
-        if entry.configuration.permission == Permission::Blocked {
-            return Err(DiscoveryError::Unavailable);
-        }
+        check_discovery(&entry)?;
         let refresh = self.refreshes().lock(entry.binding.connection).await;
         let checked = resolve().await?;
+        check_discovery(&checked)?;
         if checked.binding != entry.binding || checked.revision != entry.revision {
             return Err(DiscoveryError::Changed);
         }
@@ -222,9 +249,11 @@ impl Registry {
         row.fresh = true;
         let application = self.application(row, mode).ok_or(DiscoveryError::Changed)?;
         Ok(Directory {
-            changes: selection.changes,
+            scope: SummaryScope {
+                changes: selection.changes,
+                expires,
+            },
             scopes: selection.tools,
-            expires,
             applications: vec![application],
             definitions: listed.entry.metadata.tools,
         })
@@ -246,9 +275,7 @@ impl Registry {
                 id,
                 app.name().to_owned(),
                 Some(app.service_id().to_owned()),
-                self.oauth_settings().app(app).is_some()
-                    && entry.metadata.oauth_grant
-                    && config.endpoint == app.endpoint(),
+                self.official_authorized(app, config, &entry.metadata),
             )
         } else {
             if config.authentication == Authentication::OAuth {
