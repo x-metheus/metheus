@@ -211,6 +211,9 @@ fn serve(
     let address = listener.local_addr().context("http_address_failed")?;
     let store =
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
+    let computer = runtime
+        .block_on(metheus_daemon_core::bot_computer::BotComputer::from_env().restore(&store))
+        .context("computer_control_recovery_failed")?;
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;
@@ -248,7 +251,6 @@ fn serve(
         .config
         .host_tools_enabled
         .then_some(instance.workspace);
-    let computer = metheus_daemon_core::bot_computer::BotComputer::from_env();
     let agent = runtime::build_with_computer(
         RuntimeConfig {
             store: &store,

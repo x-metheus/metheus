@@ -1,0 +1,637 @@
+use super::{
+    BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, Provider, ReplyStream, bot_id, host_tools::pair,
+    http_client, unauthenticated_client,
+};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{UnixListener, UnixStream},
+    sync::mpsc,
+    time::timeout,
+};
+use uuid::Uuid;
+
+type Screens = Arc<Mutex<HashMap<String, Value>>>;
+struct Request(Value, UnixStream, Screens);
+
+impl Request {
+    async fn reply(mut self, fields: Value) {
+        let mut reply = json!({"version":1,"bot":self.0["bot"]});
+        reply
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        if self.0["op"] == "resume" || self.0["op"] == "stop" {
+            let status = if self.0["op"] == "resume" {
+                "available"
+            } else {
+                "paused"
+            };
+            self.2.lock().unwrap().insert(
+                self.0["bot"].as_str().unwrap().to_owned(),
+                json!({"status":status,"revision":self.0["next_revision"]}),
+            );
+        }
+        let _ = self.1.write_all(format!("{reply}\n").as_bytes()).await;
+    }
+
+    // Model an executor that checks ownership again at actual delivery, after
+    // an outstanding input operation has been released by the test.
+    async fn deliver(self) -> Option<String> {
+        let revision = self.0["revision"].clone();
+        let text = {
+            let screens = self.2.lock().unwrap();
+            let screen = &screens[self.0["bot"].as_str().unwrap()];
+            (screen["status"] == "paused" && screen["revision"] == revision)
+                .then(|| self.0["text"].as_str().unwrap().to_owned())
+        };
+        let status = if text.is_some() {
+            "delivered"
+        } else {
+            "temporarily_unavailable"
+        };
+        self.reply(json!({"status":status,"revision":revision}))
+            .await;
+        text
+    }
+
+    async fn windows(self, title: &str) {
+        let revision = self.0["revision"].clone();
+        self.reply(json!({"status":"available","revision":revision,"windows":[title]}))
+            .await;
+    }
+
+    async fn stopped(self) {
+        let revision = self.0["next_revision"].clone();
+        self.reply(json!({"status":"stopped","revision":revision,"input_idle":true,"observation_idle":true,"cleanup_complete":true,"target_verified":true})).await;
+    }
+}
+
+struct Executor {
+    incoming: mpsc::Receiver<Request>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Executor {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Executor {
+    fn start(path: &Path) -> Self {
+        let listener = UnixListener::bind(path).unwrap();
+        let (tx, incoming) = mpsc::channel(32);
+        let screens = Screens::default();
+        let task = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                if socket.read_line(&mut line).await.unwrap() == 0 {
+                    continue;
+                }
+                let request = Request(
+                    serde_json::from_str(&line).unwrap(),
+                    socket.into_inner(),
+                    screens.clone(),
+                );
+                let bot = request.0["bot"].as_str().unwrap().to_owned();
+                let current = screens
+                    .lock()
+                    .unwrap()
+                    .entry(bot)
+                    .or_insert_with(|| json!({"status":"available","revision":Uuid::new_v4()}))
+                    .clone();
+                if request.0["op"] == "probe" {
+                    request.reply(current).await;
+                } else {
+                    assert_eq!(request.0["revision"], current["revision"]);
+                    tx.send(request).await.unwrap();
+                }
+            }
+        });
+        Self { incoming, task }
+    }
+
+    async fn expect(&mut self, bot: &str, op: &str) -> Request {
+        let request = timeout(DEADLINE, self.incoming.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.0["bot"], bot);
+        assert_eq!(request.0["op"], op);
+        request
+    }
+}
+
+async fn start(dir: &Path, provider: &Provider) -> Daemon {
+    let mut command = Daemon::command(&dir.join("conversation/.metheus/metheus.sqlite3"), provider);
+    command
+        .env("METHEUS_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
+        .env("METHEUS_BOT_COMPUTER", "official")
+        .env("METHEUS_BOT_COMPUTER_SOCKET", dir.join("executor.sock"));
+    Daemon::launch(command).await
+}
+
+struct Control {
+    url: String,
+    token: String,
+    events: ReplyStream,
+    state: Value,
+}
+
+impl Control {
+    async fn open(daemon: &Daemon, bot: &str, token: &str) -> Self {
+        let url = format!("{}/bots/{bot}/computer/control", daemon.url);
+        let mut events = ReplyStream::new(
+            http_client()
+                .get(&url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap(),
+        );
+        let state = events.expect("control").await;
+        Self {
+            url,
+            token: token.to_owned(),
+            events,
+            state,
+        }
+    }
+
+    async fn change(&self, action: &str) -> StatusCode {
+        let mut body = json!({"connection":self.state["connection"],"revision":self.state["revision"],"action":action});
+        if action == "input" {
+            body["text"] = json!("synthetic");
+        }
+        http_client()
+            .post(&self.url)
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn takeover(&mut self, executor: &mut Executor, bot: &str) {
+        assert_eq!(self.change("takeover").await, StatusCode::ACCEPTED);
+        self.expect("stopping").await;
+        executor.expect(bot, "stop").await.stopped().await;
+        self.expect("controlled").await;
+    }
+
+    async fn handback(&mut self, executor: &mut Executor, bot: &str) {
+        assert_eq!(self.change("handback").await, StatusCode::ACCEPTED);
+        self.expect("handing_back").await;
+        let resume = executor.expect(bot, "resume").await;
+        let revision = resume.0["next_revision"].clone();
+        resume
+            .reply(json!({"status":"available","revision":revision}))
+            .await;
+        self.expect("running").await;
+    }
+
+    async fn expect(&mut self, status: &str) {
+        self.state = self.events.until("control").await;
+        assert_eq!(self.state["status"], status, "{}", self.state);
+    }
+}
+
+#[tokio::test]
+async fn takeover_waits_for_cleanup_and_rejects_early_or_stale_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    assert_eq!(
+        unauthenticated_client()
+            .get(&session.url)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(session.state["status"], "running");
+    assert_eq!(session.change("takeover").await, StatusCode::ACCEPTED);
+    assert_eq!(session.change("takeover").await, StatusCode::CONFLICT);
+    session.expect("stopping").await;
+    let stop = executor.expect(id, "stop").await;
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    stop.stopped().await;
+    session.expect("controlled").await;
+    let other = Control::open(&daemon, id, &token).await;
+    assert_eq!(other.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(other.change("handback").await, StatusCode::CONFLICT);
+    let (status, ()) = tokio::join!(session.change("input"), async {
+        let input = executor.expect(id, "input").await;
+        assert_eq!(input.deliver().await.as_deref(), Some("synthetic"));
+    });
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(session.change("handback").await, StatusCode::ACCEPTED);
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    session.expect("handing_back").await;
+    let resume = executor.expect(id, "resume").await;
+    let revision = resume.0["next_revision"].clone();
+    resume
+        .reply(json!({"status":"available","revision":revision}))
+        .await;
+    session.expect("running").await;
+    assert_eq!(other.change("takeover").await, StatusCode::CONFLICT);
+    daemon.stop().await;
+}
+
+async fn capability(daemon: &Daemon, bot: &str) -> Value {
+    let body: Value = http_client()
+        .get(format!("{}/bots/{bot}/capabilities", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    body["botComputer"].clone()
+}
+
+#[tokio::test]
+async fn missing_cleanup_or_timeout_keeps_only_the_requested_bot_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, bot_id(&a), &token).await;
+    assert_eq!(session.change("takeover").await, StatusCode::ACCEPTED);
+    session.expect("stopping").await;
+    let stop = executor.expect(bot_id(&a), "stop").await;
+    assert_eq!(capability(&daemon, bot_id(&a)).await, "paused");
+    assert_eq!(capability(&daemon, bot_id(&b)).await, "available");
+    let revision = stop.0["next_revision"].clone();
+    stop.reply(json!({"status":"stopped","revision":revision,"input_idle":true,"observation_idle":true,"cleanup_complete":false,"target_verified":true})).await;
+    session.expect("failed_to_stop").await;
+    assert_eq!(session.state["reason"], "stop_unconfirmed");
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(session.change("takeover").await, StatusCode::ACCEPTED);
+    session.expect("stopping").await;
+    let late = executor.expect(bot_id(&a), "stop").await;
+    session.expect("failed_to_stop").await;
+    assert_eq!(session.state["reason"], "stop_unconfirmed");
+    late.stopped().await;
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(capability(&daemon, bot_id(&a)).await, "paused");
+    daemon.stop().await;
+}
+
+const WINDOWS: &str = "bot_computer_windows";
+const ALLOW: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
+
+async fn observe(daemon: &Daemon, provider: &mut Provider, bot: &str) -> ReplyStream {
+    let stream = ReplyStream::new(
+        daemon
+            .send(&http_client(), bot, "Read titles on my Bot Screen.")
+            .await,
+    );
+    let first = provider.next().await;
+    let call = super::tool_discovery_search::load_native(provider, first, WINDOWS).await;
+    call.tools(&[("read", WINDOWS, json!({}))]).await;
+    super::host_tools::review(provider, ALLOW).await;
+    stream
+}
+
+#[tokio::test]
+async fn late_observation_is_discarded_and_the_turn_survives_until_handback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, bot_id(&a), &token).await;
+    let mut stream_a = observe(&daemon, &mut provider, bot_id(&a)).await;
+    let late = executor.expect(bot_id(&a), "windows").await;
+    control.takeover(&mut executor, bot_id(&a)).await;
+    late.windows("private stale result").await;
+    let mut stream_b = observe(&daemon, &mut provider, bot_id(&b)).await;
+    executor
+        .expect(bot_id(&b), "windows")
+        .await
+        .windows("second screen")
+        .await;
+    let call = provider.next().await;
+    assert!(call.last_message().to_string().contains("second screen"));
+    super::chat_reply(call, &mut stream_b, "Second screen.").await;
+    control.handback(&mut executor, bot_id(&a)).await;
+    let call = provider.next().await;
+    assert!(!call.body.to_string().contains("private stale result"));
+    assert!(call.last_message().to_string().contains("interrupted"));
+    let call = super::tool_discovery_search::load_native(&mut provider, call, WINDOWS).await;
+    call.tools(&[("fresh", WINDOWS, json!({}))]).await;
+    super::host_tools::review(&mut provider, ALLOW).await;
+    executor
+        .expect(bot_id(&a), "windows")
+        .await
+        .windows("fresh result")
+        .await;
+    let call = provider.next().await;
+    assert!(call.last_message().to_string().contains("fresh result"));
+    assert!(!call.body.to_string().contains("private stale result"));
+    super::chat_reply(call, &mut stream_a, "Resumed.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn restart_fences_recovered_work_and_forgets_the_controller() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut old = Control::open(&daemon, id, &token).await;
+    old.takeover(&mut executor, id).await;
+    daemon.stop().await;
+    let daemon = start(dir.path(), &provider).await;
+    old.url = format!("{}/bots/{id}/computer/control", daemon.url);
+    assert_eq!(old.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(old.change("handback").await, StatusCode::CONFLICT);
+    let recovery = executor.expect(id, "stop").await;
+    assert_eq!(capability(&daemon, id).await, "paused");
+    let mut new = Control::open(&daemon, id, &token).await;
+    assert_eq!(new.state["status"], "stopping");
+    recovery.stopped().await;
+    new.expect("paused").await;
+    assert_eq!(new.change("input").await, StatusCode::CONFLICT);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Check titles again.").await);
+    let call = provider.next().await;
+    let (call, result) = super::scheduled_tasks::discovery::search(
+        &mut provider,
+        call,
+        "retry",
+        json!({"query":WINDOWS}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match");
+    super::chat_reply(call, &mut stream, "Waiting.").await;
+    new.handback(&mut executor, id).await;
+    daemon.stop().await;
+    let daemon = start(dir.path(), &provider).await;
+    assert_eq!(capability(&daemon, id).await, "available");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn takeover_invalidates_a_queued_approval_before_dispatch() {
+    use super::host_tools::{approval, set_permissions};
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    let url = format!("{}/bots/{id}", daemon.url);
+    let mut events = ReplyStream::new(client.get(format!("{url}/events")).send().await.unwrap());
+    set_permissions(&daemon,json!({"mode":"automatic_review","alwaysAsk":["Read window titles"],"allowWithoutAsking":[]})).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Read titles.").await);
+    let first = provider.next().await;
+    let call = super::tool_discovery_search::load_native(&mut provider, first, WINDOWS).await;
+    call.tools(&[("queued", WINDOWS, json!({}))]).await;
+    super::host_tools::review(
+        &mut provider,
+        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+    )
+    .await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    session.takeover(&mut executor, id).await;
+    let expired = approval(&mut events).await;
+    assert_eq!(expired["id"], pending["id"]);
+    assert_eq!(expired["status"], "stale");
+    session.handback(&mut executor, id).await;
+    let decision = client
+        .post(format!(
+            "{url}/approvals/{}",
+            pending["id"].as_str().unwrap()
+        ))
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decision.status(), StatusCode::CONFLICT);
+    let call = provider.next().await;
+    assert!(call.last_message().to_string().contains("interrupted"));
+    super::chat_reply(call, &mut stream, "Interrupted.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn paused_subagent_can_be_cancelled_and_a_run_cannot_observe() {
+    use super::scheduled_tasks::{discovery::search, webhooks::Webhook};
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let webhook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "Delegate reading window titles.")
+            .await,
+    );
+    let prompt = "Read window titles on the Bot Computer";
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "delegate",
+            "task",
+            json!({"description":"Window titles","prompt":prompt}),
+        )])
+        .await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    let child_id = root.started_agent().to_owned();
+    let child = super::tool_discovery_search::load_native(&mut provider, child, WINDOWS).await;
+    super::chat_reply(root, &mut stream, "Reading titles.").await;
+    session.takeover(&mut executor, id).await;
+    child.tools(&[("queued", WINDOWS, json!({}))]).await;
+    let stop = "Stop reading window titles.";
+    let mut stream = ReplyStream::new(daemon.send(&client, id, stop).await);
+    let root = provider.next().await;
+    root.tools(&[(
+        "cancel",
+        "stop_work",
+        json!({"agent":child_id,"evidence":stop}),
+    )])
+    .await;
+    let root = provider.next().await;
+    assert!(root.body["messages"].to_string().contains("Stop requested"));
+    super::chat_reply(root, &mut stream, "Stopped.").await;
+    let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
+    webhook.accept(&daemon, &client, &json!({"build":1})).await;
+    let run = provider.next().await;
+    let (run, result) = search(&mut provider, run, "retry", json!({"query":WINDOWS})).await;
+    assert_eq!(result["status"], "no_match");
+    run.text("Waiting for handback.").await;
+    run.finish().await;
+    events.until("committed").await;
+    session.handback(&mut executor, id).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Continue chat.").await);
+    let root = provider.next().await;
+    assert!(root.last_message().to_string().contains("Continue chat."));
+    super::chat_reply(root, &mut stream, "Ready.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn revocation_during_input_and_disconnect_require_new_control_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "first").await;
+    let url = format!("{}/api/devices/paired", daemon.url);
+    let devices: Value = client.get(&url).send().await.unwrap().json().await.unwrap();
+    let device = devices["devices"][0]["id"].as_str().unwrap();
+    let mut session = Control::open(&daemon, id, &token).await;
+    session.takeover(&mut executor, id).await;
+    let second = pair(&daemon, &client, "second").await;
+    let mut other = Control::open(&daemon, id, &second).await;
+    assert_eq!(other.change("input").await, StatusCode::CONFLICT);
+    let (status, ()) = tokio::join!(session.change("input"), async {
+        let input = executor.expect(id, "input").await;
+        let revoked = client
+            .post(format!("{url}/{device}/revoke"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+        other.expect("stopping").await;
+        executor.expect(id, "stop").await.stopped().await;
+        other.expect("paused").await;
+        input
+            .reply(json!({"status":"delivered","revision":session.state["revision"]}))
+            .await;
+    });
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(session.change("handback").await, StatusCode::UNAUTHORIZED);
+    other.takeover(&mut executor, id).await;
+    let mut watcher = Control::open(&daemon, id, &second).await;
+    drop(other);
+    watcher.expect("stopping").await;
+    executor.expect(id, "stop").await.stopped().await;
+    watcher.expect("paused").await;
+    assert_eq!(watcher.change("input").await, StatusCode::CONFLICT);
+    watcher.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn simultaneous_takeovers_and_pending_input_cannot_cross_handback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let a = Control::open(&daemon, id, &token).await;
+    let b = Control::open(&daemon, id, &token).await;
+    let (first, second) = tokio::join!(a.change("takeover"), b.change("takeover"));
+    let (mut owner, mut viewer) = match (first, second) {
+        (StatusCode::ACCEPTED, StatusCode::CONFLICT) => (a, b),
+        (StatusCode::CONFLICT, StatusCode::ACCEPTED) => (b, a),
+        _ => panic!("unexpected claims {first}, {second}"),
+    };
+    owner.expect("stopping").await;
+    viewer.expect("stopping").await;
+    executor.expect(id, "stop").await.stopped().await;
+    owner.expect("controlled").await;
+    viewer.expect("controlled").await;
+    assert_eq!(owner.state["controller"], true);
+    assert_eq!(viewer.state["controller"], false);
+    let (status, ()) = tokio::join!(owner.change("input"), async {
+        let delayed = executor.expect(id, "input").await;
+        assert_eq!(owner.change("handback").await, StatusCode::ACCEPTED);
+        viewer.expect("handing_back").await;
+        assert_eq!(capability(&daemon, id).await, "paused");
+        let resume = executor.expect(id, "resume").await;
+        let revision = resume.0["next_revision"].clone();
+        resume
+            .reply(json!({"status":"available","revision":revision}))
+            .await;
+        viewer.expect("running").await;
+        assert_eq!(delayed.deliver().await, None);
+    });
+    assert_eq!(status, StatusCode::CONFLICT);
+    viewer.takeover(&mut executor, id).await;
+    assert_eq!(owner.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(owner.change("handback").await, StatusCode::CONFLICT);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn completed_observations_are_redacted_from_follow_up_requests_after_takeover() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    let mut stream = observe(&daemon, &mut provider, id).await;
+    executor
+        .expect(id, "windows")
+        .await
+        .windows("sensitive old title")
+        .await;
+    let call = provider.next().await;
+    assert!(
+        call.last_message()
+            .to_string()
+            .contains("sensitive old title")
+    );
+    session.takeover(&mut executor, id).await;
+    session.handback(&mut executor, id).await;
+    call.tools(&[("stale", WINDOWS, json!({}))]).await;
+    let call = provider.next().await;
+    assert!(!call.body.to_string().contains("sensitive old title"));
+    assert!(call.last_message().to_string().contains("interrupted"));
+    super::chat_reply(call, &mut stream, "Rechecking.").await;
+    daemon.stop().await;
+}

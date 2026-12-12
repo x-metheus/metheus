@@ -7,10 +7,15 @@ use metheus_daemon_core::{
     bot_computer::BotComputer,
     store::Store,
 };
-use rig_core::tool::ToolResult;
+use rig_core::{
+    conversation::Author,
+    message::{CallId, Message, ToolResultContent, UserContent},
+    tool::ToolResult,
+};
 use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
@@ -31,6 +36,7 @@ pub(super) struct Computer(pub(super) BotComputer);
 pub(super) struct Access {
     pub(super) bot: Uuid,
     pub(super) revision: Uuid,
+    pub(super) control: Uuid,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -38,7 +44,13 @@ pub(super) struct Access {
 struct Windows {}
 
 pub(super) fn install(app: &mut App, computer: BotComputer) {
-    if !matches!(computer, BotComputer::Official { socket: Some(_) }) {
+    if !matches!(
+        computer,
+        BotComputer::Official {
+            socket: Some(_),
+            ..
+        }
+    ) {
         return;
     }
     app.insert_resource(Computer(computer))
@@ -54,7 +66,9 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
             },
             called,
         )
-        .add_observer(observed);
+        .add_observer(observed)
+        .register_required_components::<Turn, Observations>()
+        .add_systems(AgentPass, protect_results.in_set(GateSystems::After));
     Native::shared(
         Loading::Deferred,
         WINDOWS,
@@ -66,6 +80,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
 
 const UNAVAILABLE: &str =
     "Bot Computer unavailable or session changed. Do not retry on another computer.";
+const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. Do not retry on another computer.";
 const DENIED: &str = "Bot Computer observation refused. Do not retry on another computer.";
 
 #[derive(SystemParam)]
@@ -104,12 +119,21 @@ fn called(
         call.insert(Outcome::refused(UNAVAILABLE));
         return;
     };
-    let job = runtime.0.spawn(observe(
-        journal.store.clone(),
-        computer.0.clone(),
-        access,
-        source,
-    ));
+    let computer = computer.0.clone();
+    let store = journal.store.clone();
+    let job = runtime.0.spawn(async move {
+        let attempt = observe(store, &computer, access, source);
+        match computer
+            .while_running(access.bot, access.control, attempt)
+            .await
+        {
+            Some(result) => result,
+            None => {
+                computer.wait_for_handback(access.bot).await;
+                Err(INTERRUPTED)
+            }
+        }
+    });
     let abort = AbortOnDrop(job.abort_handle());
     call.insert(Running::spawn(
         AsyncComputeTaskPool::get(),
@@ -131,21 +155,30 @@ struct Observation {
 
 fn observed(
     ready: On<Add<Done<Observation>>>,
-    calls: Query<(&CallOf, &Done<Observation>), Without<Outcome>>,
-    mut turns: Query<&mut Visibility, Without<TurnOutcome>>,
+    calls: Query<(&CallOf, &Done<Observation>, &ToolRequest), Without<Outcome>>,
+    mut turns: Query<(&mut Visibility, &mut Observations), Without<TurnOutcome>>,
+    computer: Res<Computer>,
     mut commands: Commands,
 ) {
-    let Ok((&CallOf(turn), Done(observation))) = calls.get(ready.entity) else {
+    let Ok((&CallOf(turn), Done(observation), request)) = calls.get(ready.entity) else {
         return;
     };
-    let Ok(mut visibility) = turns.get_mut(turn) else {
+    let Ok((mut visibility, mut observations)) = turns.get_mut(turn) else {
         return;
     };
     let outcome = if visibility.computer_access() != Some(observation.access) {
         Outcome::refused(UNAVAILABLE)
+    } else if computer.0.automation_revision(observation.access.bot)
+        != Some(observation.access.control)
+    {
+        visibility.update_computer(None);
+        Outcome::refused(INTERRUPTED)
     } else {
         match &observation.result {
             Ok(windows) => {
+                observations
+                    .0
+                    .push((request.call.id.clone(), observation.access));
                 ToolResult::success(serde_json::json!({"windows":windows}).to_string().into())
                     .into()
             }
@@ -161,13 +194,67 @@ fn observed(
         .try_insert_if_new(outcome);
 }
 
+// A parallel tool can keep a completed result waiting for an entire takeover.
+// Rig builds a fresh outbound history on every model call, so redact the copy
+// again at the final gate even after handback or another successful observation.
+#[derive(Component, Default)]
+struct Observations(Vec<(CallId, Access)>);
+
+fn protect_results(
+    computer: Res<Computer>,
+    mut requests: Query<(&CallOf, &mut ModelRequest), ReadyToStart>,
+    turns: Query<&Observations>,
+) {
+    for (&CallOf(turn), mut model) in &mut requests {
+        let (Ok(observations), Some(history)) = (turns.get(turn), model.history.as_mut()) else {
+            continue;
+        };
+        let stale: Vec<_> = observations
+            .0
+            .iter()
+            .filter_map(|(id, access)| {
+                (computer.0.automation_revision(access.bot) != Some(access.control)).then_some(id)
+            })
+            .collect();
+        if stale.is_empty() {
+            continue;
+        }
+        for index in 0..history.messages().len() {
+            let Message::User { content } = &*history.messages()[index] else {
+                continue;
+            };
+            let expired = |part: &UserContent| {
+                part.as_tool_result().is_some_and(|result| {
+                    result.name.as_str() == WINDOWS && stale.contains(&&result.call)
+                })
+            };
+            if !content.iter().any(expired) {
+                continue;
+            }
+            let mut entry = history
+                .entry(index)
+                .expect("tool result in request history");
+            if let Message::User { content } = Arc::make_mut(&mut entry.message) {
+                for part in content {
+                    if expired(part)
+                        && let UserContent::ToolResult(result) = part
+                    {
+                        result.content = vec![ToolResultContent::text(INTERRUPTED)];
+                    }
+                }
+            }
+            history.splice(index..index + 1, [entry], Author::plugin("bot-computer"));
+        }
+    }
+}
+
 async fn observe(
     store: Store,
-    computer: BotComputer,
+    computer: &BotComputer,
     access: Access,
     source: Option<Source>,
 ) -> Result<Vec<String>, &'static str> {
-    let Access { bot, revision } = access;
+    let Access { bot, revision, .. } = access;
     if computer.probe(bot).await != Ok(revision) {
         return Err(UNAVAILABLE);
     }
