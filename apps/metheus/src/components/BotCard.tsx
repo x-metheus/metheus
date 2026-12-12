@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FieldError } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
@@ -29,6 +28,7 @@ import { BotCardChart, validChartPoints } from "./BotCardChart.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
 import { BotCardProgress, validProgress } from "./BotCardProgress.tsx";
+import { BotCardTable, validTable, type TableProps } from "./BotCardTable.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -87,7 +87,6 @@ function BotCardImage({ src, alt, className }: { src: string; alt: string; class
     fallback={<span className="text-sm text-muted-foreground">{alt || unavailable}</span>} />;
 }
 
-type ComparisonTable = { headers: string[]; rows: (string | number)[][] };
 type CardTab = { title: unknown; child: string };
 
 function CardTabTitle({ title, index }: { title: unknown; index: number }) {
@@ -237,19 +236,7 @@ const implementations = [
     <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
     <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
   </dl>),
-  createComponentImplementation(component("Table"), ({ props }) => {
-    const { headers, rows } = props as ComparisonTable;
-    return <Table>
-      <TableHeader><TableRow>
-        {headers.map((header, index) => <TableHead key={index} scope="col">{header}</TableHead>)}
-      </TableRow></TableHeader>
-      <TableBody>
-        {rows.map((row, index) => <TableRow key={index}>
-          {row.map((cell, column) => <TableCell key={column}>{cell}</TableCell>)}
-        </TableRow>)}
-      </TableBody>
-    </Table>;
-  }),
+  createComponentImplementation(component("Table"), ({ props }) => <BotCardTable {...props as TableProps} />),
   createComponentImplementation(component("Tabs"), ({ props, buildChild }) => {
     const tabs = props.tabs as CardTab[];
     return <Tabs defaultValue={0} className="min-w-0">
@@ -338,10 +325,6 @@ function cardSurface(card: BotCardPart) {
     if (!isValidUax31Identifier(id) || !source.components.get(component)?.schema.safeParse(props).success) return;
     if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
     if (component === "Image" && (typeof props.url !== "string" || !parseHttpsImageUrl(props.url))) return;
-    if (component === "Table") {
-      const { rows, headers } = props as ComparisonTable;
-      if (rows.some(row => row.length !== headers.length)) return;
-    }
   }
   const graph = buildCardGraph(components, dataModel);
   if (!graph) return;
@@ -369,6 +352,7 @@ function cardSurface(card: BotCardPart) {
         const path = record(properties.points)?.["@path"];
         if (typeof path !== "string" || !validChartPoints(resolve(path))) return;
       }
+      if (component === "Table" && !validTable(properties, resolve)) return;
     }
     if (component === "Button") {
       if (typeof props.child !== "string") return;
