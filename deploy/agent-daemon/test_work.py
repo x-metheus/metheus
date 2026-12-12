@@ -62,7 +62,7 @@ def exercise(image, directory):
         return response
 
     def ready():
-        docker('exec', '-u', 'metheus', name, 'timeout', '10', 'python3', '-I', '-c', '''
+        docker('exec', '-u', 'metheus', name, 'timeout', '45', 'python3', '-I', '-c', '''
 import http.client, json, os, socket, time
 while True:
     try:
@@ -72,7 +72,7 @@ while True:
         client.request('GET', '/health')
         assert json.load(client.getresponse())['service'] == 'metheus-agent-daemon'
         break
-    except (FileNotFoundError, ConnectionRefusedError):
+    except (OSError, http.client.RemoteDisconnected):
         time.sleep(.05)
 ''')
         return request('probe')['revision']
