@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'apps/agent-daemon/**'
+      - 'deploy/agent-daemon/**'
       - 'apps/metheus/**'
       - 'crates/**'
       - 'tools/release/**'
@@ -103,3 +104,13 @@ jobs:
         working-directory: .
       - run: python3 tools/repo-invariants/check.py
         working-directory: .
+      - name: Verify isolated Bot Computer service startup and cancellation
+        working-directory: .
+        run: |
+          docker run --rm --init --network none --user 12001:12001 --cap-drop ALL \
+            --security-opt no-new-privileges -w /tmp -e HOME=/tmp \
+            -v "$PWD/deploy/agent-daemon:/tests:ro" \
+            python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1 \
+            python3 -B /tests/test_lifecycle.py -v \
+              Sessions.test_project_cannot_reach_desktop_or_start_other_work_even_during_import \
+              Sessions.test_disconnect_during_wsgi_startup_cancels_the_pending_service
