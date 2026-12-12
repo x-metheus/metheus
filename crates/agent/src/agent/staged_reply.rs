@@ -52,6 +52,11 @@ pub(super) fn restrict_card_tools(
 pub(super) struct StagedReply {
     turn: u64,
     parts: ReplyParts,
+    computer_files: Vec<(
+        uuid::Uuid,
+        metheus_daemon_core::bot_computer::BotComputer,
+        super::bot_computer::Access,
+    )>,
 }
 
 impl StagedReply {
@@ -59,6 +64,7 @@ impl StagedReply {
         Self {
             turn,
             parts: ReplyParts::default(),
+            computer_files: Vec::new(),
         }
     }
 
@@ -71,6 +77,23 @@ impl StagedReply {
             *self = Self::new(turn);
         }
         &mut self.parts
+    }
+
+    pub(super) fn attach_computer_file(
+        &mut self,
+        turn: u64,
+        file: metheus_daemon_core::attachments::Stored,
+        computer: metheus_daemon_core::bot_computer::BotComputer,
+        access: super::bot_computer::Access,
+    ) -> bool {
+        let parts = self.for_turn_mut(turn);
+        if parts.attachments.len() >= super::reply_images::MAX_REPLY_IMAGES {
+            return false;
+        }
+        let id = file.metadata.id;
+        parts.attachments.push(file);
+        self.computer_files.push((id, computer, access));
+        true
     }
 
     pub(super) fn stage_card(
@@ -98,7 +121,13 @@ impl StagedReply {
         if turn < self.turn {
             return ReplyParts::default();
         }
-        std::mem::take(self.for_turn_mut(turn))
+        let mut parts = std::mem::take(self.for_turn_mut(turn));
+        for (id, computer, access) in self.computer_files.drain(..) {
+            if computer.automation_revision(access.bot) != Some(access.control) {
+                parts.attachments.retain(|file| file.metadata.id != id);
+            }
+        }
+        parts
     }
 }
 

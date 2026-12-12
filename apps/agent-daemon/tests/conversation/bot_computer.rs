@@ -84,6 +84,7 @@ mod official {
     mod application;
     mod browser;
     mod routing;
+    mod work;
 
     use super::*;
     use crate::{BOOTSTRAP_KEY, MODEL, host_tools::review, tool_discovery_search::load_native};
@@ -387,7 +388,15 @@ mod official {
                 json!({"query":"Bot Computer", "source":"builtin"}),
             )
             .await;
-            assert_eq!(result["target"], TOOL, "{result}");
+            assert!(
+                result["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["target"] == TOOL),
+                "{result}"
+            );
+            let call = load_native(&mut provider, call, TOOL).await;
             let description = tool_definition(&call, TOOL).unwrap()["description"]
                 .as_str()
                 .unwrap();

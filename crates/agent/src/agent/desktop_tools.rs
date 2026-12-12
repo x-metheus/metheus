@@ -3,7 +3,9 @@
 mod routing;
 mod transfer;
 
-use super::bot_computer::{Computer, WINDOWS, is_computer_tool};
+use super::bot_computer::{
+    Computer, WINDOWS, is_computer_tool, work::operation as computer_operation,
+};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
@@ -559,6 +561,9 @@ fn chinese_workspace_clause(text: &str) -> Option<(&'static str, &str)> {
     let text = text.strip_prefix("然后").unwrap_or(text).trim_start();
     if let Some(qualified) = text.strip_prefix('在') {
         let qualified = qualified.trim_start();
+        if let Some(step) = qualified.strip_prefix("工作区").and_then(chinese_operation) {
+            return Some(step);
+        }
         let end = qualified.find(['上', '里', '中'])?;
         if is_workspace_selector(qualified[..end].trim()) {
             return chinese_operation(&qualified[end + '上'.len_utf8()..]);
@@ -962,7 +967,7 @@ fn route(
         let name = function.name.as_str();
         let desktop_tool = native_tool(name);
         if desktop_tool.is_none()
-            && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES | WINDOWS)
+            && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES)
             && !is_computer_tool(name)
             && !NAMES.contains(&name)
         {

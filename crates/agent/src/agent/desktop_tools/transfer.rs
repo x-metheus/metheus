@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{
     AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, WINDOWS, native_tool,
 };
-use crate::agent::bot_computer::{CLICK, TYPE_TEXT, browser, is_computer_tool};
+use crate::agent::bot_computer::{CLICK, TYPE_TEXT, browser, is_application};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
@@ -39,7 +39,7 @@ impl Location {
     }
 
     fn of(name: &str, target: Option<&Target>) -> Option<Self> {
-        if is_computer_tool(name) {
+        if super::is_computer_tool(name) {
             Some(Self::Computer)
         } else if native_tool(name).is_some() {
             let target = target?;
@@ -82,9 +82,12 @@ fn observed(
         return;
     };
     let name = request.call.function.name.as_str();
-    if (is_computer_tool(name)
+    if (is_application(name)
+        || browser::contains(name)
         || matches!(
-            native_tool(name).unwrap_or(name),
+            native_tool(name)
+                .or_else(|| super::computer_operation(name))
+                .unwrap_or(name),
             WINDOWS | Read::NAME | Shell::NAME
         ))
         && let Some(source) = Location::of(name, target)
@@ -173,7 +176,9 @@ fn gate(
     {
         let function = &request.call.function;
         let name = function.name.as_str();
-        let operation = native_tool(name).unwrap_or(name);
+        let operation = native_tool(name)
+            .or_else(|| super::computer_operation(name))
+            .unwrap_or(name);
         if decision.is_decided()
             || !(browser::sends(name)
                 || matches!(

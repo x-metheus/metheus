@@ -219,6 +219,9 @@ pub enum ReviewArguments {
     },
     PublicWeb(Value),
     BotComputerWindows,
+    BotComputerRead(crate::bot_computer::work::File),
+    BotComputerProject(Value),
+    BotComputerExplicit,
     BotComputerControls,
     BotComputerApplication(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
@@ -306,6 +309,12 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     fn decision(self, proposal: &Proposal) -> ReviewDecision {
+        if matches!(proposal.arguments, ReviewArguments::BotComputerExplicit) {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                "Confirm this operation on the shared Bot Computer.",
+            ));
+        }
         if bypasses_review(self.settings, proposal) {
             return ReviewDecision::Automatic(activity_problems::problem(
                 Problem::ApprovalRunAll,
@@ -344,6 +353,7 @@ fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
         &proposal.arguments,
         ReviewArguments::PublicWeb(_)
             | ReviewArguments::BotComputerWindows
+            | ReviewArguments::BotComputerRead(_)
             | ReviewArguments::BotComputerControls
     ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
         && proposal.tool == WORKSPACE_READ);
@@ -448,36 +458,6 @@ pub async fn settle_review(
             .await?
             .then_some(Authorization::Automatic(revision)))
     }
-}
-
-/// Require a fresh decision for this operation on the shared machine.
-pub async fn authorize_computer_work(
-    store: &Store,
-    bot: Uuid,
-    tool: &str,
-    operation: String,
-) -> Result<Option<Authorization>> {
-    let (revision, _, bot_name, _, _) = store.approval_context(bot, None).await?;
-    let event = Event {
-        id: Uuid::new_v4(),
-        bot,
-        bot_name,
-        target: "bot_computer".into(),
-        tool: tool.into(),
-        operation,
-        status: Status::Pending,
-        reason: activity_problems::problem(
-            Problem::ApprovalRequestUnverified,
-            "Confirm this operation on the shared Bot Computer.",
-        )
-        .into(),
-        resolution: None,
-        credential_detail: None,
-        outcome_unknown: None,
-    };
-    Ok(ask(store, event, Some(revision), Check::bot_exists(bot))
-        .await?
-        .then_some(Authorization::Once(revision)))
 }
 
 /// A read, Run All or a destination approval does not grant permission to move

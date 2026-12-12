@@ -2,13 +2,12 @@
 
 use super::super::effect_owners::EffectOwners;
 use super::*;
+use metheus_daemon_core::bot_computer::browser::{
+    Action, Document, Effect, Output, owned_download,
+};
 use metheus_daemon_core::store::recovery::{
     ReceiptOwner,
     dispatch::{DispatchError, EffectPermit, Settlement},
-};
-use metheus_daemon_core::{
-    approvals::authorize_computer_work,
-    bot_computer::browser::{Action, Document, Effect, Output, owned_download},
 };
 use rig_core::tool::Scope;
 
@@ -258,7 +257,10 @@ fn called<T: Operation>(
             let _abort = abort;
             Observation {
                 access,
-                result: job.await.unwrap_or(Err(UNKNOWN)),
+                result: job.await.unwrap_or(Err(UNKNOWN)).map(|content| Observed {
+                    content,
+                    attachment: None,
+                }),
             }
         },
     ));
@@ -294,7 +296,7 @@ async fn execute(
         target: "bot_computer".into(),
         tool: name.into(),
         operation: description.to_string(),
-        arguments: ReviewArguments::BotComputerApplication(description),
+        arguments: ReviewArguments::BotComputerExplicit,
     };
     let approval = if effect
         .as_ref()
@@ -303,7 +305,7 @@ async fn execute(
         metheus_daemon_core::approvals::authorize_repeat(store, proposal, Check::bot_exists(bot))
             .await
     } else {
-        authorize_computer_work(store, bot, name, proposal.operation).await
+        authorize_attempt(store, proposal, Check::bot_exists(bot)).await
     }
     .map_err(|_| DENIED)?
     .ok_or(DENIED)?;
