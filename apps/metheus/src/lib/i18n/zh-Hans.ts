@@ -276,6 +276,7 @@ export const zhHans = {
   "conversation.card.table.page": "第 {page} 页，共 {pages} 页",
   "conversation.card.table.more": "如需更多数据，请向 Bot 提问。",
   "conversation.card.table.filter": "筛选行",
+  "conversation.card.table.actions": "操作",
   "conversation.card.table.reset": "重置表格",
   "conversation.card.table.empty": "暂无数据",
   "conversation.card.table.noMatches": "没有匹配的行",

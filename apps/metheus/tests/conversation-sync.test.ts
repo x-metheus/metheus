@@ -1486,7 +1486,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       await act(async () => { buttons[1]!.click(); buttons[0]!.click(); });
       expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({
         name: "archive", sourceComponentId: action.componentId, surfaceId, context: botAuthored.context,
-        metadata: { extensions: { metheus: { revision: 1, itemIndex: 1, values: action.values } } },
+        metadata: { extensions: { metheus: { revision: 1, itemKey: "msg-2", values: action.values } } },
       });
       await render();
       expect(buttons.every(button => button.disabled)).toBe(true);
@@ -1619,7 +1619,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(container.querySelector<HTMLInputElement>('input[value="Quarterly review"]')?.disabled).toBe(true);
       return;
     }
-    if ("interactive" in vector) {
+    if (vector.name === "response buttons" || vector.name === "link only") {
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
@@ -1668,6 +1668,41 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(before!.querySelector("th")?.textContent).toBe("Build");
       expect(before!.querySelector('[role="status"]')?.textContent).toBe("No rows available");
       expect(before!.querySelector("input, button")).toBeNull();
+      return;
+    }
+    if (vector.name === "build row decisions") {
+      expect(isInteractiveCard(displayCard)).toBe(true);
+      const button = (label: string) => [...before!.querySelectorAll("button")].find(item => item.textContent === label)!;
+      const search = (value: string) => act(async () => {
+        const filter = before!.querySelector<HTMLInputElement>('input[type="search"]')!;
+        filter.value = value;
+        filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await act(async () => button("Build").click());
+      await act(async () => button("Build").click());
+      await act(async () => button("Next page").click());
+      expect(before!.querySelector("tbody")?.textContent).toContain("Beta");
+      await search("Beta");
+      expect(submitted).toHaveLength(0);
+      await act(async () => button("Retry").click());
+      expect(submitted[0]?.action?.action).toMatchObject({
+        sourceComponentId: "retry", context: { job: "second" }, metadata: { extensions: { metheus: { itemKey: "b" } } },
+      });
+      await render();
+      expect(button("Ignore").disabled).toBe(true);
+      await search("Gamma");
+      expect(button("Ignore").disabled).toBe(false);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "retry", groupId: "build", itemKey: "b" },
+        enteredValues: {}, botAuthored: { actionName: "retry", label: "Retry", context: { job: "second" } },
+      } };
+      await act(async () => receipt.resolve(response));
+      await render();
+      expect(button("Retry").disabled).toBe(false);
+      await search("Beta");
+      expect(button("Retry").disabled).toBe(true);
+      expect(button("Ignore").disabled).toBe(true);
+      expect(before!.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("b");
       return;
     }
     if (vector.name === "build table") {

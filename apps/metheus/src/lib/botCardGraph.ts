@@ -23,7 +23,7 @@ function overlaps(left: string, right: string) {
   return lhs.slice(0, rhs.length).every((segment, index) => segment === rhs[index]);
 }
 
-type Template = { path: string; items: unknown[] };
+type Template = { path: string; items: unknown[]; keys: string[]; keyed: boolean };
 type Placement = { outside?: boolean; template?: Template };
 type Edge = { child: string; count: number };
 
@@ -31,16 +31,28 @@ export function buildCardGraph(components: BotCardComponent[], data: Record<stri
   const graph = new Map<string, Edge[]>();
   const templates = new Map<string, Template>();
   const placements = new Map<string, Placement>();
-  for (const { id, component, children, child, tabs } of components) {
+  for (const { id, component, children, child, tabs, rowKey, rows, rowActions } of components) {
     if (graph.has(id)) return;
     const template = component === "List" ? record(children) : undefined;
-    if (template) {
-      const { componentId, path } = template;
-      if (typeof componentId !== "string" || typeof path !== "string" || !path || path === "." || !validPointer(path, true)) return;
+    if (template || (component === "Table" && rowActions !== undefined)) {
+      const path = template ? template.path : record(rows)?.["@path"];
+      const ids = template ? [template.componentId] : rowActions;
+      if (typeof path !== "string" || !path || path === "." || !validPointer(path, true)) return;
+      if (!Array.isArray(ids) || !ids.every(id => typeof id === "string")) return;
+      if (!template && (!rowKey || !ids.every(id => components.some(c => c.id === id && c.component === "Button")))) return;
       const items = resolveA2uiPointer(path, data);
       if (!Array.isArray(items) || items.length > maxItems) return;
-      templates.set(id, { path, items });
-      graph.set(id, [{ child: componentId, count: items.length }]);
+      const keys: string[] = [];
+      if (rowKey !== undefined) {
+        if (typeof rowKey !== "string" || !rowKey.trim()) return;
+        for (const item of items) {
+          const key = record(item)?.[rowKey];
+          if (typeof key !== "string" || !key.trim() || keys.includes(key)) return;
+          keys.push(key);
+        }
+      }
+      templates.set(id, { path, items, keys, keyed: rowKey !== undefined });
+      graph.set(id, ids.map(child => ({ child, count: items.length })));
     } else {
       const ids = Array.isArray(tabs) ? tabs.map(tab => record(tab)?.child)
         : Array.isArray(children) ? children : child === undefined ? [] : [child];
@@ -89,6 +101,7 @@ export function buildCardGraph(components: BotCardComponent[], data: Record<stri
   if (!root || root.instances > maxInstances || !place("root") || placements.size !== graph.size) return;
   return {
     placements,
+    templates,
     frozenBinding(path: string, placement: Placement) {
       return (placement.template && !path.startsWith("/"))
         || [...templates.values()].some(template => overlaps(path, template.path));
@@ -160,6 +173,6 @@ export function isInteractiveCard(card: ReplyCard): boolean {
   return state ? buildCardGraph(state.components, state.dataModel)?.interactive ?? false : false;
 }
 
-export function instanceKey(id: string, itemIndex?: number) {
-  return itemIndex === undefined ? id : `${id}:${itemIndex}`;
+export function instanceKey(id: string, itemKey?: string) {
+  return itemKey === undefined ? id : JSON.stringify([id, itemKey]);
 }

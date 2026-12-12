@@ -13,15 +13,15 @@ import type { Locale } from "../lib/i18n/locale.ts";
 
 type FormState = {
   data: Record<string, unknown>;
-  value: (id: string, itemIndex?: number) => BotCardValue | undefined;
-  setValue: (id: string, itemIndex: number | undefined, value: BotCardValue) => void;
+  value: (id: string, itemKey?: string) => BotCardValue | undefined;
+  setValue: (id: string, itemKey: string | undefined, value: BotCardValue) => void;
   disabled: boolean;
 };
 export const BotCardForm = createContext<FormState | null>(null);
 
 type FieldProps = {
   id: string;
-  itemIndex: number | undefined;
+  itemKey: string | undefined;
   kind: BotCardFieldKind;
   props: Record<string, unknown>;
   properties: Record<string, unknown>;
@@ -39,13 +39,13 @@ function formatDateField(locale: Locale, value: string, type: ReturnType<typeof 
   }).format(timestamp);
 }
 
-export function BotCardField({ id, itemIndex, kind, props, properties, errorId }: FieldProps) {
+export function BotCardField({ id, itemKey, kind, props, properties, errorId }: FieldProps) {
   const { locale } = useDisplayLanguage();
   const form = useContext(BotCardForm);
   const inputId = useId();
   if (!form) return null;
-  const value = form.value(id, itemIndex) ?? initialFieldValue(properties, form.data);
-  const change = (value: BotCardValue) => form.setValue(id, itemIndex, value);
+  const value = form.value(id, itemKey) ?? initialFieldValue(properties, form.data);
+  const change = (value: BotCardValue) => form.setValue(id, itemKey, value);
   const disabled = form.disabled;
   const label = typeof props.label === "string" && props.label.trim() ? props.label : undefined;
   const text = typeof value === "string" ? value : "";

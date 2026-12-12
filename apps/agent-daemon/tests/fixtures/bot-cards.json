@@ -171,6 +171,24 @@
     "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }, { "id": "a" }] }, "components": [{ "id": "root", "component": "Table", "properties": { "rowKey": "id", "columns": [{ "field": "id", "label": "ID" }], "rows": { "@path": "/items" } } }] }
   },
   {
+    "name": "build row decisions",
+    "interactive": true,
+    "card": { "summary": "Retry builds", "data": { "builds": [
+      { "id": "a", "name": "Alpha", "job": "first" },
+      { "id": "b", "name": "Beta", "job": "second" },
+      { "id": "c", "name": "Gamma", "job": "third" }
+    ] }, "responses": [
+      { "componentId": "retry", "groupId": "build", "blocking": true, "lifetime": "single_use_per_item" },
+      { "componentId": "ignore", "groupId": "build", "blocking": true, "lifetime": "single_use_per_item" }
+    ], "components": [
+      { "id": "root", "component": "Table", "properties": { "rowKey": "id", "rowActions": ["retry", "ignore"], "columns": [{ "field": "name", "label": "Build" }], "rows": { "@path": "/builds" }, "pageSize": 1 } },
+      { "id": "retry", "component": "Button", "properties": { "child": "retryLabel", "action": { "event": { "name": "retry", "context": { "job": { "@path": "job" } } } } } },
+      { "id": "retryLabel", "component": "Text", "properties": { "text": "Retry" } },
+      { "id": "ignore", "component": "Button", "properties": { "child": "ignoreLabel", "action": { "event": { "name": "ignore" } } } },
+      { "id": "ignoreLabel", "component": "Text", "properties": { "text": "Ignore" } }
+    ] }
+  },
+  {
     "name": "unbound table rows",
     "error": "array of records",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Name" }], "rows": { "@path": "/items" } } }] }
@@ -286,7 +304,7 @@
     "interactive": true,
     "submission": {
       "label": "Archive release notes",
-      "action": { "componentId": "archive", "itemIndex": 1, "values": { "note": "Save a copy" } },
+      "action": { "componentId": "archive", "itemKey": "msg-2", "values": { "note": "Save a copy" } },
       "botAuthored": {
         "actionName": "archive", "label": "Archive release notes",
         "context": { "id": "msg-2", "mailbox": "inbox" }, "fields": { "note": { "label": "Note" } }
@@ -301,7 +319,7 @@
       { "id": "msg-2", "label": "Archive release notes", "subject": "Release notes", "heading": "${subject} in ${/mailbox}" }
     ] }, "components": [
       { "id": "root", "component": "Column", "properties": { "children": ["emails", "done"] } },
-      { "id": "emails", "component": "List", "properties": { "children": { "componentId": "email", "path": "/mail~1items" } } },
+      { "id": "emails", "component": "List", "properties": { "rowKey": "id", "children": { "componentId": "email", "path": "/mail~1items" } } },
       { "id": "email", "component": "Row", "properties": { "children": ["subject", "note", "archive"] } },
       { "id": "subject", "component": "Text", "properties": { "text": { "@call": "formatString", "args": { "value": { "@path": "heading" } } } } },
       { "id": "archive", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "archive", "context": { "id": { "@path": "id" }, "mailbox": { "@path": "/mailbox" } } } } } },
@@ -312,11 +330,36 @@
     ] }
   },
   {
+    "name": "duplicate list keys",
+    "error": "unique nonempty strings",
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }, { "id": "a" }] }, "components": [
+      { "id": "root", "component": "List", "properties": { "rowKey": "id", "children": { "componentId": "label", "path": "/items" } } },
+      { "id": "label", "component": "Text", "properties": { "text": "Item" } }
+    ] }
+  },
+  {
+    "name": "missing list key",
+    "error": "unique nonempty strings",
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }, {}] }, "components": [
+      { "id": "root", "component": "List", "properties": { "rowKey": "id", "children": { "componentId": "label", "path": "/items" } } },
+      { "id": "label", "component": "Text", "properties": { "text": "Item" } }
+    ] }
+  },
+  {
+    "name": "unkeyed list action",
+    "error": "rowKey",
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }] }, "components": [
+      { "id": "root", "component": "List", "properties": { "children": { "componentId": "button", "path": "/items" } } },
+      { "id": "button", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "retry" } } } },
+      { "id": "label", "component": "Text", "properties": { "text": "Retry" } }
+    ] }
+  },
+  {
     "name": "empty templated list",
     "card": { "summary": "No email found", "responses": [
       { "componentId": "archive", "groupId": "archive", "blocking": true, "lifetime": "single_use" }
     ], "data": { "items": [] }, "components": [
-      { "id": "root", "component": "List", "properties": { "children": { "componentId": "archive", "path": "items" } } },
+      { "id": "root", "component": "List", "properties": { "rowKey": "id", "children": { "componentId": "archive", "path": "items" } } },
       { "id": "archive", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "archive" } } } },
       { "id": "label", "component": "Text", "properties": { "text": { "@path": "label" } } }
     ] }

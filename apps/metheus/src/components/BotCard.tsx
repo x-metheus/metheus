@@ -14,6 +14,7 @@ import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.jso
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { buildCardGraph, forbiddenSegment, instanceKey, readCardSurface, supportsBotCardCatalog, validPointer } from "../lib/botCardGraph.ts";
+import { decisionKey } from "../lib/conversationCards.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -102,18 +103,19 @@ const CardActions = createContext<(BotCardProps & {
   model: CardModel;
   feedback: CardControls["feedback"];
   noticeId: string | undefined;
-  invalidField: { id: string; itemIndex: number | undefined } | undefined;
+  invalidField: { id: string; itemKey: string | undefined } | undefined;
   reportVisibleProblem: (problem: DisplayProblem | undefined) => void;
 }) | null>(null);
+const ItemKey = createContext<string | undefined>(undefined);
 const buttonVariants = { default: "outline", primary: "default", borderless: "link" } as const;
 const buttonLayout = "h-auto min-h-7 whitespace-normal wrap-anywhere";
 
-function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number | undefined; variant: keyof typeof buttonVariants }) {
+function CardButton({ id, itemKey, variant }: { id: string; itemKey: string | undefined; variant: keyof typeof buttonVariants }) {
   const { locale } = useDisplayLanguage();
   const controls = useContext(CardActions);
   const form = useContext(BotCardForm);
   const [linkError, setLinkError] = useState<ShellNotice>();
-  const button = controls?.model.buttons.get(instanceKey(id, itemIndex));
+  const button = controls?.model.buttons.get(instanceKey(id, itemKey));
   if (!controls || !button) return null;
   if (button.kind === "link") return <>
     <Button type="button" size="sm" variant={buttonVariants[variant]} className={buttonLayout} onClick={async () => {
@@ -129,12 +131,12 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
 
   const { card, messageId, respond, model } = controls;
   const rule = card.responses?.find(rule => rule.componentId === id);
-  const decision = rule && controls.decisions?.get(rule.groupId);
+  const decision = rule && controls.decisions?.get(decisionKey(rule, itemKey));
   const attempt = decision?.attempt;
   const disabled = controls.disabled || decision?.submitting;
   const retry = attempt?.card.cardId === card.id && attempt.card.messageId === messageId
     && attempt.action?.action.sourceComponentId === id
-    && attempt.action.action.metadata.extensions.metheus.itemIndex === itemIndex ? attempt.action : undefined;
+    && attempt.action.action.metadata.extensions.metheus.itemKey === itemKey ? attempt.action : undefined;
   const pending = decision?.available;
   return <Button type="button" size="sm" variant={buttonVariants[variant]}
     className={buttonLayout} disabled={disabled || !pending || (Boolean(attempt) && !retry)}
@@ -145,9 +147,9 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
       const values = new Map<string, BotCardValue>();
       for (const fieldId of model.fields.keys()) {
         const placement = model.graph.placements.get(fieldId)!;
-        const sameItem = itemIndex !== undefined && placement.template === template;
+        const sameItem = itemKey !== undefined && placement.template === template;
         if (!placement.outside && !sameItem) continue;
-        const value = form?.value(fieldId, sameItem ? itemIndex : undefined);
+        const value = form?.value(fieldId, sameItem ? itemKey : undefined);
         if (value !== undefined) values.set(fieldId, value);
       }
       return respond({ card: { messageId, cardId: card.id }, action: {
@@ -156,7 +158,7 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
           ...button.event, surfaceId: card.id, sourceComponentId: id, timestamp: new Date().toISOString(),
           metadata: { extensions: { metheus: {
             revision: card.revision,
-            ...(itemIndex === undefined ? {} : { itemIndex }),
+            ...(itemKey === undefined ? {} : { itemKey }),
             ...(values.size ? { values: Object.fromEntries(values) } : {}),
           } } },
         },
@@ -169,16 +171,16 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
 
 function field(kind: BotCardFieldKind) {
   return createComponentImplementation(component(kind), ({ props, context }) =>
-    <ValidatedField id={context.componentModel.id} itemIndex={context.dataContext.index}
+    <ValidatedField id={context.componentModel.id} itemKey={useContext(ItemKey)}
       kind={kind} props={props} properties={context.componentModel.properties} />);
 }
 
-function ValidatedField({ id, itemIndex, kind, props, properties }: Omit<Parameters<typeof BotCardField>[0], "errorId">) {
+function ValidatedField({ id, itemKey, kind, props, properties }: Omit<Parameters<typeof BotCardField>[0], "errorId">) {
   const form = useContext(BotCardForm);
   const controls = useContext(CardActions);
   const errorId = useId();
   const errors = !form?.disabled && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
-  const problem = controls?.invalidField?.id === id && controls.invalidField.itemIndex === itemIndex
+  const problem = controls?.invalidField?.id === id && controls.invalidField.itemKey === itemKey
     ? controls.feedback?.problem : undefined;
   const reportVisibleProblem = controls?.reportVisibleProblem;
   useLayoutEffect(() => {
@@ -188,7 +190,7 @@ function ValidatedField({ id, itemIndex, kind, props, properties }: Omit<Paramet
   }, [problem, reportVisibleProblem]);
   const invalid = errors.length > 0 || Boolean(problem);
   return <div className="flex flex-col gap-1">
-    <BotCardField id={id} itemIndex={itemIndex} kind={kind} props={props} properties={properties} errorId={invalid ? errorId : undefined} />
+    <BotCardField id={id} itemKey={itemKey} kind={kind} props={props} properties={properties} errorId={invalid ? errorId : undefined} />
     {invalid && <div id={errorId}>
       {errors.length > 0 && <FieldError errors={errors.map(message => ({ message }))} />}
       {problem && <ProblemDisplay problem={problem} variant="field" />}
@@ -202,22 +204,25 @@ const implementations = [
   }><AssistantMarkdown text={typeof props.text === "string" ? props.text : ""} /></div>),
   layout("Row"),
   layout("Column"),
-  createComponentImplementation(component("List"), ({ props, buildChild }) => {
+  createComponentImplementation(component("List"), ({ props, buildChild, context }) => {
+    const keys = useContext(CardActions)?.model.graph.templates.get(context.componentModel.id)?.keys;
     const { children, direction, align: cross } = props as {
       children: (string | { id: string; basePath: string })[];
       direction?: "vertical" | "horizontal"; align?: keyof typeof align;
     };
     return <ul role="list" className={cn("flex min-w-0 gap-3", direction === "horizontal" ? "flex-row flex-wrap" : "flex-col",
       align[cross ?? "stretch"])}>
-      {children.map((child, index) => <li key={index} className="min-w-0">
-        {typeof child === "string" ? buildChild(child) : buildChild(child.id, child.basePath)}
+      {children.map((child, index) => <li key={keys?.[index] ?? index} className="min-w-0">
+        {typeof child === "string" ? buildChild(child) : <ItemKey.Provider value={keys?.[index]}>
+          {buildChild(child.id, child.basePath)}
+        </ItemKey.Provider>}
       </li>)}
     </ul>;
   }),
   createComponentImplementation(component("Card"), ({ props, buildChild }) =>
     <Card size="sm"><CardContent>{buildChild(props.child)}</CardContent></Card>),
   createComponentImplementation(component("Button"), ({ props, context }) =>
-    <CardButton id={context.componentModel.id} itemIndex={context.dataContext.index}
+    <CardButton id={context.componentModel.id} itemKey={useContext(ItemKey)}
       variant={props.variant ?? "default"} />),
   field("TextField"),
   field("CheckBox"),
@@ -236,7 +241,9 @@ const implementations = [
     <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
     <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
   </dl>),
-  createComponentImplementation(component("Table"), ({ props }) => <BotCardTable {...props as TableProps} />),
+  createComponentImplementation(component("Table"), ({ props, buildChild }) =>
+    <BotCardTable {...props as TableProps} renderAction={(id, key) =>
+      <ItemKey.Provider key={id} value={key}>{buildChild(id)}</ItemKey.Provider>} />),
   createComponentImplementation(component("Tabs"), ({ props, buildChild }) => {
     const tabs = props.tabs as CardTab[];
     return <Tabs defaultValue={0} className="min-w-0">
@@ -334,8 +341,9 @@ function cardSurface(card: BotCardPart) {
   const fields = new Map<string, { path: string | undefined; kind: BotCardFieldKind; fallback: BotCardValue | undefined }>();
   for (const { id, component, ...props } of components) {
     const placement = graph.placements.get(id)!;
-    const instances: { index?: number; resolve: ResolveBinding }[] = (placement.template?.items ?? [])
-      .map((item, index) => ({ index, resolve: bindingResolver(dataModel, item) }));
+    const template = placement.template;
+    const instances: { key?: string | undefined; resolve: ResolveBinding }[] = (template?.items ?? [])
+      .map((item, index) => ({ key: template?.keys[index], resolve: bindingResolver(dataModel, item) }));
     if (placement.outside) instances.push({ resolve: bindingResolver(dataModel) });
     const relative = !placement.outside;
     const { action, "@checks": checks, "@catalogId": _catalog, ...properties } = props;
@@ -356,10 +364,11 @@ function cardSurface(card: BotCardPart) {
     }
     if (component === "Button") {
       if (typeof props.child !== "string") return;
-      for (const { index, resolve } of instances) {
+      if (template && (placement.outside || !template.keyed)) return;
+      for (const { key, resolve } of instances) {
         const button = resolveButton({ component, action }, byId.get(props.child), resolve);
         if (!button) return;
-        buttons.set(instanceKey(id, index), button);
+        buttons.set(instanceKey(id, key), button);
       }
     }
     const path = record(props.value)?.["@path"];
@@ -449,6 +458,7 @@ function ActionDetails({ answer }: { answer: ActionResponse }) {
   const fieldIds = new Set([...Object.keys(entered), ...Object.keys(prefilled)]);
   return <CardContent className="flex min-w-0 flex-col items-start gap-2">
     <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.botAuthored.label}</Badge>
+    {"itemKey" in answer.selection && answer.selection.itemKey && <span className="wrap-anywhere">{answer.selection.itemKey}</span>}
     {fieldIds.size > 0 && <dl className="flex min-w-0 flex-col gap-1 wrap-anywhere">
       {[...fieldIds].map(id => {
         const fields = answer.botAuthored.fields;
@@ -506,26 +516,26 @@ function CurrentBotCard(props: BotCardProps) {
   const placement = fieldId && model.graph.placements.get(fieldId);
   const invalidField = fieldId && model.fields.has(fieldId) && placement ? {
     id: fieldId,
-    itemIndex: action && placement.template === model.graph.placements.get(action.sourceComponentId)?.template
-      ? action.metadata.extensions.metheus.itemIndex : undefined,
+    itemKey: action && placement.template === model.graph.placements.get(action.sourceComponentId)?.template
+      ? action.metadata.extensions.metheus.itemKey : undefined,
   } : undefined;
   // Bound fields share their root data slot. Literal fields have a separate value per row.
-  const fieldKey = (id: string, index?: number) => instanceKey(id, model.fields.get(id)?.path === undefined ? index : undefined);
+  const fieldKey = (id: string, key?: string) => instanceKey(id, model.fields.get(id)?.path === undefined ? key : undefined);
   return <section aria-label={card.summary} data-skipped={skipped ? "" : undefined}
     className="flex w-full max-w-full min-w-0 flex-col gap-2 data-[skipped]:opacity-60">
     {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
     <CardActions.Provider value={{ ...props, feedback, model, noticeId, invalidField, reportVisibleProblem }}>
       <BotCardForm.Provider value={{ data: model.data,
-        value: (id, index) => skipped ? undefined : values.get(fieldKey(id, index)),
+        value: (id, key) => skipped ? undefined : values.get(fieldKey(id, key)),
         disabled: props.disabled || !groups.some(([, group]) => group.available && !group.attempt),
-        setValue: (id, index, value) => setValues(previous => new Map(previous).set(fieldKey(id, index), value)),
+        setValue: (id, key, value) => setValues(previous => new Map(previous).set(fieldKey(id, key), value)),
       }}>
         <A2uiSurface surface={model.surface} />
       </BotCardForm.Provider>
     </CardActions.Provider>
     {groups.map(([id, { feedback, outcome, submitting }]) => {
       const event = feedback?.input.action?.action;
-      const label = event && model.buttons.get(instanceKey(event.sourceComponentId, event.metadata.extensions.metheus.itemIndex))?.label;
+      const label = event && model.buttons.get(instanceKey(event.sourceComponentId, event.metadata.extensions.metheus.itemKey))?.label;
       return <Fragment key={id}>
         {isActionResponse(outcome) && <ActionAnswer answer={outcome} />}
         {feedback && feedback.problem !== visibleFieldProblem && <div role="group" aria-label={label}>
