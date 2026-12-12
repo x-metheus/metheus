@@ -1749,7 +1749,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.querySelector<HTMLInputElement>('input[value="Quarterly review"]')?.disabled).toBe(true);
       return;
     }
-    if (vector.name === "response buttons" || vector.name === "link only") {
+    if ("interactive" in vector && (vector.name === "response buttons" || vector.name === "link only")) {
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
@@ -1866,6 +1866,17 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Retry").disabled).toBe(true);
       expect(button("Ignore").disabled).toBe(true);
       expect(before!.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("b");
+      // A paired client can reconnect with just the source item on its timeline page.
+      const snapshot = messageSnapshot([message]);
+      snapshot.items[0] = { ...snapshot.items[0]!, kind: "message", message, settled: false,
+        cardStates: ["c", "b", "a"].map(itemKey => ({ cardId: displayCard.id, groupId: "build", itemKey,
+          outcome: itemKey === "b" ? response.cardResponse! : "pending" })),
+      };
+      reconcileConversationSnapshot(feed, snapshot);
+      await render();
+      expect(button("Ignore").disabled).toBe(true);
+      await search("Alpha");
+      expect(button("Ignore").disabled).toBe(false);
       return;
     }
     if (vector.name === "build table") {

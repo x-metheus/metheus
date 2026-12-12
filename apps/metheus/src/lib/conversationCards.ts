@@ -13,17 +13,25 @@ export interface Decision {
   feedback: CardResponseFeedback | undefined;
 }
 
+function scope(rule: Rule | undefined, itemKey?: string) {
+  return rule?.lifetime === "single_use" ? undefined : itemKey;
+}
+
 export function decisionKey(rule: Rule, itemKey?: string) {
-  return JSON.stringify([rule.groupId, rule.lifetime === "single_use" ? undefined : itemKey]);
+  return JSON.stringify([rule.groupId, scope(rule, itemKey)]);
 }
 
 function key(cardId: string, groupId?: string, itemKey?: string) {
   return groupId === undefined ? cardId : JSON.stringify([cardId, groupId, itemKey]);
 }
 
+function responseKey({ card, selection }: CardResponse, rule?: Rule) {
+  if (!("groupId" in selection)) return key(card.cardId);
+  return key(card.cardId, selection.groupId, scope(rule, selection.itemKey));
+}
+
 function submissionId(input: CardResponseInput, rule?: Rule) {
-  return key(input.card.cardId, rule?.groupId, rule?.lifetime === "single_use" ? undefined
-    : input.action?.action.metadata.extensions.metheus.itemKey);
+  return key(input.card.cardId, rule?.groupId, scope(rule, input.action?.action.metadata.extensions.metheus.itemKey));
 }
 
 function ruleFor(feed: ConversationFeed, input: CardResponseInput) {
@@ -36,10 +44,7 @@ function closes(message: AgentMessage, input: CardResponseInput, rule: Rule | un
   const response = message.cardResponse;
   if (!response) return !input.action || rule?.blocking;
   return rule?.lifetime !== "repeatable" && response.card.messageId === input.card.messageId &&
-    response.card.cardId === input.card.cardId && ("groupId" in response.selection
-      ? rule && decisionKey(rule, input.action?.action.metadata.extensions.metheus.itemKey) ===
-        JSON.stringify([response.selection.groupId, rule.lifetime === "single_use" ? undefined : response.selection.itemKey])
-      : !rule);
+    responseKey(response, rule) === submissionId(input, rule);
 }
 
 export function submissionKey(feed: ConversationFeed, input: CardResponseInput) {
@@ -82,8 +87,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
       const source = feed.messages.get(card.messageId)?.cards?.find(c => c.id === card.cardId);
       const rule = source?.kind === "bot_card" && "groupId" in selection
         ? source.responses?.find(rule => rule.groupId === selection.groupId) : undefined;
-      const itemKey = rule?.lifetime !== "single_use" && "itemKey" in selection ? selection.itemKey : undefined;
-      answers.set(key(card.cardId, rule?.groupId, itemKey), message.cardResponse);
+      answers.set(responseKey(message.cardResponse, rule), message.cardResponse);
     } else if (message.role === "user") latestText = message.id;
   }
   return (card: ReplyCard, messageId: number): ConversationCard => {
@@ -106,7 +110,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
       const keys = saved ? saved.filter(state => state.groupId === groupId).map(state => state.itemKey)
         : placement?.outside ? [undefined] : placement?.template?.keys ?? [];
       for (const keyValue of keys) {
-        const itemKey = lifetime === "single_use" ? undefined : keyValue;
+        const itemKey = scope(rule, keyValue);
         const group = decisionKey(rule, itemKey);
         if (decisions.has(group)) continue;
         const id = key(card.id, groupId, itemKey);

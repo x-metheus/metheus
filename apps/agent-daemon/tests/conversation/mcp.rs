@@ -674,11 +674,11 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
         missing["action"]["action"]["metadata"]["extensions"]["metheus"]
             .as_object_mut()
             .unwrap()
-            .remove("itemIndex");
+            .remove("itemKey");
         assert!(submit(&missing).await.unwrap().status().is_client_error());
-        for index in [json!(2), json!(-1), json!(1.5)] {
+        for key in [json!(2), json!(""), json!("msg-1"), json!("not-offered")] {
             let mut invalid = request.clone();
-            invalid["action"]["action"]["metadata"]["extensions"]["metheus"]["itemIndex"] = index;
+            invalid["action"]["action"]["metadata"]["extensions"]["metheus"]["itemKey"] = key;
             assert!(submit(&invalid).await.unwrap().status().is_client_error());
         }
         let mut index_on_static = request.clone();
@@ -687,7 +687,7 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
             "done",
             "done",
             json!({}),
-            json!({"itemIndex":0}),
+            json!({"itemKey":"msg-2"}),
         );
         assert!(
             submit(&index_on_static)
@@ -733,7 +733,7 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     let mut late = request.clone();
     late["requestId"] = json!(uuid::Uuid::new_v4());
     if templated.is_some() {
-        late["action"]["action"]["metadata"]["extensions"]["metheus"]["itemIndex"] = json!(0);
+        late["action"]["action"]["metadata"]["extensions"]["metheus"]["itemKey"] = json!("msg-1");
     } else {
         late["action"]["action"]["sourceComponentId"] = json!("stable");
     }

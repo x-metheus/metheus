@@ -36,7 +36,7 @@ pub(super) struct Provenance {
     pub(super) fields: BTreeMap<String, FieldContext>,
 }
 
-fn field_id(component: &BotCardComponent) -> Option<&str> {
+pub(super) fn field_id(component: &BotCardComponent) -> Option<&str> {
     match component.component.as_str() {
         "TextField" | "CheckBox" | "ChoicePicker" | "Slider" | "DateTimeInput" => {
             Some(component.id.as_str())
@@ -142,7 +142,7 @@ pub(super) fn submit(
     button: &BotCardComponent,
     data: &Value,
     graph: &Graph<'_>,
-    item_index: Option<usize>,
+    item: Option<&Value>,
     submitted: &BTreeMap<String, Value>,
 ) -> Result<Provenance, ValidationError> {
     let button_placement = graph.placement(button.id.as_str());
@@ -151,9 +151,7 @@ pub(super) fn submit(
         .filter_map(|component| {
             let id = field_id(component)?;
             let placement = graph.placement(id);
-            let item = item_index
-                .filter(|_| placement.list() == button_placement.list())
-                .and_then(|index| placement.items()?.get(index));
+            let item = item.filter(|_| placement.list() == button_placement.list());
             (placement.outside || item.is_some()).then_some((id, (component, item)))
         })
         .collect();
@@ -234,7 +232,6 @@ pub(super) fn submit(
         }
         record_provenance(&mut provenance, id, component, initial, edit, scope);
     }
-    let item = item_index.and_then(|index| button_placement.items()?.get(index));
     if let Some((check, path)) =
         checks::failed_response_check(button, DataScope::new(&filled, item))
     {

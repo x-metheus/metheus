@@ -93,7 +93,7 @@ fn list_template(component: &BotCardComponent) -> Option<&Value> {
 #[derive(Clone, Copy)]
 struct Template<'a> {
     list: &'a str,
-    child: &'a str,
+    row_key: Option<&'a str>,
     path: &'a str,
     items: &'a [Value],
 }
@@ -107,6 +107,14 @@ pub struct Placement<'a> {
 impl<'a> Placement<'a> {
     pub(crate) fn items(&self) -> Option<&'a [Value]> {
         self.template.map(|template| template.items)
+    }
+
+    pub(super) fn keyed_items(&self) -> impl Iterator<Item = (&'a str, &'a Value)> {
+        let field = self.template.and_then(|template| template.row_key);
+        self.items()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(move |item| Some((item.get(field?)?.as_str()?, item)))
     }
 
     pub fn scopes(&self, root: &'a Value) -> impl Iterator<Item = DataScope<'a>> {
@@ -138,31 +146,59 @@ impl<'a> Graph<'a> {
         for component in components {
             let id = component.id.as_str();
             graph.components.insert(id, component);
-            if let Some(children) = list_template(component) {
-                let child = children
-                    .get("componentId")
-                    .and_then(Value::as_str)
-                    .ok_or("A List template needs a component ID.")?;
-                let path = children
-                    .get("path")
-                    .and_then(Value::as_str)
+            let binding = if let Some(children) = list_template(component) {
+                if !children["componentId"].is_string() {
+                    return Err("A List template needs a component ID.".into());
+                }
+                Some(&children["path"])
+            } else if component.component == "Table" && component.property("rowActions").is_array()
+            {
+                if !component.property("rowKey").is_string() {
+                    return Err("Table rowActions require rowKey.".into());
+                }
+                Some(&component.property("rows")["@path"])
+            } else {
+                None
+            };
+            if let Some(binding) = binding {
+                let path = binding
+                    .as_str()
                     .filter(|path| !matches!(*path, "" | ".") && valid_pointer(path, true))
-                    .ok_or("A List template needs a valid JSON pointer to an array.")?;
+                    .ok_or("A template needs a valid JSON pointer to an array.")?;
                 let items = a2ui_pointer(data, path)
                     .and_then(Value::as_array)
                     .ok_or_else(|| {
-                        format!("List '{id}' template path must resolve to an array.")
+                        format!(
+                            "{} '{id}' template path must resolve to an array.",
+                            component.component
+                        )
                     })?;
                 if items.len() > MAX_LIST_ITEMS {
                     return Err(format!(
-                        "List '{id}' may render at most {MAX_LIST_ITEMS} items."
+                        "{} '{id}' may render at most {MAX_LIST_ITEMS} items.",
+                        component.component
                     ));
+                }
+                let row_key = component.property("rowKey").as_str();
+                if let Some(field) = row_key {
+                    let mut seen = HashSet::new();
+                    if field.trim().is_empty()
+                        || !items.iter().all(|item| {
+                            item.get(field)
+                                .and_then(Value::as_str)
+                                .is_some_and(|key| !key.trim().is_empty() && seen.insert(key))
+                        })
+                    {
+                        return Err(format!(
+                            "'{id}' rowKey values must be unique nonempty strings."
+                        ));
+                    }
                 }
                 graph.templates.insert(
                     id,
                     Template {
                         list: id,
-                        child,
+                        row_key,
                         path,
                         items,
                     },
@@ -179,6 +215,29 @@ impl<'a> Graph<'a> {
             ));
         }
         graph.place("root", None)?;
+        for component in components {
+            if let Some(actions) = component.property("rowActions").as_array() {
+                for id in actions.iter().filter_map(Value::as_str) {
+                    if !graph
+                        .components
+                        .get(id)
+                        .is_some_and(|child| child.component == "Button")
+                    {
+                        return Err("Table rowActions must reference Buttons.".into());
+                    }
+                }
+            }
+            if let Some(placement) = graph.placements.get(component.id.as_str())
+                && let Some(template) = placement.template
+                && (component.component == "Button" || super::forms::field_id(component).is_some())
+                && (template.row_key.is_none() || placement.outside)
+            {
+                return Err(format!(
+                    "Repeated controls require rowKey and cannot also render outside '{}'.",
+                    template.list
+                ));
+            }
+        }
         if let Some(id) = components
             .iter()
             .map(|component| component.id.as_str())
@@ -219,11 +278,24 @@ impl<'a> Graph<'a> {
 
     fn edges(&self, id: &str) -> impl Iterator<Item = (&'a str, usize)> + use<'a> {
         let component = self.components[id];
-        static_children(component).map(|child| (child, 1)).chain(
-            self.templates
-                .get(id)
-                .map(|template| (template.child, template.items.len())),
-        )
+        let count = self
+            .templates
+            .get(id)
+            .map_or(1, |template| template.items.len());
+        let repeated = list_template(component)
+            .and_then(|children| children["componentId"].as_str())
+            .into_iter()
+            .chain(
+                component
+                    .property("rowActions")
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+        static_children(component)
+            .map(|child| (child, 1))
+            .chain(repeated.map(move |child| (child, count)))
     }
 
     fn place(&mut self, id: &'a str, template: Option<Template<'a>>) -> Result<(), String> {
@@ -310,12 +382,12 @@ mod tests {
     fn response_button_must_render_at_least_once() {
         let mut components = [
             json!({"id": "root", "component": "Column", "children": ["list"]}),
-            json!({"id": "list", "component": "List", "children": {"componentId": "button", "path": "/mail~1items"}}),
+            json!({"id": "list", "component": "List", "rowKey": "id", "children": {"componentId": "button", "path": "/mail~1items"}}),
             json!({"id": "button", "component": "Button", "child": "label", "action": {"event": {"name": "archive"}}}),
             json!({"id": "label", "component": "Text", "text": "Archive"}),
         ].map(|component| serde_json::from_value(component).unwrap());
         let empty = json!({"mail/items": []});
-        let populated = json!({"mail/items": [{}]});
+        let populated = json!({"mail/items": [{"id":"msg"}]});
         assert!(
             !Graph::build(&components, &empty).unwrap().is_interactive(),
             "an empty template renders no button"
@@ -329,8 +401,8 @@ mod tests {
 
         components[0].properties["children"] = json!(["list", "button"]);
         assert!(
-            Graph::build(&components, &empty).unwrap().is_interactive(),
-            "the button also renders outside the empty template"
+            Graph::build(&components, &empty).is_err(),
+            "a repeated control cannot double as a static action"
         );
     }
 }

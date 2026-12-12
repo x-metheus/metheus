@@ -122,6 +122,8 @@ pub struct CardState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_request_id: Option<Uuid>,
     pub outcome: CardOutcome,
 }
@@ -212,13 +214,14 @@ pub(super) fn answer_card(
     let updated = db
         .prepare_cached(
             "UPDATE card_requests SET response_id = ?3 WHERE message_id = ?1 AND card_id = ?2
-         AND group_id = ?4 AND skipped = 0 AND (response_id IS NULL OR repeatable = 1)",
+         AND group_id = ?4 AND item_key IN ('', ?5) AND skipped = 0 AND (response_id IS NULL OR repeatable = 1)",
         )?
         .execute(params![
             card.message_id,
             card.card_id.as_bytes(),
             response,
-            answer.group_id()
+            answer.group_id(),
+            answer.item_key()
         ])?;
     anyhow::ensure!(updated == 1, "selected card request was no longer open");
     publish_card_states(db, bot, card.message_id)
@@ -507,7 +510,7 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
     } else {
         db.prepare_cached(
             "SELECT q.card_id, q.skipped, r.response, NULLIF(q.group_id, ''),
-                    CASE WHEN q.repeatable = 1 THEN r.request_id END FROM card_requests q
+                    CASE WHEN q.repeatable = 1 THEN r.request_id END, NULLIF(q.item_key, '') FROM card_requests q
              LEFT JOIN card_responses r ON r.message_id = q.response_id
              WHERE q.message_id = ?1 ORDER BY q.rowid",
         )?
@@ -521,6 +524,7 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
             Ok(CardState {
                 card_id,
                 group_id: row.get(3)?,
+                item_key: row.get(5)?,
                 repeat_request_id: row.get::<_, Option<[u8; 16]>>(4)?.map(Uuid::from_bytes),
                 outcome,
             })

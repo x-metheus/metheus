@@ -102,6 +102,7 @@ impl CardPart {
         match self {
             Self::Question { blocking, .. } => vec![decisions::Request {
                 group_id: "",
+                item_key: "",
                 blocking: *blocking,
                 repeatable: false,
             }],
@@ -500,12 +501,19 @@ impl CardResponse {
         }
     }
 
+    pub(crate) fn item_key(&self) -> &str {
+        match &self.selection {
+            Selection::Action(action) => action.item_key.as_deref().unwrap_or_default(),
+            Selection::Single(_) | Selection::Form(_) => "",
+        }
+    }
+
     pub fn is_text_only(&self) -> bool {
         !self.entered_values.is_empty()
             && match &self.selection {
                 Selection::Single(_) => false,
                 Selection::Action(selection) => {
-                    selection.item_index.is_none()
+                    selection.item_key.is_none()
                         && matches!(&self.bot_authored, BotAuthored::Action(context) if context.prefilled_values.is_empty())
                         && self
                             .entered_values

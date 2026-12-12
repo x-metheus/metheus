@@ -696,6 +696,134 @@ async fn free_text_skips_blocking_decisions_and_preserves_optional_actions_after
 }
 
 #[tokio::test]
+async fn keyed_build_decisions_settle_independently_across_devices() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let desktop = pair(&daemon, &client, "Desktop").await;
+    let laptop = pair(&daemon, &client, "Laptop").await;
+    let vectors: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
+    let builds = &vectors
+        .iter()
+        .find(|v| v["name"] == "build row decisions")
+        .unwrap()["card"];
+    for skip in [false, true] {
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Show failed builds.").await);
+        provider
+            .next()
+            .await
+            .tools(&[("builds", "show_card", builds.clone())])
+            .await;
+        let next = provider.next().await;
+        super::bot_cards::expect_tool_result(&next, "builds", "staged");
+        next.finish().await;
+        let committed = event(&mut reply, "committed").await;
+        let card = &committed["cards"][0]["id"];
+        let request = |action: &str, key: &str, context: Value| {
+            json!({
+                "requestId": Uuid::new_v4(), "card": {"messageId":committed["id"], "cardId":card},
+                "action":super::bot_cards::action_message(card, action, action, context, json!({"itemKey":key})),
+            })
+        };
+        let submit = |token: &str, body: &Value| answer(&client, &daemon, id, token, body).send();
+        for key in ["a", "missing", ""] {
+            assert!(
+                submit(&desktop, &request("retry", key, json!({"job":"second"})))
+                    .await
+                    .unwrap()
+                    .status()
+                    .is_client_error()
+            );
+        }
+        let retry = request("retry", "b", json!({"job":"second"}));
+        let original = accepted(submit(&desktop, &retry).await.unwrap()).await;
+        let response = &original["cardResponse"];
+        assert_eq!(
+            response["selection"],
+            json!({"componentId":"retry","groupId":"build","itemKey":"b"})
+        );
+        assert_eq!(response["botAuthored"]["context"], json!({"job":"second"}));
+        let active = provider.next().await;
+        assert_delivered(&active, &original);
+        assert_eq!(
+            accepted(submit(&laptop, &retry).await.unwrap()).await,
+            original
+        );
+        assert_eq!(
+            submit(&laptop, &request("ignore", "b", json!({})))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let source = |snapshot: &Value| {
+            timeline_items(snapshot)
+                .iter()
+                .find(|item| item["message"]["id"] == committed["id"])
+                .unwrap()
+                .clone()
+        };
+        let snapshot = daemon.snapshot(&client, id).await;
+        let item = source(&snapshot);
+        assert_eq!(item["settled"], false);
+        assert_eq!(
+            item["cardStates"],
+            json!([
+                {"cardId":card,"groupId":"build","itemKey":"a","outcome":"pending"},
+                {"cardId":card,"groupId":"build","itemKey":"b","outcome":response},
+                {"cardId":card,"groupId":"build","itemKey":"c","outcome":"pending"}
+            ])
+        );
+        assert_eq!(
+            timeline_items(&snapshot)
+                .iter()
+                .filter(|item| item["message"]["cardResponse"].is_object())
+                .count(),
+            1
+        );
+        active.text("Retried B.").await;
+        active.finish().await;
+        if skip {
+            let _free_text = daemon.send(&client, id, "Move on.").await;
+            let call = provider.next().await;
+            let item = source(&daemon.snapshot(&client, id).await);
+            assert_eq!(item["cardStates"][0]["outcome"], "skipped");
+            assert_eq!(item["cardStates"][2]["outcome"], "skipped");
+            call.text("Done.").await;
+            call.finish().await;
+        } else {
+            for key in ["c", "a"] {
+                let receipt = accepted(
+                    submit(&laptop, &request("ignore", key, json!({})))
+                        .await
+                        .unwrap(),
+                )
+                .await;
+                let call = provider.next().await;
+                assert_eq!(
+                    serde_json::from_str::<Value>(call.last_message()["content"].as_str().unwrap())
+                        .unwrap(),
+                    receipt["cardResponse"]
+                );
+                call.text("Ignored.").await;
+                call.finish().await;
+            }
+        }
+        let item = source(&daemon.snapshot(&client, id).await);
+        assert_eq!(item["settled"], true);
+        assert_eq!(item["cardStates"][1]["outcome"], *response);
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn independent_groups_settle_in_either_order_while_work_is_running() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

@@ -434,8 +434,8 @@
   {
     "name": "writable template item",
     "error": "frozen List template collection",
-    "card": { "summary": "Invalid", "data": { "items": [{ "picked": false }] }, "components": [
-      { "id": "root", "component": "List", "properties": { "children": { "componentId": "choice", "path": "/items" } } },
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "first", "picked": false }] }, "components": [
+      { "id": "root", "component": "List", "properties": { "rowKey": "id", "children": { "componentId": "choice", "path": "/items" } } },
       { "id": "choice", "component": "CheckBox", "properties": { "label": "Pick", "value": { "@path": "picked" } } }
     ] }
   },
