@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metheus.app/bot-card/extensions/v1",
+  "catalogId": "https://metheus.app/bot-card/extensions/v1",
+  "protocolVersion": "1.0",
+  "title": "Metheus extensions",
+  "metadata": {"extensions": {"metheus": {"catalogVersion": 1}}},
+  "$defs": {
+    "Weight": {"type": "number"},
+    "DataBinding": {
+      "type": "object",
+      "required": ["@path"],
+      "additionalProperties": false,
+      "properties": {
+        "@path": {
+          "type": "string",
+          "description": "A JSON Pointer into the initial data model. In a List template, a path without a leading slash is relative to the current item."
+        }
+      }
+    },
+    "FunctionCall": {
+      "type": "object",
+      "required": ["@call", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "@call": {"type": "string"},
+        "args": {"type": "object"},
+        "catalogId": {"const": "https://metheus.app/bot-card/v1"}
+      }
+    },
+    "DynamicString": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/DataBinding"}, {"$ref": "#/$defs/FunctionCall"}]},
+    "anyComponent": {"oneOf": [{"$ref": "#/components/Badge"}, {"$ref": "#/components/Metric"}, {"$ref": "#/components/Table"}]},
+    "anyFunction": {"not": {}}
+  },
+  "components": {
+    "Badge": {
+      "type": "object",
+      "required": ["component", "label"],
+      "properties": {
+        "component": {"const": "Badge"},
+        "label": {"$ref": "#/$defs/DynamicString"},
+        "variant": {"enum": ["default", "secondary", "outline", "destructive"], "default": "default"},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Passing", "variant": "secondary"}]
+    },
+    "Metric": {
+      "type": "object",
+      "required": ["component", "label", "value"],
+      "properties": {
+        "component": {"const": "Metric"},
+        "label": {"$ref": "#/$defs/DynamicString"},
+        "value": {"anyOf": [{"$ref": "#/$defs/DynamicString"}, {"type": "number"}]},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Checks", "value": 42}]
+    },
+    "Table": {
+      "type": "object",
+      "required": ["component", "headers", "rows"],
+      "properties": {
+        "component": {"const": "Table"},
+        "headers": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "rows": {
+          "type": "array",
+          "description": "Plain text or numeric comparison cells, one per header in each row",
+          "items": {"type": "array", "items": {"type": ["string", "number"]}}
+        },
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"headers": ["Plan", "Seats"], "rows": [["Basic", 3], ["Team", 10]]}]
+    }
+  },
+  "functions": {}
+}

@@ -530,7 +530,7 @@ mod tests {
             let id = Uuid::new_v4();
             json!([{
                 "kind": "bot_card", "id": id, "summary": "Fixture",
-                "catalogVersion": version, "messages": [
+                "catalogVersion": version, "revision": 1, "messages": [
                     {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
                     {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
                         {"id": "root", "component": component, "child": "label", "action": {"event": {"name": "confirm"}}},

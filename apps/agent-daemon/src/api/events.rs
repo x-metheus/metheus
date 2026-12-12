@@ -309,6 +309,7 @@ mod tests {
                                 id: display,
                                 summary: "The draft is ready.".into(),
                                 catalog_version: 1,
+                                revision: 1,
                                 messages: serde_json::from_value(json!(messages)).unwrap(),
                             },
                         ],
@@ -326,7 +327,7 @@ mod tests {
             "attachments": [{
                 "id": attachment, "name": "draft.txt", "mediaType": "text/plain", "available": true,
             }],
-            "cards": [question, {"kind": "bot_card", "id": display, "summary": "The draft is ready.", "catalogVersion": 1, "messages": messages}],
+            "cards": [question, {"kind": "bot_card", "id": display, "summary": "The draft is ready.", "catalogVersion": 1, "revision": 1, "messages": messages}],
         });
         let events = store.events_after(bot, 0).await.unwrap();
         assert_eq!(events[0].name, "committed");

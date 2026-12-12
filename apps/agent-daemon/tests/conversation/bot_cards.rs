@@ -1,6 +1,20 @@
 use super::{Daemon, Provider, ReplyStream, bot_id, http_client};
 use serde_json::{Value, json};
 
+pub(super) fn action_message(
+    surface: &Value,
+    component: &str,
+    name: &str,
+    context: Value,
+    mut metadata: Value,
+) -> Value {
+    metadata["revision"] = json!(1);
+    json!({"version":"1.0", "action": {
+        "surfaceId": surface, "sourceComponentId": component, "name": name, "context": context,
+        "timestamp":"2027-01-02T03:04:05Z", "metadata":{"extensions":{"metheus":metadata}}
+    }})
+}
+
 #[tokio::test]
 async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let mut provider = Provider::start().await;
@@ -192,26 +206,33 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let card = &bot_cards[0];
     assert_eq!(card["kind"], "bot_card");
     assert_eq!(card["catalogVersion"], 1);
+    assert_eq!(card["revision"], 1);
     assert_eq!(card["summary"], "Build summary");
     let surface = &card["messages"][0]["createSurface"];
     assert_eq!(card["messages"][0]["version"], "1.0");
     assert_eq!(surface["catalogId"], "https://metheus.app/bot-card/v1");
     assert_eq!(surface["surfaceId"], card["id"]);
+    assert_eq!(surface["sendDataModel"], false);
+    assert!(
+        surface["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["component"] == "Badge"
+                && entry["@catalogId"] == "https://metheus.app/bot-card/extensions/v1")
+    );
     assert_eq!(
-        card["messages"][1]["updateComponents"]["components"][0],
+        surface["components"][0],
         json!({"id": "root", "component": "Card", "child": "body"})
     );
-    assert_eq!(
-        card["messages"][2]["updateDataModel"]["value"],
-        vectors[0]["card"]["data"]
-    );
+    assert_eq!(surface["dataModel"], vectors[0]["card"]["data"]);
     assert_eq!(
         client
             .post(format!("{}/bots/{id}/card-responses", daemon.url))
             .json(&json!({
                 "requestId": uuid::Uuid::new_v4(),
                 "card": {"messageId": committed["id"], "cardId": link_only["id"]},
-                "action": {"componentId": "root"},
+                "action": action_message(&link_only["id"], "root", "unavailable", json!({}), json!({})),
             }))
             .send()
             .await
@@ -237,6 +258,69 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
             break;
         }
     }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn staged_surface_is_atomic_and_replays_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("surface/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Show the build.").await);
+    let input = json!({
+        "summary":"Build summary", "data":{"build":{"name":"Old","status":"Passing"}},
+        "components":[
+            {"component":"Column","id":"root","properties":{"children":["title","state"]}},
+            {"component":"Text","id":"title","properties":{"text":"Draft"}}
+        ],
+        "updates":[
+            {"components":[
+                {"component":"Text","id":"title","properties":{"text":{"@call":"formatString","args":{"value":"Build ${/build/name}"}}}},
+                {"component":"Badge","id":"state","properties":{"label":{"@path":"/build/status"}}}
+            ]},
+            {"path":"/build/name","value":"Atlas"},
+            {"path":"/build/status","value":"Ready"}
+        ]
+    });
+    let mut invalid = input.clone();
+    invalid["updates"][2]["path"] = json!("/missing/status");
+    provider
+        .next()
+        .await
+        .tools(&[("bad", "show_card", invalid), ("good", "show_card", input)])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "bad", "existing parent");
+    expect_tool_result(&call, "good", "staged");
+    call.finish().await;
+    let committed = stream.expect("committed").await;
+    assert_eq!(committed["cards"].as_array().unwrap().len(), 1);
+    let card = &committed["cards"][0];
+    let mut expected: Value =
+        serde_json::from_str(include_str!("../fixtures/bot-card-surface.json")).unwrap();
+    for message in expected.as_array_mut().unwrap() {
+        for payload in message
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .filter(|v| v.is_object())
+        {
+            payload["surfaceId"] = card["id"].clone();
+        }
+    }
+    assert_eq!(card["messages"], expected);
+    assert_eq!(card["revision"], 1);
+    daemon.stop().await;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(
+        message_item(&snapshot, &committed)["message"]["cards"],
+        committed["cards"]
+    );
     daemon.stop().await;
 }
 
@@ -278,7 +362,9 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
             .json(&json!({
                 "requestId": uuid::Uuid::new_v4(),
                 "card": {"messageId": message["id"], "cardId": message["cards"][0]["id"]},
-                "action": fixture["submission"]["action"],
+                "action": action_message(&message["cards"][0]["id"], "archive", "archive", fixture["submission"]["botAuthored"]["context"].clone(), json!({
+                    "itemIndex": 1, "values": fixture["submission"]["action"]["values"]
+                })),
             }))
     };
     let admitted = submit(&daemon, &answered).send().await.unwrap();
@@ -328,7 +414,7 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
     // The older catalog's action need not be recognizable to replay an existing answer.
     connection
         .execute(
-            "UPDATE message_cards SET cards = json_set(cards, '$[0].messages[1].updateComponents.components',
+            "UPDATE message_cards SET cards = json_set(cards, '$[0].messages[0].createSurface.components',
                 json('[{\"id\":\"root\",\"component\":\"OldButton\"}]'))
              WHERE message_id = ?1",
             [answered["id"].as_i64().unwrap()],
@@ -497,10 +583,9 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
 
     let surface = "00000000-0000-0000-0000-000000000000";
     let data = json!({"largeNumber": 1e20});
-    let overhead = json!({"kind": "bot_card", "id": surface, "catalogVersion": 1, "summary": "Fixture", "messages": [
-        {"version": "1.0", "createSurface": {"surfaceId": surface, "catalogId": "https://metheus.app/bot-card/v1"}},
-        {"version": "1.0", "updateComponents": {"surfaceId": surface, "components": [{"id": "root", "component": "Text", "text": ""}]}},
-        {"version": "1.0", "updateDataModel": {"surfaceId": surface, "path": "/", "value": data}}
+    let overhead = json!({"kind": "bot_card", "id": surface, "catalogVersion": 1, "revision": 1, "summary": "Fixture", "messages": [
+        {"version": "1.0", "createSurface": {"surfaceId": surface, "catalogId": "https://metheus.app/bot-card/v1", "sendDataModel": false,
+            "components": [{"id": "root", "component": "Text", "text": ""}], "dataModel": data}}
     ]}).to_string().len();
     let at_limit = 64 * 1024 - overhead;
     let sized_card = |size| {

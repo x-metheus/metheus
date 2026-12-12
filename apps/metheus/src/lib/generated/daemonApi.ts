@@ -86,8 +86,11 @@ export type BotCardComponent = {
 	component: string,
 } & { [key in string]: Value };
 
-/**  A complete surface in renderer order. A Bot Card always initializes its data at the root. */
-export type BotCardMessages = [CreateSurfaceMessage, UpdateComponentsMessage, UpdateDataModelMessage];
+/**
+ *  Keep the original envelopes for durable replay. Only the materialized state is
+ *  used when resolving action labels, bindings, defaults and submitted values.
+ */
+export type BotCardMessages = SurfaceMessage[];
 
 export type BotPermissionMode = "automatic_review" | "run_all";
 
@@ -109,7 +112,7 @@ export type CardPart = {
 } & {
 	id: string,
 	blocking: boolean,
-} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; messages: BotCardMessages };
+} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; messages: BotCardMessages };
 
 export type CardResponse = {
 	card: CardLink,
@@ -148,11 +151,9 @@ export type ConversationTimelinePage = {
 export type CreateSurface = {
 	surfaceId: string,
 	catalogId: string,
-};
-
-export type CreateSurfaceMessage = {
-	version: string,
-	createSurface: CreateSurface,
+	sendDataModel?: boolean,
+	components?: BotCardComponent[],
+	dataModel?: { [key in string]: Value },
 };
 
 /**  Metadata shown before a tool can use a credential. */
@@ -574,25 +575,17 @@ export type StoredCredentials = {
 	anthropic: boolean,
 };
 
+export type SurfaceMessage = ({ version: string; createSurface: CreateSurface }) & { updateComponents?: never; updateDataModel?: never } | ({ version: string; updateComponents: UpdateComponents }) & { createSurface?: never; updateDataModel?: never } | ({ version: string; updateDataModel: UpdateDataModel }) & { createSurface?: never; updateComponents?: never };
+
 export type UpdateComponents = {
 	surfaceId: string,
 	components: BotCardComponent[],
 };
 
-export type UpdateComponentsMessage = {
-	version: string,
-	updateComponents: UpdateComponents,
-};
-
 export type UpdateDataModel = {
 	surfaceId: string,
-	path: string,
+	path?: string,
 	value: Value,
-};
-
-export type UpdateDataModelMessage = {
-	version: string,
-	updateDataModel: UpdateDataModel,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };

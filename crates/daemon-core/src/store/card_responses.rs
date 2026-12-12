@@ -17,7 +17,7 @@ pub struct Submission {
     card: CardLink,
     selection: Option<SingleSelection>,
     answers: Option<Vec<QuestionAnswer>>,
-    action: Option<actions::ActionSubmission>,
+    action: Option<Box<actions::ActionSubmission>>,
 }
 
 pub enum Rejection {
@@ -148,9 +148,14 @@ pub(super) fn resolve(
         (CardPart::Question { form, .. }, None, Some(answers), None) => {
             form.respond(submitted.card, answers)
         }
-        (CardPart::BotCard { messages, .. }, None, None, Some(action)) => {
-            actions::respond(submitted.card, action, &messages)
-        }
+        (
+            CardPart::BotCard {
+                messages, revision, ..
+            },
+            None,
+            None,
+            Some(action),
+        ) => actions::respond(submitted.card, *action, revision, &messages),
         (CardPart::Question { .. }, ..) => Err(ValidationError::new(
             Problem::QuestionResponseMismatch,
             "Provide an answer in the format offered by the Bot Question.",
