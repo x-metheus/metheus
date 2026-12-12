@@ -16,7 +16,7 @@ use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
 use super::model_failure::{StreamProgress, classify_model_error};
-use super::recovery::Journal;
+use super::recovery::{Delegations, Journal, NamedDelegation};
 use super::scheduled_tasks::{self, ScheduledRun};
 use super::staged_reply::{self, StagedReply};
 use metheus_daemon_core::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
@@ -390,16 +390,23 @@ fn on_spawn_settled(
     .finish(TerminalStatus::Failed, Some(&problem));
 }
 
+type ReportingAgents<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static AgentId,
+        &'static SpawnedBy,
+        &'static Conversation,
+        &'static mut Work,
+        Option<&'static mut StagedReply>,
+        Option<&'static mut Delegations>,
+    ),
+>;
+
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
-    mut agents: Query<(
-        &AgentId,
-        &SpawnedBy,
-        &Conversation,
-        &mut Work,
-        Option<&mut StagedReply>,
-    )>,
+    mut agents: ReportingAgents,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     writer: Res<Writer>,
     mut commands: Commands,
@@ -413,7 +420,7 @@ fn on_report(
     if super::scheduled_tasks::scheduled_id(sender).is_some() {
         return;
     }
-    let Some((_, _, conversation, mut work, staged)) = agents
+    let Some((_, _, conversation, mut work, staged, delegations)) = agents
         .iter_mut()
         .find(|(id, parent, ..)| id.0 == sender && parent.parent() == recipient)
     else {
@@ -425,9 +432,19 @@ fn on_report(
     if work.reported_turn == Some(turn.index) {
         return;
     }
+    let source = if let Some(mut delegations) = delegations {
+        let Some(source) = delegations.reported(&incoming.author) else {
+            return;
+        };
+        commands
+            .entity(added.entity)
+            .insert(NamedDelegation(source));
+        Some(source)
+    } else {
+        None
+    };
     work.reported_turn = Some(turn.index);
     work.awaiting_follow_up = true;
-    let sender = sender.to_owned();
     let reply = staged_reply::report(conversation, staged, &incoming);
     let failure = work.failure(conversation, &reply.parts, FailureOrigin::Subagent);
     let activity = work.activity.take();
@@ -448,15 +465,13 @@ fn on_report(
         commands.entity(added.entity).insert(TransientFailureReport);
         return;
     }
-    let (Ok((Some(bot), _)), Some(request)) = (owners.get(recipient), &incoming.author.request)
-    else {
+    let (Ok((Some(bot), _)), Some(source)) = (owners.get(recipient), source) else {
         return;
     };
-    let source = metheus_daemon_core::store::work::Report {
-        agent: sender,
-        request: request.0.clone(),
-    };
-    match writer.0.commit_subagent_report(bot.0, reply, source) {
+    match writer
+        .0
+        .commit_subagent_report(bot.0, reply, source, work.title.clone())
+    {
         Ok(published) => {
             *incoming.text_mut() = published.text;
             commands

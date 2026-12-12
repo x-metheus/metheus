@@ -207,6 +207,26 @@ async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late()
     }
     assert_eq!(states, ["waiting", "completed"]);
     daemon.stop().await;
+
+    let daemon = Daemon::start(
+        &directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let mut follow_up =
+        ReplyStream::new(daemon.send(&client, id, "Who checked the parcels?").await);
+    let root = provider.next().await;
+    let history = root.body["messages"].to_string();
+    assert!(
+        history.contains("Subagent report from Locate parcel Alder: South depot label: BLU-159"),
+        "{history}"
+    );
+    assert!(history.contains("Subagent report from Count parcel Birch: Birch count: 12"));
+    assert!(!history.contains(OBSOLETE));
+    chat_reply(root, &mut follow_up, "Two parcel reviewers.").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]

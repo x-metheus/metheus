@@ -28,7 +28,7 @@ use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
-use super::recovery::Journal;
+use super::recovery::{Delegations, Journal};
 use super::spawn_tool_answer;
 use metheus_daemon_core::activity_problems::{
     APPROVAL_DENIED, APPROVAL_REQUIRED, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL, READ_ONLY_CODE,
@@ -184,7 +184,7 @@ fn request_called(
     called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
-    agent_ids: Query<&AgentId>,
+    delegations: Query<&Delegations>,
     (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -219,7 +219,10 @@ fn request_called(
             };
             let parent = parent.parent();
             if agents.get(parent).is_ok_and(|(bot, _)| bot.is_some()) {
-                break agent_ids.get(agent).ok().map(|id| id.0.clone());
+                break delegations
+                    .get(agent)
+                    .ok()
+                    .map(|delegations| delegations.id);
             }
             agent = parent;
         }

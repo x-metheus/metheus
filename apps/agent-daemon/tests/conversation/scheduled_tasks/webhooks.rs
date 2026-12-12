@@ -74,6 +74,82 @@ impl Webhook {
 }
 
 #[tokio::test]
+async fn a_run_retry_keeps_the_delegated_correction_for_this_occurrence_only() {
+    const CORRECTION: &str = "Include the failing suite for this build only.";
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("webhooks/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let webhook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    webhook.accept(&daemon, &client, &json!({"build":1})).await;
+    let action = provider.next().await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, CORRECTION).await);
+    provider
+        .next()
+        .await
+        .tools(&[("status", "work_status", json!({}))])
+        .await;
+    let root = provider.next().await;
+    let work = tool_json(&root);
+    assert_eq!(work[0]["scheduledTask"]["id"], webhook.task);
+    root.tools(&[(
+        "correct",
+        "redirect_work",
+        json!({
+            "agent": work[0]["agent"], "text": CORRECTION, "evidence": CORRECTION,
+        }),
+    )])
+    .await;
+    chat_reply(provider.next().await, &mut stream, "I sent the correction.").await;
+    reply(action, "Build 1 failed.").await;
+    let revised = provider.next().await;
+    assert!(revised.last_message().to_string().contains(CORRECTION));
+    revised.text("Partial Action output").await;
+    drop(revised);
+    let retry = provider.next().await;
+    assert!(run_brief(&retry).contains("Retry this Action"));
+    assert!(run_brief(&retry).contains(CORRECTION));
+    let correction_status = |snapshot: &Value| {
+        super::super::timeline_items(snapshot)
+            .iter()
+            .find(|item| item["message"]["text"] == CORRECTION)
+            .expect("the correction remains on the timeline")["work"]["status"]
+            .as_str()
+            .expect("the correction has a work status")
+            .to_owned()
+    };
+    assert_eq!(
+        correction_status(&daemon.snapshot(&client, id).await),
+        "waiting"
+    );
+    let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
+    reply(retry, "The parser suite failed.").await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "The parser suite failed."
+    );
+    timeout(DEADLINE, async {
+        while correction_status(&daemon.snapshot(&client, id).await) == "waiting" {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the replacement's report reaches the original correction");
+    webhook.accept(&daemon, &client, &json!({"build":2})).await;
+    let next = provider.next().await;
+    assert!(!run_brief(&next).contains(CORRECTION));
+    reply(next, "Build 2 passed.").await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "Build 2 passed."
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn overlapping_webhooks_run_once_with_both_payloads_in_arrival_order() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("webhooks/.metheus/metheus.sqlite3");

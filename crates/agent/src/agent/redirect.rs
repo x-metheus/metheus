@@ -88,7 +88,7 @@ fn redirect(
     };
     let result = if let Some((target, id, title, busy, at)) = target() {
         // Use the same request identity and report contract as SubagentsPlugin::message.
-        let request = RequestId(format!("{}:{}", called.agent_id.0, at.wire()));
+        let request = super::recovery::request_id(&called.agent_id, at);
         let asked = Request {
             id: request.clone(),
             to: id.clone(),

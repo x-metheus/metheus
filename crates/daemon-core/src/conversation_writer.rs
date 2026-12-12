@@ -361,13 +361,14 @@ impl ConversationWriter {
         bot: Uuid,
         answer: Reply,
         source: Report,
+        title: String,
     ) -> Result<Published, WriterError> {
         self.request_blocking("commit_subagent_report", |reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
                     let message = ctx
                         .store
-                        .commit_subagent_report(bot, answer, source)
+                        .commit_subagent_report(bot, answer, source, title)
                         .await
                         .map_err(log_storage_error);
                     if message.is_ok() {

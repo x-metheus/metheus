@@ -36,6 +36,7 @@ impl Store {
         bot: Uuid,
         answer: Reply,
         source: Report,
+        title: String,
     ) -> Result<Published> {
         debug_assert!(
             answer.parts.is_empty(),
@@ -45,7 +46,7 @@ impl Store {
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let text = answer.text;
-                let message = super::observations::insert_report(&tx, bot, source, &text)?;
+                let message = super::observations::insert_report(&tx, bot, source, &title, &text)?;
                 tx.commit()?;
                 Ok(Published { message, text })
             })

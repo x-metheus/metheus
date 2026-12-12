@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rig_basics::subagents::{MESSAGE, Report as RigReport, SpawnedAgent, TASK};
+use rig_basics::subagents::{Awaiting, MESSAGE, Request, SpawnedAgent, TASK};
 use rig_harness::AppExit;
 use rig_harness::prelude::*;
 use uuid::Uuid;
@@ -11,24 +11,84 @@ use super::Writer;
 use super::conversation::BotAgent;
 use super::effect_owners::InheritedTurn;
 use super::redirect::REDIRECT_WORK;
+use super::scheduled_tasks::ActionAttempt;
 use metheus_daemon_core::logging::agent_wait;
 use metheus_daemon_core::store::{
     Store,
-    work::{Report, UserMessageSource},
+    work::{DelegationId, Report, SubagentId, UserMessageSource},
 };
 
 #[derive(Resource)]
 pub(super) struct Journal {
     pub(super) store: Store,
-    messages: HashMap<String, (UserMessageSource, Uuid)>,
+    messages: HashMap<RequestId, Delegation>,
+}
+
+#[derive(Component, Clone)]
+pub(super) struct Delegation {
+    bot: Uuid,
+    source: Option<UserMessageSource>,
+    turn: Uuid,
+    request: RequestId,
+}
+
+/// The live mapping belongs to the child Rig uses for this Subagent. Keep requests in
+/// admission order, independent of when Rig removes them from the parent's Awaiting.
+#[derive(Component)]
+pub(super) struct Delegations {
+    pub(super) id: SubagentId,
+    open: Vec<(RequestId, DelegationId)>,
+}
+
+impl Default for Delegations {
+    fn default() -> Self {
+        Self {
+            id: SubagentId(Uuid::new_v4()),
+            open: Vec::new(),
+        }
+    }
+}
+
+impl Delegations {
+    fn record(&mut self, writer: &Writer, origin: &Delegation) -> bool {
+        let request = DelegationId(Uuid::new_v4());
+        let report = Report {
+            agent: self.id,
+            request,
+        };
+        if let Some(source) = origin.source
+            && !writer.0.delegated(source, origin.turn, report)
+        {
+            return false;
+        }
+        self.open.push((origin.request.clone(), request));
+        true
+    }
+
+    /// Rig adds its own brief first. Restore the outstanding user requests after it so
+    /// the replacement reports to the same Delegations as the retired attempt.
+    pub(super) fn resume(&self, awaiting: &mut Awaiting, replacement: &AgentId) {
+        awaiting.0.extend(self.open.iter().map(|(id, _)| Request {
+            id: id.clone(),
+            to: replacement.clone(),
+        }));
+    }
+
+    /// The caller has matched the sender and its parent. Only that sender's requests
+    /// through the named one are retired by Rig 0.47.1.
+    pub(super) fn reported(&mut self, author: &Author) -> Option<Report> {
+        let named = author.request.as_ref()?;
+        let index = self.open.iter().position(|(id, _)| id == named)?;
+        let (_, request) = self.open.drain(..=index).next_back()?;
+        Some(Report {
+            agent: self.id,
+            request,
+        })
+    }
 }
 
 #[derive(Component)]
-pub(super) struct Delegation {
-    source: UserMessageSource,
-    turn: Uuid,
-    request: String,
-}
+pub(super) struct NamedDelegation(pub(super) Report);
 
 #[derive(Component, Default)]
 pub(super) struct DeliveredReports(pub(super) Vec<Report>);
@@ -44,16 +104,21 @@ pub(super) fn register(app: &mut App, store: &Store) {
     .add_observer(on_report);
 }
 
+/// Match SubagentsPlugin's request_of for calls made by a model reply.
+pub(super) fn request_id(agent: &AgentId, at: CallRef) -> RequestId {
+    RequestId(format!("{}:{}", agent.0, at.wire()))
+}
+
 impl Journal {
     pub(super) fn discard_bot(&mut self, bot: Uuid) {
-        self.messages.retain(|_, (source, _)| source.bot != bot);
+        self.messages.retain(|_, origin| origin.bot != bot);
     }
 
     pub(super) fn prepare_delegation(
         &mut self,
         source: Option<UserMessageSource>,
         reports: Option<&DeliveredReports>,
-        bot: Uuid,
+        (bot, agent): (&BotAgent, &AgentId),
         turn: Uuid,
         tool: &ToolRequest,
         place: &InReply,
@@ -64,7 +129,7 @@ impl Journal {
         }
         let source = source.or_else(|| {
             let report = reports?.0.last()?;
-            match agent_wait("report_source", || self.store.report_source(bot, report)) {
+            match agent_wait("report_source", || self.store.report_source(bot.0, report)) {
                 Ok(source) => source,
                 Err(_) => {
                     tracing::error!(
@@ -74,17 +139,17 @@ impl Journal {
                     None
                 }
             }
-        })?;
-        // This is the request identifier used by SubagentsPlugin::task and ::message.
-        let request = format!("{bot}:{}", place.at().wire());
-        if matches!(name, MESSAGE | REDIRECT_WORK) {
-            self.messages.insert(request.clone(), (source, turn));
-        }
-        Some(Delegation {
+        });
+        let origin = Delegation {
+            bot: bot.0,
             source,
             turn,
-            request,
-        })
+            request: request_id(agent, place.at()),
+        };
+        if matches!(name, MESSAGE | REDIRECT_WORK) {
+            self.messages.insert(origin.request.clone(), origin.clone());
+        }
+        Some(origin)
     }
 }
 
@@ -92,24 +157,19 @@ fn on_spawned(
     added: On<Add<SpawnedAgent>>,
     spawns: Query<(&ChildOf, &SpawnedAgent)>,
     origins: Query<&Delegation>,
-    agents: Query<&AgentId>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
     let Ok((parent, &SpawnedAgent(child))) = spawns.get(added.entity) else {
         return;
     };
-    let (Ok(origin), Ok(agent)) = (origins.get(parent.parent()), agents.get(child)) else {
+    let Ok(origin) = origins.get(parent.parent()) else {
         return;
     };
-    if !writer.0.delegated(
-        origin.source,
-        origin.turn,
-        Report {
-            request: origin.request.clone(),
-            agent: agent.0.clone(),
-        },
-    ) {
+    let mut delegations = Delegations::default();
+    if delegations.record(&writer, origin) {
+        commands.entity(child).insert(delegations);
+    } else {
         commands.write_message(AppExit::error());
     }
 }
@@ -117,7 +177,7 @@ fn on_spawned(
 fn on_message(
     added: On<Add<Incoming>>,
     incoming: Query<(&Incoming, &ForAgent)>,
-    agents: Query<&AgentId, Without<BotAgent>>,
+    mut agents: Query<(&mut Delegations, Option<&mut ActionAttempt>)>,
     mut journal: ResMut<Journal>,
     writer: Res<Writer>,
     mut commands: Commands,
@@ -125,21 +185,19 @@ fn on_message(
     let Ok((message, &ForAgent(target))) = incoming.get(added.entity) else {
         return;
     };
-    let (Some(request), Ok(agent)) = (&message.author.request, agents.get(target)) else {
+    let (Some(request), Ok((mut delegations, attempt))) =
+        (&message.author.request, agents.get_mut(target))
+    else {
         return;
     };
-    let Some((source, turn)) = journal.messages.remove(&request.0) else {
+    let Some(origin) = journal.messages.remove(request) else {
         return;
     };
-    if writer.0.delegated(
-        source,
-        turn,
-        Report {
-            request: request.0.clone(),
-            agent: agent.0.clone(),
-        },
-    ) {
-        commands.entity(target).insert(InheritedTurn(turn));
+    if delegations.record(&writer, &origin) {
+        if let Some(mut attempt) = attempt {
+            attempt.retain_instruction(message.text());
+        }
+        commands.entity(target).insert(InheritedTurn(origin.turn));
     } else {
         commands
             .entity(added.entity)
@@ -160,31 +218,24 @@ fn on_tool_settled(
 
 fn on_report(
     delivered: On<Add<DeliveredAs>>,
-    reports: Query<(&Incoming, &ForAgent, Option<&DeliveredIn>), With<RigReport>>,
+    reports: Query<(&NamedDelegation, &ForAgent, Option<&DeliveredIn>)>,
     roots: Query<&BotAgent>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let Ok((incoming, &ForAgent(root), turn)) = reports.get(delivered.entity) else {
+    let Ok((&NamedDelegation(report), &ForAgent(root), turn)) = reports.get(delivered.entity)
+    else {
         return;
     };
-    let (Some(agent), Some(request), Ok(&BotAgent(bot))) = (
-        &incoming.author.from,
-        &incoming.author.request,
-        roots.get(root),
-    ) else {
+    let Ok(&BotAgent(bot)) = roots.get(root) else {
         return;
-    };
-    let report = Report {
-        request: request.0.clone(),
-        agent: agent.clone(),
     };
     if let Some(&DeliveredIn(turn)) = turn {
         commands
             .entity(turn)
             .entry::<DeliveredReports>()
             .or_default()
-            .and_modify(|mut reports| reports.0.push(report));
+            .and_modify(move |mut reports| reports.0.push(report));
     } else {
         writer.0.consumed_report(bot, report);
     }

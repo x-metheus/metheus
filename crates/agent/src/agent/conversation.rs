@@ -964,7 +964,7 @@ fn on_tool_request(
     added: On<Add<ToolRequest>>,
     calls: Query<(&CallOf, &Effect, &ForAgent, &ToolRequest, &InReply)>,
     turns: Query<(&ReplyTurn, Option<&TurnDelivery>, Option<&DeliveredReports>)>,
-    roots: Query<&BotAgent>,
+    roots: Query<(&BotAgent, &AgentId)>,
     mut journal: ResMut<Journal>,
     mut commands: Commands,
 ) {
@@ -988,7 +988,7 @@ fn on_tool_request(
         && let Some(origin) = journal.prepare_delegation(
             input.map(|(_, source, _, _)| source),
             reports,
-            bot.0,
+            bot,
             reply.id,
             tool,
             place,

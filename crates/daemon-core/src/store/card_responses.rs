@@ -60,7 +60,7 @@ impl Store {
         &self,
         bot: Uuid,
         source: Option<i64>,
-        delegated: Option<String>,
+        delegated: Option<super::work::SubagentId>,
     ) -> anyhow::Result<bool> {
         self.run(move |db| {
             // A root call without an authored source may be continuing a delegated report.
