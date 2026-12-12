@@ -53,7 +53,9 @@ class Site(BaseHTTPRequestHandler):
         else:
             body = '''<meta name="current-user" content="demo"><input name="note">
                 <button onclick="fetch('/submit' + location.pathname)">Submit</button>
-                <output></output><dialog>Review</dialog><script>
+                <output></output><dialog>Review</dialog>
+                <div role="dialog" aria-modal="true" hidden>Confirm</div><script>
+                if (location.pathname === '/visible') document.querySelector('[aria-modal]').hidden = false;
                 const channel = new BroadcastChannel('ledger');
                 document.querySelector('input').onchange = e => {
                     document.querySelector('output').textContent = e.target.value;
@@ -68,6 +70,11 @@ class Site(BaseHTTPRequestHandler):
                     if (location.pathname !== '/first') return;
                     const dialog = document.querySelector('dialog'), button = document.querySelector('button');
                     if (data === 'modal') { dialog.showModal(); dialog.close(); }
+                    else if (data === 'custom') {
+                        const modal = document.querySelector('[aria-modal]');
+                        modal.hidden = false;
+                        modal.hidden = true;
+                    }
                     else if (data === 'replace') button.replaceWith(button.cloneNode(true));
                     else if (data === 'inert') button.parentElement.inert = true;
                     else return;
@@ -120,6 +127,8 @@ def exercise(directory, site):
             assert json.loads(state.read_text()) == ['甲', False]
             print('Both pages progressed during GTK computation and retained their own text')
 
+            visible = action(a, 'web_open', url=base + '/visible')
+            assert action(a, 'web_read', **visible, account='demo', identity_path='/identity') == {'effect': 'human'}
             b = Screen()
             action(b, 'web_open', url=base + '/login')
             button = action(a, 'web_read', **first)['elements'][1]['element']
@@ -161,7 +170,7 @@ def exercise(directory, site):
             assert 'one' in action(a, 'web_read', **first)['text']
             print('Focus changed during the account check, both inputs arrived and only one submission ran')
 
-            for change in ('replace', 'modal', 'inert'):
+            for change in ('replace', 'modal', 'custom', 'inert'):
                 button = action(a, 'web_read', **first)['elements'][1]['element']
                 field = action(a, 'web_read', **second)['elements'][0]['element']
                 site.changed.clear()
