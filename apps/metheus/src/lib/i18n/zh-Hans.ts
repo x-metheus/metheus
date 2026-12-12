@@ -98,6 +98,7 @@ export const zhHans = {
   "botScreen.idle": "屏幕空闲，打开后将启动桌面。",
   "botScreen.active": "屏幕正在运行。",
   "botScreen.lost": "桌面已停止。打开屏幕可重新启动桌面。",
+  "botScreen.cancelWait": "取消等待",
   "botScreen.queued": "已达到屏幕数量上限，正在等待可用的屏幕。",
   "botScreen.watch": "实时查看",
   "botScreen.readOnly": "只读 · 查看时 Bot 会继续工作。",

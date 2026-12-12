@@ -17,6 +17,7 @@ type Props = { botId: string; scope: ConnectionScope } & (
 type View = {
   status: ScreenControl["status"] | "checking" | "occupied" | "help_unavailable" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
   jpeg?: string;
+  waitingHere?: boolean;
   revision?: string;
 };
 
@@ -122,6 +123,13 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
         void post(update, { action: "assist", request }).catch(unavailable);
         return;
       }
+      if (status === "stopping" && reason === "screen_limit") {
+        // The daemon bounds the wait. A second viewer must not carry a
+        // re-entry gesture across the pending controller's admission.
+        first = false;
+        setView({ status: reason, waitingHere: controller });
+        return;
+      }
       if (first && (intent === "takeover" || status !== "stopping")) {
         first = false;
         if ((intent === "takeover" && status === "running") ||
@@ -150,12 +158,13 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
   }, [botId, scope, intent, request]);
 
   const handback = () => actions.current?.change("handback", view.revision);
+  const description = view.status === "screen_limit" ? "botScreen.queued" : `botScreen.control.${view.status}` as const;
   // Bind the drawer gesture to the pause the user sees. Opening another stream
   // on click could silently apply it to a subsequent controller's pause.
   if (intent === "drawer") return <>
     <p role="status" className="w-full text-sm text-muted-foreground">{translate(locale,
-      view.status === "paused" || view.status === "checking" ? "botScreen.paused" : `botScreen.control.${view.status}`)}</p>
-    {view.status !== "running" && <Button size="sm" disabled={view.status === "occupied" || view.status === "handing_back"} onClick={reenter}>{translate(locale, "botScreen.reenter")}</Button>}
+      view.status === "paused" || view.status === "checking" ? "botScreen.paused" : description)}</p>
+    {view.status !== "running" && <Button size="sm" disabled={view.status === "occupied" || view.status === "handing_back" || view.status === "screen_limit"} onClick={reenter}>{translate(locale, "botScreen.reenter")}</Button>}
     <Button size="sm" variant="outline" disabled={view.status !== "paused"} onClick={handback}>{translate(locale, "botScreen.handback")}</Button>
   </>;
   const retry = ["paused", "failed_to_stop", "storage", "executor_unavailable", "handback_unconfirmed"].includes(view.status);
@@ -163,7 +172,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
     <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
       <div className="flex flex-wrap items-center gap-3 pe-12">
         <DialogTitle>{translate(locale, "botScreen.title")}</DialogTitle>
-        <DialogDescription aria-live="polite">{translate(locale, `botScreen.control.${view.status}`)}</DialogDescription>
+        <DialogDescription aria-live="polite">{translate(locale, description)}</DialogDescription>
         {view.jpeg && <Button className="ms-auto" size="sm" variant="outline" onClick={() => setActual(!actual)}>
           {translate(locale, actual ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>}
@@ -177,7 +186,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
           disconnect={() => actions.current?.disconnect()} /> :
           <div className="m-auto flex items-center gap-2" role="status">
             {["checking", "stopping", "controlled", "handing_back"].includes(view.status) ? <Spinner aria-hidden /> :
-              <Button variant="outline" onClick={close}>{translate(locale, "botScreen.closeViewer")}</Button>}
+              <Button variant="outline" onClick={close}>{translate(locale, view.waitingHere ? "botScreen.cancelWait" : "botScreen.closeViewer")}</Button>}
           </div>}
       </div>
     </DialogContent>
