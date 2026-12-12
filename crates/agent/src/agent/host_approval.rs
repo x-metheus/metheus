@@ -1,14 +1,17 @@
 //! Enforce Bot approval immediately before a Daemon-host tool starts.
 
 pub(super) mod read_workspace;
+#[cfg(test)]
+mod tests;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use metheus_local_tools::{EditArgs, WriteArgs};
 
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ToolAdapter};
-use rig_core::tool::{
-    ExitStatus, PublishedContext, ToolErrorKind, ToolExecutionError, ToolResult, Touches,
-};
+use rig_core::tool::{ToolContext, ToolErrorKind, ToolExecutionError, ToolResult, Touches};
 use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
 use serde_json::Value;
@@ -29,12 +32,15 @@ use super::host_tools::{
 use super::recovery::Journal;
 use super::tool_errors::{dispatch_error, dispatch_reply};
 use metheus_daemon_core::approvals::{self, Proposal, ReviewArguments, Source};
-use metheus_daemon_core::host_tools::{NAMES, READ, SHELL, credential_attempt};
+use metheus_daemon_core::host_tools::{
+    EDIT, NAMES, READ, SHELL, WRITE, WorkspaceEdit, WorkspaceShell, WorkspaceWrite,
+    credential_attempt,
+};
 use metheus_daemon_core::store::Store;
+use metheus_daemon_core::store::recovery::ReceiptOwner;
 use metheus_daemon_core::store::recovery::dispatch::{
     DispatchError, EffectPermit, Reservation, Settlement,
 };
-use metheus_daemon_core::store::recovery::{EffectScope, ReceiptOwner};
 
 #[derive(Resource)]
 pub(super) struct Host(pub(super) Uuid);
@@ -104,7 +110,6 @@ fn guard(
                 scope: credential_scopes.for_call(entity, agent),
                 unattended: execution.is_some(),
                 owner,
-                arguments: Value::Object(function.arguments.clone()),
                 files: files.as_ref().map(|files| files.0.clone()),
             };
             commands
@@ -195,116 +200,81 @@ impl Serve for HostCall {
 }
 
 impl HostCall {
-    async fn execute(&self, kind: EffectKind, dispatch: Dispatch) -> Reply {
-        match self.authorize(kind).await {
-            Ok((kind, None)) => self.inner.serve(kind, dispatch).await,
-            Ok((kind, Some(reservation))) => {
-                let shell = matches!(&kind, EffectKind::ToolCall { name, .. } if name == SHELL);
-                let published = dispatch.scope::<PublishedContext>();
-                let result = self.inner.serve(kind, dispatch).await.into_outcome().await;
-                let exit = published
-                    .and_then(|context| context.result_context())
-                    .and_then(|facts| facts.get::<ExitStatus>().ok().flatten());
-                let settlement = match &result {
-                    Ok(Answered::ToolResult { result })
-                        if result.is_success()
-                            && (!shell || matches!(exit, Some(ExitStatus::Exited(_)))) =>
-                    {
-                        Settlement::Completed
-                    }
-                    Ok(Answered::ToolResult { result })
-                        if result.error().is_some_and(|error| {
-                            matches!(
-                                error.kind(),
-                                ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied
-                            )
-                        }) =>
-                    {
-                        Settlement::Rejected
-                    }
-                    _ => Settlement::Unknown,
-                };
-                match reservation.settle(settlement).await {
-                    Ok(()) => Reply::Outcome(result),
-                    Err(error) => dispatch_reply(error),
-                }
+    async fn execute(self, kind: EffectKind, dispatch: Dispatch) -> Reply {
+        // Mutations authorize inside Tool::call, after Rig has decoded the arguments.
+        if let EffectKind::ToolCall { name, args } = &kind
+            && name == READ
+        {
+            if let Err(error) = self.authorize_read(args).await {
+                return Reply::Outcome(Ok(Answered::ToolResult {
+                    result: ToolResult::failed(error),
+                }));
             }
-            Err(error) => Reply::Outcome(Ok(Answered::ToolResult {
-                result: ToolResult::failed(error),
-            })),
+            return self.inner.serve(kind, dispatch).await;
         }
+        let inner = self.inner.clone();
+        inner.serve(kind, dispatch.with_scope(Arc::new(self))).await
     }
 
-    async fn authorize(
-        &self,
-        kind: EffectKind,
-    ) -> Result<(EffectKind, Option<Reservation>), ToolExecutionError> {
-        let EffectKind::ToolCall { name, args } = kind else {
-            return Err(ToolExecutionError::invalid_args(
-                "Expected a Daemon-host tool call.",
-            ));
-        };
-        let mut arguments: Value = serde_json::from_str(&args)
+    async fn authorize_read(&self, args: &str) -> Result<(), ToolExecutionError> {
+        let arguments: Value = serde_json::from_str(args)
             .map_err(|_| ToolExecutionError::invalid_args("Invalid Daemon-host tool arguments."))?;
-        let shell = name == SHELL;
-        let mutating = name != READ;
-        if shell
-            && arguments
-                .get("credentials")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-            && let Some(arguments) = arguments.as_object_mut()
-        {
-            arguments.remove("credentials");
-        }
-        let path = if shell {
-            arguments["cwd"].as_str().unwrap_or(".")
-        } else {
-            arguments["path"].as_str().ok_or_else(|| {
+        let path = arguments["path"]
+            .as_str()
+            .ok_or_else(|| {
                 ToolExecutionError::invalid_args(
                     "The operation needs a path in the Agent Workspace.",
                 )
             })?
-        }
-        .to_owned();
+            .to_owned();
         let canonical = resolve(&self.place, Path::new(&path))?;
-        let operation = if shell {
-            let command = arguments["command"].as_str().ok_or_else(|| {
-                ToolExecutionError::invalid_args("The shell operation needs a command.")
-            })?;
-            format!("{canonical:?}\n{command}")
-        } else {
-            format!("{canonical:?}")
-        };
-        let mut effect = None;
-        if mutating {
-            effect = Some(
-                self.store
-                    .prepare_effect(
-                        self.bot,
-                        self.owner,
-                        EffectScope::Daemon,
-                        name.to_string(),
-                        arguments.clone(),
-                    )
-                    .await
-                    .map_err(|error| dispatch_error(&error))?,
-            );
-        }
-        let args = if shell { arguments.to_string() } else { args };
         let proposal = Proposal {
             bot: self.bot,
             source: self.source,
             target: approvals::Target::daemon_host(self.host),
-            tool: name.to_string(),
-            operation,
+            tool: READ.to_owned(),
+            operation: format!("{canonical:?}"),
             arguments: ReviewArguments::DaemonHost(arguments),
         };
+        self.approve(proposal, path.into(), canonical, None).await?;
+        Ok(())
+    }
+
+    async fn approve_file(
+        &self,
+        tool: &'static str,
+        path: &Path,
+        arguments: ReviewArguments,
+        prepare: impl Future<Output = Result<EffectPermit, DispatchError>>,
+    ) -> Result<Reservation, ToolExecutionError> {
+        let canonical = resolve(&self.place, path)?;
+        let effect = prepare.await.map_err(|error| dispatch_error(&error))?;
+        let proposal = Proposal {
+            bot: self.bot,
+            source: self.source,
+            target: approvals::Target::daemon_host(self.host),
+            tool: tool.to_owned(),
+            operation: format!("{canonical:?}"),
+            arguments,
+        };
+        self.approve(proposal, path.to_owned(), canonical, Some(effect))
+            .await?
+            .ok_or_else(|| ToolExecutionError::refused(format!("The {tool} was not reserved.")))
+    }
+
+    async fn approve(
+        &self,
+        proposal: Proposal,
+        path: PathBuf,
+        canonical: PathBuf,
+        effect: Option<EffectPermit>,
+    ) -> Result<Option<Reservation>, ToolExecutionError> {
+        let shell = proposal.tool == SHELL;
+        let mutating = effect.is_some();
         let (checked_place, checked_path, checked_target) =
             (self.place.clone(), path.clone(), canonical.clone());
         let check = approvals::Check::database(|_| Ok(true)).with_filesystem(move || {
-            resolve(&checked_place, Path::new(&checked_path))
-                .is_ok_and(|current| current == checked_target)
+            resolve(&checked_place, &checked_path).is_ok_and(|current| current == checked_target)
         });
         let approval = if effect
             .as_ref()
@@ -334,7 +304,7 @@ impl HostCall {
             None
         };
         // The path may have changed while another operation held the SQLite mutex.
-        if !resolve(&self.place, Path::new(&path)).is_ok_and(|current| current == canonical) {
+        if !resolve(&self.place, &path).is_ok_and(|current| current == canonical) {
             if let Some(reservation) = reservation {
                 reservation
                     .settle(Settlement::Rejected)
@@ -359,6 +329,107 @@ impl HostCall {
                 retry,
             });
         }
-        Ok((EffectKind::ToolCall { name, args }, reservation))
+        Ok(reservation)
     }
+}
+
+pub(super) fn failed_settlement(error: &ToolExecutionError) -> Settlement {
+    match error.kind() {
+        ToolErrorKind::InvalidArgs | ToolErrorKind::PermissionDenied => Settlement::Rejected,
+        _ => Settlement::Unknown,
+    }
+}
+
+pub(super) async fn authorize_shell(
+    context: &ToolContext,
+    shell: &WorkspaceShell,
+) -> Result<(Reservation, PathBuf), ToolExecutionError> {
+    let host = context.scope::<HostCall>().ok_or_else(|| {
+        ToolExecutionError::refused("Daemon-host shells require a Bot Conversation.")
+    })?;
+    let path = shell.directory().to_owned();
+    let canonical = resolve(&host.place, &path)?;
+    let effect = host
+        .store
+        .prepare_workspace_shell(host.bot, host.owner, shell, &[])
+        .await
+        .map_err(|error| dispatch_error(&error))?;
+    let proposal = Proposal {
+        bot: host.bot,
+        source: host.source,
+        target: approvals::Target::daemon_host(host.host),
+        tool: SHELL.to_owned(),
+        operation: format!("{canonical:?}\n{}", shell.args().command),
+        arguments: ReviewArguments::WorkspaceShell(shell.clone()),
+    };
+    let reservation = host
+        .approve(proposal, path, canonical.clone(), Some(effect))
+        .await?
+        .ok_or_else(|| ToolExecutionError::refused("The shell command was not reserved."))?;
+    Ok((reservation, canonical))
+}
+
+pub(super) async fn run_write<F>(
+    context: &ToolContext,
+    write: WriteArgs,
+    execute: impl FnOnce(WriteArgs) -> F,
+) -> Result<String, ToolExecutionError>
+where
+    F: Future<Output = Result<String, ToolExecutionError>>,
+{
+    let host = context.scope::<HostCall>().ok_or_else(|| {
+        ToolExecutionError::refused("Daemon-host writes require a Bot Conversation.")
+    })?;
+    let write = WorkspaceWrite::new(write)
+        .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
+    let reservation = host
+        .approve_file(
+            WRITE,
+            &write.args().path,
+            ReviewArguments::WorkspaceWrite(write.clone()),
+            host.store
+                .prepare_workspace_write(host.bot, host.owner, &write),
+        )
+        .await?;
+    settle_file(reservation, execute(write.into_args()).await).await
+}
+
+pub(super) async fn run_edit<F>(
+    context: &ToolContext,
+    edit: EditArgs,
+    execute: impl FnOnce(EditArgs) -> F,
+) -> Result<String, ToolExecutionError>
+where
+    F: Future<Output = Result<String, ToolExecutionError>>,
+{
+    let host = context.scope::<HostCall>().ok_or_else(|| {
+        ToolExecutionError::refused("Daemon-host edits require a Bot Conversation.")
+    })?;
+    let edit = WorkspaceEdit::new(edit)
+        .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
+    let reservation = host
+        .approve_file(
+            EDIT,
+            &edit.args().path,
+            ReviewArguments::WorkspaceEdit(edit.clone()),
+            host.store
+                .prepare_workspace_edit(host.bot, host.owner, &edit),
+        )
+        .await?;
+    settle_file(reservation, execute(edit.into_args()).await).await
+}
+
+async fn settle_file(
+    reservation: Reservation,
+    result: Result<String, ToolExecutionError>,
+) -> Result<String, ToolExecutionError> {
+    let settlement = match &result {
+        Ok(_) => Settlement::Completed,
+        Err(error) => failed_settlement(error),
+    };
+    reservation
+        .settle(settlement)
+        .await
+        .map_err(|error| dispatch_error(&error))?;
+    result
 }

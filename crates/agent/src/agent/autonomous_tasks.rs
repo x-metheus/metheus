@@ -79,6 +79,7 @@ pub(crate) fn reserve(store: &Store, bot: Uuid, request: &CompletionRequest) -> 
     Ok(())
 }
 
+pub(super) const BUDGET_EXHAUSTED_CODE: &str = "scheduled_action_budget_exceeded";
 pub(super) const BUDGET_EXHAUSTED: &str =
     "This Scheduled Task reached its autonomous model budget.";
 

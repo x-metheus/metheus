@@ -392,32 +392,35 @@ impl Tool for Edit {
 
     async fn call(
         &self,
-        _: &mut ToolContext,
+        context: &mut ToolContext,
         args: EditArgs,
     ) -> Result<String, ToolExecutionError> {
-        let path = PathBuf::from(&args.path);
-        let result = self
-            .0
-            .run(path.clone(), Operation::Edit, move |files| {
-                files.edit(metheus_local_tools::EditArgs {
-                    path,
-                    edits: args
-                        .edits
-                        .into_iter()
-                        .map(|edit| Replacement {
-                            old_text: edit.old_text,
-                            new_text: edit.new_text,
-                            replace_all: edit.replace_all,
-                        })
-                        .collect(),
+        let edit = metheus_local_tools::EditArgs {
+            path: PathBuf::from(&args.path),
+            edits: args
+                .edits
+                .into_iter()
+                .map(|edit| Replacement {
+                    old_text: edit.old_text,
+                    new_text: edit.new_text,
+                    replace_all: edit.replace_all,
                 })
-            })
-            .await
-            .map_err(|error| tool_error(&args.path, error))?;
-        Ok(format!(
-            "Edited {} ({} replacements).",
-            args.path, result.replacements
-        ))
+                .collect(),
+        };
+        crate::agent::host_approval::run_edit(context, edit, |edit| async move {
+            let result = self
+                .0
+                .run(edit.path.clone(), Operation::Edit, move |files| {
+                    files.edit(edit)
+                })
+                .await
+                .map_err(|error| tool_error(&args.path, error))?;
+            Ok(format!(
+                "Edited {} ({} replacements).",
+                args.path, result.replacements
+            ))
+        })
+        .await
     }
 }
 
@@ -450,99 +453,22 @@ impl Tool for Write {
 
     async fn call(
         &self,
-        _: &mut ToolContext,
+        context: &mut ToolContext,
         args: WriteArgs,
     ) -> Result<String, ToolExecutionError> {
-        let path = PathBuf::from(&args.path);
-        self.0
-            .run(path.clone(), Operation::Write, move |files| {
-                files.write(metheus_local_tools::WriteArgs {
-                    path,
-                    content: args.content,
+        let write = metheus_local_tools::WriteArgs {
+            path: PathBuf::from(&args.path),
+            content: args.content,
+        };
+        crate::agent::host_approval::run_write(context, write, |write| async move {
+            self.0
+                .run(write.path.clone(), Operation::Write, move |files| {
+                    files.write(write)
                 })
-            })
-            .await
-            .map_err(|error| tool_error(&args.path, error))?;
-        Ok(format!("Wrote {}.", args.path))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use rig_core::effect::{Answered, EffectKind};
-    use rig_core::serve::serve_inline;
-    use rig_core::tool::ToolResult;
-    use rig_harness::rig_tools::{overlay::Overlay, workspace::Local};
-    use serde_json::json;
-
-    use super::*;
-
-    async fn call(place: &CallPlace, seen: &Seen, name: &str, args: Value) -> ToolResult {
-        let handler = FileCall::handler(
-            Handle::current(),
-            place.clone(),
-            seen,
-            FileGrant::default(),
-            name,
-        );
-        let kind = EffectKind::ToolCall {
-            name: name.to_owned(),
-            args: args.to_string(),
-        };
-        let Answered::ToolResult { result } = serve_inline(&handler, kind).await.unwrap() else {
-            panic!("expected a file tool result")
-        };
-        result
-    }
-
-    #[tokio::test]
-    async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() {
-        let directory = tempfile::tempdir().unwrap();
-        let base = directory.path().canonicalize().unwrap();
-        let path = base.join("fixture.txt");
-        fs::write(&path, "original").unwrap();
-        let place = CallPlace {
-            base,
-            confine: true,
-            workspace: Arc::new(Local),
-            live: None,
-            filter: None,
-            spill: None,
-            seen: None,
-            overlaid: false,
-        };
-        let seen = Seen::default();
-        let independent = Seen::default();
-        assert!(
-            call(&place, &seen, READ, json!({"path":"fixture.txt"}))
                 .await
-                .is_success()
-        );
-        let write = json!({"path":"fixture.txt", "content":"replacement"});
-        assert!(
-            !call(&place, &independent, WRITE, write.clone())
-                .await
-                .is_success()
-        );
-
-        let overlay = CallPlace {
-            workspace: Arc::new(Overlay::new(place.workspace.clone())),
-            overlaid: true,
-            ..place.clone()
-        };
-        assert!(
-            call(&overlay, &seen, WRITE, write.clone())
-                .await
-                .is_success()
-        );
-        assert_eq!(
-            overlay.workspace.read(&path, 40).unwrap().bytes,
-            b"replacement"
-        );
-        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
-        assert!(call(&place, &seen, WRITE, write).await.is_success());
-        assert_eq!(fs::read_to_string(path).unwrap(), "replacement");
+                .map_err(|error| tool_error(&args.path, error))?;
+            Ok(format!("Wrote {}.", args.path))
+        })
+        .await
     }
 }

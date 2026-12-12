@@ -161,7 +161,7 @@ async fn overlapping_updates_start_one_follow_up_in_the_original_conversation() 
     .unwrap();
     let finished = task
         .store
-        .finish_scheduled(run.id, report)
+        .finish_scheduled(run.id, report, None)
         .await
         .unwrap()
         .unwrap();

@@ -1,5 +1,6 @@
 import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, ReplyCard } from "./agentDaemon.ts";
+import type { BotCardComponent } from "./generated/daemonApi.ts";
 import { isResponseButton, record, resolveA2uiPointer } from "./botCardActions.ts";
 
 const maxItems = 100;
@@ -21,10 +22,9 @@ function overlaps(left: string, right: string) {
 
 type Template = { path: string; items: unknown[] };
 type Placement = { outside?: boolean; template?: Template };
-type Component = { id: string; component: string; [key: string]: unknown };
 type Edge = { child: string; count: number };
 
-export function buildCardGraph(components: Component[], data: Record<string, unknown>) {
+export function buildCardGraph(components: BotCardComponent[], data: Record<string, unknown>) {
   const graph = new Map<string, Edge[]>();
   const templates = new Map<string, Template>();
   const placements = new Map<string, Placement>();
@@ -104,13 +104,13 @@ export function supportsBotCardCatalog(card: BotCardPart): boolean {
 export function isInteractiveCard(card: ReplyCard): boolean {
   if (card.kind === "question") return true;
   if (!supportsBotCardCatalog(card)) return false;
-  const components = record(record(card.messages[1])?.updateComponents)?.components;
+  const components = card.messages[1]?.updateComponents?.components;
   if (!Array.isArray(components)) return false;
   if (!components.some(component => record(component)?.component === "List")) {
     return components.some(component => isResponseButton(record(component)));
   }
-  const data = record(record(record(card.messages[2])?.updateDataModel)?.value);
-  if (!data || !components.every((component): component is Component =>
+  const data = record(card.messages[2]?.updateDataModel?.value);
+  if (!data || !components.every(component =>
     typeof record(component)?.id === "string" && typeof record(component)?.component === "string")) return false;
   return buildCardGraph(components, data)?.interactive ?? false;
 }

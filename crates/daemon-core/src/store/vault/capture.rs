@@ -32,7 +32,7 @@ impl VaultStore {
             .iter()
             .map(|field| FieldInput {
                 name: field.name.clone(),
-                label: Some(field.label.clone()),
+                label: field.label.clone(),
                 value: values.get(&field.name).cloned().map(Some),
             })
             .collect();

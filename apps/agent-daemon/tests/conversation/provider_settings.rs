@@ -2,10 +2,10 @@ use std::convert::Infallible;
 
 use super::scheduled_tasks::{DISCOVER_TOOL, TOOL, tool_definition};
 use super::{
-    BOOTSTRAP_KEY, Daemon, MODEL, OPENAI_KEY, ObserverReplies, Provider, ProviderCall,
-    REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion, daemon_home,
-    http_client, provision_settings, put_settings, settings, settings_command, settings_json,
-    unauthenticated_client,
+    BOOTSTRAP_KEY, Daemon, INFERENCE_ERROR_BODY, MODEL, OPENAI_KEY, ObserverReplies, Provider,
+    ProviderCall, REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion,
+    daemon_home, http_client, provision_settings, put_settings, settings, settings_command,
+    settings_json, unauthenticated_client,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::State;
@@ -23,7 +23,6 @@ use tokio::time::timeout;
 
 const REASONING_ID: &str = "rs_service_private";
 const REASONING_BLOB: &str = "encrypted-service-private-state";
-const INFERENCE_ERROR_BODY: &str = "fixture raw upstream inference error";
 const TOOL_ITEM_ID: &str = "fc_service_private";
 const TOOL_CALL_ID: &str = "call_inspect_memory";
 
@@ -157,7 +156,7 @@ pub(super) fn retry_now_response() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [(RETRY_AFTER, "0")],
-        Json(json!({"error": {"message": "Fixture unavailable"}})),
+        Json(json!({"error": {"message": INFERENCE_ERROR_BODY}})),
     )
         .into_response()
 }
@@ -174,6 +173,13 @@ async fn retry_budget_failure(
 }
 
 async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &str) {
+    send_responses_reply(call, text).await;
+    assert_eq!(stream.expect("fragment").await["text"], text);
+    assert_eq!(stream.expect("committed").await["text"], text);
+    assert!(stream.next().await.is_none());
+}
+
+async fn send_responses_reply(call: ProviderCall, text: &str) {
     let item = json!({
         "type": "message", "id": "msg_fixture", "role": "assistant", "status": "completed",
         "content": [{"type": "output_text", "text": text, "annotations": []}]
@@ -195,10 +201,6 @@ async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &st
     ] {
         call.frame(frame.to_string()).await;
     }
-    drop(call);
-    assert_eq!(stream.expect("fragment").await["text"], text);
-    assert_eq!(stream.expect("committed").await["text"], text);
-    assert!(stream.next().await.is_none());
 }
 
 async fn responses_tool(call: ProviderCall, name: &str) {
@@ -1059,21 +1061,46 @@ async fn start_retry_fixture(service: &str) -> (tempfile::TempDir, Upstream, Dae
     (directory, upstream, daemon, client)
 }
 
-async fn fail_responses_stream(call: ProviderCall) {
-    call.frame(
-        json!({"type": "error", "error": {"code": "server_error", "message": "Fixture failure"}})
-            .to_string(),
-    )
-    .await;
-}
-
-async fn expect_model_call_failure(upstream: &mut Upstream, reply: &mut ReplyStream, code: &str) {
-    tokio::select! {
+async fn expect_model_call_failure(
+    upstream: &mut Upstream,
+    reply: &mut ReplyStream,
+    code: &str,
+) -> Value {
+    let failure = tokio::select! {
         biased;
         _ = upstream.provider.next() => panic!("model call unexpectedly retried"),
-        failure = reply.expect("error") => assert_eq!(failure["code"], code),
-    }
+        failure = reply.expect("error") => failure,
+    };
+    assert_eq!(failure["code"], code);
     assert!(reply.next().await.is_none());
+    failure
+}
+
+async fn retry_failed_message(
+    daemon: &Daemon,
+    client: &Client,
+    bot: &str,
+    alerts: &mut ReplyStream,
+    failure: Value,
+) -> ReplyStream {
+    let notice = alerts.expect("device_notification").await;
+    assert_eq!(notice["bot"], bot);
+    assert_eq!(notice["kind"], "actionable_failure");
+    assert_eq!(notice["destination"], "conversation");
+    let mut replay = daemon.events(client, bot, 0).await;
+    assert_eq!(replay.until("error").await, failure);
+    let snapshot = daemon.snapshot(client, bot).await;
+    let work = &super::timeline_items(&snapshot)[0]["work"];
+    assert_eq!(work["status"], "failed");
+    assert_eq!(work["problem"]["code"], failure["code"]);
+    assert_eq!(work["messageId"], failure["messageId"]);
+    assert!(!snapshot.to_string().contains(INFERENCE_ERROR_BODY));
+    let message = failure["messageId"].as_i64().unwrap();
+    assert_eq!(
+        daemon.retry_work(client, bot, message).await,
+        StatusCode::ACCEPTED
+    );
+    replay
 }
 
 #[tokio::test]
@@ -1081,6 +1108,8 @@ async fn model_call_retries_at_most_twice_before_streaming() {
     let service = "retry-budget";
     let (_directory, mut upstream, daemon, client) = start_retry_fixture(service).await;
     let bot = daemon.create(&client).await;
+    let token = super::host_tools::pair(&daemon, &client, "Retry desktop").await;
+    let mut alerts = daemon.notifications(&client, &token).await;
     let mut reply = ReplyStream::new(
         daemon
             .send(&client, super::bot_id(&bot), "Retry before streaming.")
@@ -1093,7 +1122,17 @@ async fn model_call_retries_at_most_twice_before_streaming() {
             _ = reply.next() => panic!("model call ended before using its retry budget"),
         }
     }
-    expect_model_call_failure(&mut upstream, &mut reply, "turn_provider_unavailable").await;
+    let failure =
+        expect_model_call_failure(&mut upstream, &mut reply, "turn_provider_unavailable").await;
+    let mut events =
+        retry_failed_message(&daemon, &client, super::bot_id(&bot), &mut alerts, failure).await;
+    for _ in 0..3 {
+        upstream.turn(service, None, MODEL).await;
+    }
+    assert_eq!(
+        events.until("error").await["code"],
+        "turn_provider_unavailable"
+    );
     daemon.stop().await;
 }
 
@@ -1101,6 +1140,8 @@ async fn model_call_retries_at_most_twice_before_streaming() {
 async fn model_call_does_not_retry_after_streaming() {
     let (_directory, mut upstream, daemon, client) = start_retry_fixture("retry").await;
     let bot = daemon.create(&client).await;
+    let token = super::host_tools::pair(&daemon, &client, "Retry desktop").await;
+    let mut alerts = daemon.notifications(&client, &token).await;
     let mut reply = ReplyStream::new(
         daemon
             .send(&client, super::bot_id(&bot), "Stream a partial reply.")
@@ -1114,8 +1155,13 @@ async fn model_call_does_not_retry_after_streaming() {
     )
     .await;
     assert_eq!(reply.expect("fragment").await["text"], "Partial reply.");
-    fail_responses_stream(call).await;
-    expect_model_call_failure(&mut upstream, &mut reply, "turn_stream_truncated").await;
+    call.server_error().await;
+    let failure =
+        expect_model_call_failure(&mut upstream, &mut reply, "turn_stream_truncated").await;
+    let mut events =
+        retry_failed_message(&daemon, &client, super::bot_id(&bot), &mut alerts, failure).await;
+    send_responses_reply(upstream.turn("retry", None, MODEL).await, "Recovered.").await;
+    assert_eq!(events.until("committed").await["text"], "Recovered.");
 
     let bot = daemon.create(&client).await;
     let mut reply = ReplyStream::new(
@@ -1138,7 +1184,7 @@ async fn model_call_does_not_retry_after_streaming() {
         .to_string(),
     )
     .await;
-    fail_responses_stream(call).await;
+    call.server_error().await;
     expect_model_call_failure(&mut upstream, &mut reply, "turn_stream_truncated").await;
     daemon.stop().await;
 }

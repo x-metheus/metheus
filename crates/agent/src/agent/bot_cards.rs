@@ -1,5 +1,6 @@
 //! Development tools for composing Bot Cards in a Conversation Turn.
 
+use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult, Touches, validate};
 use rig_harness::prelude::*;
 use schemars::{JsonSchema, Schema};
@@ -224,7 +225,7 @@ impl ShowCard {
                 errors.push(unknown_component(&input.component));
                 continue;
             };
-            let mut properties = Value::Object(input.properties.clone());
+            let properties = Value::Object(input.properties.clone());
             if let Err(error) =
                 check_schema(schema, &properties).and_then(|()| input.check_properties())
             {
@@ -239,9 +240,14 @@ impl ShowCard {
                     input.id
                 ));
             }
-            properties["id"] = json!(input.id);
-            properties["component"] = json!(input.component);
-            components.push(properties);
+            let Value::Object(properties) = properties else {
+                unreachable!("component properties were constructed as an object");
+            };
+            components.push(BotCardComponent {
+                id: ComponentId(input.id.clone()),
+                component: input.component.clone(),
+                properties,
+            });
         }
         if !errors.is_empty() {
             return Err(with_property_references(&errors, &references));
@@ -280,16 +286,17 @@ impl ShowCard {
             format!("{error} Use card_components for form property references.")
         })?;
         let id = Uuid::new_v4();
-        let version = &CATALOG.protocol_version;
         let card = CardPart::BotCard {
             id,
             summary: self.summary.trim().to_owned(),
             catalog_version: CATALOG.catalog_version,
-            messages: [
-                json!({"version": version, "createSurface": {"surfaceId": id, "catalogId": CATALOG.catalog_id}}),
-                json!({"version": version, "updateComponents": {"surfaceId": id, "components": components}}),
-                json!({"version": version, "updateDataModel": {"surfaceId": id, "path": "/", "value": data}}),
-            ],
+            messages: Box::new(BotCardMessages::new(
+                id,
+                &CATALOG.protocol_version,
+                &CATALOG.catalog_id,
+                components,
+                data,
+            )),
         };
         let size = serialized_size(&card);
         if size > MAX_CARD_BYTES {

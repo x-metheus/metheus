@@ -21,28 +21,10 @@ import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import { problemField, problemFromError } from "../../lib/problems.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
-import { en } from "../../lib/i18n/en.ts";
 import { useMutationGuard } from "../../lib/useMutationGuard.ts";
-import { filterVaultCredentials, vaultCredentialUpdate, vaultKindLabelKeys } from "../../lib/vaultCredentials.ts";
+import { credentialFieldLabel, filterVaultCredentials, vaultCredentialUpdate, vaultKindLabelKeys, vaultTemplates } from "../../lib/vaultCredentials.ts";
 import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
-
-type TemplateFieldLabel = Extract<keyof typeof en, `settings.vault.field.${string}`>;
-type TemplateField = { name: string; labelKey: TemplateFieldLabel; secret: boolean; required?: boolean };
-
-const templates: Record<VaultCredentialKind, readonly TemplateField[]> = {
-  api_token: [
-    { name: "token", labelKey: "settings.vault.field.token", secret: true, required: true },
-    { name: "header_name", labelKey: "settings.vault.field.headerName", secret: false },
-    { name: "client_id", labelKey: "settings.vault.field.clientId", secret: false },
-  ],
-  login: [
-    { name: "username", labelKey: "settings.vault.field.username", secret: false, required: true },
-    { name: "password", labelKey: "settings.vault.field.password", secret: true, required: true },
-    { name: "totp_secret", labelKey: "settings.vault.field.totpSecret", secret: true },
-  ],
-  custom: [],
-};
 
 export function CredentialVault({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
@@ -204,14 +186,12 @@ function VaultForm({ credential, disabled, saving, close, save, isWriteInFlight,
   const [validationProblem, setValidationProblem] = useState<DisplayProblem>();
   const [replacements, setReplacements] = useState(() => new Set<string>());
   const hasReplacementsToRetry = !saving && replacements.size > 0;
-  const template = templates[kind];
+  const template = vaultTemplates[kind];
   const fieldKeys = new Set(template.map(field => field.name));
   const savedFields = new Map(credential?.fields.map(field => [field.name, field]));
   const fields: VaultField[] = [
-    ...template.map(({ name, labelKey, secret }): VaultField => {
-      const label = translate("en", labelKey);
-      return savedFields.get(name) ?? (secret ? { name, label, secret, hasValue: false } : { name, label, secret });
-    }),
+    ...template.map(({ name, secret }): VaultField =>
+      savedFields.get(name) ?? (secret ? { name, secret, hasValue: false } : { name, secret })),
     ...(credential?.fields.filter(field => !fieldKeys.has(field.name)) ?? []),
     ...added,
   ];
@@ -331,7 +311,7 @@ function VaultForm({ credential, disabled, saving, close, save, isWriteInFlight,
           {fields.map((field, index) => {
             const definition = template[index];
             // The daemon also stores Bot-authored labels, so use saved labels verbatim.
-            const label = definition && !savedFields.has(field.name) ? translate(locale, definition.labelKey) : field.label;
+            const label = credentialFieldLabel(locale, kind, field);
             const fieldPath = `fields.${field.name}.value`;
             const feedback = problemFor(fieldPath);
             return <VaultFieldInput key={field.name} field={field} label={label} disabled={disabled}

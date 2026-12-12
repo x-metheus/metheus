@@ -429,10 +429,20 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
 }
 
 fn read_message(db: &Connection, id: i64, settled: bool, configured: bool) -> Result<Content> {
-    let (mut message, status, problem): (_, Option<String>, _) = db.prepare_cached(&format!(
-        "SELECT {}, w.status, w.problem FROM messages m LEFT JOIN conversation_work w ON w.message_id = m.id WHERE m.id = ?1",
+    let (mut message, status, problem): (_, Option<String>, _) = db
+        .prepare_cached(&format!(
+        // A failed Run may be waiting for the Bot or another Delegation to finish.
+        "SELECT {}, w.status, CASE WHEN w.status IN ('failed', 'interrupted') THEN w.problem END
+         FROM messages m LEFT JOIN conversation_work w ON w.message_id = m.id WHERE m.id = ?1",
         Message::COLUMNS,
-    ))?.query_row([id], |row| Ok((Message::read(row)?, row.get(5)?, super::card_responses::read_json(row, 6)?)))?;
+    ))?
+        .query_row([id], |row| {
+            Ok((
+                Message::read(row)?,
+                row.get(5)?,
+                super::card_responses::read_json(row, 6)?,
+            ))
+        })?;
     Message::load_attachments(db, None, id, std::iter::once(&mut message))?;
     let work = status.map(|status| Work {
         message_id: id,
@@ -492,12 +502,17 @@ mod tests {
         let bot = store.create_bot("Test".into()).await?.id;
         let version = crate::cards::catalog_version();
         let card = |version, component| {
+            let id = Uuid::new_v4();
             json!([{
-                "kind": "bot_card", "id": Uuid::new_v4(), "summary": "Fixture",
-                "catalogVersion": version, "messages": [null,
-                    {"updateComponents": {"components": [{
-                        "component": component, "action": {"event": {"name": "confirm"}}
-                    }]}}, null]
+                "kind": "bot_card", "id": id, "summary": "Fixture",
+                "catalogVersion": version, "messages": [
+                    {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
+                    {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
+                        {"id": "root", "component": component, "child": "label", "action": {"event": {"name": "confirm"}}},
+                        {"id": "label", "component": "Text", "text": "Confirm"}
+                    ]}},
+                    {"version": "1.0", "updateDataModel": {"surfaceId": id, "path": "/", "value": {}}}
+                ]
             }])
             .to_string()
         };

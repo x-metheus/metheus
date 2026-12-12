@@ -1,19 +1,23 @@
 //! Dispatch admission and settlement for mutating external effects.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Mutex;
 
 use chrono::Utc;
+use metheus_protocol::target_device::Operation;
 use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::{EffectKey, EffectReceipt, EffectScope, GuardId, GuardState, ReceiptOwner, Store};
-use crate::approvals::Check;
+use crate::approvals::{Check, credentials::HTTP_REQUEST};
+use crate::credential_attachments::Attachment;
+use crate::host_tools::{EDIT, SHELL, WRITE, WorkspaceEdit, WorkspaceShell, WorkspaceWrite};
 
 pub enum DispatchError {
+    InvalidArguments,
     AlreadyRunning,
     OutcomeUnknown,
     Stale,
@@ -23,6 +27,7 @@ pub enum DispatchError {
 impl fmt::Debug for DispatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InvalidArguments => "InvalidArguments",
             Self::AlreadyRunning => "AlreadyRunning",
             Self::OutcomeUnknown => "OutcomeUnknown",
             Self::Stale => "Stale",
@@ -34,6 +39,7 @@ impl fmt::Debug for DispatchError {
 impl fmt::Display for DispatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InvalidArguments => "Invalid desktop edit. Supply nonempty matches and replacements that change the text.",
             Self::AlreadyRunning => "An identical operation is already running. Wait for it to settle.",
             Self::OutcomeUnknown => "The operation may already have taken effect. Verify external state or consult the user in chat. Invoking the same operation again requires fresh manual approval.",
             Self::Stale => "The operation's approval or credential binding changed before dispatch. Review the Credential Vault in Desktop Settings or make a fresh Credential Request if needed.",
@@ -63,6 +69,7 @@ impl DispatchError {
 
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::InvalidArguments => "invalid_arguments",
             Self::AlreadyRunning => "already_running",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Stale => "effect_approval_stale",
@@ -106,8 +113,153 @@ impl EffectRecovery {
     }
 }
 
+/// Validated HTTP template before expanding any credential fields. The parsed
+/// destination scopes the binding, while the supplied URL stays exact.
+pub struct HttpMutation<'a> {
+    pub method: &'a reqwest::Method,
+    pub destination: &'a url::Url,
+    pub url: &'a str,
+    pub headers: &'a BTreeMap<String, String>,
+    pub query: &'a BTreeMap<String, String>,
+    pub body: Option<&'a str>,
+    pub credentials: &'a [String],
+}
+
 impl Store {
-    pub async fn prepare_effect(
+    pub async fn prepare_http_mutation(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        request: HttpMutation<'_>,
+    ) -> Result<EffectPermit, DispatchError> {
+        let arguments = serde_json::json!({
+            "method": request.method.as_str(), "url": request.url,
+            "headers": request.headers, "query": request.query,
+            "body": request.body, "credentials": request.credentials,
+        });
+        let destination = request.destination.clone();
+        let credentials = request.credentials.to_vec();
+        self.prepare_effect_with(bot, owner, move |db| {
+            let handles = credentials.iter().map(String::as_str).collect::<Vec<_>>();
+            let scope = super::http_scope(db, &destination, &handles)?;
+            super::effect_key(db, scope, HTTP_REQUEST, arguments)
+        })
+        .await
+    }
+
+    /// File numbers follow the supplied order, even when fields share a handle.
+    pub async fn prepare_workspace_shell(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        shell: &WorkspaceShell,
+        credentials: &[Attachment],
+    ) -> Result<EffectPermit, DispatchError> {
+        let shell = shell.args();
+        let arguments = serde_json::json!({
+            "command": shell.command, "cwd": shell.cwd,
+            "timeout_secs": shell.timeout_secs, "credentials": credentials,
+        });
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::Daemon, SHELL, arguments)
+        })
+        .await
+    }
+
+    /// Preserve the exact file contents, including line endings.
+    pub async fn prepare_workspace_write(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        write: &WorkspaceWrite,
+    ) -> Result<EffectPermit, DispatchError> {
+        let write = write.args();
+        let arguments = serde_json::json!({"path": write.path, "content": write.content});
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::Daemon, WRITE, arguments)
+        })
+        .await
+    }
+
+    /// Fingerprint the ordered replacements the Agent Workspace will execute.
+    pub async fn prepare_workspace_edit(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        edit: &WorkspaceEdit,
+    ) -> Result<EffectPermit, DispatchError> {
+        let edit = edit.args();
+        let replacements = edit
+            .edits
+            .iter()
+            .map(|replacement| {
+                (
+                    &replacement.old_text,
+                    &replacement.new_text,
+                    replacement.replace_all,
+                )
+            })
+            .collect::<Vec<_>>();
+        let arguments = serde_json::to_value((&edit.path, replacements))
+            .map_err(|error| DispatchError::storage(error.into()))?;
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::Daemon, EDIT, arguments)
+        })
+        .await
+    }
+
+    /// Use the resolved device and the decoded native request. Credential files
+    /// are delivered separately but their ordered bindings belong to this call.
+    pub async fn prepare_desktop_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        device: Uuid,
+        operation: &Operation,
+        credentials: &[Attachment],
+    ) -> Result<Option<EffectPermit>, DispatchError> {
+        let (name, arguments) = match operation {
+            Operation::Read(_) => return Ok(None),
+            Operation::Edit(args) => {
+                // Validate text exactly as the native executor will, without applying
+                // the daemon's filesystem policy to a path on another device.
+                metheus_local_tools::EditArgs {
+                    path: args.path.clone().into(),
+                    edits: args
+                        .edits
+                        .iter()
+                        .map(|edit| metheus_local_tools::Replacement {
+                            old_text: edit.old_text.clone(),
+                            new_text: edit.new_text.clone(),
+                            replace_all: edit.replace_all,
+                        })
+                        .collect(),
+                }
+                .validate_replacements()
+                .map_err(|_| DispatchError::InvalidArguments)?;
+                ("desktop_edit", serde_json::json!(args))
+            }
+            Operation::Write(args) => ("desktop_write", serde_json::json!(args)),
+            Operation::Shell(args) => {
+                let mut arguments = serde_json::json!(args);
+                if !credentials.is_empty() {
+                    arguments["credentials"] = serde_json::json!(credentials);
+                }
+                ("desktop_shell", arguments)
+            }
+        };
+        self.prepare_effect(
+            bot,
+            owner,
+            EffectScope::Desktop { device },
+            name.into(),
+            arguments,
+        )
+        .await
+        .map(Some)
+    }
+
+    pub(crate) async fn prepare_effect(
         &self,
         bot: Uuid,
         owner: Option<ReceiptOwner>,
@@ -116,16 +268,16 @@ impl Store {
         arguments: Value,
     ) -> Result<EffectPermit, DispatchError> {
         self.prepare_effect_with(bot, owner, move |db| {
-            if scope == EffectScope::Daemon && operation == "shell" {
-                super::shell_effect_key(db, bot, arguments)
-            } else {
-                super::effect_key(db, scope, &operation, arguments)
-            }
+            anyhow::ensure!(
+                matches!(scope, EffectScope::Mcp { .. } | EffectScope::Desktop { .. }),
+                "Daemon-host and HTTP operations require typed preparation"
+            );
+            super::effect_key(db, scope, &operation, arguments)
         })
         .await
     }
 
-    pub async fn prepare_effect_with(
+    pub(super) async fn prepare_effect_with(
         &self,
         bot: Uuid,
         owner: Option<ReceiptOwner>,
@@ -274,6 +426,7 @@ impl EffectPermit {
                 call,
             }),
             replaced_unknown,
+            tracked_turn: self.tracked_turn.is_some(),
             owner: self.owner,
             effect: self.effect,
             store,
@@ -337,6 +490,7 @@ pub enum Settlement {
 pub struct Reservation {
     id: Option<GuardId>,
     replaced_unknown: bool,
+    tracked_turn: bool,
     owner: Option<ReceiptOwner>,
     effect: EffectKey,
     store: Store,
@@ -347,6 +501,7 @@ impl Reservation {
     pub async fn settle(mut self, settlement: Settlement) -> Result<(), DispatchError> {
         let id = self.id.expect("reservation is live until settled");
         let owner = self.owner;
+        let tracked_turn = self.tracked_turn;
         let effect = self.effect.clone();
         // A rejected repeat cannot establish what happened during the original attempt.
         let settlement = match settlement {
@@ -362,11 +517,17 @@ impl Reservation {
                 Settlement::Completed | Settlement::Rejected => {
                     if let (Settlement::Completed, Some(owner)) = (settlement, owner) {
                         let current = match owner {
-                            ReceiptOwner::Turn(_) => tx.query_row(
-                                "SELECT receipt_turn_id FROM external_effect_guards WHERE bot_id = ?1 AND call_id = ?2",
-                                params![id.bot.as_bytes(), id.call.as_bytes()],
-                                |row| row.get::<_, Option<[u8; 16]>>(0),
-                            )?.map_or(Some(owner), |turn| Some(ReceiptOwner::Turn(Uuid::from_bytes(turn)))),
+                            ReceiptOwner::Turn(original) => {
+                                let turn = tx.query_row(
+                                    "SELECT receipt_turn_id FROM external_effect_guards WHERE bot_id = ?1 AND call_id = ?2",
+                                    params![id.bot.as_bytes(), id.call.as_bytes()],
+                                    |row| row.get::<_, Option<[u8; 16]>>(0),
+                                )?.map_or(original, Uuid::from_bytes);
+                                // A late effect must follow a handoff without recreating a
+                                // receipt after the last message has settled.
+                                (!tracked_turn || crate::store::work::needs_receipts(&tx, turn)?)
+                                    .then_some(ReceiptOwner::Turn(turn))
+                            }
                             // An Action can settle late after its Run has already ended.
                             ReceiptOwner::ScheduledRun(run) => {
                                 super::super::scheduled_tasks::run_is_active(&tx, id.bot, run)?.then_some(owner)

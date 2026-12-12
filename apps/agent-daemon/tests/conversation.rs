@@ -242,6 +242,29 @@ impl Daemon {
             .expect("send Conversation message")
     }
 
+    async fn retry_work(&self, client: &Client, bot: &str, message: i64) -> StatusCode {
+        client
+            .post(format!("{}/bots/{bot}/work/{message}/retry", self.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn notifications(&self, client: &Client, token: &str) -> ReplyStream {
+        let mut stream = ReplyStream::new(
+            client
+                .get(format!("{}/conversations/events", self.url))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(stream.expect("caught_up").await, Value::Null);
+        stream
+    }
+
     async fn events(&self, client: &Client, bot: &str, after: i64) -> ReplyStream {
         let response = client
             .get(format!("{}/bots/{bot}/events", self.url))
@@ -348,6 +371,16 @@ impl ProviderCall {
     async fn text(&self, text: &str) {
         self.chunk(json!({ "role": "assistant", "content": text }), None)
             .await;
+    }
+
+    async fn server_error(self) {
+        self.frame(
+            json!({"type":"error", "error": {
+                "code":"server_error", "message":INFERENCE_ERROR_BODY,
+            }})
+            .to_string(),
+        )
+        .await;
     }
 
     async fn finish(self) {
@@ -1666,6 +1699,7 @@ const BOOTSTRAP_KEY: &str = "fixture-openai-bootstrap-credential";
 const OPENAI_KEY: &str = "fixture-openai-initial-credential";
 const REPLACEMENT_KEY: &str = "fixture-openai-replacement-credential";
 const ANTHROPIC_KEY: &str = "fixture-anthropic-credential";
+const INFERENCE_ERROR_BODY: &str = "fixture raw upstream inference error";
 const REJECTED_API_KEY: &str = "fixture-upstream-rejected-credential";
 const ROLLBACK_KEY: &str = "fixture-rollback-credential";
 const CHAT_PATH: &str = "/v1/chat/completions";
@@ -1681,6 +1715,7 @@ fn assert_secret_free(bytes: &[u8]) {
         ANTHROPIC_KEY,
         REJECTED_API_KEY,
         ROLLBACK_KEY,
+        INFERENCE_ERROR_BODY,
     ]
     .into_iter()
     .chain(vault_settings::SECRETS.iter().copied())
@@ -1690,7 +1725,7 @@ fn assert_secret_free(bytes: &[u8]) {
             !bytes
                 .windows(key.len())
                 .any(|window| window == key.as_bytes()),
-            "daemon leaked a fixture credential"
+            "daemon leaked a fixture credential or upstream diagnostic"
         );
     }
     assert!(

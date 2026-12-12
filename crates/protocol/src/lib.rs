@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
+pub mod bot_card;
+pub mod conversation;
 pub mod diagnostics;
 pub mod target_device;
 

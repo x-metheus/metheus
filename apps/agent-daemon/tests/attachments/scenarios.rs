@@ -308,6 +308,8 @@ async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_messa
     let daemon = start(&db, &provider, "gpt-3.5-turbo").await;
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
+    let before = daemon.snapshot(&client, bot).await;
+    let cursor = before["cursor"].as_str().unwrap().parse().unwrap();
     let text = "  Explain the failed samples.  ";
     let mut stream = ReplyStream::new(send(&daemon, &client, bot, json!({
         "text": text, "attachments": [
@@ -320,6 +322,7 @@ async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_messa
     })).await);
     let message = &daemon.read(&client, bot).await["messages"][0];
     assert_eq!(message["text"], text);
+    let mut warnings = Vec::new();
     for (index, (code, available)) in [
         ("attachment_model_unsupported", true),
         ("attachment_unavailable", false),
@@ -333,6 +336,9 @@ async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_messa
         assert_eq!(warning["code"], code);
         assert_eq!(warning["attachmentId"], message["attachments"][index]["id"]);
         assert_eq!(message["attachments"][index]["available"], available);
+        let id = stream.cursor.expect("warnings have a durable event ID");
+        assert!(id > cursor);
+        warnings.push((id, warning));
     }
     let call = provider.next().await;
     assert_eq!(
@@ -342,6 +348,16 @@ async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_messa
         ])
     );
     chat_reply(call, &mut stream, "The text sample is cobalt").await;
+
+    let mut replay = daemon.events(&client, bot, cursor).await;
+    for (id, warning) in warnings {
+        assert_eq!(replay.until("attachment_warning").await, warning);
+        assert_eq!(replay.cursor, Some(id));
+    }
+    let snapshot = daemon.snapshot(&client, bot).await;
+    let items = super::timeline_items(&snapshot);
+    assert_eq!(items.len(), 2, "only the user message and Bot reply remain");
+    assert!(items.iter().all(|item| item["kind"] == "message"));
 
     let missing = message["attachments"][1]["id"].as_str().unwrap();
     let response = download(&daemon, &client, bot, missing).await;

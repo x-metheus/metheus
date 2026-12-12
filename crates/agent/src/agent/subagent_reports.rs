@@ -9,14 +9,14 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::Writer;
-use super::autonomous_tasks::BUDGET_EXHAUSTED;
+use super::autonomous_tasks::{BUDGET_EXHAUSTED, BUDGET_EXHAUSTED_CODE};
 use super::conversation::{BotAgent, owning_bot, reply_entry_id};
 use super::desktop_tools::DESKTOP_SHELL;
 use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
 use super::model_failure::{StreamProgress, classify_model_error};
-use super::recovery::Journal;
+use super::recovery::{Delegations, Journal, ResolvedDelegations};
 use super::scheduled_tasks::{self, ScheduledRun};
 use super::staged_reply::{self, StagedReply};
 use metheus_daemon_core::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
@@ -227,7 +227,7 @@ fn on_credential_failure(
     settled: On<Add<Settled>>,
     calls: Query<(&ForAgent, &ToolRequest, &Outcome), With<CallOf>>,
     parents: Query<&SpawnedBy>,
-    mut runs: Query<(&mut Work, &ScheduledRun), With<RunScope>>,
+    mut runs: Query<(&mut Work, &ScheduledRun, &mut Delegations), With<RunScope>>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -242,7 +242,7 @@ fn on_credential_failure(
     };
     // A nested call belongs to the Action that inherited the Run.
     while let Ok(parent) = parents.get(agent) {
-        if let Ok((mut work, run)) = runs.get_mut(agent) {
+        if let Ok((mut work, run, mut delegations)) = runs.get_mut(agent) {
             if work.recovery_settled || run.stopped {
                 return;
             }
@@ -254,9 +254,11 @@ fn on_credential_failure(
                     .unwrap_or(Problem::ToolVaultCredentialMissing),
             );
             let id = run.id;
-            let finished = writer
-                .0
-                .finish_scheduled(id, ScheduledReport::Failed(Box::new(failure)));
+            let finished = writer.0.finish_scheduled(
+                id,
+                ScheduledReport::Failed(Box::new(failure)),
+                delegations.finish_pending(),
+            );
             commands.queue(move |world: &mut World| scheduled_tasks::stop(world, id));
             work.recovery_settled = true;
             if finished.is_err() {
@@ -288,6 +290,8 @@ fn on_model_failure(
 
 impl ModelFailure {
     fn classify(turn_index: u64, error: &ErrorReport) -> Self {
+        // Subagent output is private until the Run publishes a result. A streamed call
+        // can exhaust Rig retries without truncating a user-visible Bot reply.
         let (action_problem, transient) =
             match classify_model_error(error, StreamProgress::BeforeOutput) {
                 TurnFailure::ProviderAuthentication => {
@@ -296,7 +300,9 @@ impl ModelFailure {
                 TurnFailure::ProviderRateLimit => (Problem::TurnProviderRateLimited, true),
                 TurnFailure::ProviderUnavailable => (Problem::TurnProviderUnavailable, true),
                 TurnFailure::StreamTruncated => (Problem::TurnStreamTruncated, true),
-                _ if error.kind == ErrorKind::Denied && error.message == BUDGET_EXHAUSTED => {
+                _ if error.kind == ErrorKind::Denied
+                    && error.code.as_deref() == Some(BUDGET_EXHAUSTED_CODE) =>
+                {
                     (Problem::ScheduledActionBudgetExceeded, false)
                 }
                 _ => (Problem::ScheduledActionFailed, false),
@@ -332,6 +338,26 @@ fn scheduled_action_model_failure_uses_one_classification_for_retry_and_notice()
         assert_eq!(failure.transient, transient);
         assert!(!failure.reason.contains("private provider diagnostic"));
     }
+}
+
+#[test]
+fn scheduled_action_budget_refusals_are_identified_by_code() {
+    let refusal = ErrorReport::new(ErrorKind::Denied, "private diagnostic")
+        .refused()
+        .with_code("scheduled_action_budget_exceeded");
+    let failure = ModelFailure::classify(3, &refusal);
+    assert_eq!(
+        failure.action_problem,
+        Problem::ScheduledActionBudgetExceeded
+    );
+    assert!(!failure.transient);
+    assert_eq!(failure.reason, BUDGET_EXHAUSTED);
+
+    let other = ErrorReport::new(ErrorKind::Denied, BUDGET_EXHAUSTED).refused();
+    assert_eq!(
+        ModelFailure::classify(3, &other).action_problem,
+        Problem::ScheduledActionFailed
+    );
 }
 
 fn model_failure_reason(error: &ErrorReport, problem: &Problem) -> String {
@@ -390,16 +416,23 @@ fn on_spawn_settled(
     .finish(TerminalStatus::Failed, Some(&problem));
 }
 
+type ReportingAgents<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static AgentId,
+        &'static SpawnedBy,
+        &'static Conversation,
+        &'static mut Work,
+        Option<&'static mut StagedReply>,
+        Option<&'static mut Delegations>,
+    ),
+>;
+
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
-    mut agents: Query<(
-        &AgentId,
-        &SpawnedBy,
-        &Conversation,
-        &mut Work,
-        Option<&mut StagedReply>,
-    )>,
+    mut agents: ReportingAgents,
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     writer: Res<Writer>,
     mut commands: Commands,
@@ -413,7 +446,7 @@ fn on_report(
     if super::scheduled_tasks::scheduled_id(sender).is_some() {
         return;
     }
-    let Some((_, _, conversation, mut work, staged)) = agents
+    let Some((_, _, conversation, mut work, staged, delegations)) = agents
         .iter_mut()
         .find(|(id, parent, ..)| id.0 == sender && parent.parent() == recipient)
     else {
@@ -425,18 +458,36 @@ fn on_report(
     if work.reported_turn == Some(turn.index) {
         return;
     }
+    let coverage = if let Some(mut delegations) = delegations {
+        let Some(coverage) = delegations.reported(&incoming.author) else {
+            return;
+        };
+        Some(coverage)
+    } else {
+        None
+    };
     work.reported_turn = Some(turn.index);
     work.awaiting_follow_up = true;
-    let sender = sender.to_owned();
     let reply = staged_reply::report(conversation, staged, &incoming);
     let failure = work.failure(conversation, &reply.parts, FailureOrigin::Subagent);
+    let status = match (&failure, turn.end.as_ref()) {
+        (Some(_), _) => TerminalStatus::Failed,
+        (_, Some(TurnEnd::Stopped { .. })) => TerminalStatus::Cancelled,
+        _ => TerminalStatus::Completed,
+    };
+    let source = coverage.map(|coverage| {
+        let named = coverage.named;
+        let outcome = match status {
+            TerminalStatus::Completed => Ok(()),
+            _ => Err(TurnFailure::BotFailed),
+        };
+        commands
+            .entity(added.entity)
+            .insert(ResolvedDelegations { coverage, outcome });
+        named
+    });
     let activity = work.activity.take();
     let _execution = activity.map(|(activity, execution)| {
-        let status = match (&failure, turn.end.as_ref()) {
-            (Some(_), _) => TerminalStatus::Failed,
-            (_, Some(TurnEnd::Stopped { .. })) => TerminalStatus::Cancelled,
-            _ => TerminalStatus::Completed,
-        };
         let problem = failure
             .as_ref()
             .map(|failure| ProblemKind::Daemon(failure.problem_code.clone()));
@@ -448,15 +499,13 @@ fn on_report(
         commands.entity(added.entity).insert(TransientFailureReport);
         return;
     }
-    let (Ok((Some(bot), _)), Some(request)) = (owners.get(recipient), &incoming.author.request)
-    else {
+    let (Ok((Some(bot), _)), Some(source)) = (owners.get(recipient), source) else {
         return;
     };
-    let source = metheus_daemon_core::store::work::Report {
-        agent: sender,
-        request: request.0.clone(),
-    };
-    match writer.0.commit_subagent_report(bot.0, reply, source) {
+    match writer
+        .0
+        .commit_subagent_report(bot.0, reply, source, work.title.clone())
+    {
         Ok(published) => {
             *incoming.text_mut() = published.text;
             commands

@@ -12,6 +12,9 @@ use metheus_daemon_core::store::vault::ProtectionError;
 pub(super) fn dispatch_error(error: &DispatchError) -> ToolExecutionError {
     let code = error.code();
     let message = error.to_string();
+    if matches!(error, DispatchError::InvalidArguments) {
+        return ToolExecutionError::invalid_args(message).with_code(code);
+    }
     ToolExecutionError::refused(message.clone())
         .with_code(code)
         .with_model_feedback(

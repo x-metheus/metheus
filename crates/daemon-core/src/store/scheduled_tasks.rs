@@ -41,7 +41,7 @@ use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
 use crate::settings::ModelAdmissionSnapshot;
 use crate::shutdown::Shutdown;
-use crate::store::work::UserMessageSource;
+use crate::store::work::{self, TurnFailure, UserMessageSource};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -544,6 +544,7 @@ impl Store {
         id: Uuid,
         action: Action,
     ) -> Result<Option<Change>> {
+        let live = self.live.clone();
         let change = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -552,12 +553,11 @@ impl Store {
                 else {
                     return Ok(None);
                 };
-                if let Some(run) = plan.active_run {
-                    prechecks::clear(&tx, Uuid::from_bytes(run))?;
-                }
+                let finished = stop_action(&tx, bot, plan.active_run.map(Uuid::from_bytes))?;
                 tx.execute("DELETE FROM scheduled_tasks WHERE id = ?1", [id.as_bytes()])?;
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 Ok(Some(plan.disarm()))
             })
             .await?;
@@ -573,6 +573,7 @@ impl Store {
         id: Uuid,
         enabled: bool,
     ) -> Result<Option<(serde_json::Value, Option<Change>)>> {
+        let live = self.live.clone();
         let result = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -583,9 +584,7 @@ impl Store {
                     return Ok(Some((plan.response(), None)));
                 }
                 let disarm = plan.disarm();
-                if let Some(run) = plan.active_run {
-                    prechecks::clear(&tx, Uuid::from_bytes(run))?;
-                }
+                let finished = stop_action(&tx, bot, plan.active_run.map(Uuid::from_bytes))?;
                 if !enabled {
                     pending::clear(&tx, id)?;
                 }
@@ -611,6 +610,7 @@ impl Store {
                 )?;
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 let output = plan.response();
                 let change = if enabled {
                     Change::Arm(Box::new(plan))
@@ -972,6 +972,7 @@ impl Store {
 
     pub(crate) async fn stop_scheduled_run(&self, bot: Uuid, run: Uuid) -> Result<Option<Release>> {
         let shutdown = self.shutdown().clone();
+        let live = self.live.clone();
         let stopped = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -1001,7 +1002,7 @@ impl Store {
                         return Ok(None);
                     }
                 }
-                prechecks::clear(&tx, run)?;
+                let finished = stop_action(&tx, bot, Some(run))?;
                 let release = plan
                     .map(|plan| {
                         release_plan(&tx, plan, db.settings.admission_snapshot(), &shutdown)
@@ -1010,6 +1011,7 @@ impl Store {
                     .unwrap_or_default();
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 Ok(Some(release))
             })
             .await?;
@@ -1023,8 +1025,10 @@ impl Store {
         &self,
         run: Uuid,
         report: Report,
+        correction: Option<work::ReportCoverage>,
     ) -> Result<Option<Finished>> {
         let shutdown = self.shutdown().clone();
+        let live = self.live.clone();
         let committed = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -1073,8 +1077,20 @@ impl Store {
                     })
                     .transpose()?
                     .unwrap_or_default();
+                // A Run can succeed without publishing. Only the admitted Run can
+                // settle its corrections, atomically with the result and release.
+                let finished = if let Some(correction) = correction {
+                    let outcome = match failure {
+                        Some(_) => Err(TurnFailure::BotFailed),
+                        None => Ok(()),
+                    };
+                    work::settle_run(&tx, bot, correction, outcome)?
+                } else {
+                    Vec::new()
+                };
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 Ok(Some((Finished { published, release }, bot, failure)))
             })
             .await?;
@@ -1302,6 +1318,15 @@ fn publish(
     Ok((published, None))
 }
 
+fn stop_action(tx: &rusqlite::Transaction<'_>, bot: Uuid, run: Option<Uuid>) -> Result<Vec<i64>> {
+    let Some(run) = run else {
+        return Ok(Vec::new());
+    };
+    prechecks::clear(tx, run)?;
+    recovery::clear_effect_receipts(tx, bot, ReceiptOwner::ScheduledRun(run))?;
+    work::stop_run(tx, bot, run)
+}
+
 fn release_plan(
     tx: &Transaction<'_>,
     mut plan: Plan,
@@ -1501,7 +1526,7 @@ mod tests {
                 store.stop_scheduled_run(bot, run).await.unwrap().unwrap()
             } else {
                 store
-                    .finish_scheduled(run, findings(&[]))
+                    .finish_scheduled(run, findings(&[]), None)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1521,7 +1546,7 @@ mod tests {
                 .unwrap();
             assert!(stale.next.is_none() && stale.run.is_none());
             let finished = store
-                .finish_scheduled(follow_up.id, findings(&[]))
+                .finish_scheduled(follow_up.id, findings(&[]), None)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1556,7 +1581,7 @@ mod tests {
             recorded.next
         );
         let finished = store
-            .finish_scheduled(run, findings(&[]))
+            .finish_scheduled(run, findings(&[]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1573,7 +1598,7 @@ mod tests {
         )
         .await;
         let finished = store
-            .finish_scheduled(follow_up.id, findings(&[]))
+            .finish_scheduled(follow_up.id, findings(&[]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1624,7 +1649,7 @@ mod tests {
             let run = start_run(&store, bot, task).await;
             let completion = Report::Completed(answer.into());
             let result = store
-                .finish_scheduled(run, completion)
+                .finish_scheduled(run, completion, None)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1652,7 +1677,7 @@ mod tests {
         let task = create_task(&store, bot).await;
         let run = start_run(&store, bot, task).await;
         let quiet = store
-            .finish_scheduled(run, findings(&[]))
+            .finish_scheduled(run, findings(&[]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1661,7 +1686,7 @@ mod tests {
 
         let run = start_run(&store, bot, task).await;
         let first = store
-            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]), None)
             .await
             .unwrap()
             .unwrap()
@@ -1680,6 +1705,7 @@ mod tests {
             .finish_scheduled(
                 run,
                 findings(&[("project:v1", "A new v1 release is available.")]),
+                None,
             )
             .await
             .unwrap()
@@ -1694,6 +1720,7 @@ mod tests {
                     ("project:v1", "Still at version 1."),
                     ("project:v2", "Version 2 is out."),
                 ]),
+                None,
             )
             .await
             .unwrap()
@@ -1709,7 +1736,7 @@ mod tests {
         let other_task = create_task(&store, bot).await;
         let run = start_run(&store, bot, other_task).await;
         let result = store
-            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1733,7 +1760,7 @@ mod tests {
         let report = [("project:v1", "Version 1 is out.")];
         assert!(
             store
-                .finish_scheduled(run, findings(&report))
+                .finish_scheduled(run, findings(&report), None)
                 .await
                 .is_err()
         );
@@ -1750,7 +1777,7 @@ mod tests {
 
         db.execute_batch("DROP TRIGGER fail_publication;").unwrap();
         let completion = store
-            .finish_scheduled(run, findings(&report))
+            .finish_scheduled(run, findings(&report), None)
             .await
             .unwrap()
             .unwrap();
@@ -1769,6 +1796,9 @@ mod tests {
 
     #[tokio::test]
     async fn action_failure_survives_plan_deletion_and_restart() {
+        use crate::store::{LiveEvent, notifications::Kind};
+        use metheus_protocol::{NotificationDestination, Problem, ProblemKind};
+
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
@@ -1800,9 +1830,11 @@ mod tests {
             "action": "edit", "id": task, "permissionMode": "normal", "instructions": "New instructions",
         })).await;
         assert_eq!(updated["plan"]["permissionMode"], "normal");
-        let failure = SubagentFailure::new("The model request timed out.".to_owned());
+        let boundary = store.live_event_boundary().await.unwrap();
+        let failure = SubagentFailure::new("The model request timed out.".to_owned())
+            .with_problem(Problem::TurnProviderUnavailable);
         let outcome = store
-            .finish_scheduled(run.id, Report::Failed(Box::new(failure)))
+            .finish_scheduled(run.id, Report::Failed(Box::new(failure)), None)
             .await
             .unwrap()
             .unwrap();
@@ -1812,6 +1844,13 @@ mod tests {
             serde_json::to_value(snapshot).unwrap()["items"],
             serde_json::json!([])
         );
+        let live = store.live_events_after(boundary).await.unwrap();
+        let [LiveEvent::Notification(notice)] = live.as_slice() else {
+            panic!("expected one Device Notification for the failed Run");
+        };
+        assert_eq!(notice.bot, bot);
+        assert_eq!(notice.kind, Kind::ActionableFailure);
+        assert_eq!(notice.destination, NotificationDestination::ScheduledTasks);
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 
@@ -1825,6 +1864,15 @@ mod tests {
         assert_eq!((failure.task, failure.run), (task, run.id));
         assert_eq!(failure.task_name.as_deref(), Some("Releases"));
         assert!(!failure.deleted_one_time_plan);
+        assert_eq!(
+            failure.problem.problem,
+            ProblemKind::Daemon(Problem::TurnProviderUnavailable)
+        );
+        let restored = store.live_events_after(boundary).await.unwrap();
+        let [LiveEvent::Notification(saved)] = restored.as_slice() else {
+            panic!("expected the original Device Notification after restart");
+        };
+        assert_eq!(json!(saved), json!(notice));
     }
 
     async fn create_task(store: &Store, bot: Uuid) -> Uuid {

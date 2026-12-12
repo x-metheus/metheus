@@ -22,19 +22,18 @@ use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
 use super::{ShutdownState, Writer};
-use metheus_daemon_core::conversation_writer::{ReplySink, SettledTurn, WriterError, event};
+use metheus_daemon_core::conversation_writer::{ReplySink, SettledTurn, WriterError};
 use metheus_daemon_core::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
 use metheus_daemon_core::reply_entry_id::ReplyEntryId;
 use metheus_daemon_core::runtime_port::{RuntimeCommand, TurnRequest};
 use metheus_daemon_core::settings::ModelAdmissionSnapshot;
 use metheus_daemon_core::shutdown::Shutdown;
 use metheus_daemon_core::store::{
-    ActiveExecution, ActivityStart, Admission, History, Reply, ReplyFragment, ReplyParts,
-    ReplySegment, RestoredConversation,
+    ActiveExecution, ActivityStart, Admission, History, Reply, ReplyParts, RestoredConversation,
     scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
-use metheus_daemon_core::stream_event::StreamEvent as ReplyFrame;
+use metheus_protocol::conversation::{ReplyFragment, ReplySegment};
 
 #[cfg(test)]
 mod tests;
@@ -491,11 +490,10 @@ fn deliver(world: &mut World) {
                 match inbox_part(attachment, &connection.spec) {
                     Ok(part) => incoming.parts.push(MessagePart::Attachment(part)),
                     Err(warning) => {
-                        world.resource::<Writer>().0.record_event(
+                        world.resource::<Writer>().0.record_attachment_warning(
                             bot,
-                            "attachment_warning",
-                            serde_json::to_value(warning).expect("serialize attachment warning"),
-                            stream.iter().cloned().collect(),
+                            warning,
+                            stream.clone(),
                         );
                     }
                 }
@@ -902,7 +900,9 @@ fn on_model_request(
         let streams = delivery
             .as_ref()
             .map_or(&[][..], |delivery| delivery.admitted_streams(previous));
-        discard_segment(&journal, bot, previous.position, streams);
+        journal
+            .store
+            .discard_reply_segment(bot, previous.position, streams);
     }
     reply.begin_model_step(effect.id(), subscribers);
     let new_reports = reports.map_or(&[][..], |reports| &reports.0[reply.started_reports..]);
@@ -964,7 +964,7 @@ fn on_tool_request(
     added: On<Add<ToolRequest>>,
     calls: Query<(&CallOf, &Effect, &ForAgent, &ToolRequest, &InReply)>,
     turns: Query<(&ReplyTurn, Option<&TurnDelivery>, Option<&DeliveredReports>)>,
-    roots: Query<&BotAgent>,
+    roots: Query<(&BotAgent, &AgentId)>,
     mut journal: ResMut<Journal>,
     mut commands: Commands,
 ) {
@@ -988,7 +988,7 @@ fn on_tool_request(
         && let Some(origin) = journal.prepare_delegation(
             input.map(|(_, source, _, _)| source),
             reports,
-            bot.0,
+            bot,
             reply.id,
             tool,
             place,
@@ -1116,22 +1116,7 @@ fn stream_deltas(
             text: text.clone(),
         };
         let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
-        let frame = (!streams.is_empty()).then(|| event("fragment", &fragment));
-        journal.store.publish_fragment(bot, fragment);
-        if let Some(frame) = frame {
-            for stream in streams {
-                stream.send(frame.clone());
-            }
-        }
-    }
-}
-
-fn discard_segment(journal: &Journal, bot: Uuid, position: ReplySegment, streams: &[ReplySink]) {
-    if journal.store.discard_reply_segment(bot, position) {
-        let frame = metheus_daemon_core::conversation_writer::event("fragment_discarded", position);
-        for stream in streams {
-            stream.send(frame.clone());
-        }
+        journal.store.publish_fragment(bot, fragment, streams);
     }
 }
 
@@ -1179,21 +1164,19 @@ fn commit_interim_replies(
         };
         let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
         let Some(text) = interim_text(message) else {
-            discard_segment(&journal, bot, step.position, streams);
+            journal
+                .store
+                .discard_reply_segment(bot, step.position, streams);
             continue;
         };
         let entry = reply_entry_id(at.reply);
         match writer
             .0
-            .commit_interim_reply(bot, step.position, entry, text)
+            .commit_interim_reply(bot, step.position, entry, text, streams)
         {
-            Ok((record, id)) => {
+            Ok(id) => {
                 sources.committed(entry, id);
                 turn.last_interim = Some(at.reply);
-                let frame = ReplyFrame::from(record);
-                for stream in streams {
-                    stream.send(frame.clone());
-                }
             }
             Err(_) => {
                 let reason = "The Agent Daemon could not store the Interim Reply";

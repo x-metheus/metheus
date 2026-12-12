@@ -11,7 +11,7 @@ export type ActionContext = {
 };
 
 export type ActionSelection = {
-	componentId: string,
+	componentId: ComponentId,
 	itemIndex?: number,
 };
 
@@ -46,6 +46,16 @@ export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
 
 export type ApprovalTarget = ApprovalHostTarget | string;
 
+/**  A durable warning that does not add an item to the Conversation Timeline. */
+export type AttachmentWarning = {
+	attachmentId: string,
+	code: AttachmentWarningCode,
+	message: string,
+};
+
+/**  Why the Bot received the message without this attachment. */
+export type AttachmentWarningCode = "attachment_unavailable" | "attachment_format_unsupported" | "attachment_model_unsupported";
+
 export type Bot = {
 	id: string,
 	name: string,
@@ -69,6 +79,15 @@ export type BotApproval = {
 
 export type BotAuthored = { prompt: string; optionLabel: string } | QuestionContext[] | ActionContext;
 
+/**  A catalog component with its catalog-specific properties at the same level. */
+export type BotCardComponent = {
+	id: ComponentId,
+	component: string,
+} & { [key in string]: Value };
+
+/**  A complete surface in renderer order. A Bot Card always initializes its data at the root. */
+export type BotCardMessages = [CreateSurfaceMessage, UpdateComponentsMessage, UpdateDataModelMessage];
+
 export type BotPermissionMode = "automatic_review" | "run_all";
 
 export type BotPermissionSettings = {
@@ -88,7 +107,7 @@ export type CardPart = {
 	kind: "question",
 } & {
 	id: string,
-} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; messages: [Value, Value, Value] };
+} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; messages: BotCardMessages };
 
 export type CardResponse = {
 	card: CardLink,
@@ -103,6 +122,9 @@ export type CardState = {
 };
 
 export type CardStatus = "pending" | "skipped";
+
+/**  Identifier scoped to one Bot Card, also used to select a response button. */
+export type ComponentId = string;
 
 export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest };
 
@@ -119,6 +141,16 @@ export type ConversationSnapshot = {
 export type ConversationTimelinePage = {
 	items: Item[],
 	hasEarlier: boolean,
+};
+
+export type CreateSurface = {
+	surfaceId: string,
+	catalogId: string,
+};
+
+export type CreateSurfaceMessage = {
+	version: string,
+	createSurface: CreateSurface,
 };
 
 /**  Metadata shown before a tool can use a credential. */
@@ -139,17 +171,7 @@ export type CredentialRequest = {
 	bot: string,
 	status: CredentialRequestStatus,
 	fulfillment?: FulfillmentMetadata,
-} & {
-	kind: CredentialKind,
-	persistence: Persistence,
-	label: string,
-	reason: string,
-	url?: string,
-	suggestedName?: string,
-	allowedHosts: string[],
-	fields: Field[],
-	vaultOnly?: boolean,
-};
+} & Request;
 
 export type CredentialRequestStatus = "pending" | "fulfilled" | "declined" | "stale";
 
@@ -206,9 +228,9 @@ uri: string; scope_revision?: number };
 
 export type Field = {
 	name: string,
-	label: string,
+	label?: string,
 	placeholder?: string,
-	secret: boolean | null,
+	secret: boolean,
 };
 
 export type FieldContext = {
@@ -443,12 +465,14 @@ day: number; time: string } | { kind: "interval";
 /**  Positive elapsed seconds from the task's creation. */
 seconds: number };
 
+/**  Provisional text for a reply segment, sent as a delta or a reconnect snapshot. */
 export type ReplyFragment = {
 	turnId: string,
 	segment: number,
 	text: string,
 };
 
+/**  A discard closes provisional text through this segment of the turn. */
 export type ReplySegment = {
 	turnId: string,
 	segment: number,
@@ -461,6 +485,7 @@ export type ReportingMode =
 /**  Publish only findings the task has not reported before. */
 "new_findings";
 
+/**  Validated metadata shared by storage and paired clients. */
 export type Request = {
 	kind: CredentialKind,
 	persistence: Persistence,
@@ -547,6 +572,27 @@ export type StoredCredentials = {
 	anthropic: boolean,
 };
 
+export type UpdateComponents = {
+	surfaceId: string,
+	components: BotCardComponent[],
+};
+
+export type UpdateComponentsMessage = {
+	version: string,
+	updateComponents: UpdateComponents,
+};
+
+export type UpdateDataModel = {
+	surfaceId: string,
+	path: string,
+	value: Value,
+};
+
+export type UpdateDataModelMessage = {
+	version: string,
+	updateDataModel: UpdateDataModel,
+};
+
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
 /**  Safe metadata for a saved Vault Credential. */
@@ -570,7 +616,7 @@ export type VaultCredentialMetadata = {
 
 export type VaultField = {
 	name: string,
-	label: string,
+	label?: string,
 	secret: boolean,
 	hasValue?: boolean,
 	value?: string,

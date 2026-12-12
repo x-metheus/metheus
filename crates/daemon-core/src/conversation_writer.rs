@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc as sync};
 
 use futures::future::BoxFuture;
-use serde::Serialize;
+use metheus_protocol::conversation::AttachmentWarning;
 use tokio::sync::{SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -26,10 +26,12 @@ use crate::store::scheduled_tasks::{
     Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
     WebhookPendingFull, events::Event as TriggerEvent,
 };
-use crate::store::work::{Report, Retry, Settlement, TurnFailure, UserMessageSource};
+use crate::store::work::{
+    Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
+};
 use crate::store::{
-    ActiveExecution, Admission, CardRejection, ConversationEvent, History, Message, MessageInput,
-    Reply, ReplySegment, Store, TurnEvent,
+    ActiveExecution, Admission, CardRejection, History, Message, MessageInput, Reply, ReplySegment,
+    Store, TurnEvent,
 };
 use crate::stream_event::StreamEvent;
 
@@ -80,7 +82,13 @@ impl ReplySink {
         Self(Arc::new(Mutex::new(Some(stream))))
     }
 
-    pub fn send(&self, event: StreamEvent) {
+    pub(crate) fn send_all(streams: &[Self], event: StreamEvent) {
+        for stream in streams {
+            stream.send(event.clone());
+        }
+    }
+
+    fn send(&self, event: StreamEvent) {
         let mut stream = self.0.lock().expect("reply sink lock poisoned");
         if stream
             .as_ref()
@@ -90,7 +98,7 @@ impl ReplySink {
         }
     }
 
-    pub fn finish(&self, event: StreamEvent) {
+    fn finish(&self, event: StreamEvent) {
         if let Some(sender) = self.0.lock().expect("reply sink lock poisoned").take() {
             let _ = sender.try_send(event);
         }
@@ -325,13 +333,14 @@ impl ConversationWriter {
         &self,
         id: Uuid,
         report: ScheduledReport,
+        correction: Option<ReportCoverage>,
     ) -> Result<Option<Published>, WriterError> {
         self.request_blocking("finish_scheduled", |reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
                     let message = ctx
                         .store
-                        .finish_scheduled(id, report)
+                        .finish_scheduled(id, report, correction)
                         .await
                         .map_err(log_storage_error)
                         .and_then(|finished| {
@@ -355,13 +364,14 @@ impl ConversationWriter {
         bot: Uuid,
         answer: Reply,
         source: Report,
+        title: String,
     ) -> Result<Published, WriterError> {
         self.request_blocking("commit_subagent_report", |reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
                     let message = ctx
                         .store
-                        .commit_subagent_report(bot, answer, source)
+                        .commit_subagent_report(bot, answer, source, title)
                         .await
                         .map_err(log_storage_error);
                     if message.is_ok() {
@@ -459,7 +469,7 @@ impl ConversationWriter {
         bot: Uuid,
         turn: Uuid,
         sources: Vec<UserMessageSource>,
-        reports: Vec<Report>,
+        reports: Vec<ReportCoverage>,
     ) -> Result<Vec<i64>, WriterError> {
         self.request_blocking("start_turn", |reply| {
             ConversationCommand::run(move |ctx| {
@@ -490,12 +500,17 @@ impl ConversationWriter {
         })
     }
 
-    pub fn consumed_report(&self, bot: Uuid, report: Report) {
+    pub fn consumed_report(
+        &self,
+        bot: Uuid,
+        report: ReportCoverage,
+        outcome: Result<(), TurnFailure>,
+    ) {
         let _ = self.0.send(ConversationCommand::run(move |ctx| {
             Box::pin(async move {
                 let _ = ctx
                     .store
-                    .consume_report(bot, report)
+                    .consume_report(bot, report, outcome)
                     .await
                     .map_err(log_storage_error);
             })
@@ -519,25 +534,24 @@ impl ConversationWriter {
         .await
     }
 
-    pub fn record_event(
+    /// Deliver the same persisted warning to the submitting client and reconnecting clients.
+    pub fn record_attachment_warning(
         &self,
         bot: Uuid,
-        name: &'static str,
-        data: serde_json::Value,
-        streams: Vec<ReplySink>,
+        warning: AttachmentWarning,
+        stream: Option<ReplySink>,
     ) {
         let _ = self.0.send(ConversationCommand::run(move |ctx| {
             Box::pin(async move {
-                let record = match ctx.store.record_event(bot, name, data).await {
+                let record = match ctx.store.record_attachment_warning(bot, warning).await {
                     Ok(record) => record,
                     Err(error) => {
                         log_storage_error(error);
                         return;
                     }
                 };
-                let event: StreamEvent = record.into();
-                for stream in streams {
-                    stream.send(event.clone());
+                if let Some(stream) = stream {
+                    stream.send(record.into());
                 }
             })
         }));
@@ -549,8 +563,9 @@ impl ConversationWriter {
         position: ReplySegment,
         entry: ReplyEntryId,
         text: String,
-    ) -> Result<(ConversationEvent, i64), WriterError> {
-        self.request_blocking("commit_interim_reply", |reply| {
+        streams: &[ReplySink],
+    ) -> Result<i64, WriterError> {
+        let (record, id) = self.request_blocking("commit_interim_reply", |reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
                     let result = ctx
@@ -564,7 +579,9 @@ impl ConversationWriter {
                     let _ = reply.send(result);
                 })
             })
-        })
+        })?;
+        ReplySink::send_all(streams, record.into());
+        Ok(id)
     }
 
     pub fn settle_provisional(&self, bot: Uuid, turn_id: Uuid) {
@@ -967,11 +984,7 @@ fn unsaved_turn(turn_id: Uuid, error: &anyhow::Error) -> StreamEvent {
         "Could not save the Turn result",
         error,
     );
-    event("error", TurnEvent::unsaved(turn_id))
-}
-
-pub fn event(name: &'static str, value: impl Serialize) -> StreamEvent {
-    StreamEvent::json(name, value)
+    StreamEvent::json("error", TurnEvent::unsaved(turn_id))
 }
 
 fn log_storage_error(error: anyhow::Error) -> WriterError {

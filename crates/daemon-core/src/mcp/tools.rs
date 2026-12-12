@@ -516,7 +516,7 @@ impl Failure {
                 Problem::ToolMcpOutcomeUnknown,
             ),
             DispatchError::Stale => CHANGED,
-            DispatchError::Storage(_) => INTERNAL,
+            DispatchError::InvalidArguments | DispatchError::Storage(_) => INTERNAL,
         };
         failure.guard = Some(error);
         failure
