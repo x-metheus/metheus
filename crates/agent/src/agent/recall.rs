@@ -27,7 +27,7 @@ struct RecallArgs {
 pub(crate) fn register(app: &mut App, recall: Recall) {
     app.insert_resource(RecallResource(recall));
     super::tool_discovery::Native::root_only(TOOL_NAME, "Recall earlier conversation messages")
-        .legacy()
+        .aliases(&["chat history", "past conversations", "聊天记录", "历史对话"])
         .register(app);
     app.add_open_tool(
         TOOL_NAME,

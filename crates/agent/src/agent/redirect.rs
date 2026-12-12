@@ -16,6 +16,12 @@ const SUPERSEDED: &str = "Result superseded by the user's correction.";
 
 pub(super) fn install(app: &mut App) {
     super::tool_discovery::Native::root_only(REDIRECT_WORK, "Redirect active work")
+        .aliases(&[
+            "change direction",
+            "correct instructions",
+            "调整工作方向",
+            "纠正指令",
+        ])
         .core()
         .register(app);
     app.add_open_tool(

@@ -87,7 +87,7 @@ pub(super) fn install(app: &mut App) {
         AgentPass,
         (
             guard.in_set(Stage::Gate),
-            omit_writes.in_set(super::tool_discovery::Eligibility),
+            restrict_run_tools.in_set(super::tool_discovery::Eligibility),
         ),
     );
 }
@@ -161,20 +161,19 @@ fn on_spawned(
     }
 }
 
-fn omit_writes(
-    mut requests: Query<(&ForAgent, &mut ModelRequest), Added<ModelRequest>>,
+fn restrict_run_tools(
+    mut requests: Query<(Entity, &ForAgent, &mut ModelRequest), Added<ModelRequest>>,
     scopes: ExecutionScopes,
 ) {
-    for (&ForAgent(agent), mut model) in &mut requests {
-        if scopes
-            .for_agent(agent)
-            .is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
-        {
-            model
-                .request_mut()
-                .tools
-                .retain(|tool| allows_tool(PermissionMode::ReadOnly, tool.name.as_str()));
-        }
+    for (call, &ForAgent(agent), mut model) in &mut requests {
+        let Some(scope) = scopes.for_call(call, agent) else {
+            continue;
+        };
+        // A direct Credential Request still reaches the unattended recovery handler.
+        model.request_mut().tools.retain(|tool| {
+            let name = tool.name.as_str();
+            name != super::credential_requests::NAME && allows_tool(scope.mode, name)
+        });
     }
 }
 

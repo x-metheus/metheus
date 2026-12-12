@@ -38,7 +38,7 @@ async fn tool_discovery_history_is_local_to_each_scheduled_run() {
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = dir.path().join("runs/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = crate::web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let webhook = webhooks::Webhook::create(&daemon, &client, id, &mut provider).await;
@@ -77,6 +77,7 @@ async fn tool_discovery_browses_eligible_summaries_then_loads_once() {
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Can you set reminders?").await);
     let mut call = provider.next().await;
     let initial = call.body["tools"].clone();
+    assert!(tool_definition(&call, DISCOVER_TOOL).is_none());
     let mut broad = None;
     for (id, args, expected) in [
         (
@@ -137,6 +138,15 @@ async fn tool_discovery_browses_eligible_summaries_then_loads_once() {
     let (call, result) = search(&mut provider, call, "repeat", json!({"query":TOOL})).await;
     assert_eq!(result["status"], "already_loaded");
     assert_eq!(call.body["tools"], loaded);
+    let (call, result) = search(
+        &mut provider,
+        call,
+        "legacy",
+        json!({"query":DISCOVER_TOOL}),
+    )
+    .await;
+    assert_eq!(result["status"], "loaded");
+    assert!(tool_definition(&call, DISCOVER_TOOL).is_some());
     assert!(plans(&daemon, &client, id).await.is_empty());
     chat_reply(call, &mut stream, "Yes.").await;
     let timeline = daemon.snapshot(&client, id).await;
@@ -216,7 +226,7 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = directory.path().join("child/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = crate::web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(
         daemon
@@ -243,12 +253,25 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
     let mut child = web_choices(&mut provider, child, "child_rank", "web_fetch").await;
     assert!(tool_definition(&root, TOOL).is_some());
     assert!(tool_definition(&child, TOOL).is_none());
+    for name in ["task", "message", "wait", "tool_search"] {
+        assert!(tool_definition(&child, name).is_some(), "{name}");
+    }
     for name in [
         TOOL,
         DISCOVER_TOOL,
         "ask_question",
         "show_card",
+        "card_components",
+        "attach_images",
         "set_status",
+        "set_bot_duties",
+        "recall",
+        "inspect_user_memory",
+        "remember_user_memory",
+        "forget_user_memory",
+        "stop_work",
+        "work_status",
+        "redirect_work",
         "web_fetch",
     ] {
         let (next, result) = search(&mut provider, child, name, json!({"query":name})).await;
