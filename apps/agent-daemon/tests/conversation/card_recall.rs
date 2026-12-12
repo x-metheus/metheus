@@ -335,6 +335,32 @@ async fn invalid_foreign_and_interrupted_refreshes_leave_the_committed_surface_i
         .await;
     let call = provider.next().await;
     expect_tool_result(&call, "invalid", "raw HTML");
+    expect_tool_result(&call, "invalid", "2 corrections");
+    let malformed = update(card, 1, json!({"path":42,"value":"bad"}));
+    call.tools(&[
+        ("wrong_target", "show_card", report()),
+        ("malformed", "show_card", malformed),
+    ])
+    .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "wrong_target", "repair_id");
+    expect_tool_result(&call, "malformed", "1 correction");
+    call.tools(&[(
+        "last",
+        "show_card",
+        update(
+            card,
+            1,
+            json!({"path":"/build/state","value":"<b>Unsafe</b>"}),
+        ),
+    )])
+    .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "last", "Markdown");
+    assert_eq!(call.body["tool_choice"], "none");
+    call.tools(&[("late", "show_card", change.clone())]).await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "late", "Markdown");
     chat_reply(call, &mut invalid, "No change.").await;
     let _pending = ReplyStream::new(daemon.send(&client, id, "Refresh.").await);
     provider

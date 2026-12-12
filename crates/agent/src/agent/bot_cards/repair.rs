@@ -36,6 +36,8 @@ struct Repairs {
 #[derive(Component, Clone)]
 struct Correction {
     id: String,
+    index: u32,
+    target: Target,
     remaining: u8,
 }
 
@@ -45,16 +47,24 @@ impl Repairs {
     }
 
     fn reserve(&mut self, request: &mut ToolRequest, full_batch: bool) -> Option<Correction> {
+        let target = Target::of(request);
         let args = &mut request.call.function.arguments;
         let id = match args.remove("repair_id") {
             Some(id) => id.as_str()?.to_owned(),
             // An ordinary single correction or a complete ordered batch needs no
             // extra argument. Partial batches must identify the original failure.
-            None if self.presentations == 1 || full_batch => {
-                self.pending.first_key_value()?.0.clone()
-            }
+            None if self.presentations == 1 || full_batch => self
+                .pending
+                .values()
+                .filter(|slot| slot.target == target)
+                .min_by_key(|slot| slot.index)?
+                .id
+                .clone(),
             None => return None,
         };
+        if self.pending.get(&id)?.target != target {
+            return None;
+        }
         let mut slot = self.pending.remove(&id)?;
         slot.remaining -= 1;
         Some(slot)
@@ -94,20 +104,29 @@ fn restrict_requests(
     }
 }
 
-// Refreshes and withdrawals have a separate conflict path. A creation correction
-// must never gain permission to mutate an already published card.
-fn refresh(request: &ToolRequest) -> bool {
-    request.call.function.name.as_str() == SHOW_CARD
-        && ["card_id", "base_revision", "withdraw_reason"]
-            .iter()
-            .any(|key| {
-                request
-                    .call
-                    .function
-                    .arguments
-                    .get(*key)
-                    .is_some_and(|value| !value.is_null())
-            })
+// A correction cannot switch operations or mutate a different published card.
+#[derive(Clone, PartialEq)]
+enum Target {
+    Create,
+    Update(Option<uuid::Uuid>),
+    Withdraw(Option<uuid::Uuid>),
+}
+
+impl Target {
+    fn of(request: &ToolRequest) -> Self {
+        let args = &request.call.function.arguments;
+        let has = |key: &str| args.get(key).is_some_and(|value| !value.is_null());
+        let id = args
+            .get("card_id")
+            .and_then(|value| value.as_str()?.parse().ok());
+        if has("withdraw_reason") {
+            Self::Withdraw(id)
+        } else if has("card_id") || has("base_revision") {
+            Self::Update(id)
+        } else {
+            Self::Create
+        }
+    }
 }
 
 // Rig permits calls by name even when omitted from the model's tool list.
@@ -126,7 +145,10 @@ fn guard(
         if request.call.function.name.as_str() == SHOW_CARD {
             let batch = batches.entry(turn.0).or_insert((0, true));
             batch.0 += 1;
-            batch.1 &= request.call.function.arguments.get("repair_id").is_none();
+            batch.1 &= !request.call.function.arguments.contains_key("repair_id")
+                && repairs
+                    .get(turn.0)
+                    .is_ok_and(|state| state.pending.len() == state.presentations);
         }
     }
     for (entity, &CallOf(turn), _, mut request, mut decision) in calls {
@@ -134,7 +156,7 @@ fn guard(
             continue;
         };
         let name = request.call.function.name.as_str();
-        if repairs.allows(name) && !refresh(&request) {
+        if repairs.allows(name) {
             if name != SHOW_CARD {
                 continue;
             }
@@ -168,12 +190,7 @@ type CardResults<'w, 's> = Query<
         Option<&'static Correction>,
         &'static mut Outcome,
     ),
-    (
-        ReadyToSettle,
-        With<InReply>,
-        Without<SupersededBy>,
-        Without<Reviewed>,
-    ),
+    (ReadyToSettle, Without<SupersededBy>, Without<Reviewed>),
 >;
 
 // Include argument failures that Rig detects before opening the typed tool.
@@ -181,10 +198,7 @@ fn review(mut calls: CardResults, access: ReplyAccess, mut commands: Commands) {
     for (entity, &CallOf(turn), &ForAgent(agent), at, request, correction, mut outcome) in
         &mut calls
     {
-        if request.call.function.name.as_str() != SHOW_CARD
-            || !access.allows(agent)
-            || refresh(request)
-        {
+        if request.call.function.name.as_str() != SHOW_CARD || !access.allows(agent) {
             continue;
         }
         let result = outcome.tool_result();
@@ -195,6 +209,8 @@ fn review(mut calls: CardResults, access: ReplyAccess, mut commands: Commands) {
         let initial = correction.is_none();
         let slot = correction.cloned().unwrap_or_else(|| Correction {
             id: at.at().wire(),
+            index: at.at().index,
+            target: Target::of(request),
             remaining: 2,
         });
         let remaining = slot.remaining;
