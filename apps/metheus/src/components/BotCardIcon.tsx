@@ -1,3 +1,4 @@
+import { validIconPath } from "../lib/botCardContent.ts";
 import {
   ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpFromLine, Bell, BellOff, Calendar, CalendarDays,
   Camera, Check, CircleAlert, CircleHelp, CircleUserRound, Ellipsis,
@@ -28,7 +29,7 @@ export function BotCardIcon({ name }: { name: unknown }) {
     const Icon = icons[name as keyof typeof icons];
     return <Icon aria-hidden="true" className="size-4 shrink-0" />;
   }
-  if (name && typeof name === "object" && "svgPath" in name && typeof name.svgPath === "string") {
+  if (name && typeof name === "object" && "svgPath" in name && validIconPath(name.svgPath)) {
     return <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4 shrink-0 fill-current">
       <path d={name.svgPath} />
     </svg>;

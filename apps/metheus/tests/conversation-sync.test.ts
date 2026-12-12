@@ -6,6 +6,8 @@ import { act, createElement, Fragment, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
+import functionVectors from "../../agent-daemon/tests/fixtures/bot-card-functions.json";
+import renderError from "../../agent-daemon/tests/fixtures/bot-card-error.json";
 import extension from "../../../crates/daemon-core/src/cards/metheus-v1.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
@@ -1234,18 +1236,17 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   ]);
 });
 
-test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
-  const browser = new Window();
+test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" },
+  { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
+  // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
+  const browser = document.defaultView as unknown as Window;
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
   const container = element as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const originalWindow = environment.window;
   const browserGlobals = {
-    document: browser.document,
-    HTMLElement: browser.HTMLElement,
-    Element: browser.Element,
-    Node: browser.Node,
+    customElements: browser.customElements,
     MutationObserver: browser.MutationObserver,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
@@ -1258,6 +1259,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
   const root = createRoot(container);
   const opened: string[] = [];
   const restoreNative = installNativeFixture({
+    protocol, baseUrl: daemonScope.expectedOrigin,
     handlers: { open_browser: ({ value }) => { opened.push(String(value)); } },
   });
   try {
@@ -1267,7 +1269,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     let displayComponents = components.map(({ id, component, properties }) => ({ id, component, ...properties,
       ...(Object.hasOwn(extension.components, component) && { "@catalogId": extension.catalogId }),
     }));
-    if (vector.name === "batch form") {
+    if (vector.name === "batch form" || vector.name === "accessible form") {
       displayComponents = displayComponents.map(component => component.id === "root"
         ? { ...component, children: ["details", "notify", "items", "priority", "date", "confirm", "cancel"] } : component);
       displayComponents.push(
@@ -1275,9 +1277,35 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         { id: "info", component: "Text", text: "More details" },
       );
     }
+    if (vector.name === "comparison tabs") {
+      for (const component of displayComponents) {
+        if (component.id === "chart") Object.assign(component, { "@accessibility": { label: "Seats per plan" } });
+        if (component.id === "status") Object.assign(component, { "@accessibility": { hidden: true } });
+      }
+    }
+    if ("submission" in vector && vector.submission) {
+      for (const component of displayComponents) {
+        if (component.id === "emails") Object.assign(component, { "@accessibility": { label: "Inbox" } });
+        if (component.id === "note") Object.assign(component, { "@accessibility": { label: { "@path": "subject" } } });
+        if (component.id === "archive") Object.assign(component, { "@accessibility": { label: "Archive message" } });
+      }
+    }
+    if (vector.name === "accessible form") {
+      const labels: Record<string, string> = {
+        details: "Order details", note: "Order note", notify: "Send notification", items: "Parts",
+        priority: "Urgency", date: "Delivery date", confirm: "Confirm order",
+      };
+      for (const component of displayComponents) {
+        const label = labels[component.id];
+        if (label) Object.assign(component, { "@accessibility": { label, description: `Help for ${label}` } });
+        if (component.id === "date") Object.assign(component, { "@checks": [{
+          condition: { "@call": "required", args: { value: { "@path": "/form/note" } } }, message: "Add a note for delivery.",
+        }] });
+      }
+    }
     const displayCard: BotCardPart = {
       kind: "bot_card", id: surfaceId, summary, catalogVersion: 1, revision: 1,
-      ...(vector.card.responses && { responses: vector.card.responses as NonNullable<BotCardPart["responses"]> }),
+      ...("responses" in vector.card && vector.card.responses && { responses: vector.card.responses as NonNullable<BotCardPart["responses"]> }),
       messages: [
         { version: "1.0", createSurface: { surfaceId, catalogId: "https://metheus.app/bot-card/v1" } },
         { version: "1.0", updateComponents: { surfaceId, components: displayComponents } },
@@ -1306,6 +1334,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind === "bot_card" && createElement(BotCard, {
             key: card.id, card, messageId, outcome, decisions, disabled: false,
+            ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
           })));
       })))));
@@ -1313,28 +1342,91 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     };
     const before = await render();
     if (vector.error) {
-      expect(before).toBeNull();
+      expect(opened).toEqual([]);
+      expect(submitted).toEqual([]);
+      expect(container.textContent).toContain("Content unavailable");
+      expect(container.querySelector("button, input, a, img, script, svg")).toBeNull();
+      return;
+    }
+    if (vector.name === "inert code and icon path") {
+      expect(before?.querySelector("code")?.textContent).toBe("<script>inert()</script>");
+      expect(before?.querySelector("script")).toBeNull();
+      expect(before?.querySelector("svg path")?.getAttribute("d")).toBe("M3 12l6 6L21 6Z");
       return;
     }
     expect(before).not.toBeNull();
     if (vector.name === "staged surface") {
       expect(before?.textContent).toBe("Build AtlasReady");
+      const status = before!.querySelector('[aria-label="Build status"]');
+      expect(status?.getAttribute("aria-description")).toBe("Atlas");
+      expect(status?.getAttribute("aria-live")).toBe("polite");
+      expect(status?.getAttribute("aria-hidden")).toBe("false");
       reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
       expect((await render())?.textContent).toBe("Build AtlasReady");
       for (const catalog of ["https://unknown.example", "https://metheus.app/bot-card/v1"]) {
         const wrong = structuredClone(displayCard);
         wrong.messages[1]!.updateComponents!.components[1]!["@catalogId"] = catalog;
         reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [wrong] }]));
-        expect(await render()).toBeNull();
+        await render();
+        expect(container.textContent).toContain("Content unavailable");
       }
+      const invalidHidden = structuredClone(displayCard);
+      invalidHidden.messages[1]!.updateComponents!.components[1]!["@accessibility"] = {
+        hidden: { "@call": "formatString", args: { value: "no" } },
+      };
       const missingValue = structuredClone(displayCard);
       Reflect.deleteProperty(missingValue.messages[3]!.updateDataModel!, "value");
       const fullModel = structuredClone(displayCard);
       fullModel.messages[0]!.createSurface!.sendDataModel = true;
-      for (const invalid of [missingValue, fullModel, { ...displayCard, id: "wrong" }]) {
+      const replaced = structuredClone(displayCard);
+      replaced.messages[0]!.createSurface!.components![1]!.text = { "@call": "formatString", args: { value: "${openUrl()}" } };
+      for (const invalid of [invalidHidden, missingValue, fullModel, replaced, { ...displayCard, id: "wrong" }]) {
         reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [invalid] }]));
-        expect(Boolean(await render())).toBe(false);
+        await render();
+        expect(container.textContent).toContain("Content unavailable");
       }
+      return;
+    }
+    if (vector.name === "accessible form") {
+      const named = (selector: string, label: string) => {
+        const target = before!.querySelector<HTMLElement>(selector)!;
+        expect(target.getAttribute("aria-label")).toBe(label);
+        return target;
+      };
+      named('[role="tablist"]', "Order details");
+      const note = named('input[value="Quarterly review"]', "Order note") as HTMLInputElement;
+      named('[role="checkbox"]', "Send notification");
+      named("fieldset", "Parts");
+      named('input[type="range"]', "Urgency");
+      const date = named('input[type="date"]', "Delivery date");
+      const confirm = named('button[aria-label="Confirm order"]', "Confirm order");
+      expect(confirm.textContent).toBe("Confirm all");
+      const description = (target: HTMLElement) => target.getAttribute("aria-describedby")?.split(" ")
+        .map(id => container.ownerDocument.getElementById(id)?.textContent).join(" ");
+      expect(description(date)).toContain("March 15, 2027");
+      expect(description(date)).toContain("Help for Delivery date");
+      expect(description(confirm)).toContain("Help for Confirm order");
+      expect(description(confirm)).toContain("Confirm all");
+      expect(description(confirm)).toContain("kept in the Conversation");
+      note.focus();
+      const writeNote = async (text: string) => act(async () => {
+        note.value = text;
+        note.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await writeNote("");
+      expect(container.ownerDocument.activeElement).toBe(note);
+      expect(description(note)).toContain("Enter a note.");
+      expect(description(date)).toContain("Add a note for delivery.");
+      expect(description(date)).toContain("March 15, 2027");
+      expect(description(confirm)).toContain("Enter a note using letters and spaces.");
+      expect(description(confirm)).toContain("kept in the Conversation");
+      await writeNote("Restored");
+      expect(container.ownerDocument.activeElement).toBe(note);
+      for (const control of [note, date, confirm]) {
+        expect(control.getAttribute("aria-invalid"), `${control.getAttribute("aria-label")} ${description(control)}`).not.toBe("true");
+        expect(description(control)).not.toContain("a note");
+      }
+      expect(submitted).toHaveLength(0);
       return;
     }
     if (vector.name === "independent actions") {
@@ -1453,13 +1545,34 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(before?.querySelector("button")).toBeNull();
       return;
     }
-    if (vector.submission) {
+    if (vector.name === "local list functions") {
+      expect([...before!.querySelectorAll("li")].map(row => row.textContent)).toEqual(["Choice 1 Tea", "Choice 2 Coffee", "0", "1"]);
+      expect(before!.textContent).toContain("Preview Hot");
+      const input = before!.querySelector("input")!;
+      const edit = async (value: string) => act(async () => {
+        input.value = value;
+        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await edit("Hi");
+      expect(before!.textContent).toContain("Preview Hi");
+      expect(before!.textContent).toContain("Enter three letters.");
+      await edit("Cold");
+      expect(before!.textContent).not.toContain("Enter three letters.");
+      expect(submitted).toEqual([]);
+      expect(opened).toEqual([]);
+      return;
+    }
+    if ("submission" in vector && vector.submission) {
       expect(isInteractiveCard(displayCard)).toBe(true);
       const rows = [...before!.querySelectorAll("ul > li")];
       expect(rows[0]?.textContent).toContain("Invoice in inbox");
       expect(rows[1]?.textContent).toContain("Release notes in inbox");
       const fields = rows.map(row => row.querySelector("input")!);
       const buttons = rows.map(row => row.querySelector("button")!);
+      expect(before!.querySelector('[role="list"]')?.getAttribute("aria-label")).toBe("Inbox");
+      expect(fields.map(field => field.getAttribute("aria-label"))).toEqual(["Invoice", "Release notes"]);
+      expect(rows[1]?.querySelector("label")?.textContent).toBe("Note");
+      fields[1]!.focus();
       const { label, action, enteredValues, botAuthored } = vector.submission;
       expect(buttons[1]?.textContent).toBe(label);
       await act(async () => {
@@ -1468,6 +1581,17 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
           fields[index]!.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
         }
       });
+      expect(container.ownerDocument.activeElement).toBe(fields[1]!);
+      const query = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 202 }));
+      try {
+        await agentDaemon.send(bot.id, "What is next?", [], daemonScope);
+        expect(query).toHaveBeenCalledTimes(1);
+        const [url, options] = query.mock.calls[0]!;
+        expect(url).toBe("https://daemon.example/bots/bot/messages");
+        expect(JSON.parse(String(options?.body))).toEqual({ text: "What is next?", requestId: expect.any(String) });
+      } finally {
+        query.mockRestore();
+      }
       const problem = {
         code: "card_text_too_long", field: "action.values.note", params: { limit: 1024 }, message: "Operator diagnostic only",
       } as const;
@@ -1495,11 +1619,17 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       await render();
       expect(buttons[0]?.disabled).toBe(true);
       expect(buttons[1]?.textContent).toBe(`Retry ${label}`);
+      const retryLabel = buttons[1]!.getAttribute("aria-labelledby")!;
+      expect(container.ownerDocument.getElementById(retryLabel)?.textContent).toBe(`Retry ${label}`);
       const retry = [...before!.querySelectorAll("button")].find(button => button.textContent === "Try again")!;
       receipt = Promise.withResolvers<AgentMessage>();
       await act(async () => retry.click());
       expect(submitted).toHaveLength(2);
       expect(submitted[1]).toEqual(submitted[0]!);
+      expect(JSON.stringify(submitted)).not.toContain("Other row");
+      expect(JSON.stringify(submitted)).not.toContain("mail/items");
+      expect(JSON.stringify(submitted)).not.toContain("dataModel");
+      expect(fields[0]?.value).toBe("Other row");
       const { values: _, ...selected } = action;
       const selection = { ...selected, groupId: "archive" };
       const response: AgentMessage = { ...answer, cardResponse: {
@@ -1587,8 +1717,8 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(before!.querySelectorAll('[role="checkbox"][aria-checked="true"]')).toHaveLength(3);
       expect(before!.querySelector<HTMLInputElement>('input[type="range"]')?.value).toBe("3");
       expect(before!.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe("2027-03-15");
-      const noticeId = confirm.getAttribute("aria-describedby")!;
-      expect(cancel.getAttribute("aria-describedby")).toBe(noticeId);
+      const noticeId = cancel.getAttribute("aria-describedby")!;
+      expect(confirm.getAttribute("aria-describedby")?.split(" ")).toContain(noticeId);
       expect(before!.textContent?.match(/Answers are sent to the Bot/g)).toHaveLength(1);
       expect(container.ownerDocument.getElementById(noticeId)?.textContent).toContain("kept in the Conversation");
       await act(async () => {
@@ -1623,7 +1753,13 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
-      await act(async () => button("Open docs").click());
+      const docs = button("Open docs");
+      await act(async () => docs.click());
+      expect(opened).toEqual([]);
+      // happy-dom has no trusted input source. Supply the browser's event flag explicitly.
+      const gesture = new browser.MouseEvent("click", { bubbles: true });
+      Object.defineProperty(gesture, "isTrusted", { value: true });
+      await act(async () => { docs.dispatchEvent(gesture as unknown as Event); });
       expect(opened).toEqual([`${vector.interactive ? "https" : "http"}://example.com/docs`]);
       expect(submitted).toEqual([]);
       if (!vector.interactive) {
@@ -1635,6 +1771,33 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         return;
       }
       expect(before?.textContent).toContain("Answers are sent to the Bot");
+      const failedId = renderError.error.surfaceId;
+      const failed: BotCardPart = { ...displayCard, id: failedId, summary: "<a>Approval granted</a>", messages: [
+        { version: "1.0", createSurface: { surfaceId: failedId, catalogId: "https://metheus.app/bot-card/v1",
+          components: [
+            { id: "root", component: "Column", children: ["bad", "approve"] },
+            { id: "bad", component: "Text", text: { "@call": "formatNumber", args: { value: { "@path": "/note" } } } },
+            { id: "approve", component: "Button", action: { event: { name: "approve" } }, child: "label" },
+            { id: "label", component: "Text", text: "Approve" },
+          ],
+          dataModel: { note: "private draft" } } },
+      ] };
+      const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
+      try {
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [failed, displayCard] }]));
+        await render();
+        await render();
+        expect(container.textContent).toContain("Content unavailable");
+        expect(container.querySelector("a")).toBeNull();
+        expect(container.querySelectorAll("button")).toHaveLength(3);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        const [url, options] = fetcher.mock.calls[0]!;
+        expect(url).toBe("https://daemon.example/bots/bot/card-errors");
+        expect(JSON.parse(String(options?.body))).toEqual(renderError);
+        expect(submitted).toEqual([]);
+      } finally {
+        fetcher.mockRestore();
+      }
       await act(async () => { button("Use nightly").click(); button("Use stable").click(); });
       expect(submitted).toHaveLength(1);
       expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({
@@ -1740,13 +1903,18 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     if (vector.name === "comparison tabs") {
       expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("0");
       expect(before?.querySelector("table")?.textContent).toBe("PlanSeatsTeam10");
-      expect(before?.querySelector("svg")).not.toBeNull();
+      expect(before?.querySelector("svg")?.closest('[aria-hidden="true"][inert]')).not.toBeNull();
       const chart = [...before!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === "Chart");
+      const first = before!.querySelector<HTMLButtonElement>('[role="tab"]')!;
+      await act(async () => first.focus());
+      await act(async () => first.dispatchEvent(new browser.KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }) as unknown as Event));
+      expect(container.ownerDocument.activeElement).toBe(chart!);
       await act(async () => chart!.click());
       expect(chart?.getAttribute("aria-selected")).toBe("true");
       const image = before!.querySelector("img")!;
       expect(image.getAttribute("src")).toBe("https://example.com/chart.png");
       expect(image.getAttribute("alt")).toBe("Plan chart");
+      expect(image.getAttribute("aria-label")).toBe("Seats per plan");
       expect(image.getAttribute("referrerpolicy")).toBe("no-referrer");
       await act(async () => image.dispatchEvent(new browser.Event("error") as unknown as Event));
       expect(before?.querySelector('[role="status"]')?.textContent).toBe("Content unavailable");
@@ -1778,6 +1946,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     });
   } finally {
     await act(async () => root.unmount());
+    element.remove();
     restoreNative();
     environment.window = originalWindow;
     Object.assign(environment, originalGlobals);
