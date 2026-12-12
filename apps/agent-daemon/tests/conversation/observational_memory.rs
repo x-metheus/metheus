@@ -21,6 +21,70 @@ const SMALL_MODEL: &str = "gpt-4";
 const UNLISTED_MODEL: &str = "scripted-model";
 
 #[tokio::test]
+async fn tool_discovery_declines_a_definition_that_would_exhaust_the_turn() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let daemon = Daemon::launch(memory_command(&db, &provider, UNLISTED_MODEL)).await;
+    let bot = daemon.create(&client).await;
+    // Near the fallback 64K window, leave room for a brief refusal but not the plan schema.
+    let text = "notes ".repeat(16_700);
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), &text).await);
+    let call = tokio::select! {
+        call = provider.next() => call,
+        error = stream.expect("error") => panic!("initial request must fit: {error}"),
+    };
+    let initial = call.body["tools"].clone();
+    call.tools(&[("find", "tool_search", json!({"query":"scheduled_tasks"}))])
+        .await;
+    let next = tokio::select! {
+        call = provider.next() => call,
+        error = stream.expect("error") => panic!("refusal must fit: {error}"),
+    };
+    assert!(
+        next.last_message().to_string().contains("budget_exhausted"),
+        "{}",
+        next.last_message()
+    );
+    assert_eq!(next.body["tools"], initial);
+    chat_reply(next, &mut stream, "Try a new turn.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn tool_discovery_stays_out_of_observational_memory() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_memory_daemon(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let notes = "sample notes ".repeat(225);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, &notes).await);
+    provider
+        .next()
+        .await
+        .tools(&[("find", "tool_search", json!({"query":"reminders"}))])
+        .await;
+    let next = provider.next().await;
+    assert!(next.last_message().to_string().contains("scheduled_tasks"));
+    chat_reply(next, &mut stream, "Saved.").await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Continue.").await);
+    let (observer, chat) = observation_and_chat(&mut provider).await;
+    let observed = transcript_sent_to_observer(&observer);
+    assert!(observed.contains("sample notes"));
+    for marker in ["reminders", "tool_search", "scheduled_tasks"] {
+        assert!(!observed.contains(marker));
+    }
+    observer.text("Saved notes").await;
+    observer.finish().await;
+    chat_reply(chat, &mut stream, "Done.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn an_oversized_active_turn_fails_before_dispatch() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

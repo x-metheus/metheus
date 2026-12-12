@@ -9,7 +9,7 @@ use metheus_daemon_core::mcp::tools::{Call, CallArgs, Failure, INTERNAL, ListArg
 use metheus_daemon_core::mcp::{CALL, LIST, Registry};
 
 use super::approvals::authorize_attempt;
-use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
+use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::spawn_tool_answer;
@@ -22,11 +22,18 @@ pub(super) struct Connections(pub(super) Registry);
 pub(crate) fn register(app: &mut App, registry: Registry) {
     app.insert_resource(Connections(registry)).add_systems(
         AgentPass,
-        omit_unconfigured_tools.in_set(PrepareSystems::Edit),
+        omit_unconfigured_tools.in_set(super::tool_discovery::Eligibility),
     );
-    let mut tools = app.world_mut().resource_mut::<ConversationTools>();
-    tools.root_only.push(REGISTER);
-    tools.shared.extend([LIST, CALL]);
+    use super::tool_discovery::Native;
+    Native::root_only(REGISTER, "Propose adding a Custom MCP connection")
+        .legacy()
+        .register(app);
+    Native::shared(LIST, "List connected MCP apps and accounts")
+        .legacy()
+        .register(app);
+    Native::shared(CALL, "Call a connected MCP tool")
+        .legacy()
+        .register(app);
     app.add_open_tool(
         REGISTER,
         "Propose adding a named Custom MCP to Settings → Connect Apps when the user asks to add it. \

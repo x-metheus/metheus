@@ -177,15 +177,23 @@ pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
             ToolOptions { footprint },
         );
     }
-    let mut tools = world.resource_mut::<super::conversation::ConversationTools>();
-    tools.root_only.extend([
-        "desktop_read",
-        "desktop_edit",
-        "desktop_write",
-        DESKTOP_SHELL,
-    ]);
-    app.insert_resource(desktops)
-        .add_systems(AgentPass, (guide, route).in_set(PrepareSystems::Edit));
+    use super::tool_discovery::Native;
+    Native::root_only("desktop_read", "Read a device file")
+        .legacy()
+        .register(app);
+    Native::root_only("desktop_edit", "Edit a device file")
+        .legacy()
+        .register(app);
+    Native::root_only("desktop_write", "Write a device file")
+        .legacy()
+        .register(app);
+    Native::root_only(DESKTOP_SHELL, "Run a device shell command")
+        .legacy()
+        .register(app);
+    app.insert_resource(desktops).add_systems(
+        AgentPass,
+        (guide, route).in_set(super::tool_discovery::Eligibility),
+    );
 }
 
 type NewModelRequests<'world, 'state> = Query<

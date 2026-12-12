@@ -1,6 +1,8 @@
 #[cfg(unix)]
 #[path = "backup_restore.rs"]
 mod backup_restore;
+#[path = "scheduled_tasks/discovery.rs"]
+mod discovery;
 #[path = "scheduled_tasks/precheck_failures.rs"]
 mod precheck_failures;
 #[path = "scheduled_tasks/questions.rs"]
@@ -414,6 +416,24 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     assert!(tool_definition(&run, TOOL).is_none());
     assert!(tool_definition(&run, "read").is_some());
     assert!(tool_definition(&run, "write").is_none());
+    let initial = run.body["tools"].clone();
+    let mut run = run;
+    for (name, status) in [
+        ("write", "no_match"),
+        (TOOL, "no_match"),
+        ("read", "summaries"),
+    ] {
+        let (next, result) = discovery::search(
+            &mut provider,
+            run,
+            &format!("lookup_{name}"),
+            json!({"query":name,"summaries_only":true}),
+        )
+        .await;
+        assert_eq!(result["status"], status, "{result}");
+        assert_eq!(next.body["tools"], initial);
+        run = next;
+    }
     run.tools(&[(
         "write",
         "write",

@@ -1,0 +1,221 @@
+//! Tool Visibility belongs to a Rig turn, including turns without a Bot reply.
+
+mod native;
+mod search;
+
+use rig_core::completion::ToolDefinition;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bevy_ecs::{schedule::SystemSet, system::SystemParam};
+use rig_harness::prelude::*;
+use search::{Candidate, Search, Selection, Source};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::memory;
+pub(super) use native::{ConversationTools, Native};
+
+pub(super) const SEARCH: &str = "tool_search";
+
+/// All systems that can narrow the offered tools run before discovery captures them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Eligibility;
+
+pub(super) fn install(app: &mut App) {
+    Native::shared(SEARCH, "Find tools by name or capability")
+        .core()
+        .register(app);
+    app.add_open_tool(
+        SEARCH,
+        "Find tools by capability or name. A clear match loads for this turn. Use summaries_only to browse, source and target ID to narrow.",
+        ToolOptions { footprint: Some(Touches::Independent) },
+        search,
+    )
+    .register_required_components::<Turn, Visibility>()
+    .configure_sets(AgentPass, Eligibility.in_set(PrepareSystems::Edit))
+    .add_systems(AgentPass, prepare.after(Eligibility).in_set(PrepareSystems::Edit));
+}
+
+struct Definition {
+    native: Native,
+    deferred: Option<Arc<ToolDefinition>>,
+}
+
+#[derive(Component, Default)]
+pub(super) struct Visibility {
+    eligible: Vec<Definition>,
+    loaded: BTreeMap<(Source, String), u64>,
+    remaining: u64,
+}
+
+type NewRequest = (With<TurnCall>, Added<ModelRequest>);
+
+fn prepare(
+    mut requests: Query<(&CallOf, &mut ModelRequest), NewRequest>,
+    mut turns: Query<&mut Visibility>,
+    tools: Res<ConversationTools>,
+) {
+    for (&CallOf(turn), mut model) in &mut requests {
+        let Ok(mut state) = turns.get_mut(turn) else {
+            continue;
+        };
+        state.eligible.clear();
+        model.request_mut().tools.retain(|tool| {
+            let Some(native) = tools.find(tool.name.as_str()) else {
+                return false;
+            };
+            state.eligible.push(Definition {
+                native,
+                deferred: native.deferred().then(|| Arc::clone(tool)),
+            });
+            !native.deferred()
+                || state
+                    .loaded
+                    .contains_key(&(Source::Builtin, native.name.to_owned()))
+        });
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Load {
+    Loaded,
+    AlreadyLoaded,
+    Unavailable,
+    BudgetExhausted,
+}
+
+const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
+
+impl Visibility {
+    /// Fit already counts visible definitions in `fixed`. Apply the cumulative
+    /// quarter-window cap separately and leave room for the search call/result.
+    pub(super) fn budget(&mut self, limit: u64, fixed: u64) {
+        const CALL_RESERVE: u64 = 512;
+        let charged: u64 = self.loaded.values().sum();
+        self.remaining = (limit / 4)
+            .saturating_sub(charged)
+            .min(limit.saturating_sub(fixed).saturating_sub(CALL_RESERVE));
+    }
+
+    fn search(&mut self, query: &Search, access: &ToolAccess) -> Value {
+        let eligible = self
+            .eligible
+            .iter()
+            .map(|d| d.native)
+            .filter(|n| access.allows(n.name))
+            .map(|native| Candidate {
+                source: Source::Builtin,
+                target: native.name,
+                name: native.name,
+                summary: native.summary,
+                aliases: native.aliases,
+            });
+        match query.select(eligible) {
+            Selection::Reply(reply) => reply,
+            Selection::Load(candidate) => {
+                let status = self.load_native(candidate.target, access);
+                let mut result =
+                    json!({"status":status,"source":candidate.source,"target":candidate.target});
+                if matches!(status, Load::BudgetExhausted) {
+                    result["hint"] = json!(BUDGET_HINT);
+                }
+                result
+            }
+        }
+    }
+
+    fn load_native(&mut self, name: &str, access: &ToolAccess) -> Load {
+        let Some(tool) = self
+            .eligible
+            .iter()
+            .find(|d| d.native.name == name && access.allows(name))
+        else {
+            return Load::Unavailable;
+        };
+        let cost = tool.deferred.as_ref().map_or(0, |definition| {
+            let serialized = serde_json::to_string(definition).expect("serialize Rig tool");
+            memory::definition_tokens(&serialized)
+        });
+        self.load(Source::Builtin, name, cost)
+    }
+
+    // Only the first accepted load can spend budget or contribute to Agent history.
+    fn load(&mut self, source: Source, target: &str, cost: u64) -> Load {
+        let std::collections::btree_map::Entry::Vacant(slot) =
+            self.loaded.entry((source, target.to_owned()))
+        else {
+            return Load::AlreadyLoaded;
+        };
+        let Some(remaining) = self.remaining.checked_sub(cost) else {
+            return Load::BudgetExhausted;
+        };
+        self.remaining = remaining;
+        slot.insert(cost);
+        Load::Loaded
+    }
+}
+
+#[derive(SystemParam)]
+pub(super) struct Discovery<'w, 's> {
+    calls: Query<'w, 's, (Option<&'static CallOf>, &'static mut Decision)>,
+    agents: Query<'w, 's, (&'static ActiveTurn, &'static ToolAccess)>,
+    turns: Query<'w, 's, (&'static TurnOf, &'static mut Visibility), Without<TurnOutcome>>,
+}
+
+impl Discovery<'_, '_> {
+    pub(super) fn load_native(
+        &mut self,
+        call: Entity,
+        agent: Entity,
+        entry: &'static str,
+        name: &str,
+    ) {
+        self.resolve(call, agent, entry, |state, access| {
+            match state.load_native(name, access) {
+                Load::Loaded | Load::AlreadyLoaded => {
+                    ToolResult::success(format!("{name} is available for this Turn.").into()).into()
+                }
+                Load::Unavailable => Outcome::refused("Tool unavailable for this Turn."),
+                Load::BudgetExhausted => {
+                    Outcome::refused(format!("budget_exhausted: {BUDGET_HINT}"))
+                }
+            }
+        });
+    }
+
+    fn resolve(
+        &mut self,
+        call: Entity,
+        agent: Entity,
+        entry: &'static str,
+        complete: impl FnOnce(&mut Visibility, &ToolAccess) -> Outcome,
+    ) {
+        let Ok((origin, mut decision)) = self.calls.get_mut(call) else {
+            return;
+        };
+        if decision.is_decided() {
+            return;
+        }
+        let outcome = if let Some(&CallOf(turn)) = origin
+            && let Ok((active, access)) = self.agents.get(agent)
+            && active.turn() == turn
+            && access.allows(entry)
+            && let Ok((&TurnOf(owner), mut state)) = self.turns.get_mut(turn)
+            && owner == agent
+        {
+            complete(&mut state, access)
+        } else {
+            Outcome::refused("Tool discovery requires an active turn.")
+        };
+        decision.decide(Decider::plugin(entry), outcome);
+    }
+}
+
+fn search(called: On<ToolCalled<Search>>, mut discovery: Discovery) {
+    discovery.resolve(called.call, called.agent, SEARCH, |state, access| {
+        let result = state.search(&called.args, access);
+        ToolResult::success(result.to_string().into()).into()
+    });
+}

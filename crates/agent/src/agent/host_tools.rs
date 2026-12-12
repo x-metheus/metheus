@@ -12,8 +12,8 @@ use rig_harness::prelude::{
     Agent, App, AppPerCallExt, CallPlace, Component, Resource, TokioRuntime, ToolOptions,
 };
 
-use super::conversation::ConversationTools;
-use metheus_daemon_core::host_tools::{CredentialFiles, NAMES};
+use super::tool_discovery::Native;
+use metheus_daemon_core::host_tools::{CredentialFiles, EDIT, READ, SHELL, WRITE};
 
 pub(super) use credentials::CredentialShell;
 pub(super) use files::FileCall;
@@ -45,10 +45,18 @@ pub(super) fn register(
         .add_tool_per_call(files::Edit(files.clone()), ToolOptions::default())
         .add_tool_per_call(files::Write(files), ToolOptions::default())
         .add_tool_per_call(shell::HostShell::default(), ToolOptions::default());
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .extend(NAMES);
+    Native::shared(READ, "Read a workspace file")
+        .legacy()
+        .register(app);
+    Native::shared(EDIT, "Edit a workspace file")
+        .legacy()
+        .register(app);
+    Native::shared(WRITE, "Write a workspace file")
+        .legacy()
+        .register(app);
+    Native::shared(SHELL, "Run a workspace shell command")
+        .legacy()
+        .register(app);
 }
 
 pub(super) fn resolve(place: &CallPlace, path: &Path) -> Result<PathBuf, ToolExecutionError> {

@@ -157,6 +157,7 @@ pub(super) fn headless_app(
     effect_owners::install(&mut app);
     execution_permissions::install(&mut app);
     execution_permissions::install_budget(&mut app);
+    super::tool_discovery::install(&mut app);
     scheduled_tasks::install(&mut app);
     subagent_reports::install(&mut app);
     work_control::install(&mut app);

@@ -12,8 +12,8 @@ use std::sync::LazyLock;
 use unicode_ident::{is_xid_continue, is_xid_start};
 use uuid::Uuid;
 
-use super::conversation::ConversationTools;
 use super::staged_reply::{ReplyAccess, StagedReply};
+use super::tool_discovery::Native;
 use metheus_daemon_core::cards::{
     CATALOG_JSON, CardPart, actions, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
@@ -84,10 +84,12 @@ struct ComponentReference {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .extend([SHOW_CARD, CARD_COMPONENTS]);
+    Native::shared(SHOW_CARD, "Show a Bot Card")
+        .legacy()
+        .register(app);
+    Native::shared(CARD_COMPONENTS, "List Bot Card components")
+        .legacy()
+        .register(app);
     app.add_open_tool(
         SHOW_CARD,
         "Stage a Bot Card with a 'root' component. See card_components. Pair Icons with Text.",
