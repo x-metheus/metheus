@@ -56,7 +56,7 @@ class HeldSite(BrowserSite):
     def do_GET(self):
         if self.path.startswith('/order/'):
             self.reply("""<meta name="current-user" content="demo"><body>
-                <button style="width:100%;height:95%" onclick="submitOnce()">Submit</button><output id="receipt"></output>
+                <button style="width:100%;height:95%;background:#1177aa" onclick="submitOnce()">Submit</button><output id="receipt"></output>
                 <script>function submitOnce() {
                     const request = new XMLHttpRequest();
                     request.open('POST', location.pathname, false);
