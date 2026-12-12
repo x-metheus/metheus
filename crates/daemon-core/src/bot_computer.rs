@@ -11,6 +11,17 @@
 //! of titles) while the requested Bot owns the screen and the revision still matches.
 //! The daemon never passes device credentials, paths or display selectors to this API.
 
+//! For `stop` and `resume`, compare `revision` at dispatch, fence old requests
+//! including queued input, and install `next_revision`. Probe a paused screen with
+//! `status:paused` and its revision. A `stopped` reply must attest that input and
+//! observation are idle, cleanup (including child automation and held keys) is
+//! complete, and screen ownership and focus are verified. `input` carries text
+//! and requires the stopped revision. Return `delivered` with the same revision.
+//! On resume drain human input before replying `available` with the new revision.
+
+mod control;
+pub use control::{Action, ControlError, Controls};
+
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -21,6 +32,7 @@ pub enum BotComputer {
     Unsupported,
     Official {
         socket: Option<PathBuf>,
+        controls: Controls,
     },
 }
 
@@ -46,7 +58,19 @@ struct Reply {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum State {
     TemporarilyUnavailable,
-    Paused,
+    Paused {
+        revision: Option<Uuid>,
+    },
+    Stopped {
+        revision: Uuid,
+        input_idle: bool,
+        observation_idle: bool,
+        cleanup_complete: bool,
+        target_verified: bool,
+    },
+    Delivered {
+        revision: Uuid,
+    },
     Available {
         revision: Uuid,
         windows: Option<Vec<String>>,
@@ -61,6 +85,7 @@ impl BotComputer {
             return Self::Unsupported;
         }
         Self::Official {
+            controls: Controls::default(),
             socket: std::env::var_os("METHEUS_BOT_COMPUTER_SOCKET")
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute()),
@@ -96,20 +121,29 @@ impl BotComputer {
         bot: Uuid,
         request: serde_json::Value,
     ) -> Result<(Uuid, Option<Vec<String>>), BotComputerStatus> {
-        let Self::Official { socket } = self else {
+        if matches!(self, Self::Unsupported) {
             return Err(BotComputerStatus::Unsupported);
+        }
+        let control = self
+            .automation_revision(bot)
+            .ok_or(BotComputerStatus::Paused)?;
+        let reply = self
+            .while_running(bot, control, self.exchange(bot, request))
+            .await
+            .ok_or(BotComputerStatus::Paused)?;
+        match reply {
+            Some(State::Paused { .. }) => Err(BotComputerStatus::Paused),
+            Some(State::Available { revision, windows }) => Ok((revision, windows)),
+            _ => Err(BotComputerStatus::TemporarilyUnavailable),
+        }
+    }
+
+    async fn exchange(&self, bot: Uuid, request: serde_json::Value) -> Option<State> {
+        let Self::Official { socket, .. } = self else {
+            return None;
         };
-        let unavailable = BotComputerStatus::TemporarilyUnavailable;
-        let socket = socket.as_deref().ok_or(unavailable)?;
-        let reply = exchange(socket, request).await.ok_or(unavailable)?;
-        if reply.version != VERSION || reply.bot != bot {
-            return Err(unavailable);
-        }
-        match reply.state {
-            State::TemporarilyUnavailable => Err(unavailable),
-            State::Paused => Err(BotComputerStatus::Paused),
-            State::Available { revision, windows } => Ok((revision, windows)),
-        }
+        let reply = exchange(socket.as_deref()?, request).await?;
+        (reply.version == VERSION && reply.bot == bot).then_some(reply.state)
     }
 }
 

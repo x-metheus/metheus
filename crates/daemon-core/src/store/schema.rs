@@ -97,6 +97,17 @@ const MIGRATIONS: &[Migration] = &[
         apply: |tx, _| super::mcp::migrate_directory(tx),
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "CREATE TABLE bot_computer_pauses (
+                bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE
+            ) STRICT;",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]
