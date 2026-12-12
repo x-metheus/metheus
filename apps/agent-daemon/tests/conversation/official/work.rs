@@ -62,6 +62,11 @@ async fn loopback_flow(socket: &Path, executor: Option<&Executor>) {
         ("http.server stop 18081", "deny", "denied"),
         (fetch, "approve", "Friday report"),
         ("http.server stop 18081", "approve", "Stopped"),
+        ("http.server wsgi 18081", "deny", "denied"),
+        ("http.server wsgi 18081", "approve", "127.0.0.1:18081"),
+        (fetch, "approve", "visit 1"),
+        (fetch, "approve", "visit 2"),
+        ("http.server stop 18081", "approve", "Stopped"),
     ] {
         let request = format!("On the Bot Computer run {command} in projects/public.");
         let mut stream = ReplyStream::new(daemon.send(&client, id, &request).await);
@@ -83,6 +88,9 @@ async fn loopback_flow(socket: &Path, executor: Option<&Executor>) {
         if command.ends_with("18081") {
             let description = pending["operation"].as_str().unwrap();
             assert!(description.contains("127.0.0.1:18081"), "{description}");
+            if command.starts_with("http.server wsgi ") {
+                assert!(description.contains("projects/public") && description.contains("wsgi.py"));
+            }
         }
         let call = provider.next().await;
         assert!(
@@ -94,7 +102,7 @@ async fn loopback_flow(socket: &Path, executor: Option<&Executor>) {
     }
     if let Some(executor) = executor {
         let actions = executor.actions.lock().unwrap();
-        assert_eq!(actions.len(), 3);
+        assert_eq!(actions.len(), 7);
         assert_eq!(actions[0]["op"], "serve");
         assert_eq!(actions[0]["cwd"], "projects/public");
         assert_eq!(actions[0]["port"], 18081);
@@ -102,6 +110,11 @@ async fn loopback_flow(socket: &Path, executor: Option<&Executor>) {
         assert_eq!(actions[1]["command"], fetch);
         assert_eq!(actions[2]["op"], "unserve");
         assert_eq!(actions[2]["port"], 18081);
+        assert_eq!(actions[3]["op"], "wsgi");
+        assert_eq!(actions[3]["cwd"], "projects/public");
+        assert_eq!(actions[3]["port"], 18081);
+        assert!(actions[3].get("command").is_none());
+        assert_eq!(actions[6]["op"], "unserve");
     }
     daemon.stop().await;
 }

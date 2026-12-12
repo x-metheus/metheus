@@ -43,8 +43,13 @@ pub enum Work {
         cwd: String,
         package: String,
     },
-    /// Only the image's read-only HTTP server may outlive this command.
+    /// The image's fixed, read-only file server.
     Serve {
+        cwd: String,
+        port: u16,
+    },
+    /// Run the project's wsgi.py in the isolated loopback worker.
+    Wsgi {
         cwd: String,
         port: u16,
     },
@@ -83,7 +88,11 @@ impl BotComputer {
         }
         match (work, &result) {
             (
-                Work::Shell(_) | Work::Install { .. } | Work::Serve { .. } | Work::Unserve { .. },
+                Work::Shell(_)
+                | Work::Install { .. }
+                | Work::Serve { .. }
+                | Work::Wsgi { .. }
+                | Work::Unserve { .. },
                 Output::Shell { output, .. },
             ) if output.len() <= 32 * 1024 => Some(result),
             (Work::Read(_), Output::Read { content })
