@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import uuid
@@ -99,6 +100,59 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class Sessions(SessionTest):
+    async def test_stop_cannot_confirm_idle_while_an_upload_is_reading(self):
+        await self.start(limit=2)
+        bot, other = identifier(), identifier()
+        revision = await self.open(bot)
+
+        async def site(reader, writer):
+            request = await reader.readuntil(b'\r\n\r\n')
+            if request.startswith(b'GET /identity '):
+                body = b'demo' if b'session=demo' in request else b'guest'
+                headers = b'Content-Type: text/plain'
+            else:
+                headers = b'Content-Type: text/html\r\nSet-Cookie: session=demo'
+                body = (b'<meta name="current-user" content="demo">'
+                        b'<input type=file onchange="document.body.innerText=\'delivered\'">')
+            writer.write(b'HTTP/1.0 200 OK\r\n' + headers + b'\r\n\r\n' + body)
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(site, '127.0.0.1', 0)
+        self.addCleanup(server.close)
+        url = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/'
+        page = (await self.request(bot, 'web_open', revision, url=url))['web']
+        signed = dict(**page, account='demo', identity_path='/identity')
+        read = (await self.request(bot, 'web_read', revision, **signed))['web']
+        entered, release, finished = (threading.Event() for _ in range(3))
+
+        def blocked_read(bot, path):
+            entered.set()
+            release.wait(10)
+            finished.set()
+            return dict(name='data.txt', data='ZGF0YQ==')
+
+        paused = identifier()
+        with patch('browser_actions.upload', blocked_read):
+            upload = asyncio.create_task(self.request(bot, 'web_upload', revision, **signed,
+                element=read['elements'][0]['element'], path='projects/demo/data.txt'))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                stop = await self.request(bot, 'stop', revision, next_revision=paused)
+                self.assertFalse(stop.get('observation_idle'), stop)
+                self.assertNotEqual(stop['status'], 'stopped')
+                await self.open(other)
+            finally:
+                release.set()
+            self.assertTrue(await asyncio.to_thread(finished.wait, 3))
+            self.assertNotIn('web', await upload)
+        controlled, resumed = identifier(), identifier()
+        self.assertEqual((await self.request(bot, 'stop', paused, next_revision=controlled))['status'], 'stopped')
+        await self.request(bot, 'resume', controlled, next_revision=resumed)
+        page = (await self.request(bot, 'web_pages', resumed))['web']['pages'][0]
+        read = (await self.request(bot, 'web_read', resumed, **page, account='demo', identity_path='/identity'))['web']
+        self.assertNotIn('delivered', read['text'])
+
     async def test_project_install_uses_the_image_uv_and_a_fresh_local_target(self):
         await self.start()
         bot = identifier()

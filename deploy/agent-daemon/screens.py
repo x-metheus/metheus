@@ -324,6 +324,7 @@ class Screen:
         self.state = "idle"
         self.leases = {}
         self.web_work = set()
+        self.upload_reads = set()
         self.application_lock = asyncio.Lock()
         self.application_task = None
         self.paused = False
@@ -639,8 +640,8 @@ class Screen:
                 if any(s.returncode is not None for s in self.desktop.services):
                     await self.close("lost")
                     return dict(UNAVAILABLE, screen=self.state)
-                if self.leases:
-                    return UNAVAILABLE
+                if self.leases or self.upload_reads:
+                    return dict(UNAVAILABLE, reason='stop_unconfirmed')
                 if stopping and (not original_target or original_target != await self.desktop.display('foreground')):
                     return dict(UNAVAILABLE, reason='stop_unconfirmed')
                 if browser and not browser.lost:
