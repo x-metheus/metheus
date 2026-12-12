@@ -29,6 +29,8 @@ class Desktop:
         self.env = dict(os.environ, XDG_RUNTIME_DIR=self.runtime.name, TMPDIR=self.runtime.name,
                         XAUTHORITY=self.runtime.name + "/Xauthority")
         self.services = []
+        self.application_worker = None
+        self.input_unsettled = False
 
     async def launch(self, *args, output=False, stdin=None):
         return await asyncio.create_subprocess_exec(
@@ -54,6 +56,45 @@ class Desktop:
             if helper.returncode is None:
                 helper.kill()
                 await helper.wait()
+
+    def cancel_application(self):
+        if self.application_worker:
+            self.application_worker.stdin.close()
+
+    async def application(self, message, reader, fenced):
+        # EOF is a cooperative fence. Never acknowledge stop until the helper
+        # exits, including the final readback of any already dispatched input.
+        helper = await self.launch(sys.executable, '-I', str(Path(__file__).with_name('application.py')),
+                                   output=True, stdin=asyncio.subprocess.PIPE)
+        self.application_worker = helper
+        disconnected = asyncio.create_task(reader.read(1))
+        output = asyncio.create_task(helper.stdout.read())
+        try:
+            if fenced() or reader.at_eof():
+                return UNAVAILABLE
+            mutating = message['op'] in ('type_text', 'click')
+            if mutating:
+                self.input_unsettled = True
+            helper.stdin.write(json.dumps(message).encode() + b'\n')
+            async with asyncio.timeout(4):
+                done, _ = await asyncio.wait((output, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                if disconnected in done:
+                    self.cancel_application()
+                data = await output
+                if await helper.wait():
+                    raise OSError('Desktop operation failed')
+                result = json.loads(data)
+                if mutating:
+                    self.input_unsettled = False
+                return result
+        finally:
+            self.cancel_application()
+            self.application_worker = None
+            disconnected.cancel()
+            if helper.returncode is None:
+                helper.kill()
+                await helper.wait()
+            await asyncio.gather(output, disconnected, return_exceptions=True)
 
     async def start(self):
         auth = Path(self.env["XAUTHORITY"])
@@ -142,6 +183,8 @@ class Screen:
         if revision == self.revision or (not stopping and not self.paused):
             return UNAVAILABLE
         self.fencing = True
+        if self.desktop:
+            self.desktop.cancel_application()
         try:
             async with self.lock:
                 if message["revision"] != self.revision:
@@ -151,7 +194,7 @@ class Screen:
                 self.revision = revision
                 # All work on this peer is synchronous with the per-Bot lock.
                 # No input helper or observation may survive its release.
-                if not self.desktop:
+                if not self.desktop or self.desktop.input_unsettled:
                     return UNAVAILABLE
                 await self.desktop.display("drain")
                 if any(s.returncode is not None for s in self.desktop.services):
@@ -167,10 +210,10 @@ class Screen:
         finally:
             self.fencing = False
 
-    async def dispatch(self, message):
+    async def dispatch(self, message, reader):
         op = message["op"]
         if op == "probe":
-            return self.status()
+            return self.status(application=True)
         if self.fencing or message.get("revision") != self.revision:
             return UNAVAILABLE
         if op in ("stop", "resume"):
@@ -195,10 +238,18 @@ class Screen:
             if op == "close":
                 await self.close("idle")
                 return self.status()
-            if op not in ("open", "windows") or (op == "windows" and self.state == "lost"):
+            application = op in ('controls', 'type_text', 'click', 'screenshot')
+            if (not application and op not in ('open', 'windows')) or (op != 'open' and self.state == 'lost'):
                 return UNAVAILABLE
             if not self.desktop:
                 await self.open()
+            if application and not self.fencing:
+                if self.desktop.input_unsettled:
+                    return UNAVAILABLE
+                result = await self.desktop.application(message, reader, lambda: self.fencing)
+                if self.fencing or result == UNAVAILABLE:
+                    return UNAVAILABLE
+                return self.status(**result)
             if op == "windows" and not self.fencing:
                 titles = await self.desktop.display("windows")
                 return UNAVAILABLE if self.fencing else self.status(windows=titles)
@@ -218,7 +269,7 @@ async def serve(listener):
             if bot not in screens:
                 screens[bot] = Screen()
             try:
-                reply = await screens[bot].dispatch(message)
+                reply = await screens[bot].dispatch(message, reader)
             except (OSError, ValueError):
                 reply = UNAVAILABLE
             writer.write(json.dumps(dict(reply, version=1, bot=bot)).encode() + b"\n")

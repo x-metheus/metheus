@@ -10,6 +10,7 @@ RUN cargo build --locked --release --no-default-features -p metheus-agent-daemon
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates haproxy python3 \
+        python3-pyatspi at-spi2-core python3-pil gir1.2-gtk-3.0 \
         xvfb openbox xterm xfonts-base fonts-dejavu-core dbus-daemon xdotool python3-xlib python3-tk \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
@@ -20,6 +21,7 @@ RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
         /home/daemon/.metheus /home/daemon/.config/metheus /home/daemon/tmp \
     && umask 077 && printf 'self_update = false\n' > /home/daemon/.metheus/config.toml \
     && chown metheus:metheus /home/daemon/.metheus/config.toml
+COPY deploy/agent-daemon/application.py /usr/local/lib/metheus/
 COPY deploy/agent-daemon/haproxy.cfg /etc/metheus/haproxy.cfg
 COPY deploy/agent-daemon/serve.py deploy/agent-daemon/screens.py deploy/agent-daemon/display.py /usr/local/lib/metheus/
 COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/
