@@ -1,5 +1,6 @@
 //! Tool Visibility belongs to a Rig turn, including turns without a Bot reply.
 
+mod mcp;
 mod native;
 mod search;
 
@@ -30,8 +31,9 @@ pub(super) fn install(app: &mut App) {
         SEARCH,
         "Find tools by capability or name. A clear match loads for this turn. Use summaries_only to browse, source and target ID to narrow.",
         ToolOptions { footprint: Some(Touches::Independent) },
-        search,
+        mcp::search,
     )
+    .add_observer(mcp::searched)
     .register_required_components::<Turn, Visibility>()
     .configure_sets(AgentPass, Eligibility.in_set(PrepareSystems::Edit))
     .add_systems(AgentPass, prepare.after(Eligibility).in_set(PrepareSystems::Edit));
@@ -99,7 +101,12 @@ impl Visibility {
             .min(limit.saturating_sub(fixed).saturating_sub(CALL_RESERVE));
     }
 
-    fn search(&mut self, query: &Search, access: &ToolAccess) -> Value {
+    fn search(
+        &mut self,
+        query: &Search,
+        access: &ToolAccess,
+        directory: &[mcp::Entry<'_>],
+    ) -> Value {
         let eligible = self
             .eligible
             .iter()
@@ -111,8 +118,12 @@ impl Visibility {
                 name: native.name,
                 summary: native.summary,
                 aliases: native.aliases,
+                mcp: None,
             });
-        match query.select(eligible) {
+        match query.select(eligible.chain(directory.iter().map(mcp::Entry::candidate))) {
+            Selection::NoMatch => query.target.as_deref()
+                .and_then(|target| mcp::index_status(target, directory))
+                .unwrap_or_else(|| json!({"status":"no_match", "hint":"Try another name or remove a selector."})),
             Selection::Reply(reply) => reply,
             Selection::Load(candidate) => {
                 let status = self.load_native(candidate.target, access);
@@ -211,11 +222,4 @@ impl Discovery<'_, '_> {
         };
         decision.decide(Decider::plugin(entry), outcome);
     }
-}
-
-fn search(called: On<ToolCalled<Search>>, mut discovery: Discovery) {
-    discovery.resolve(called.call, called.agent, SEARCH, |state, access| {
-        let result = state.search(&called.args, access);
-        ToolResult::success(result.to_string().into()).into()
-    });
 }

@@ -1,0 +1,289 @@
+//! Search through the Bot Conversation with no remote access after setup.
+
+use super::tool_discovery::traffic;
+use super::*;
+
+async fn lookup(
+    provider: &mut Provider,
+    call: ProviderCall,
+    id: &str,
+    args: Value,
+) -> (ProviderCall, Value) {
+    call.tools(&[(id, "tool_search", args)]).await;
+    let next = provider.next().await;
+    assert!(!next.body.to_string().contains(CREDENTIAL));
+    let result = serde_json::from_str(latest_result(&next)).unwrap();
+    (next, result)
+}
+
+async fn index(daemon: &Daemon, draft: Value) -> Value {
+    let saved = app(daemon, Method::POST, "", Some(draft)).await;
+    let detail = app(
+        daemon,
+        Method::GET,
+        &format!("/{}", saved["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(detail["status"], "connected");
+    saved
+}
+
+#[tokio::test]
+async fn tool_discovery_searches_offline_across_sources_before_selecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::start("scheduled_tasks").await;
+    let catalog = Mcp::with_pages("large", ToolPages::Catalog(250)).await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let mut second = peer.draft();
+    second["account"] = json!("Warehouse B");
+    let mut third = catalog.draft();
+    third["name"] = json!("Supplies");
+    third["account"] = json!("Unrelated private account");
+    let first = index(&daemon, peer.draft()).await;
+    let other = index(&daemon, second).await;
+    let supplies = index(&daemon, third).await;
+    let bot = daemon.create(&http_client()).await;
+    let before = [traffic(&peer), traffic(&catalog)];
+    peer.state.unavailable.store(true, Ordering::SeqCst);
+    catalog.state.unavailable.store(true, Ordering::SeqCst);
+    let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, "Search locally.").await;
+    let mut call = provider.next().await;
+    let initial = call.body["tools"].clone();
+    assert!(!call.body.to_string().contains("private-schema-"));
+    assert!(!call.body.to_string().contains("inventory_249"));
+    let mut target = Value::Null;
+    for (id, args, status, count) in [
+        (
+            "collision",
+            json!({"query":"scheduled_tasks"}),
+            "ambiguous",
+            3,
+        ),
+        (
+            "accounts",
+            json!({"source":"mcp", "query":"scheduled_tasks"}),
+            "ambiguous",
+            2,
+        ),
+        ("app", json!({"query":"Fixture inventory"}), "ambiguous", 2),
+        (
+            "description",
+            json!({"source":"mcp", "query":"named"}),
+            "ambiguous",
+            2,
+        ),
+        ("large", json!({"query":"stock"}), "ambiguous", 5),
+        ("exact", json!({"query":"inventory_249"}), "summaries", 1),
+        (
+            "targeted",
+            json!({"query":"inventory_249", "target":supplies["id"], "summaries_only":true}),
+            "summaries",
+            1,
+        ),
+        ("missing", json!({"query":"xx_unknown_tool"}), "no_match", 0),
+    ] {
+        let (next, result) = lookup(&mut provider, call, id, args).await;
+        assert!(next.body["tools"] == initial, "{id}: {result}");
+        assert!(!next.body.to_string().contains("private-schema-"));
+        assert_eq!(result["status"], status, "{id}: {result}");
+        let candidates = result["candidates"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        assert_eq!(candidates.len(), count, "{id}: {result}");
+        if matches!(id, "collision" | "accounts" | "app" | "description") {
+            assert!(!result.to_string().contains("Unrelated private account"));
+            for entry in [&first, &other] {
+                assert!(
+                    candidates
+                        .iter()
+                        .any(|c| c["connection"] == entry["id"] && c["index"] == "stale")
+                );
+            }
+            assert_ne!(candidates[0]["target"], candidates[1]["target"]);
+            if id == "accounts" {
+                assert!(result.to_string().contains("Warehouse A"));
+                assert!(result.to_string().contains("Warehouse B"));
+                target = candidates[0]["target"].clone();
+            }
+        } else if id == "large" {
+            assert_eq!(result["more"], true);
+        }
+        call = next;
+    }
+    let (call, result) = lookup(
+        &mut provider,
+        call,
+        "only",
+        json!({"query":"scheduled_tasks", "target":target, "summaries_only":true}),
+    )
+    .await;
+    assert_eq!(result["status"], "summaries");
+    assert_eq!(result["candidates"][0]["target"], target);
+    assert_eq!(call.body["tools"], initial);
+    let (call, result) = lookup(
+        &mut provider,
+        call,
+        "native",
+        json!({"query":"scheduled_tasks", "source":"builtin"}),
+    )
+    .await;
+    assert_eq!(result["status"], "loaded");
+    chat_reply(call, &mut stream, "Local choices found.").await;
+    assert_eq!(before, [traffic(&peer), traffic(&catalog)]);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn tool_discovery_distinguishes_empty_unavailable_and_blocked_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::with_pages("empty", ToolPages::Catalog(0)).await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let empty = index(&daemon, peer.draft()).await;
+    let mut draft = peer.draft();
+    draft["name"] = json!("Missing grant");
+    draft["account"] = json!("Private label");
+    draft.as_object_mut().unwrap().remove("credential");
+    let denied = app(&daemon, Method::POST, "", Some(draft)).await;
+    let mut draft = peer.draft();
+    draft["name"] = json!("Hidden app");
+    draft["permission"] = json!("blocked");
+    app(&daemon, Method::POST, "", Some(draft)).await;
+    let before = traffic(&peer);
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, "Check these apps.").await;
+    let mut call = provider.next().await;
+    for (id, args, status) in [
+        (
+            "empty",
+            json!({"query":"find_item", "target":empty["id"]}),
+            "empty",
+        ),
+        (
+            "unavailable",
+            json!({"query":"find_item", "target":denied["id"]}),
+            "unavailable",
+        ),
+        ("denied", json!({"query":"Missing grant"}), "summaries"),
+        ("blocked", json!({"query":"Hidden app"}), "no_match"),
+    ] {
+        let (next, result) = lookup(&mut provider, call, id, args).await;
+        assert_eq!(result["status"], status, "{result}");
+        assert!(!result.to_string().contains("Private label"));
+        call = next;
+    }
+    assert_eq!(before, traffic(&peer));
+    chat_reply(call, &mut stream, "Please reconnect.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn tool_discovery_read_only_run_never_offers_an_unverified_tool() {
+    use super::scheduled_tasks::webhooks::Webhook;
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::start("unverified_read").await;
+    let client = http_client();
+    let daemon = Daemon::start(&dir.path().join("run/.metheus/metheus.sqlite3"), &provider).await;
+    let saved = index(&daemon, peer.draft()).await;
+    let before = traffic(&peer);
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut stream = send_text(&daemon, bot, SETTINGS_TOKEN, "Find the inventory action.").await;
+    let call = provider.next().await;
+    let (call, result) = lookup(
+        &mut provider,
+        call,
+        "normal",
+        json!({"query":"change_item", "summaries_only":true}),
+    )
+    .await;
+    let target = &result["candidates"][0]["target"];
+    assert!(target.is_string());
+    chat_reply(call, &mut stream, "Action found.").await;
+    let request = "Check inventory read-only on each webhook.";
+    let (mut stream, call, plan) = chat_tool(
+        &daemon,
+        &client,
+        bot,
+        &mut provider,
+        request,
+        json!({
+            "action":"create", "name":"Inventory", "instructions":"Check stock.",
+            "trigger":{"kind":"webhook"}, "permissionMode":"read_only", "evidence":request
+        }),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+    let hook = Webhook::from_plan(&daemon, &client, bot, &plan["plan"]).await;
+    hook.accept(&daemon, &client, &json!({})).await;
+    let call = provider.next().await;
+    let initial = call.body["tools"].clone();
+    let (mut call, result) = lookup(
+        &mut provider,
+        call,
+        "browse",
+        json!({"query":"", "source":"mcp"}),
+    )
+    .await;
+    assert_eq!(
+        result["candidates"].as_array().unwrap().len(),
+        1,
+        "{result}"
+    );
+    assert_eq!(result["candidates"][0]["target"], saved["id"]);
+    for (id, args) in [
+        ("name", json!({"query":"unverified_read"})),
+        ("hint", json!({"query":"change_item", "source":"mcp"})),
+        ("target", json!({"query":"change_item", "target":target})),
+    ] {
+        let (next, result) = lookup(&mut provider, call, id, args).await;
+        assert_eq!(result["status"], "no_match", "{result}");
+        assert!(next.body["tools"] == initial);
+        call = next;
+    }
+    assert_eq!(before, traffic(&peer));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn tool_discovery_finds_a_new_application_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, "Find my inventory.").await;
+    let first = provider.next().await;
+    let initial = first.body["tools"].clone();
+    let (call, result) = lookup(
+        &mut provider,
+        first,
+        "new_app",
+        json!({"query":"Fixture inventory"}),
+    )
+    .await;
+    assert_eq!(result["status"], "summaries", "{result}");
+    let candidate = &result["candidates"][0];
+    assert_eq!(candidate["source"], "mcp");
+    assert_eq!(candidate["name"], "Fixture inventory");
+    assert_eq!(candidate["target"], saved["id"]);
+    assert_eq!(candidate["index"], "unindexed");
+    assert_eq!(call.body["tools"], initial);
+    let (call, result) = lookup(
+        &mut provider,
+        call,
+        "target",
+        json!({"query":"find_item", "target":saved["id"], "summaries_only":true}),
+    )
+    .await;
+    assert_eq!(result["status"], "unindexed", "{result}");
+    assert_eq!(call.body["tools"], initial);
+    chat_reply(call, &mut stream, "Not indexed.").await;
+    assert_eq!(traffic(&peer), [0; 3]);
+    daemon.stop().await;
+}

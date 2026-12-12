@@ -7,6 +7,7 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 
 use super::*;
+use crate::execution_scope::PermissionMode;
 use crate::store::{Store, schema, vault::KeySource};
 
 // Count access to the source columns, even if SQLite extracts just part of their JSON.
@@ -135,8 +136,48 @@ async fn browsing_accounts_and_trigger_candidates_never_reads_definitions_or_cre
             );
             assert_eq!(triggers["connections"].as_array().unwrap().len(), 1);
             assert_eq!(triggers["connections"][0]["account"], "Work");
+            let start = Instant::now();
+            let directory = registry
+                .search_directory(PermissionMode::Normal)
+                .await
+                .unwrap();
+            let visible = directory.current().unwrap();
+            assert_eq!(visible.len(), 1);
+            assert_eq!(visible[0].tools[0].name, "lookup");
+            eprintln!("schema bytes={bytes} {pass} search={:?}", start.elapsed());
+            let restricted = registry
+                .search_directory(PermissionMode::ReadOnly)
+                .await
+                .unwrap();
+            assert!(restricted.current().unwrap()[0].tools.is_empty());
             assert_eq!(reads.load(Ordering::Relaxed), 0);
         }
+        // A completed read queued for delivery cannot outlive a permission change.
+        let pending = registry
+            .search_directory(PermissionMode::Normal)
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        let draft = json!({"name":"Inventory", "endpoint":"https://example.org/mcp",
+            "authentication":"bearer", "account":"Work", "permission":"blocked"});
+        registry
+            .save(
+                Some(binding.connection),
+                serde_json::from_value(draft).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(pending.current().is_none());
+        assert!(
+            registry
+                .search_directory(PermissionMode::Normal)
+                .await
+                .unwrap()
+                .current()
+                .unwrap()
+                .is_empty()
+        );
+        reads.store(0, Ordering::Relaxed);
         // Positive control for the probe, including the separate credential lookup.
         registry
             .store()
