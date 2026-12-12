@@ -90,13 +90,7 @@ pub(super) fn assert_delivered(call: &ProviderCall, response: &Value) {
 }
 
 async fn ask(provider: &mut Provider, call: ProviderCall) -> ProviderCall {
-    assert!(
-        call.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["function"]["name"] == "ask_question")
-    );
+    let call = super::tool_discovery_search::load_native(provider, call, "ask_question").await;
     call.tools(&[("question", "ask_question", question())])
         .await;
     provider.next().await

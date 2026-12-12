@@ -31,7 +31,7 @@ pub(super) struct SetStatusArgs {
 
 pub(super) fn register(app: &mut App) {
     super::tool_discovery::Native::root_only(SET_STATUS, "Set the current activity status")
-        .legacy()
+        .aliases(&["update progress", "更新进度", "活动状态"])
         .register(app);
     app.add_open_tool(
         SET_STATUS,

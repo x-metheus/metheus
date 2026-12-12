@@ -1,3 +1,4 @@
+use super::tool_discovery_search::load_native;
 use super::{Daemon, Provider, ProviderCall, ReplyStream, bot_id, chat_reply, http_client, json};
 
 #[tokio::test]
@@ -12,14 +13,7 @@ async fn user_memory_is_shared_across_bots_and_survives_restart() {
     let statement = "Please call me Mira.";
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), statement).await);
     let call = provider.next().await;
-    assert!(
-        call.body["tools"].as_array().is_some_and(|tools| tools
-            .iter()
-            .any(|tool| tool["function"]["name"] == "remember_user_memory")),
-        "the Bot can propose verified UserMemory writes; model={}, tools={}",
-        call.body["model"],
-        call.body["tools"]
-    );
+    let call = load_native(&mut provider, call, "remember_user_memory").await;
     propose(call, "profile.preferred_name", "Mira", statement).await;
     let continued = provider.next().await;
     assert_tool_result(&continued, "Saved UserMemory.");
@@ -79,11 +73,7 @@ async fn user_memory_inspection_cites_the_current_source_across_bots() {
             .await,
     );
     let call = provider.next().await;
-    assert!(
-        call.body["tools"]
-            .to_string()
-            .contains("inspect_user_memory")
-    );
+    let call = load_native(&mut provider, call, "inspect_user_memory").await;
     tool_call(call, "inspect_user_memory", json!({"key": key})).await;
     let continued = provider.next().await;
     assert_eq!(
@@ -138,11 +128,7 @@ async fn user_memory_forgetting_survives_delayed_writes_and_restart() {
     let held = provider.next().await;
     let mut stream = ReplyStream::new(daemon.send(&client, clearer, clear).await);
     let call = provider.next().await;
-    assert!(
-        call.body["tools"]
-            .to_string()
-            .contains("forget_user_memory")
-    );
+    let call = load_native(&mut provider, call, "forget_user_memory").await;
     assert!(system_prompt(&call).contains("Élodie"));
     forget(call, key, clear).await;
     let continued = provider.next().await;
@@ -308,7 +294,9 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
         ),
     ] {
         let mut stream = ReplyStream::new(daemon.send(&client, writer, text).await);
-        propose(provider.next().await, key, value, evidence).await;
+        let call = provider.next().await;
+        let call = load_native(&mut provider, call, "remember_user_memory").await;
+        propose(call, key, value, evidence).await;
         let continued = provider.next().await;
         assert_tool_result(&continued, "UserMemory was not written");
         chat_reply(continued, &mut stream, "Current defaults kept.").await;

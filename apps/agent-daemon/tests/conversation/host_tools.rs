@@ -1436,7 +1436,8 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     let id = bot_id(&bot);
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Attach both charts.").await);
     let call = provider.next().await;
-    assert!(super::scheduled_tasks::tool_definition(&call, "attach_images").is_some());
+    let call =
+        super::tool_discovery_search::load_native(&mut provider, call, "attach_images").await;
     tool(
         call,
         1,
@@ -1515,6 +1516,14 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     );
     let call = provider.next().await;
     assert!(tool_definition(&call, "read").is_none());
+    let (call, result) = super::scheduled_tasks::discovery::search(
+        &mut provider,
+        call,
+        "images",
+        json!({"query":"attach_images"}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match");
     assert!(tool_definition(&call, "attach_images").is_none());
     tool(call, 1, "attach_images", json!({"paths":["first.png"]})).await;
     let call = provider.next().await;

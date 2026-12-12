@@ -111,12 +111,35 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
         "{api:?} {connection:?} bytes [tools, system, combined] {current:?}, delta {delta:+?}"
     );
     let mut expected = BASELINE_TOOLS.to_vec();
+    expected.retain(|name| {
+        !matches!(
+            *name,
+            DISCOVER_TOOL
+                | "show_card"
+                | "card_components"
+                | "ask_question"
+                | "recall"
+                | "remember_user_memory"
+                | "inspect_user_memory"
+                | "forget_user_memory"
+                | "set_bot_duties"
+                | "set_status"
+        )
+    });
     expected.push("tool_search");
     if matches!(connection, Connection::Inventory) {
         expected.extend(["mcp_call", "mcp_list"]);
     }
     expected.sort_unstable();
     assert_eq!(native_names(call), expected);
+    if matches!(connection, Connection::Absent) {
+        for tool in body["tools"].as_array().unwrap() {
+            let name = tool.get("function").unwrap_or(tool)["name"]
+                .as_str()
+                .unwrap();
+            eprintln!("{api:?} {name} definition bytes {}", tool.to_string().len());
+        }
+    }
 }
 
 struct Script {
@@ -150,7 +173,12 @@ impl Script {
         name: &str,
         args: Value,
     ) -> (ProviderCall, String) {
-        assert!(tool_definition(&call, name).is_some(), "missing {name}");
+        // The legacy Scheduled Task entry point is deliberately called by known name.
+        assert_eq!(
+            tool_definition(&call, name).is_some(),
+            name != DISCOVER_TOOL,
+            "{name}"
+        );
         match self.api {
             Api::Chat => call.tools(&[(id, name, args)]).await,
             Api::Responses => {
@@ -359,6 +387,36 @@ async fn scenario(api: Api, connection: Connection) {
         script.discoveries,
         traffic(&peer)
     );
+    // Keep this separate from the fixed Scheduled Task and MCP request counts.
+    if matches!(connection, Connection::Absent) {
+        let id = bot_id(&bot);
+        let mut stream = ReplyStream::new(daemon.send(&client, id, "What do you remember?").await);
+        let first = script.next().await;
+        assert_eq!(first.body["tools"].to_string(), initial);
+        let (next, result) = script
+            .invoke(
+                first,
+                "find_memory",
+                "tool_search",
+                json!({"query":"查看记忆", "source":"builtin"}),
+            )
+            .await;
+        let found: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(found["target"], "inspect_user_memory");
+        let loaded = next.body["tools"].to_string();
+        let (next, result) = script
+            .invoke(next, "inspect", "inspect_user_memory", json!({}))
+            .await;
+        assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), json!([]));
+        assert_eq!(next.body["tools"].to_string(), loaded);
+        script
+            .reply(next, &mut stream, "No saved preferences.")
+            .await;
+        let timeline = daemon.snapshot(&client, id).await.to_string();
+        assert!(timeline.contains("No saved preferences."));
+        assert!(!timeline.contains("查看记忆"));
+        assert!(!timeline.contains("inspect_user_memory"));
+    }
     assert!(script.provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
