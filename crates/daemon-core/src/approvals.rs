@@ -216,6 +216,7 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
+    WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     DaemonHost(Value),
 }
 
@@ -279,13 +280,17 @@ pub enum ReviewDecision {
 }
 
 pub fn run_all_decision(settings: &Settings, proposal: &Proposal) -> Option<ReviewDecision> {
-    (settings.mode == Mode::RunAll && matches!(&proposal.arguments, ReviewArguments::DaemonHost(_)))
-        .then(|| {
-            ReviewDecision::Automatic(activity_problems::problem(
-                Problem::ApprovalRunAll,
-                "Bot permissions are set to Run all.",
-            ))
-        })
+    (settings.mode == Mode::RunAll
+        && matches!(
+            &proposal.arguments,
+            ReviewArguments::DaemonHost(_) | ReviewArguments::WorkspaceEdit(_)
+        ))
+    .then(|| {
+        ReviewDecision::Automatic(activity_problems::problem(
+            Problem::ApprovalRunAll,
+            "Bot permissions are set to Run all.",
+        ))
+    })
 }
 
 pub fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {

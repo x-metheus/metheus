@@ -17,6 +17,24 @@ pub struct EditArgs {
     pub edits: Vec<Replacement>,
 }
 
+impl EditArgs {
+    /// Check the whole batch without reading the target file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty batch, an empty match or a replacement
+    /// that cannot change the text after line ending normalization.
+    pub fn validate_replacements(&self) -> Result<(), Error> {
+        if self.edits.is_empty() {
+            return Err(Error::EmptyEdits);
+        }
+        for (index, replacement) in (1..).zip(&self.edits) {
+            replacement.text(index)?;
+        }
+        Ok(())
+    }
+}
+
 /// One replacement in an edit batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Replacement {
@@ -26,6 +44,17 @@ pub struct Replacement {
     pub new_text: String,
     /// Replace every exact match. Otherwise the match must be unique.
     pub replace_all: bool,
+}
+
+impl Replacement {
+    fn text(&self, index: usize) -> Result<(Cow<'_, str>, Cow<'_, str>), Error> {
+        let old = lf(&self.old_text);
+        let new = lf(&self.new_text);
+        if old.is_empty() || old == new {
+            return Err(Error::InvalidReplacement { index });
+        }
+        Ok((old, new))
+    }
 }
 
 /// Result of a committed edit batch.
@@ -83,11 +112,7 @@ fn apply(raw: &str, edits: &[Replacement]) -> Result<(String, usize), Error> {
     let mut text = if crlf { lf(body) } else { Cow::Borrowed(body) };
     let mut replacements = 0;
     for (index, replacement) in (1..).zip(edits) {
-        let old = lf(&replacement.old_text);
-        let new = lf(&replacement.new_text);
-        if old.is_empty() || old == new {
-            return Err(Error::InvalidReplacement { index });
-        }
+        let (old, new) = replacement.text(index)?;
         let count = replace(&mut text, &old, &new, replacement.replace_all, index)?;
         replacements += count;
     }

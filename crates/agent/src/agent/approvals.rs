@@ -94,7 +94,9 @@ async fn review(
             input["proposed_call"]["tool_description"] = json!(description);
             MCP_REVIEW_PROMPT
         }
-        ReviewArguments::DaemonHost(_) | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
+        ReviewArguments::DaemonHost(_)
+        | ReviewArguments::WorkspaceEdit(_)
+        | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
     };
     let prompt = if let Some(response) = quoted {
         input["request"] =
@@ -165,30 +167,37 @@ fn arguments_for_request<'args>(
     let value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
+        ReviewArguments::WorkspaceEdit(edit) => {
+            let edit = edit.args();
+            let replacements = edit
+                .edits
+                .iter()
+                .map(|replacement| {
+                    let mut fields = Map::new();
+                    fields.insert("replace_all".into(), Value::Bool(replacement.replace_all));
+                    for (name, text) in [
+                        ("old_text", &replacement.old_text),
+                        ("new_text", &replacement.new_text),
+                    ] {
+                        if request.contains(text) {
+                            fields.insert(name.into(), Value::String(text.clone()));
+                        } else {
+                            fields.insert(format!("{name}_omitted"), Value::Bool(true));
+                        }
+                    }
+                    Value::Object(fields)
+                })
+                .collect::<Vec<_>>();
+            return Cow::Owned(json!({"path": edit.path, "edits": replacements}));
+        }
         ReviewArguments::DaemonHost(value) => value,
     };
     let mut value = value.clone();
     if let Some(arguments) = value.as_object_mut() {
         omit_unauthored_text(arguments, "content", "content_omitted", request);
-        if let Some(edits) = arguments.get_mut("edits") {
-            if let Some(replacements) = edits.as_array_mut() {
-                for replacement in replacements {
-                    if let Some(edit) = replacement.as_object_mut() {
-                        edit.retain(|key, value| match key.as_str() {
-                            "old_text" | "new_text" => true,
-                            "replace_all" => value.is_boolean(),
-                            _ => false,
-                        });
-                        omit_unauthored_text(edit, "old_text", "old_text_omitted", request);
-                        omit_unauthored_text(edit, "new_text", "new_text_omitted", request);
-                    } else {
-                        *replacement = json!({"edit_omitted": true});
-                    }
-                }
-            } else {
-                arguments.remove("edits");
-                arguments.insert("edits_omitted".to_owned(), Value::Bool(true));
-            }
+        // Other host tools never accept edit batches. Do not expose unvalidated text.
+        if arguments.remove("edits").is_some() {
+            arguments.insert("edits_omitted".to_owned(), Value::Bool(true));
         }
     }
     Cow::Owned(value)
