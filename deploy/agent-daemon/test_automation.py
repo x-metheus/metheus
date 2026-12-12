@@ -289,6 +289,38 @@ PY'''
         retry = await self.request(bot, 'stop', control, next_revision=identifier())
         self.assertEqual(retry['status'], 'stopped')
 
+    async def test_closing_a_terminal_before_hangup_delivery_does_not_poison_the_screen(self):
+        await self.start()
+        bot = identifier()
+        before = terminals()
+        launch = asyncio.create_subprocess_exec
+
+        async def delay_hangup(*args, **kwargs):
+            if any(str(arg).endswith('/work.py') for arg in args):
+                # The PTY can disappear before the supervisor handles SIGHUP.
+                wrapper = ('import os, signal, sys; '
+                           'signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGHUP]); '
+                           'os.execv(sys.argv[1], sys.argv[1:])')
+                args = (sys.executable, '-I', '-c', wrapper, *args)
+            return await launch(*args, **kwargs)
+
+        with patch.object(asyncio, 'create_subprocess_exec', delay_hangup):
+            revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        terminal = int(subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowpid'],
+                                               env=os.environ | env))
+        self.assertEqual(Path(f'/proc/{terminal}/comm').read_text().strip(), 'xterm')
+        os.kill(terminal, signal.SIGKILL)
+        async with asyncio.timeout(3):
+            while terminals() != before:
+                await asyncio.sleep(.01)
+        closed = await self.request(bot, 'close', revision)
+        self.assertEqual(closed['screen'], 'idle')
+        stopped = await self.request(bot, 'stop', closed['revision'], next_revision=identifier())
+        self.assertEqual(stopped['status'], 'temporarily_unavailable')
+        self.assertEqual(stopped.get('screen'), 'idle', stopped)
+        self.assertEqual((await self.request(bot))['status'], 'paused')
+
     async def test_handback_requires_a_responsive_terminal_supervisor(self):
         await self.start()
         before = terminals()

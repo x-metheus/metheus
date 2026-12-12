@@ -105,11 +105,12 @@ def terminal(fd):
                 shell.kill()
                 shell.wait()
                 reap()
-                if not stopping:
-                    # Interactive Bash has moved the terminal foreground group.
-                    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-                    os.tcsetpgrp(fd, os.getpgrp())
-                    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+            # Only a reset starts another shell. On EOF or shell exit the
+            # terminal may already be gone, even before SIGHUP is delivered.
+            if not stopping:
+                signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+                os.tcsetpgrp(fd, os.getpgrp())
+                signal.signal(signal.SIGTTOU, signal.SIG_DFL)
 
 
 def restrict_command():
@@ -278,6 +279,9 @@ if __name__ == '__main__':
     signal.signal(signal.SIGTERM, stop)
     if len(sys.argv) == 2:
         terminal(int(sys.argv[1]))
+        # All descendants have been reaped. A concurrent xterm exit must not
+        # turn successful cleanup into signal death during Python shutdown.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
         sys.exit()
     message = json.loads(sys.stdin.readline())
     result = None
