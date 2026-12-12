@@ -206,14 +206,14 @@ mod tests {
 
     #[tokio::test]
     async fn only_detached_delegated_replies_notify_as_background_results() {
-        use crate::store::work::{Report, Settlement};
+        use crate::store::work::{DelegationId, Report, Settlement, SubagentId};
 
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let report = || Report {
-            request: "request".into(),
-            agent: "delegate".into(),
+            request: DelegationId(Uuid::new_v4()),
+            agent: SubagentId(Uuid::new_v4()),
         };
         let (foreground, _) = store
             .commit_reply(

@@ -545,7 +545,7 @@ mod tests {
     use crate::reply_entry_id::ReplyEntryId;
     use crate::store::{
         Role, timeline,
-        work::{Report, Settlement, UserMessageSource},
+        work::{DelegationId, Report, Settlement, SubagentId, UserMessageSource},
     };
 
     #[tokio::test]
@@ -573,11 +573,11 @@ mod tests {
             .start_work(bot, first, vec![source], vec![])
             .await
             .unwrap();
-        let report = || Report {
-            agent: "reviewer-1".into(),
-            request: "report-1".into(),
+        let report = Report {
+            agent: SubagentId(Uuid::new_v4()),
+            request: DelegationId(Uuid::new_v4()),
         };
-        store.add_delegation(source, first, report()).await.unwrap();
+        store.add_delegation(source, first, report).await.unwrap();
 
         let scheduled = Uuid::new_v4();
         let report_turn = Uuid::new_v4();
@@ -637,7 +637,7 @@ mod tests {
                 "Review complete.".into(),
                 None,
                 Settlement {
-                    reports: vec![report()],
+                    reports: vec![report],
                     ..Settlement::default()
                 },
             )

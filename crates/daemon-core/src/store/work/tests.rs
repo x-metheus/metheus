@@ -41,6 +41,13 @@ async fn input(store: &Store, bot: Uuid, text: &'static str) -> UserMessageSourc
         .unwrap()
 }
 
+fn delegation() -> Report {
+    Report {
+        request: DelegationId(Uuid::new_v4()),
+        agent: SubagentId(Uuid::new_v4()),
+    }
+}
+
 #[tokio::test]
 async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() {
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -66,24 +73,28 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
         .start_work(bot, original, vec![first, second], vec![])
         .await
         .unwrap();
-    let reports = [
-        Report {
-            request: "first-request".into(),
-            agent: "first-reviewer".into(),
-        },
-        Report {
-            request: "second-request".into(),
-            agent: "second-reviewer".into(),
-        },
-    ];
+    let reports = [delegation(), delegation()];
     store
-        .add_delegation(first, original, reports[0].clone())
+        .add_delegation(first, original, reports[0])
         .await
         .unwrap();
     store
-        .add_delegation(second, original, reports[1].clone())
+        .add_delegation(second, original, reports[1])
         .await
         .unwrap();
+    assert_eq!(
+        store
+            .report_source(bot, &reports[0])
+            .unwrap()
+            .unwrap()
+            .message_id,
+        first.message_id
+    );
+    let mismatched = Report {
+        request: reports[0].request,
+        agent: reports[1].agent,
+    };
+    assert!(store.report_source(bot, &mismatched).unwrap().is_none());
     prepare(original)
         .await
         .unwrap()
@@ -99,13 +110,10 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
         .unwrap();
     assert_eq!(receipts(original).await.unwrap().len(), 1);
 
-    for (report, source, old_receipts) in [
-        (reports[0].clone(), first, 1),
-        (reports[1].clone(), second, 0),
-    ] {
+    for (report, source, old_receipts) in [(reports[0], first, 1), (reports[1], second, 0)] {
         let reporting_turn = Uuid::new_v4();
         let started = store
-            .start_work(bot, reporting_turn, vec![], vec![report.clone()])
+            .start_work(bot, reporting_turn, vec![], vec![report])
             .await
             .unwrap();
         assert_eq!(started, [source.message_id]);
@@ -157,17 +165,8 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
         .await
         .unwrap();
     assert_eq!(store.retry(first).await.unwrap(), Retry::Unavailable);
-    store
-        .add_delegation(
-            first,
-            original,
-            Report {
-                request: "prior-request".into(),
-                agent: "reviewer".into(),
-            },
-        )
-        .await
-        .unwrap();
+    let prior = delegation();
+    store.add_delegation(first, original, prior).await.unwrap();
     prepare(original, "report")
         .await
         .unwrap()
@@ -214,18 +213,7 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
     let queued = store.recovery_queue().await.unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].message_id, leader.message_id);
-    assert!(
-        store
-            .report_source(
-                bot,
-                &Report {
-                    request: "prior-request".into(),
-                    agent: "reviewer".into()
-                }
-            )
-            .unwrap()
-            .is_none()
-    );
+    assert!(store.report_source(bot, &prior).unwrap().is_none());
     assert!(
         store
             .load_queued(leader, super::super::History::Live)

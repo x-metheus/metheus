@@ -31,10 +31,31 @@ pub struct Settlement {
     pub reports: Vec<Report>,
 }
 
-#[derive(Clone)]
+/// A logical Subagent, including any replacement attempt for the same Run.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+pub struct SubagentId(pub Uuid);
+
+/// A single request to a Subagent.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+pub struct DelegationId(pub Uuid);
+
+/// The particular Delegation named by a Subagent Report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct Report {
-    pub request: String,
-    pub agent: String,
+    pub request: DelegationId,
+    pub agent: SubagentId,
+}
+
+impl rusqlite::ToSql for SubagentId {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(self.0.to_string().into())
+    }
+}
+
+impl rusqlite::ToSql for DelegationId {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(self.0.to_string().into())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -197,14 +218,22 @@ fn read_source(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserMessageSource> {
     })
 }
 
+pub(super) fn source_message(
+    db: &Connection,
+    bot: Uuid,
+    report: &Report,
+) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT message_id FROM conversation_delegations WHERE bot_id = ?1 AND agent = ?2 AND request = ?3",
+        params![bot.as_bytes(), report.agent, report.request],
+        |row| row.get(0),
+    ).optional()
+}
+
 impl Store {
     pub fn report_source(&self, bot: Uuid, report: &Report) -> Result<Option<UserMessageSource>> {
         let db = self.db.lock().expect("SQLite connection lock poisoned");
-        let message_id = db.connection.query_row(
-            "SELECT message_id FROM conversation_delegations WHERE bot_id = ?1 AND request = ?2",
-            params![bot.as_bytes(), report.request],
-            |row| row.get(0),
-        ).optional()?;
+        let message_id = source_message(&db.connection, bot, report)?;
         Ok(message_id.map(|message_id| UserMessageSource { bot, message_id }))
     }
 
@@ -428,7 +457,7 @@ impl Store {
                     "SELECT message_id, turn_id FROM conversation_work
                      WHERE status = 'waiting' AND message_id IN (
                          SELECT message_id FROM conversation_delegations WHERE bot_id = ?1 AND agent = ?2 AND id <= (
-                             SELECT id FROM conversation_delegations WHERE bot_id = ?1 AND request = ?3
+                             SELECT id FROM conversation_delegations WHERE bot_id = ?1 AND agent = ?2 AND request = ?3
                          )
                      )",
                 )?;
@@ -581,7 +610,7 @@ pub(super) fn settle(
         // Rig's Report answers the named request and older requests to that Agent.
         let mut remove = db.prepare_cached(
             "DELETE FROM conversation_delegations WHERE bot_id = ?1 AND agent = ?2 AND id <= (
-                 SELECT id FROM conversation_delegations WHERE bot_id = ?1 AND request = ?3
+                 SELECT id FROM conversation_delegations WHERE bot_id = ?1 AND agent = ?2 AND request = ?3
              ) RETURNING message_id",
         )?;
         for id in remove.query_map(

@@ -1051,6 +1051,15 @@ async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped
 
 #[tokio::test]
 async fn a_card_response_requires_separate_approval_for_an_automatic_vault_credential() {
+    check_card_approval(None).await;
+}
+
+#[tokio::test]
+async fn a_report_only_follow_up_keeps_the_original_card_credential_review() {
+    check_card_approval(Some("Identify the report to fetch.")).await;
+}
+
+async fn check_card_approval(brief: Option<&str>) {
     let server = Server::start(0).await;
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -1083,9 +1092,47 @@ async fn a_card_response_requires_separate_approval_for_an_automatic_vault_crede
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let mut call = provider.next().await;
+    if let Some(brief) = brief {
+        assert_eq!(events.until("committed").await["id"], card["id"]);
+        tool(
+            call,
+            2,
+            "task",
+            json!({
+                "description": "Reports", "prompt": brief, "tools": [HTTP],
+            }),
+        )
+        .await;
+        let (root, child) = provider.delegated_calls(brief).await;
+        let agent = root.started_agent().to_owned();
+        root.text("Checking the report.").await;
+        root.finish().await;
+        events.until("committed").await;
+        child.text("The weekly report is available.").await;
+        child.finish().await;
+        let report = provider.next().await;
+        assert!(report.last_message().to_string().contains("weekly report"));
+        let follow_up = "Fetch the weekly report.";
+        tool(
+            report,
+            3,
+            "message",
+            json!({"agent":agent, "text":follow_up}),
+        )
+        .await;
+        let (root, child) = provider.delegated_calls(follow_up).await;
+        root.text("Fetching the weekly report.").await;
+        root.finish().await;
+        assert_eq!(
+            events.until("committed").await["text"],
+            "Fetching the weekly report."
+        );
+        call = child;
+    }
     tool(
-        provider.next().await,
-        2,
+        call,
+        4,
         HTTP,
         auth(
             server.url("/report"),

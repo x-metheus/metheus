@@ -88,11 +88,23 @@ pub(super) fn insert_report(
     report: super::work::Report,
     title: &str,
     text: &str,
-) -> rusqlite::Result<i64> {
+) -> Result<i64> {
+    // The live delegation row goes away at settlement. Keep its provenance with the report.
+    #[derive(Serialize)]
+    struct Provenance {
+        subagent: super::work::SubagentId,
+        delegation: super::work::DelegationId,
+        source_message: Option<i64>,
+    }
+    let provenance = Provenance {
+        subagent: report.agent,
+        delegation: report.request,
+        source_message: super::work::source_message(tx, bot, &report)?,
+    };
     let id = super::insert_message(tx, bot, Role::Assistant, text)?;
     tx.execute(
         "INSERT INTO memory_reports (message_id, sender, request) VALUES (?1, ?2, ?3)",
-        params![id, title, report.request],
+        params![id, title, serde_json::to_string(&provenance)?],
     )?;
     Ok(id)
 }
