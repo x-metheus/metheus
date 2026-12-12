@@ -86,11 +86,7 @@ impl StagedReply {
             .entry::<Self>()
             .or_insert_with(|| Self::new(turn))
             .into_mut();
-        let parts = staged.for_turn_mut(turn);
-        if card.is_interactive() && parts.has_interactive_card() {
-            return Err("Only one interactive card can be added to a reply.");
-        }
-        parts.cards.push(card);
+        staged.for_turn_mut(turn).cards.push(card);
         Ok(())
     }
 

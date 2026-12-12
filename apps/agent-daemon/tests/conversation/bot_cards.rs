@@ -106,7 +106,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
             && message["content"]
                 .as_str()
                 .unwrap()
-                .contains("Only one interactive card")
+                .contains("Bot Card staged")
     }));
     for vector in vectors
         .iter()
@@ -172,6 +172,10 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         .filter(|vector| vector.get("error").is_none() && vector["interactive"] != true)
         .map(|vector| &vector["card"]["summary"])
         .collect();
+    let (action, cards) = cards
+        .split_last()
+        .expect("the reply has an interactive Bot Card");
+    assert_eq!(action["summary"], interactive["card"]["summary"]);
     let (question, bot_cards) = cards.split_last().expect("the reply has a Bot Question");
     assert_eq!(
         bot_cards
@@ -181,10 +185,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         summaries,
         "Bot Cards should follow fixture order"
     );
-    assert_eq!(
-        question["kind"], "question",
-        "the Bot Question should be last"
-    );
+    assert_eq!(question["kind"], "question");
     assert_eq!(question["question"]["prompt"], "Inspect the build?");
     let snapshot = daemon.snapshot(&client, id).await;
     let item = snapshot["items"]
@@ -195,7 +196,8 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         .unwrap();
     assert_eq!(
         item["cardStates"],
-        json!([{"cardId": question["id"], "outcome": "pending"}])
+        json!([{"cardId": question["id"], "outcome": "pending"},
+               {"cardId": action["id"], "outcome": "pending"}])
     );
     let link_only = bot_cards
         .iter()
@@ -657,10 +659,24 @@ async fn bot_cards_from_a_failed_or_interrupted_reply_do_not_commit() {
     provider
         .next()
         .await
-        .tools(&[("stage", "show_card", text_card("Interrupted"))])
+        .tools(&[
+            ("stage", "show_card", text_card("Interrupted")),
+            (
+                "one",
+                "ask_question",
+                json!({"questions":[{"id":"name", "kind":"text", "prompt":"Name?"}]}),
+            ),
+            (
+                "two",
+                "ask_question",
+                json!({"questions":[{"id":"note", "kind":"text", "prompt":"Note?"}]}),
+            ),
+        ])
         .await;
     let call = provider.next().await;
     expect_tool_result(&call, "stage", "staged");
+    expect_tool_result(&call, "one", "cardId");
+    expect_tool_result(&call, "two", "cardId");
     daemon.stop().await;
     drop(call);
 

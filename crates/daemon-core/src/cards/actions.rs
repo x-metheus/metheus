@@ -69,6 +69,8 @@ pub struct ActionContext {
     action_name: String,
     label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    user_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) prefilled_values: BTreeMap<String, Value>,
@@ -151,12 +153,14 @@ pub fn resolve(
         .as_str()
         .filter(|name| !name.trim().is_empty())
         .ok_or("An action event needs a nonblank name.")?;
-    if event
+    let user_message = event
         .get("userMessage")
-        .is_some_and(|value| resolve_text(value, data).is_none())
-    {
-        return Err("Action userMessage must resolve to text.");
-    }
+        .map(|value| {
+            resolve_text(value, data)
+                .map(str::to_owned)
+                .ok_or("Action userMessage must resolve to text.")
+        })
+        .transpose()?;
     let context = event
         .get("context")
         .map(|value| {
@@ -169,6 +173,7 @@ pub fn resolve(
     Ok(Some(ActionContext {
         action_name: name.to_owned(),
         label: label.to_owned(),
+        user_message,
         context,
         prefilled_values: BTreeMap::new(),
         fields: BTreeMap::new(),
@@ -237,9 +242,8 @@ pub(crate) fn respond(
         .ok_or_else(unavailable)?;
     // Compare all Bot-authored content against the displayed revision. Only
     // the reconstructed values may enter the Conversation or approval review.
-    let user_message = resolve_text(&button.property("action")["event"]["userMessage"], scope);
     if action.name != context.action_name
-        || action.user_message.as_deref() != user_message
+        || action.user_message != context.user_message
         || context
             .context
             .as_ref()

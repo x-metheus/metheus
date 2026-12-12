@@ -596,7 +596,7 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     let mut selection = action.clone();
     selection.as_object_mut().unwrap().remove("values");
     let context = templated.map(|submission| submission["botAuthored"].clone())
-        .unwrap_or_else(|| json!({"actionName": "choose", "label": "Use nightly", "context": {"target": {"id": "nightly"}, "channel": "preview"}}));
+        .unwrap_or_else(|| json!({"actionName": "choose", "label": "Use nightly", "userMessage": "Run against every build", "context": {"target": {"id": "nightly"}, "channel": "preview"}}));
     let entered = templated
         .map(|submission| submission["enteredValues"].clone())
         .unwrap_or_else(|| json!({}));
@@ -614,7 +614,7 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
         ])
         .await;
     let next = provider.next().await;
-    assert!(latest_result(&next).contains("Only one interactive card"));
+    assert!(latest_result(&next).contains("cardId"));
     next.finish().await;
     let committed = reply.until("committed").await;
     let mut metadata = action.clone();
@@ -704,8 +704,9 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     let snapshot = daemon.snapshot(&client, id).await;
     assert!(snapshot["items"].as_array().unwrap().iter().any(|item| {
         item["message"]["id"] == committed["id"]
-            && item["settled"] == true
+            && item["settled"] == false
             && item["cardStates"][0]["outcome"] == *response
+            && item["cardStates"][1]["outcome"] == "pending"
     }));
     if templated.is_some() {
         loop {
@@ -796,28 +797,28 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
             "confirm",
             json!({"note":"Change washers and screws", "notify":false, "items":["washers","screws"], "priority":2, "date":"2027-03-20"}),
             json!({"note":{"value":"Change washers and screws"}, "notify":{"value":false}, "items":{"added":["screws"],"removed":["bolts"]}, "priority":{"value":2}, "date":{"value":"2027-03-20"}}),
-            json!({"items":["washers"]}),
+            json!({"note":"Quarterly review", "notify":true, "items":["washers","bolts"], "priority":3, "date":"2027-03-15"}),
         ),
         (
             &mixed,
             "confirm",
             json!({"request":"Update the washers", "notify":true}),
             json!({"request":{"text":"Update the washers"}, "notify":{"value":true}}),
-            json!({}),
+            json!({"notify":false}),
         ),
         (
             &edited_default,
             "confirm",
             json!({"request":"Update all inventory!"}),
             json!({"request":{"value":"Update all inventory!"}}),
-            json!({}),
+            json!({"request":"Update all inventory"}),
         ),
         (
             &cancel_form,
             "cancel",
             json!({"note":""}),
             json!({"note":{"value":""}}),
-            json!({"notify":false, "items":["washers","bolts"], "priority":1, "date":"2027-03-15"}),
+            json!({"note":"Quarterly review", "notify":false, "items":["washers","bolts"], "priority":1, "date":"2027-03-15"}),
         ),
         (
             &typed,

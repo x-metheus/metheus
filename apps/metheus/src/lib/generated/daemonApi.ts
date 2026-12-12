@@ -5,6 +5,7 @@ import type { NotificationDestination, ProblemBody } from "./bindings.ts";
 export type ActionContext = {
 	actionName: string,
 	label: string,
+	userMessage?: string,
 	context?: Value,
 	prefilledValues?: { [key in string]: Value },
 	fields?: { [key in string]: FieldContext },
@@ -110,6 +111,7 @@ export type CardPart = {
 	kind: "question",
 } & {
 	id: string,
+	blocking: boolean,
 } & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; messages: BotCardMessages };
 
 export type CardResponse = {

@@ -68,7 +68,7 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
   </Card>;
 }
 
-function AnsweredQuestions({ response }: { response: CardResponse }) {
+export function AnsweredQuestions({ response }: { response: CardResponse }) {
   const { locale } = useDisplayLanguage();
   const { botAuthored } = response;
   if ("actionName" in botAuthored) return null;
@@ -129,7 +129,8 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback,
       questionId: question.id, ...(optionIds?.length && { optionIds }), ...(other && { other }), ...(text && { text }),
     } : undefined;
     const valid = (!question.required || answered) && !isTooLong(other) && !isTooLong(text);
-    return { question, value, answer, valid };
+    const missing = question.required && !answered && draft.has(question.id);
+    return { question, value, answer, valid, missing };
   });
   const canSubmit = !disabled && prompts.every(prompt => prompt.valid);
   const problem = feedback?.problem;
@@ -147,8 +148,10 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback,
       }}>
       <CardContent>
         <FieldGroup className="gap-5">
-          {prompts.map(({ question, value }) => <QuestionField key={question.id} question={question} value={value}
-            disabled={disabled || retry !== undefined} problem={question.id === questionId ? fieldProblem : undefined}
+          {prompts.map(({ question, value, missing }) => <QuestionField key={question.id} question={question} value={value}
+            disabled={disabled || retry !== undefined}
+            problem={question.id === questionId ? fieldProblem : missing && !skipped
+              ? { code: "question_answer_required", params: { prompt: question.prompt } } : undefined}
             problemField={fieldMatch?.[2]} actions={actions}
             onChange={answer => setDraft(current => new Map(current).set(question.id, answer))} />)}
           {problem && !hasField && <ProblemDisplay problem={problem} actions={actions} busy={disabled} />}
