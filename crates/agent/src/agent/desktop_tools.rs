@@ -237,11 +237,16 @@ fn guide(
                 // Scheduled desktop shell stays dispatchable for attachment recovery only.
                 return source.is_some() && !scheduled;
             }
-            if NAMES.contains(&name) {
+            let operation = if name == ATTACH_IMAGES {
+                Read::NAME
+            } else {
+                name
+            };
+            if NAMES.contains(&operation) {
                 return host.is_some()
                     && (!desktop_request
                         || source.is_none()
-                        || workspace_operation_allowed(&text, &devices, name, None));
+                        || workspace_operation_allowed(&text, &devices, operation, None));
             }
             !desktop_request || !matches!(name, TASK | MESSAGE)
         });

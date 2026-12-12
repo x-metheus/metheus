@@ -63,6 +63,7 @@ async fn a_workspace_that_moves_mid_turn_loses_candidates_and_loaded_definitions
     std::fs::rename(workspace, dir.path().join("moved")).unwrap();
     let call = unavailable(&mut provider, call, "read").await;
     let call = unavailable(&mut provider, call, "write").await;
+    let call = unavailable(&mut provider, call, "attach_images").await;
     chat_reply(call, &mut stream, "Workspace unavailable.").await;
     daemon.stop().await;
 }

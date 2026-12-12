@@ -96,7 +96,9 @@ impl Availability<'_, '_> {
         move |name| {
             if super::desktop_tools::is_desktop_tool(name) {
                 *desktop
-            } else if metheus_daemon_core::host_tools::NAMES.contains(&name) {
+            } else if name == super::reply_images::NAME
+                || metheus_daemon_core::host_tools::NAMES.contains(&name)
+            {
                 *workspace
             } else {
                 name != metheus_daemon_core::web_search::NAME
