@@ -8,6 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
+
+from Xlib import X, display
 
 from test_application import GTK
 from test_lifecycle import SessionTest, identifier
@@ -137,6 +140,57 @@ PY'''
         self.assertEqual((await typing).get('effect'), 'verified')
         await self.wait_screen(waiting, 'active')
         self.assertEqual((await self.request(bot))['screen'], 'idle')
+
+    async def test_busy_terminal_receives_committed_text_before_enter(self):
+        await self.check_committed_text('printf %s metheus-测试 > ~/webkit-result', 'metheus-测试')
+
+    async def test_busy_terminal_receives_a_mixed_commit_in_order(self):
+        await self.check_committed_text(["printf %s '7-A  测试 文字 B|' >> ~/webkit-result"], '7-A  测试 文字 B|')
+
+    async def check_committed_text(self, commits, expected):
+        await self.start()
+        bot, control = identifier(), identifier()
+        before = terminals()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        stopped = await self.request(bot, 'stop', revision, next_revision=control)
+        self.assertEqual(stopped['status'], 'stopped')
+        stale = await self.request(bot, 'input', revision, text='过期')
+        self.assertEqual(stale['status'], 'temporarily_unavailable')
+        # A paste that takes either selection would evict the existing owner.
+        with patch.dict(os.environ, env):
+            connection = display.Display()
+        self.addCleanup(connection.close)
+        owner = connection.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+        selections = [connection.intern_atom(name) for name in ('PRIMARY', 'CLIPBOARD')]
+        for selection in selections:
+            owner.set_selection_owner(selection, X.CurrentTime)
+        connection.sync()
+        receipt = Path('webkit-result')
+        self.addCleanup(receipt.unlink, missing_ok=True)
+        terminal = int(subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowpid'],
+                                               env=os.environ | env))
+        wake = None
+        for text in commits:
+            if not text.isascii() and wake is None:
+                # Simulate a busy terminal while the X server continues processing input.
+                os.kill(terminal, signal.SIGSTOP)
+                wake = asyncio.get_running_loop().call_later(.25, os.kill, terminal, signal.SIGCONT)
+                self.addCleanup(wake.cancel)
+            result = await self.request(bot, 'input', control, text=text)
+            self.assertEqual(result['status'], 'delivered', result)
+        for pressed in (True, False):
+            event = dict(kind='key', code='Enter', pressed=pressed)
+            result = await self.request(bot, 'input', control, event=event)
+            self.assertEqual(result['status'], 'delivered', result)
+        resumed = await self.request(bot, 'resume', control, next_revision=identifier())
+        self.assertEqual(resumed['status'], 'available')
+        async with asyncio.timeout(2):
+            while not receipt.exists() or not receipt.stat().st_size:
+                await asyncio.sleep(.01)
+        self.assertEqual(receipt.read_bytes(), expected.encode())
+        for selection in selections:
+            self.assertEqual(connection.get_selection_owner(selection), owner)
 
     async def test_exiting_the_terminal_does_not_lose_the_desktop(self):
         await self.start()
