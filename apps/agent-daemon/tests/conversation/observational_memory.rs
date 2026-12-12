@@ -1690,8 +1690,8 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
             .await,
     );
     let (held_observation, chat) = observation_and_chat(&mut provider).await;
+    let pressure = pressure_text(&chat, "More background for the catalog. ", 55_650);
     chat_reply(chat, &mut stream, "Checked.").await;
-    let pressure = "More background for the catalog. ".repeat(3_140);
     let _held = daemon.send(&client, pending, &pressure).await;
     assert!(
         timeout(Duration::from_millis(80), provider.next())

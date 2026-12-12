@@ -415,7 +415,7 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     assert_eq!(brief_data(&run), finding);
     assert!(tool_definition(&run, DISCOVER_TOOL).is_none());
     assert!(tool_definition(&run, TOOL).is_none());
-    assert!(tool_definition(&run, "read").is_some());
+    assert!(tool_definition(&run, "read").is_none());
     assert!(tool_definition(&run, "write").is_none());
     let initial = run.body["tools"].clone();
     let mut run = run;
@@ -435,6 +435,7 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
         assert_eq!(next.body["tools"], initial);
         run = next;
     }
+    let run = super::tool_discovery_search::load_native(&mut provider, run, "read").await;
     run.tools(&[(
         "write",
         "write",

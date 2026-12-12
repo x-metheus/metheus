@@ -115,6 +115,11 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
         !matches!(
             *name,
             DISCOVER_TOOL
+                | "web_fetch"
+                | "web_search"
+                | "http_request"
+                | "vault_list"
+                | "request_credential"
                 | "show_card"
                 | "card_components"
                 | "ask_question"

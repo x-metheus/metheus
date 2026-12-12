@@ -29,9 +29,17 @@ pub(super) use metheus_daemon_core::credential_requests::TOOL as NAME;
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
 
 pub(super) fn register(app: &mut App) {
-    super::tool_discovery::Native::shared(NAME, "Request a one-time credential")
-        .legacy()
-        .register(app);
+    super::tool_discovery::Native::shared(
+        NAME,
+        "Ask the user to enter or choose a credential securely",
+    )
+    .aliases(&[
+        "one-time credential",
+        "request a secret",
+        "请求凭据",
+        "一次性密钥",
+    ])
+    .register(app);
     app.add_open_tool(
         NAME,
         "Pause for the user to enter a one-time credential, save one to the Credential Vault or choose a saved one. \

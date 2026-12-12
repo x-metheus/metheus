@@ -38,7 +38,7 @@ async fn tool_discovery_history_is_local_to_each_scheduled_run() {
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = dir.path().join("runs/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = crate::web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let webhook = webhooks::Webhook::create(&daemon, &client, id, &mut provider).await;
@@ -226,7 +226,7 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = directory.path().join("child/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = crate::web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(
         daemon

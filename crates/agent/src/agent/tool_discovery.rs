@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::memory;
+use super::recovery::Journal;
 pub(super) use native::{ConversationTools, Native};
 
 pub(super) const SEARCH: &str = "tool_search";
@@ -77,12 +78,44 @@ pub(super) struct Visibility {
 
 type NewRequest = (With<TurnCall>, Added<ModelRequest>);
 
+/// Runtime settings can change while a provider prepares a tool call. Check
+/// them both before ranking and before projecting a loaded definition.
+#[derive(SystemParam)]
+struct Availability<'w, 's> {
+    devices: super::desktop_tools::DeviceAccess<'w, 's>,
+    journal: Res<'w, Journal>,
+    workspace: Option<Res<'w, super::host_tools::WorkspaceRoot>>,
+}
+
+impl Availability<'_, '_> {
+    fn for_call(&self, call: Entity) -> impl Fn(&str) -> bool {
+        use std::cell::LazyCell;
+        let desktop = LazyCell::new(move || self.devices.available(call));
+        let workspace =
+            LazyCell::new(|| self.workspace.as_ref().is_some_and(|root| root.available()));
+        move |name| {
+            if super::desktop_tools::is_desktop_tool(name) {
+                *desktop
+            } else if name == super::reply_images::NAME
+                || metheus_daemon_core::host_tools::NAMES.contains(&name)
+            {
+                *workspace
+            } else {
+                name != metheus_daemon_core::web_search::NAME
+                    || self.journal.store.has_web_search_provider()
+            }
+        }
+    }
+}
+
 fn prepare(
-    mut requests: Query<(&CallOf, &mut ModelRequest), NewRequest>,
+    mut requests: Query<(Entity, &CallOf, &mut ModelRequest), NewRequest>,
     mut turns: Query<&mut Visibility>,
     tools: Res<ConversationTools>,
+    availability: Availability,
 ) {
-    for (&CallOf(turn), mut model) in &mut requests {
+    for (call, &CallOf(turn), mut model) in &mut requests {
+        let available = availability.for_call(call);
         let Ok(mut state) = turns.get_mut(turn) else {
             continue;
         };
@@ -96,9 +129,10 @@ fn prepare(
                 deferred: native.deferred().then(|| Arc::clone(tool)),
             });
             !native.deferred()
-                || state
+                || (state
                     .loaded
                     .contains_key(&(Source::Builtin, native.name.to_owned()))
+                    && available(native.name))
         });
     }
 }
@@ -209,6 +243,7 @@ impl Visibility {
 
 #[derive(SystemParam)]
 pub(super) struct Discovery<'w, 's> {
+    availability: Availability<'w, 's>,
     calls: Query<'w, 's, (Option<&'static CallOf>, &'static mut Decision)>,
     agents: Query<
         'w,
@@ -263,6 +298,10 @@ impl Discovery<'_, '_> {
             && let Ok((&TurnOf(owner), mut state)) = self.turns.get_mut(turn)
             && owner == agent
         {
+            let available = self.availability.for_call(call);
+            state
+                .eligible
+                .retain(|definition| available(definition.native.name));
             complete(&mut state, access, &mut history)
         } else {
             Outcome::refused("Tool discovery requires an active turn.")

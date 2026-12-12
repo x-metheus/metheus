@@ -1,5 +1,6 @@
 //! Agent tool registration, routing, and translation for Target Device calls.
 
+use bevy_ecs::system::SystemParam;
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
 use rig_core::completion::prompt::Section;
@@ -46,7 +47,7 @@ const DESKTOP_TOOLS: [(&str, &str); 4] = [
 ];
 
 const GUIDANCE: &str = "Route each file or shell operation using the request and Conversation. \
-    For a named desktop use desktop_read, desktop_edit, desktop_write or desktop_shell. Set device \
+    Use tool_search for paired desktop operations. If the requested desktop is offline, report it. Set device \
     to its name or alias, or 'this computer' ('这台电脑') for the sender. '在 Mac mini 上读取合同' \
     names Mac mini. Give an explicit path or cwd: absolute, ~/..., or a named folder such as \
     Documents, Desktop or Downloads. Search folders with desktop_shell using PowerShell on Windows \
@@ -178,17 +179,17 @@ pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
         );
     }
     use super::tool_discovery::Native;
-    Native::root_only("desktop_read", "Read a device file")
-        .legacy()
+    Native::root_only("desktop_read", "Read a paired device file")
+        .aliases(&["read desktop file", "读取电脑文件", "读取设备文件"])
         .register(app);
-    Native::root_only("desktop_edit", "Edit a device file")
-        .legacy()
+    Native::root_only("desktop_edit", "Edit a paired device file")
+        .aliases(&["edit desktop file", "修改电脑文件", "编辑设备文件"])
         .register(app);
-    Native::root_only("desktop_write", "Write a device file")
-        .legacy()
+    Native::root_only("desktop_write", "Write a paired device file")
+        .aliases(&["write desktop file", "写入电脑文件", "写入设备文件"])
         .register(app);
-    Native::root_only(DESKTOP_SHELL, "Run a device shell command")
-        .legacy()
+    Native::root_only(DESKTOP_SHELL, "Run a paired device shell command")
+        .aliases(&["run desktop command", "电脑上执行命令", "设备终端"])
         .register(app);
     app.insert_resource(desktops).add_systems(
         AgentPass,
@@ -220,20 +221,34 @@ fn guide(
         let devices = source
             .map(|_| desktops.store.desktop_devices().unwrap_or_default())
             .unwrap_or_default();
-        let desktop_request = request
+        let text = request
             .history
             .as_ref()
             .and_then(|history| input?.text(history))
-            .is_some_and(|text| {
-                (source.is_some() && chinese_desktop_selectors(text, &devices).next().is_some())
-                    || names_desktop(&text.to_lowercase(), &devices)
-            });
+            .unwrap_or_default()
+            .to_lowercase();
+        let desktop_request = (source.is_some()
+            && chinese_desktop_selectors(&text, &devices).next().is_some())
+            || names_desktop(&text, &devices);
         let tools = &mut request.request_mut().tools;
         tools.retain(|tool| {
             let name = tool.name.as_str();
-            (!is_desktop_tool(name) || source.is_some() || (scheduled && name == DESKTOP_SHELL))
-                && (host.is_some() || !NAMES.contains(&name))
-                && (!desktop_request || !matches!(name, TASK | MESSAGE))
+            if is_desktop_tool(name) {
+                // Scheduled desktop shell stays dispatchable for attachment recovery only.
+                return source.is_some() && !scheduled;
+            }
+            let operation = if name == ATTACH_IMAGES {
+                Read::NAME
+            } else {
+                name
+            };
+            if NAMES.contains(&operation) {
+                return host.is_some()
+                    && (!desktop_request
+                        || source.is_none()
+                        || workspace_operation_allowed(&text, &devices, operation, None));
+            }
+            !desktop_request || !matches!(name, TASK | MESSAGE)
         });
         let (Some(prompt), Some(DesktopSource(sender))) = (&mut request.prompt, source) else {
             continue;
@@ -254,6 +269,58 @@ fn guide(
                 serde_json::Value::Array(directory)
             ),
         ));
+    }
+}
+
+/// Both provider requests and their tool calls carry the original message provenance.
+/// A different online desktop must not stand in for an offline or ambiguous selection.
+#[derive(SystemParam)]
+pub(super) struct DeviceAccess<'w, 's> {
+    desktops: Option<Res<'w, Desktops>>,
+    sources: Query<
+        'w,
+        's,
+        (
+            &'static DesktopSource,
+            &'static ModelUserInput,
+            &'static ForAgent,
+        ),
+    >,
+    conversations: Query<'w, 's, &'static Conversation>,
+}
+
+impl DeviceAccess<'_, '_> {
+    pub(super) fn available(&self, call: Entity) -> bool {
+        let (Some(desktops), Ok((&DesktopSource(sender), input, &ForAgent(agent)))) =
+            (&self.desktops, self.sources.get(call))
+        else {
+            return false;
+        };
+        let Ok(devices) = desktops.store.desktop_devices() else {
+            return false;
+        };
+        if resolve_device(&devices, "this computer", sender).is_err() {
+            return false;
+        }
+        let text = self
+            .conversations
+            .get(agent)
+            .ok()
+            .and_then(|history| input.text(history))
+            .unwrap_or_default()
+            .to_lowercase();
+        let mut selected = english_desktop_selectors(&text, &devices)
+            .chain(chinese_desktop_selectors(&text, &devices))
+            .chain(names_sending_desktop(&text).then_some("this computer"))
+            .peekable();
+        let online = |device: &Device| {
+            device.revoked_at.is_none() && desktops.sessions.presence(device.id).is_some()
+        };
+        if selected.peek().is_none() {
+            return devices.iter().any(online);
+        }
+        selected
+            .any(|name| resolve_device(&devices, name, sender).is_ok_and(|i| online(&devices[i])))
     }
 }
 
@@ -711,6 +778,10 @@ fn chinese_target_allowed(
 
 fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) -> bool {
     let text = text.to_lowercase().replace('\\', "/");
+    if chinese_desktop_selectors(&text, devices).next().is_none() && !names_desktop(&text, devices)
+    {
+        return true;
+    }
     let tool = function.name.as_str();
     if tool == ATTACH_IMAGES {
         return function
@@ -721,62 +792,60 @@ fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) ->
             .flatten()
             .filter_map(serde_json::Value::as_str)
             .all(|path| {
-                workspace_operation_allowed(&text, devices, Read::NAME, || normalized_scope(path))
+                normalized_scope(path).is_some_and(|scope| {
+                    workspace_operation_allowed(&text, devices, Read::NAME, Some(&scope))
+                })
             });
     }
-    workspace_operation_allowed(&text, devices, tool, || source_scope(function, tool))
+    source_scope(function, tool)
+        .is_some_and(|scope| workspace_operation_allowed(&text, devices, tool, Some(&scope)))
 }
 
+// In a mixed request, discovery needs a separate Workspace operation. Dispatch also
+// requires an unambiguous match for the actual path or command in that operation.
 fn workspace_operation_allowed(
     text: &str,
     devices: &[Device],
     tool: &str,
-    scope: impl FnOnce() -> Option<String>,
+    scope: Option<&str>,
 ) -> bool {
+    let mut workspace = false;
+    let paths = scope.map(|path| (path, path.rsplit('/').next().unwrap_or(path)));
     if chinese_desktop_selectors(text, devices).next().is_some() {
-        // shortcut: require explicit Workspace scope until other mixed Chinese clauses can be resolved.
-        let Some(scope) = scope() else {
-            return false;
-        };
-        let basename = scope.rsplit('/').next().unwrap_or(&scope);
-        let mut workspace = false;
         for clause in chinese_clauses(text) {
             let workspace_clause = chinese_workspace_clause(clause);
-            if !chinese_mentions_scope(clause, devices, &scope)
-                && !chinese_mentions_scope(clause, devices, basename)
-            {
+            if paths.is_some_and(|(path, basename)| {
+                !chinese_mentions_scope(clause, devices, path)
+                    && !chinese_mentions_scope(clause, devices, basename)
+            }) {
                 continue;
             }
-            let Some((operation, arguments)) = workspace_clause else {
-                return false;
-            };
-            if chinese_desktop_selectors(clause, devices).next().is_some()
-                || names_desktop(clause, devices)
+            if let Some((operation, arguments)) = workspace_clause
+                && chinese_desktop_selectors(clause, devices).next().is_none()
+                && !names_desktop(clause, devices)
             {
+                workspace |=
+                    operation == tool && scope.is_none_or(|path| mentions_scope(arguments, path));
+            } else if scope.is_some() {
                 return false;
             }
-            workspace |= operation == tool && mentions_scope(arguments, &scope);
         }
         return workspace;
     }
-    if !names_desktop(text, devices) {
-        return true;
-    }
-    let Some(scope) = scope() else {
-        return false;
-    };
     let mut inherited_desktop = false;
-    let basename = scope.rsplit('/').next().unwrap_or(&scope);
-    let mut workspace = false;
     for operation in operations(text, devices) {
         let operation_tool = operation_tool(operation);
         if names_desktop(operation, devices) {
-            if mentions_scope(operation, &scope) || mentions_scope(operation, basename) {
+            if paths.is_some_and(|(path, basename)| {
+                mentions_scope(operation, path) || mentions_scope(operation, basename)
+            }) {
                 return false;
             }
             // A desktop qualifier before the first action can scope the clauses that follow.
             inherited_desktop = operation_tool.is_none();
-        } else if operation_tool == Some(tool) && mentions_scope(operation, &scope) {
+        } else if operation_tool == Some(tool)
+            && scope.is_none_or(|path| mentions_scope(operation, path))
+        {
             workspace |= !inherited_desktop || names_workspace(operation);
         }
     }
