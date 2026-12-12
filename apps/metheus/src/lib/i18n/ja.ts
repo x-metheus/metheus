@@ -279,6 +279,7 @@ export const ja = {
   "conversation.card.checkBox": "チェックボックス",
   "conversation.card.choices": "選択肢",
   "conversation.card.value": "値",
+  "conversation.card.missing": "データなし",
   "conversation.card.time": "時刻",
   "conversation.card.date": "日付",
   "conversation.card.dateTime": "日時",
