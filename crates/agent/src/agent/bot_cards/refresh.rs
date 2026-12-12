@@ -2,7 +2,7 @@
 
 use metheus_daemon_core::cards::{CardPart, catalog_version, decisions::ResponseRule};
 use metheus_daemon_core::recall::{CardRead, Recall, RecallScope};
-use metheus_protocol::bot_card::BotCardMessages;
+use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages};
 use rig_harness::prelude::*;
 use serde_json::Value;
 use uuid::Uuid;
@@ -140,15 +140,67 @@ impl ShowCard {
     }
 }
 
+fn keyed_collection(component: &BotCardComponent) -> Option<(&str, &str)> {
+    let path = match component.component.as_str() {
+        "Table" => &component.property("rows")["@path"],
+        "List" => &component.property("children")["path"],
+        _ => return None,
+    };
+    Some((path.as_str()?, component.property("rowKey").as_str()?))
+}
+
+// List bindings can be relative and the renderer ignores empty path segments.
+fn same_collection(binding: &str, path: &str) -> bool {
+    binding
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .eq(path.split('/').filter(|s| !s.is_empty()))
+}
+
 impl SurfaceUpdate {
+    // Replacing the collection can add, remove or reorder records. A positional
+    // patch addresses an existing record and must preserve its declared key.
+    pub(super) fn check_keys(&self, surface: &BotCardMessages) -> Result<(), &'static str> {
+        for component in surface.components() {
+            let Some((binding, field)) = keyed_collection(component) else {
+                continue;
+            };
+            let changed = match self {
+                Self::Components { components } => components.iter().any(|input| {
+                    input.id == component.id.as_str()
+                        && input.properties.get("rowKey").and_then(Value::as_str) != Some(field)
+                }),
+                Self::Data { path, value } => {
+                    let Some((parent, leaf)) = path.rsplit_once('/') else {
+                        continue;
+                    };
+                    if same_collection(binding, parent) {
+                        surface.data().pointer(path).and_then(|row| row.get(field))
+                            != value.get(field)
+                    } else if let Some((collection, _)) = parent.rsplit_once('/') {
+                        same_collection(binding, collection)
+                            && leaf.replace("~1", "/").replace("~0", "~") == field
+                            && surface.data().pointer(path) != Some(value)
+                    } else {
+                        false
+                    }
+                }
+            };
+            if changed {
+                return Err(
+                    "Keep rowKey and each record's key stable. Replace the collection to add or remove records.",
+                );
+            }
+        }
+        Ok(())
+    }
+
     // A whole component or subtree is the unit replaced by A2UI. Compare the
     // same unit in the two snapshots, including missing values and deletions.
     fn conflicts(&self, base: &BotCardMessages, current: &BotCardMessages) -> bool {
         match self {
             Self::Components { components } => components.iter().any(|input| {
-                let matches = |item: &&metheus_protocol::bot_card::BotCardComponent| {
-                    item.id.as_str() == input.id
-                };
+                let matches = |item: &&BotCardComponent| item.id.as_str() == input.id;
                 base.components().iter().find(matches) != current.components().iter().find(matches)
             }),
             Self::Data { path, .. } => {
@@ -185,14 +237,8 @@ fn row_identity<'a>(
 ) -> Option<(&'a str, &'a str)> {
     let rows = surface.data().pointer(path)?.as_array()?;
     let mut keys = surface.components().iter().filter_map(|component| {
-        let binding = match component.component.as_str() {
-            "Table" => &component.property("rows")["@path"],
-            "List" => &component.property("children")["path"],
-            _ => return None,
-        };
-        (binding.as_str()? == path)
-            .then(|| component.property("rowKey").as_str())
-            .flatten()
+        let (binding, field) = keyed_collection(component)?;
+        same_collection(binding, path).then_some(field)
     });
     let field = keys.next()?;
     if keys.any(|other| field != other) {

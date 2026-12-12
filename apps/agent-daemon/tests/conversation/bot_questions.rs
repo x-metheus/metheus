@@ -977,6 +977,87 @@ fn retry_build(committed: &Value, revision: u32) -> Value {
 }
 
 #[tokio::test]
+async fn settled_records_cannot_be_rekeyed_by_a_current_table_or_list_patch() {
+    for kind in ["Table", "List"] {
+        let mut provider = Provider::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("keys/.metheus/metheus.sqlite3");
+        let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+        let client = http_client();
+        let desktop = pair(&daemon, &client, "Desktop").await;
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let mut builds = optional_builds();
+        if kind == "List" {
+            builds["components"][0] = json!({"id":"root","component":"List","properties":{
+                "rowKey":"id","children":{"componentId":"row","path":"/builds"}
+            }});
+            builds["components"].as_array_mut().unwrap().push(json!({
+                "id":"row","component":"Row","properties":{"children":["retry","ignore"]}
+            }));
+        }
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Builds").await);
+        provider
+            .next()
+            .await
+            .tools(&[("builds", "show_card", builds.clone())])
+            .await;
+        provider.next().await.finish().await;
+        let committed = reply.expect("committed").await;
+        let card = &committed["cards"][0]["id"];
+        let receipt = accepted(
+            answer(&client, &daemon, id, &desktop, &retry_build(&committed, 1))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let call = provider.next().await;
+        call.text("Retried Beta.").await;
+        call.finish().await;
+        let patch = |update: Value| json!({"card_id":card,"base_revision":1,"summary":"Rekeyed","updates":[update]});
+        let mut root = builds["components"][0].clone();
+        root["properties"]["rowKey"] = json!("job");
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Change keys").await);
+        provider
+            .next()
+            .await
+            .tools(&[
+                (
+                    "key",
+                    "show_card",
+                    patch(json!({"path":"/builds/1/id","value":"d"})),
+                ),
+                (
+                    "row",
+                    "show_card",
+                    patch(
+                        json!({"path":"/builds/1","value":{"id":"d","name":"Beta","job":"second"}}),
+                    ),
+                ),
+                ("field", "show_card", patch(json!({"components":[root]}))),
+            ])
+            .await;
+        let call = provider.next().await;
+        for name in ["key", "row", "field"] {
+            super::bot_cards::expect_tool_result(&call, name, "rowKey");
+        }
+        super::chat_reply(call, &mut reply, "Kept the original keys.").await;
+        let snapshot = daemon.snapshot(&client, id).await;
+        let item = super::bot_cards::message_item(&snapshot, &committed);
+        assert_eq!(item["message"]["cards"][0]["revision"], 1);
+        let beta = item["cardStates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["itemKey"] == "b")
+            .unwrap();
+        assert_eq!(beta["outcome"], receipt["cardResponse"]);
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn stale_array_write_requires_the_same_record_even_when_the_value_matches() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

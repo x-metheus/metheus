@@ -32,6 +32,17 @@ impl<'a> DataScope<'a> {
     }
 }
 
+/// A stable record key must select exactly one item in this collection.
+pub fn valid_record_keys(items: &[Value], field: &str) -> bool {
+    let mut seen = HashSet::new();
+    !field.trim().is_empty()
+        && items.iter().all(|item| {
+            item.get(field)
+                .and_then(Value::as_str)
+                .is_some_and(|key| !key.trim().is_empty() && seen.insert(key))
+        })
+}
+
 pub fn valid_pointer(path: &str, relative: bool) -> bool {
     (relative || path.is_empty() || path.starts_with('/'))
         && path.split('/').all(|segment| {
@@ -198,19 +209,12 @@ impl<'a> Graph<'a> {
                     )));
                 }
                 let row_key = component.property("rowKey").as_str();
-                if let Some(field) = row_key {
-                    let mut seen = HashSet::new();
-                    if field.trim().is_empty()
-                        || !items.iter().all(|item| {
-                            item.get(field)
-                                .and_then(Value::as_str)
-                                .is_some_and(|key| !key.trim().is_empty() && seen.insert(key))
-                        })
-                    {
-                        return Err(invalid(format!(
-                            "'{id}' rowKey values must be unique nonempty strings."
-                        )));
-                    }
+                if let Some(field) = row_key
+                    && !valid_record_keys(items, field)
+                {
+                    return Err(invalid(format!(
+                        "'{id}' rowKey values must be unique nonempty strings."
+                    )));
                 }
                 graph.templates.insert(
                     id,

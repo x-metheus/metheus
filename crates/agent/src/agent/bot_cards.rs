@@ -26,7 +26,7 @@ use super::staged_reply::{ReplyAccess, StagedReply};
 use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::cards::{
     CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version, decisions, forms,
-    graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
+    graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer, valid_record_keys},
 };
 
 pub(super) const SHOW_CARD: &str = "show_card";
@@ -418,6 +418,9 @@ impl ShowCard {
             Value::Object(data.clone()),
         );
         for update in &self.updates {
+            if revision > 1 {
+                update.check_keys(&messages)?;
+            }
             match update {
                 SurfaceUpdate::Components { components } => {
                     messages.update_components(Self::batch(
@@ -637,20 +640,15 @@ impl ComponentInput {
             .and_then(Value::as_array)
             .ok_or("Bind Table rows to an array of records.")?;
         let columns = self.table_columns();
-        let key = self.properties.get("rowKey").and_then(Value::as_str);
-        let mut keys = HashSet::new();
+        if let Some(key) = self.properties.get("rowKey").and_then(Value::as_str)
+            && !valid_record_keys(rows, key)
+        {
+            return Err("Table row keys must be unique nonempty strings.".into());
+        }
         for row in rows {
             let row = row
                 .as_object()
                 .ok_or("Bind Table rows to an array of records.")?;
-            if let Some(key) = key
-                && !row
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| !id.trim().is_empty() && keys.insert(id))
-            {
-                return Err("Table row keys must be unique nonempty strings.".into());
-            }
             for column in columns {
                 let field = column["field"].as_str().expect("validated Table field");
                 let Some(value) = row.get(field).filter(|value| !value.is_null()) else {
