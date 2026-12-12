@@ -482,7 +482,6 @@ class Screen:
                     page.selection = None
         try:
             async with self.lock:
-                await self.drain_application()
                 if message["revision"] != self.revision or (not stopping and self.leases):
                     return UNAVAILABLE
                 retry = self.paused and (stopping or self.controlled)
@@ -508,7 +507,11 @@ class Screen:
                         pass
                 await self.revoke_viewers()
                 # A work lease needs independent confirmation from its owner.
-                if not await self.stop_work(reset_terminal=reset_terminal):
+                # Signal all supervisors before waiting for a stalled toolkit.
+                # Keep the fence until its outstanding readback has settled too.
+                work_stopped = await self.stop_work(reset_terminal=reset_terminal)
+                await self.drain_application()
+                if not work_stopped:
                     return dict(UNAVAILABLE, reason='stop_unconfirmed')
                 if not self.desktop:
                     return dict(UNAVAILABLE, screen=self.state)
