@@ -137,6 +137,7 @@ class Screen:
         try:
             desktop = Desktop()
             async with asyncio.timeout(5):
+                await self.pool.prepare()
                 await desktop.start()
         except (OSError, TimeoutError, ValueError):
             if desktop:

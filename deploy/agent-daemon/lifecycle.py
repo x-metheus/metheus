@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import subprocess
 
 
 def setting(name, default):
@@ -14,6 +15,15 @@ def setting(name, default):
     return int(raw)
 
 
+def warm_fonts():
+    # On a fresh volume, racing Openbox instances can each rebuild the same
+    # font cache and exhaust their startup deadline. This is best effort.
+    try:
+        subprocess.run(["fc-list"], timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 class ScreenPool:
     def __init__(self, clock):
         self.clock = clock
@@ -23,6 +33,12 @@ class ScreenPool:
         self.closing = 0
         self.idle = {}
         self.waiting = {}
+        self.fonts = None
+
+    async def prepare(self):
+        if self.fonts is None:
+            self.fonts = asyncio.create_task(asyncio.to_thread(warm_fonts))
+        await asyncio.shield(self.fonts)
 
     def protect(self, screen):
         timer = self.idle.pop(screen, None)
