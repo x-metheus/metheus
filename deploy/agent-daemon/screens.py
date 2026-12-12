@@ -1,6 +1,7 @@
 """Private v1 Bot Computer peer. Each Bot owns one independent X session."""
 
 import asyncio
+from contextlib import suppress
 import ctypes
 import json
 import os
@@ -312,7 +313,81 @@ class Screen:
         self.controlled = False
         self.fencing = False
         self.jobs = set()
+        self.listeners = {}
+        self.listener_startup = None
         self.cleanup_uncertain = False
+
+    @staticmethod
+    async def stop_listener(process):
+        # Both modes own one process. Even a suspended or busy application
+        # must stop without cooperation. Drain any rejected startup output.
+        process.stdin.close()
+        with suppress(ProcessLookupError):
+            process.kill()
+        async with asyncio.timeout(1):
+            await process.stdout.read()
+            await process.wait()
+
+    async def loopback(self, message, reader):
+        # Called under the Bot lock. No shell, executable, arguments or env
+        # from a job. Only the image worker can outlive the screen.
+        fields = {'version', 'bot', 'revision', 'op', 'port'}
+        if message['op'] in ('serve', 'wsgi'):
+            fields.add('cwd')
+        if message.keys() != fields:
+            return UNAVAILABLE
+        port = message['port']
+        if type(port) is not int or not 1024 <= port <= 65535:
+            return UNAVAILABLE
+        process = self.listeners.get(port)
+        if process and process.returncode is not None:
+            del self.listeners[port]
+            process = None
+        if message['op'] == 'unserve':
+            if not process:
+                return self.status(result=dict(kind='shell', exit_code=1, output='No such listener for this Bot'))
+            await self.stop_listener(process)
+            del self.listeners[port]
+            output = 'Stopped'
+        else:
+            if process:
+                return self.status(result=dict(kind='shell', exit_code=1, output='Already serving'))
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, '-I', '-S', str(Path(__file__).with_name('loopback.py')),
+                env={'LANG': 'C.UTF-8'}, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+
+            async def ready():
+                if await process.stdout.read(6) != b'ready\n':
+                    return False
+                # The application has to relinquish the acknowledgement pipe.
+                return message['op'] != 'wsgi' or not await process.stdout.read(1)
+
+            self.listener_startup = asyncio.create_task(ready())
+            disconnected = asyncio.create_task(reader.read(1))
+            try:
+                if reader.at_eof() or self.fencing:
+                    return UNAVAILABLE
+                request = dict(op=message['op'], cwd=message['cwd'], port=port, parent=os.getpid())
+                process.stdin.write(json.dumps(request).encode() + b'\n')
+                await asyncio.wait((self.listener_startup, disconnected), timeout=3,
+                                   return_when=asyncio.FIRST_COMPLETED)
+                if disconnected.done() or reader.at_eof() or self.fencing or self.listener_startup.cancelled():
+                    return UNAVAILABLE
+                if not self.listener_startup.done() or not self.listener_startup.result():
+                    error = ('Check wsgi.py, project directory, port and Linux isolation support'
+                             if message['op'] == 'wsgi' else 'Check project directory and port')
+                    return self.status(result=dict(kind='shell', exit_code=1, output=error))
+                self.listeners[port] = process
+            finally:
+                disconnected.cancel()
+                self.listener_startup.cancel()
+                await asyncio.gather(self.listener_startup, disconnected, return_exceptions=True)
+                self.listener_startup = None
+                if port not in self.listeners:
+                    await self.stop_listener(process)
+            output = f'Serving on 127.0.0.1:{port}'
+        return UNAVAILABLE if self.fencing else self.status(result=dict(kind='shell', exit_code=0, output=output))
 
     async def work(self, message, reader):
         if 'path' in message and foreign_download(self.bot, Path(message['path'])):
@@ -462,6 +537,10 @@ class Screen:
         if revision == self.revision or (not stopping and not self.paused):
             return UNAVAILABLE
         self.fencing = True
+        # Startup holds the Bot lock. Interrupt a pending launch before waiting
+        # for it, without touching already independent services.
+        if self.listener_startup:
+            self.listener_startup.cancel()
         self.pool.protect(self)
         for task in self.web_work:
             task.cancel()
@@ -605,6 +684,8 @@ class Screen:
                 if op == "open" and not self.desktop and await self.pool.reserve(self):
                     await self.open()
                 return self.status()
+            if op in ('serve', 'wsgi', 'unserve'):
+                return await self.loopback(message, reader)
             if op in ("thumbnail", "frame"):
                 if not self.desktop or self.state != "active":
                     return UNAVAILABLE
@@ -718,6 +799,8 @@ async def serve(listener, *, clock=None):
                 # executor still owns those terminals until server shutdown.
                 for screen in tuple(screens.values()):
                     async with screen.lock:
+                        for process in screen.listeners.values():
+                            await screen.stop_listener(process)
                         if screen.desktop:
                             await screen.close('lost')
         shutdown = asyncio.Event()

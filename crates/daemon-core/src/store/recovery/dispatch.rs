@@ -252,7 +252,11 @@ impl Store {
             Work::Read(_) | Work::Attach(_) => return Ok(None),
             Work::Write(_) => "bot_computer_write",
             Work::Edit(_) => "bot_computer_edit",
-            Work::Shell(_) | Work::Install { .. } => "bot_computer_shell",
+            Work::Shell(_)
+            | Work::Install { .. }
+            | Work::Serve { .. }
+            | Work::Wsgi { .. }
+            | Work::Unserve { .. } => "bot_computer_shell",
         };
         let arguments =
             serde_json::to_value(work).map_err(|error| DispatchError::storage(error.into()))?;
