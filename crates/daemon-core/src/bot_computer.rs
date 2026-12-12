@@ -1,7 +1,8 @@
 //! Private, local Bot Computer executor. A deployment declaration enables probing only.
 //! With `METHEUS_BOT_COMPUTER=official`, `METHEUS_BOT_COMPUTER_SOCKET` names an
 //! absolute Unix socket in a daemon-owned directory inaccessible to desktop processes.
-//! Each connection exchanges one newline-delimited JSON request and reply. Both carry
+//! Except for a socket-bound live viewer, each connection exchanges one
+//! newline-delimited JSON request and reply. Both carry
 //! `version: 1` and the daemon-selected `bot` UUID. `op: "probe"` must never start or
 //! observe a desktop. Reply with `status: "paused"`, `"temporarily_unavailable"` or
 //! `"available"`. Available replies must include a `revision` UUID unique to the
@@ -24,6 +25,7 @@
 //! On resume drain human input before replying `available` with the new revision.
 
 mod control;
+mod viewer;
 pub use control::{Action, ControlError, Controls};
 
 use serde::{Deserialize, Serialize};
@@ -143,7 +145,6 @@ impl BotComputer {
 
     /// Read one bounded frame. A preview must never create or recover a screen.
     pub async fn thumbnail(&self, bot: Uuid) -> Result<String, BotComputerStatus> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
         let unavailable = BotComputerStatus::TemporarilyUnavailable;
         let observation = self.screen_request(bot, "thumbnail").await?;
         let jpeg = observation
@@ -152,10 +153,7 @@ impl BotComputer {
                 observation.screen == Some(ScreenState::Active) && jpeg.len() <= 60 * 1024
             })
             .ok_or(unavailable)?;
-        let bytes = STANDARD.decode(&jpeg).map_err(|_| unavailable)?;
-        let reader =
-            image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
-        if reader.into_dimensions().ok() != Some((320, 200)) {
+        if jpeg_dimensions(&jpeg) != Some((320, 200)) {
             return Err(unavailable);
         }
         Ok(jpeg)
@@ -226,6 +224,14 @@ impl BotComputer {
     }
 }
 
+fn jpeg_dimensions(jpeg: &str) -> Option<(u32, u32)> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let bytes = STANDARD.decode(jpeg).ok()?;
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
+        .into_dimensions()
+        .ok()
+}
+
 #[cfg(unix)]
 async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Option<Reply> {
     use std::time::Duration;
@@ -234,7 +240,11 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
 
     // Bound the entire exchange, including connect and partial or unterminated responses.
     // Desktop startup has its own five-second deadline. Keep short observations bounded.
-    let seconds = if request["op"] == "open" { 6 } else { 1 };
+    let seconds = match request["op"].as_str() {
+        Some("open") => 6,
+        Some("thumbnail") => 2,
+        _ => 1,
+    };
     tokio::time::timeout(Duration::from_secs(seconds), async {
         let mut stream = UnixStream::connect(socket).await.ok()?;
         stream

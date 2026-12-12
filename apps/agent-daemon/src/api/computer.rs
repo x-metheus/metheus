@@ -28,6 +28,7 @@ pub(super) fn routes() -> Router<Daemon> {
         .route("/bots/{bot}/computer/control", get(connect).post(change))
         .route("/bots/{bot}/computer/open", post(open))
         .route("/bots/{bot}/computer/thumbnail", get(thumbnail))
+        .route("/bots/{bot}/computer/watch", get(watch))
 }
 
 async fn open(
@@ -68,6 +69,19 @@ async fn thumbnail(
         Err(status) => (status, None),
     };
     Ok(Json(BotScreenPreview { bot_computer, jpeg }))
+}
+
+async fn watch(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+) -> Result<Response, ApiError> {
+    if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
+        return Err(BOT_NOT_FOUND);
+    }
+    // This connection never enters the controller registry. The paired SSE
+    // middleware drops its body (and private viewer socket) on revocation.
+    let frames = daemon.computer.watch_screen(bot);
+    Ok(Sse::new(frames.map(sse_event)).into_response())
 }
 
 async fn connect(

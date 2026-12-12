@@ -118,6 +118,40 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.clock.advance(1)
         self.assertNotEqual((await self.wait_screen(b, 'idle'))['revision'], rb)
 
+    async def test_live_frames_require_a_current_viewer_and_disconnect_releases_capacity(self):
+        import base64
+        import io
+        from PIL import Image
+
+        await self.start(idle_seconds=12, limit=1)
+        a, b = identifier(), identifier()
+        ra = await self.open(a)
+        rb = (await self.request(b))['revision']
+        lease = identifier()
+        self.assertNotIn('jpeg', await self.request(a, 'frame', ra, lease=lease))
+        async with asyncio.timeout(10):
+            reader, writer = await asyncio.open_unix_connection(self.path, limit=2**21)
+            self.addCleanup(writer.close)
+
+            async def send(op, **fields):
+                message = dict(version=1, bot=a, revision=ra, lease=lease, op=op, **fields)
+                writer.write(json.dumps(message).encode() + b'\n')
+                return json.loads(await reader.readline())
+
+            retained = await send('retain', kind='viewer', stream=True)
+            self.assertEqual(retained['screen'], 'active')
+            self.clock.advance(60)
+            self.assertEqual((await self.request(b, 'open', rb))['screen'], 'queued')
+            frame = await send('frame')
+            self.assertEqual((frame['bot'], frame['revision']), (a, ra))
+            with Image.open(io.BytesIO(base64.b64decode(frame['jpeg']))) as image:
+                self.assertEqual(image.size, (1280, 800))
+                image.load()
+            writer.close()
+            await writer.wait_closed()
+            self.assertEqual((await self.wait_screen(b, 'active'))['revision'], rb)
+            self.assertNotIn('jpeg', await self.request(a, 'frame', ra, lease=lease))
+
     async def test_retained_activity(self):
         await self.start(idle_seconds=12)
         bot = identifier()
