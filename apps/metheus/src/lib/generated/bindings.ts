@@ -19,7 +19,7 @@ export const commands = {
 	previewDaemonAttachment: (scope: ConnectionScope, path: string, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<AttachmentPreview>, ShellError>(__TAURI_INVOKE("preview_daemon_attachment", { scope, path, cancellationId }, options)),
 	/**  Download a complete attachment in Rust and save it to Downloads. */
 	downloadDaemonAttachment: (scope: ConnectionScope, request: AttachmentDownload, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<string>, ShellError>(__TAURI_INVOKE("download_daemon_attachment", { scope, request, cancellationId }, options)),
-	/**  Stream Conversation or Conversation Sync events for a registered request. */
+	/**  Stream paired events for a registered request. */
 	streamDaemonEvents: (handle: CancellationHandle, request: StreamRequest, frames: Channel<StreamFrame>, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("stream_daemon_events", { handle, request, frames }, options)),
 	/**  Release the next frame only after the WebView has processed this delivery. */
 	acknowledgeDaemonStream: (handle: CancellationHandle, sequence: number, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("acknowledge_daemon_stream", { handle, sequence }, options)),
@@ -838,7 +838,7 @@ export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_key
 	target: string,
 } } | { code: "shell_mcp_callback_failed" } | { code: "shell_mcp_callback_limit" } | { code: "shell_notification_failed" } | { code: "shell_application_menu_failed" };
 
-/**  One delivery on a Conversation or Conversation Sync stream. */
+/**  One scoped delivery on a paired daemon stream. */
 export type StreamFrame = {
 	connectionGeneration: ConnectionGeneration,
 	sequence: number,
