@@ -327,6 +327,16 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       await act(async () => { image.dispatchEvent(new browser.PointerEvent("pointerdown", { bubbles: true, clientX: 330, clientY: 220, button: 0 })); });
       expect(posts.at(-1)).toEqual({ connection, revision, action: "event", event: { kind: "button", pressed: true, button: 1, x: 640, y: 200 } });
       const keyboard = document.querySelector("textarea")!;
+      // Happy DOM does not emulate WebKit's conversion of typed spaces to
+      // non-breaking spaces in a nowrap textarea. Guard the override as well.
+      expect(keyboard.classList.contains("whitespace-pre-wrap")).toBe(true);
+      for (const text of [" ", "  ", "\u00a0"]) {
+        await act(async () => {
+          keyboard.value = text;
+          keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, data: text }));
+        });
+        expect(posts.at(-1)).toEqual({ connection, revision, action: "input", text });
+      }
       await act(async () => {
         keyboard.value = "中文English";
         keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, data: keyboard.value }));

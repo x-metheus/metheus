@@ -94,7 +94,8 @@ export function ScreenInputSurface({ jpeg, actual, send, disconnect }: Props) {
       src={`data:image/jpeg;base64,${jpeg}`} onError={disconnect}
       onContextMenu={event => event.preventDefault()} onPointerMove={pointer} onPointerDown={pointer} onPointerUp={pointer}
       onPointerCancel={disconnect} onLostPointerCapture={() => { if (buttons.current.size) disconnect(); }} />
-    <textarea ref={keyboard} className="sr-only" aria-label={translate(locale, "botScreen.title")}
+    {/* Override sr-only's nowrap so WebKit preserves typed spaces as U+0020. */}
+    <textarea ref={keyboard} className="sr-only whitespace-pre-wrap" aria-label={translate(locale, "botScreen.title")}
       autoComplete="off" autoCapitalize="off" spellCheck={false} onKeyDown={key} onKeyUp={key}
       onBlur={() => {
         for (const code of keys.current) send({ action: "event", event: { kind: "key", code, pressed: false } });
