@@ -1,0 +1,93 @@
+# Bot Computer release checks
+
+Use synthetic data and disposable profiles throughout. Follow [deployment and recovery](README.md) for ordinary operation and [source and notice requirements](notices/SOURCES.md) before redistribution. A passing image suite covers the Linux container and the paired protocol. Record each native client separately.
+
+## Recorded results
+
+These results identify the tested revisions. The three desktop platforms have different coverage. The full native workflow remains unverified on the final candidate.
+
+### Linux ARM64 container
+
+The official Dockerfile produced the following local images with Docker Engine 27.5.1. Both use the same optimized daemon (SHA-256 `c38007f6e5ab030bc7dbfab045d03038600cff8070bb32779db9813e11fb5371`), Chromium `156.0.8078.149-1~deb12u1`, mise `2026.3.10`, uv `0.11.1` and CPython `3.13.12`. The second revision changes only the tool notices and source information. No image was published.
+
+| Source | Image ID (SHA-256) | Observed result |
+| --- | --- | --- |
+| `be44b56d` | `11b13c3492bc100035eee29ac370c5a8c2629f0a4f73f901d1e088ac8c93594d` | Offline work, pairing and chat through graphical loss, protected Vault dispatch, restart, upgrade, downgrade refusal, credential deletion, sign-out and cold rollback passed. |
+| `c9c82105` | `815acebe0c534a9eaf49e264c03542ac16a02ce8a7293fa001e391d928185104` | Three-client recovery, 16 lifecycle and nine automation cases, concurrent windows, help, counted submission, both Takeover directions, Scheduled Run and the paired report and loopback workflow passed. Verified 358 Debian packages, 329 normal registry dependencies, three MPL archives and a 1,304-package tool lockfile union. A separate cold browser shortcut probe failed three times with HTTP 503 on key release. |
+
+The upgrade source was a local schema-10 test image `c061e57f7449feecb8985290ff7ccd6283673b59012f127a522e336958351753` assembled with the old release binary, matching executor files and cached Debian and runtime inputs. During development against an earlier offline candidate, one cold restore timed out waiting for the Chromium account title. The cause was not established. A repeat and the official `be44b56d` run restored the account and bookmark.
+
+The `c9c82105` default-capacity sample ran on Linux 6.18 with two shared vCPUs and 8,406,220,800 bytes of VM memory. Both cold desktops produced a first frame in 357 ms. With two viewers, the five-second sample used 0.489 cores and transmitted 889 KiB/s in aggregate. The first safe control frames arrived in 68 and 77 ms, re-entry took 99 ms and peak memory was 676.2 MiB. Twenty simultaneous input rounds completed. Use these measurements with the [multi-run results](screen-capacity.md). Earlier runs under heavy competing compilation experienced missed frames and unconfirmed stops. The default is two active screens with 900 seconds of continuous idle time before normal reclamation.
+
+### Client evidence at `ceef2fef`
+
+| Platform | Tested scope and outcome |
+| --- | --- |
+| Linux x86_64 | Metheus 0.1.0, protocol 10, Tauri 2.12.5, WebKitGTK 2.54.3, Docker 29.10.1, Chromium `156.0.8078.149-1~deb12u1`. The official image was `ce8f0702d3bd14fd6b3306c62363da3a8d74add4c59889858316d3ba99e094e1`. A native test build passed pairing, viewing, input and handback. Two extended runs lost control opening cold Chromium with `Ctrl+Alt+B`. With Chromium already open, approvals, loopback start and stop, download, multiword terminal inspection, attachment preview and save, switching to an ordinary daemon and clearing frames passed. The two daemons used one port sequentially. Installation, update and simultaneous live switching remain untested. |
+| macOS 26.6.2 ARM64 | Tauri 2.12.5 with system WKWebView and a disposable native IPC harness against offline ARM64 image `e742b7ddb1d73ef68da0976c1b92b9fab06f8e00e5c461bda0c479470f4103e2`. Terminal UTF-8, Chromium download, approved file inspection, attachment bytes, loopback service, connection replacement, revocation and an untrusted CA were exercised. Separate per-character and mixed requests intermittently lost or duplicated Chinese text. The visible app and IME were not exercised. |
+| Windows | No native Windows host was available for this workflow. Compilation, Vault CI and ordinary local pairing checks do not establish graphical support. WebView2 pairing to the container, input, download, service, switching and handback remain untested. |
+
+The drawer and IPC subset passed 67 tests with Bun 1.4.5. The paired Conversation suite at `75ad36fd` passed the ordinary and marker-only daemon and lost-executor cases with a deterministic provider. These checks cover disabled states, tool availability and stale data separately from the native runs. Repeat on the release revision before claiming platform parity.
+
+## Reproduce the image checks
+
+Use a local Docker Engine with Linux user namespaces, cgroup v2 with `memory.peak`, loopback port publication, OpenSSL with `req -addext`, Python 3.9+ with Pillow and an idle host. Run serially from the repository root. Build for the host CPU. Building requires network access. Use a trusted, clean checkout and keep the generated profile outside the build context. The predecessor for this migration test is a graphical schema-10, protocol-10 test build from `9fe1f29ed7e8035011c31e4b19beb02fb095a437`. Retain the old source and image with release evidence. If the commit is available locally, build it in a separate exported source directory.
+
+```sh
+scratch=$(mktemp -d)
+mkdir "$scratch/old"
+git archive 9fe1f29ed7e8035011c31e4b19beb02fb095a437 | tar -xf - -C "$scratch/old"
+previous=metheus-acceptance:previous
+candidate="metheus-acceptance:$(git rev-parse --short HEAD)"
+docker build -f "$scratch/old/deploy/agent-daemon/Dockerfile" -t "$previous" "$scratch/old"
+docker build -f deploy/agent-daemon/Dockerfile -t "$candidate" .
+python3 deploy/agent-daemon/browser-seccomp.py > "$scratch/browser.json"
+python3 -B deploy/agent-daemon/acceptance.py "$previous" "$candidate" "$scratch/browser.json"
+```
+
+If the old image is already available, set `previous` to its local name and skip exporting and rebuilding it. The suite resolves both images to IDs and stops on the first failure. It creates temporary keys, volumes and containers. Do not supply production mounts. `test.py`, `test_screen_recovery.py` and `measure_screens.py` publish HTTPS only to a random host loopback port. The remaining container checks use `--network=none`. No native display, trust-store changes, real provider or external login is needed. On interruption identify any leftover resources by their unique names before removing them.
+
+| Check | Required observation |
+| --- | --- |
+| `test_notices.py` | Desktop UID can read project, Debian, Rust, tool and Python materials. Verify MPL archives against the index. Compare the indexes with the locked inputs when updating dependencies. |
+| `test_work.py` | Offline Python and project install, shared CLI identity in independent terminals, refresh, logout, expiry, command restrictions and process cleanup. |
+| `test_upgrade.py` | Pair once, save settings, use a generated Vault value at a loopback HTTP endpoint and check model and Conversation redaction. Seed a file, CLI, browser login and bookmark. Restart, stop and copy the three volumes separately, replace the image and check all state. Verify actual Chromium renderer UID, namespaces, capabilities, seccomp and XCB. |
+| Same upgrade run | The old binary refuses the migrated database. Reopen the candidate, delete the credential and sign out of the CLI and site. Recreate with the same volumes. The original handle cannot reach the endpoint, both logins stay cleared and the bookmark still works. Restore the earlier copies with the old image and verify the original credentials in isolation. This deliberate downgrade probe belongs only in disposable tests. |
+| `test.py` | HTTPS authentication, paired streaming, real chat while a display is lost, isolation, single writer, restart and replacement. |
+| `test_lifecycle.py`, `test_automation.py`, `test_concurrency.py` | Idle reclamation with independent HTTP service survival, delayed responses, concurrent windows, account changes, native dialogs, interrupted input and counted effects. The lifecycle test advances a controlled clock. |
+| `test_takeover.py` | Cold help, watching, two-way concurrent work, one recorded submission, simultaneous controllers on different screens, disconnect, re-entry, stale input and handback rejection. A webhook Run already in the model loses both tool discovery and direct observation on Takeover. Verify download, file inspection, attachment bytes and a local service. |
+| `test_screen_recovery.py` | Lose a paused display after disconnect. With both seats watched, explicit reopen waits. Release one viewer, verify a new grant and frame without repeating the open, reject old input and return control. |
+| `measure_screens.py` | Two seats by default, 20 input rounds, queue admission and re-entry. Save the final `complete` record and every failure. See [sizing](screen-capacity.md) for CPU, memory, bandwidth and latency interpretation. |
+
+The paired tests use a local scripted model. Keep the complementary native proxy, daemon and localized drawer checks. Run from a development checkout with its normal dependencies installed.
+
+```sh
+cargo test --locked -p metheus-agent-daemon --no-default-features --test conversation -- bot_computer:: computer_control:: scheduled_control::
+bun --cwd=apps/metheus test tests/scheduled-tasks-language.test.tsx tests/daemon-ipc.test.ts
+```
+
+The Conversation tests cover ordinary and marker-only daemons, a disappearing executor, permission checks and effects that need reconciliation after handback. Some Linux cases require the [separate executor fixtures](README.md#verify-a-build). Record skipped tests. The component tests exercise English, Simplified Chinese, Traditional Chinese and Japanese, connection changes and stale-frame rejection.
+
+## Native desktop rehearsal
+
+Use one disposable OS account per platform with a fresh Metheus profile, empty keychain and no real provider settings. Record OS, architecture, client revision, WebView version, Docker Engine, image ID and protocol. On Linux use a private desktop session with Secret Service, D-Bus and WebKitGTK. On macOS use an unlocked test login and WKWebView. On Windows use a disposable VM or test account with WebView2 and Credential Manager. A build or local pairing smoke alone cannot verify this workflow.
+
+On the Docker host, set `address`, `tls` and the reviewed seccomp path as in [First start](README.md#first-start). Use a private reachable address and a valid certificate for the DNS name. Use isolated storage and restrict egress. Reserve a fresh instance for each client. The model fixture listens only on container loopback. Leave its terminal running.
+
+```sh
+docker run -d --rm --name metheus-acceptance \
+  --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+  --security-opt "seccomp=$scratch/browser.json" --shm-size 256m \
+  -p "$address:8443:8443" --mount "type=bind,src=$tls,dst=/home/daemon/tls,readonly" \
+  -v /home/daemon/.metheus -v /home/daemon/.config/metheus -v /home/desktop \
+  -e OPENAI_BASE_URL=http://127.0.0.1:5800/v1 "$candidate"
+docker exec metheus-acceptance pair-device 'Disposable desktop'
+docker exec -i -u nobody -w / metheus-acceptance python3 -Iu - --desktop-fixture < deploy/agent-daemon/test_takeover.py
+```
+
+1. Pair the normal client over private HTTPS with the one-time code. In this isolated fixture only, choose OpenAI, `gpt-4.1-mini` and the literal test marker `fixture-provider-key`. This value only satisfies the local script. Never supply an actual key. Use a fresh Bot. Confirm that the drawer shows idle before opening and that simply watching does not pause work.
+2. Send one message asking to “Download the report on the Bot Computer, inspect it, attach it here, then serve and read the local project.” The fixture scripts one turn, with up to ten minutes per model step. Approve only the expected Bot Computer actions. Chromium opens `/page` at `127.0.0.1:5800`, checks the synthetic demo identity and downloads `report.txt`. Confirm `cat` targets that download and the attachment is offered to the same Conversation. Save it and verify the UTF-8 bytes of `Metheus-418-核对` with no trailing newline.
+3. Check the approved creation of `projects/public/index.html` and `http.server start 18081` in `projects/public`. The next Chromium page inside the Bot Screen must show `Metheus-loopback` at `http://127.0.0.1:18081/`. No port for that service should be published. Wait for the final reply and the fixture's success line. The service lives until explicitly stopped or this container is removed.
+4. Take control and wait for the fresh private frame. Switch to the terminal, run `cat` on the approved download path and check its contents. Type `printf '%s' 'metheus-测试' | od -An -tx1` one character at a time, then repeat with a single committed string. Both must yield `6d 65 74 68 65 75 73 2d e6 b5 8b e8 af 95`. Check ordinary spaces and local IME composition separately. Close without handback, confirm the visible pause, reconnect and explicitly hand back. Verify a new observation before any repeat action.
+5. Repeat the help, simultaneous control, two-account and interrupted submission checks with `test_takeover.py` and `test_concurrency.py` on the same build. Record separately which interactions also ran via the native UI. Switch the open viewer to an ordinary standalone Agent Daemon using a fresh test home. Confirm a disabled entry with explanation, no retained preview or frame and the same ordinary tools. Check the four Display Languages. Repeat a connection change during an active stream and while a thumbnail is pending. Confirm that an untrusted certificate and a revoked device cannot reconnect.
+6. Stop the disposable container with `docker stop -t 30 metheus-acceptance`. Its anonymous volumes are removed on exit. Discard the disposable account and test certificates. Keep only sanitized measurements, versions, outcomes and the steps that failed or were skipped.
