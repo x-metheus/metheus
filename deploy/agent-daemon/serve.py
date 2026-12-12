@@ -28,9 +28,10 @@ def start_executor():
         desktop = "/home/desktop"
         settings = ("METHEUS_BOT_SCREEN_IDLE_SECONDS", "METHEUS_BOT_SCREEN_LIMIT")
         worker = subprocess.Popen(
-            [sys.executable, "-I", str(Path(__file__).with_name("screens.py")), str(listener.fileno())],
+            [sys.executable, "-I", str(Path(__file__).with_name("screens.py")), str(listener.fileno()),
+             '--shutdown-on-eof'],
             user=12001, group=12001, extra_groups=[], pass_fds=(listener.fileno(),),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             env={"HOME": desktop, "USER": "desktop", "LOGNAME": "desktop", "LANG": "C.UTF-8",
                  "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash",
                  **{key: os.environ[key] for key in settings if key in os.environ}},
@@ -78,12 +79,21 @@ def serve():
                 child.returncode = os.waitstatus_to_exitcode(status)
                 sys.exit(f"{child.args[0]} exited unexpectedly ({child.returncode})")
     finally:
+        # PID 1 no longer has permission to signal the desktop UID. EOF on
+        # this inherited pipe requests a clean profile flush before shutdown.
+        if worker and worker.stdin:
+            worker.stdin.close()
         if proxy is not None and proxy.poll() is None:
             proxy.terminate()
             proxy.wait()
         if daemon.poll() is None:
             daemon.terminate()
             daemon.wait()
+        if worker and worker.returncode is None:
+            try:
+                worker.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                print('Bot Computer shutdown incomplete', file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -14,9 +14,10 @@ import uuid
 # Isolated mode (-I) excludes even the image's read-only script directory.
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+from browser import BrowserView, Chromium
 from lifecycle import ScreenPool
 
-
+CHROMIUM = Chromium()
 UNAVAILABLE = {"status": "temporarily_unavailable"}
 DISPLAY_HELPER = str(Path(__file__).with_name("display.py"))
 
@@ -37,6 +38,7 @@ class Desktop:
         self.application_worker = None
         self.input_unsettled = False
         self.elements = secrets.token_hex(16)
+        self.browser = None
 
     async def launch(self, *args, output=False, stdin=None):
         return await asyncio.create_subprocess_exec(
@@ -52,9 +54,7 @@ class Desktop:
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
         try:
-            # Concurrent cold desktops can both be populating font caches.
-            # Terminal readiness already runs inside the bounded startup.
-            async with asyncio.timeout(None if op == "terminal" else 0.8):
+            async with asyncio.timeout(0.8):
                 output, _ = await helper.communicate(text)
             if helper.returncode:
                 raise OSError("Cannot query display")
@@ -128,9 +128,14 @@ class Desktop:
         # windows. Starting xterm from its startup hook avoids an unfocused client.
         self.services.append(await self.launch(
             "openbox", "--startup", "xterm -title Terminal -geometry 96x32 -e /bin/bash"))
-        await self.display("terminal")
+        self.shortcuts = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'terminal', output=True)
+        self.services.append(self.shortcuts)
+        if await self.shortcuts.stdout.readline() != b'ready\n':
+            raise OSError('Terminal unavailable')
 
     async def close(self):
+        if self.browser:
+            await self.browser.close()
         # Disconnect only this display's clients. Independent services on the
         # shared account must not be killed by UID or program name.
         for service in self.services:
@@ -147,7 +152,8 @@ class Desktop:
 
 
 class Screen:
-    def __init__(self, pool):
+    def __init__(self, pool, bot):
+        self.bot = bot
         self.pool = pool
         self.lock = asyncio.Lock()
         self.revision = str(uuid.uuid4())
@@ -195,8 +201,36 @@ class Screen:
         self.state = "active"
         for service in desktop.services:
             asyncio.create_task(self.watch(desktop, service))
+        asyncio.create_task(self.shortcuts(desktop))
+
+    async def shortcuts(self, desktop):
+        while await desktop.shortcuts.stdout.readline():
+            revision = self.revision
+            async with self.lock:
+                if self.desktop is not desktop or self.fencing or revision != self.revision:
+                    continue
+                if self.paused and not self.controlled:
+                    continue
+                try:
+                    await self.open_browser('about:blank')
+                except OSError:
+                    if not self.fencing:
+                        await desktop.launch(sys.executable, '-I', DISPLAY_HELPER, 'browser-unavailable')
+                finally:
+                    self.pool.activity(self)
+
+    async def open_browser(self, url):
+        desktop = self.desktop
+        if desktop.browser and desktop.browser.lost:
+            await desktop.browser.close()
+            desktop.browser = None
+        if not desktop.browser:
+            desktop.browser = BrowserView(CHROMIUM, desktop, self.bot, lambda: self.pool.activity(self))
+        await desktop.browser.open(url)
 
     def status(self, **fields):
+        if self.desktop and self.desktop.browser:
+            fields['browser'] = self.desktop.browser.status
         result = dict(fields, status="paused" if self.paused else "available",
                       revision=self.revision, screen=self.state, application=True)
         if self in self.pool.waiting:
@@ -213,6 +247,8 @@ class Screen:
         self.pool.protect(self)
         if self.desktop:
             self.desktop.cancel_application()
+            if self.desktop.browser:
+                self.desktop.browser.blocked = True
         try:
             async with self.lock:
                 if message["revision"] != self.revision or (not stopping and self.leases):
@@ -222,16 +258,24 @@ class Screen:
                 self.revoke_viewers()
                 self.controlled = False
                 self.revision = revision
-                # The lock drains this peer's input and observation helpers.
                 # A work lease needs independent confirmation from its owner.
                 if not self.desktop or self.desktop.input_unsettled:
                     return UNAVAILABLE
-                await self.desktop.display("drain")
+                browser = self.desktop.browser
+                if browser and browser.writer:
+                    # The live GTK process runs the same X release and focus
+                    # check in order with UI delivery, within the stop deadline.
+                    browser.blocked = True
+                    await browser.drain(revision, release=True)
+                else:
+                    await self.desktop.display('drain')
                 if any(s.returncode is not None for s in self.desktop.services):
                     await self.close("lost")
                     return UNAVAILABLE
                 if self.leases:
                     return UNAVAILABLE
+                if browser:
+                    browser.blocked = False
                 if stopping:
                     self.controlled = True
                     return dict(status="stopped", revision=revision, screen=self.state,
@@ -260,7 +304,11 @@ class Screen:
                 text = message.get("text")
                 if not self.controlled or not isinstance(text, str) or not text or "\0" in text:
                     return UNAVAILABLE
+                if self.desktop.browser and self.desktop.browser.lost:
+                    return UNAVAILABLE
                 await self.desktop.display("input", text.encode())
+                if self.desktop.browser:
+                    await self.desktop.browser.drain(self.revision)
                 return dict(status="delivered", revision=self.revision)
             if op == "release":
                 lease = str(uuid.UUID(message["lease"]))
@@ -299,7 +347,7 @@ class Screen:
                 await self.close("idle")
                 return self.status()
             application = op in ('controls', 'type_text', 'click', 'screenshot')
-            if (not application and op not in ('open', 'windows')) or (op != 'open' and self.state == 'lost'):
+            if (not application and op not in ('open', 'windows', 'browser')) or (op != 'open' and self.state == 'lost'):
                 return UNAVAILABLE
             if not self.desktop:
                 if not await self.pool.reserve(self):
@@ -314,6 +362,11 @@ class Screen:
                             any(s.returncode is not None for s in self.desktop.services)):
                         return UNAVAILABLE
                     return self.status(**result)
+                if op == 'browser' and not self.fencing:
+                    try:
+                        await self.open_browser(message.get('url', 'about:blank'))
+                    except (OSError, ValueError):
+                        return dict(UNAVAILABLE, browser='unavailable')
                 if op == "windows" and not self.fencing:
                     titles = await self.desktop.display("windows")
                     return UNAVAILABLE if self.fencing else self.status(windows=titles)
@@ -334,7 +387,7 @@ async def serve(listener, *, clock=None):
             if message["version"] != 1 or not isinstance(message["op"], str):
                 return
             if bot not in screens:
-                screens[bot] = Screen(pool)
+                screens[bot] = Screen(pool, bot)
             try:
                 reply = await screens[bot].dispatch(message, reader)
             except (OSError, ValueError):
@@ -348,7 +401,14 @@ async def serve(listener, *, clock=None):
             writer.close()
 
     async with await asyncio.start_unix_server(handle, sock=listener) as server:
-        await server.serve_forever()
+        if '--shutdown-on-eof' not in sys.argv:
+            await server.serve_forever()
+        shutdown = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        loop.add_reader(0, shutdown.set)
+        await shutdown.wait()
+        loop.remove_reader(0)
+    await CHROMIUM.shutdown()
 
 
 if __name__ == "__main__":

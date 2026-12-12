@@ -47,17 +47,35 @@ def held():
             yield X.ButtonRelease, button
 
 
-if sys.argv[1] == "terminal":
-    while not foreground() or not list(titles()):
-        time.sleep(0.01)
-elif sys.argv[1] == "drain":
+def drain():
     for event, detail in held():
         xtest.fake_input(connection, event, detail)
     connection.sync()
     target = foreground()
-    if not target or list(held()) or target != foreground():
+    if target and not list(held()) and target == foreground():
+        return target
+    return None
+
+
+operation = sys.argv[1] if __name__ == '__main__' else None
+if operation == "terminal":
+    while not foreground() or not list(titles()):
+        time.sleep(0.01)
+    for mask in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
+        root.grab_key(connection.keysym_to_keycode(ord('b')), X.ControlMask | X.Mod1Mask | mask,
+                      False, X.GrabModeAsync, X.GrabModeAsync)
+    connection.sync()
+    print('ready', flush=True)
+    while True:
+        if connection.next_event().type == X.KeyPress:
+            print('browser', flush=True)
+elif operation == 'browser-unavailable':
+    from tkinter import messagebox
+    messagebox.showerror('Chromium', 'Browser unavailable. Check the container sandbox and profile.')
+elif operation == "drain":
+    if not drain():
         sys.exit(1)
-elif sys.argv[1] == "thumbnail":
+elif operation == "thumbnail":
     import base64
     import io
     from PIL import Image
@@ -71,5 +89,5 @@ elif sys.argv[1] == "thumbnail":
         if output.tell() > 45 * 1024:
             sys.exit(1)
         print(json.dumps(base64.b64encode(output.getvalue()).decode("ascii")))
-elif sys.argv[1] == "windows":
+elif operation == "windows":
     print(json.dumps(list(titles())))
