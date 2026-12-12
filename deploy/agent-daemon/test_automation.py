@@ -139,6 +139,12 @@ PY'''
         self.assertEqual((await self.request(bot))['screen'], 'idle')
 
     async def test_busy_terminal_receives_committed_text_before_enter(self):
+        await self.check_committed_text('printf %s metheus-测试 > ~/webkit-result', 'metheus-测试')
+
+    async def test_busy_terminal_receives_a_mixed_commit_in_order(self):
+        await self.check_committed_text(["printf %s '7-A  测试 文字 B|' >> ~/webkit-result"], '7-A  测试 文字 B|')
+
+    async def check_committed_text(self, commits, expected):
         await self.start()
         bot, control = identifier(), identifier()
         revision = await self.open(bot)
@@ -148,13 +154,13 @@ PY'''
         self.addCleanup(receipt.unlink, missing_ok=True)
         terminal = int(subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowpid'],
                                                env=os.environ | terminals()[0]))
-        for char in 'printf %s metheus-测试 > ~/webkit-result':
-            if char == '测':
+        for text in commits:
+            if '测' in text:
                 # Simulate a busy terminal while the X server continues processing input.
                 os.kill(terminal, signal.SIGSTOP)
                 wake = asyncio.get_running_loop().call_later(.25, os.kill, terminal, signal.SIGCONT)
                 self.addCleanup(wake.cancel)
-            result = await self.request(bot, 'input', control, text=char)
+            result = await self.request(bot, 'input', control, text=text)
             self.assertEqual(result['status'], 'delivered', result)
         for pressed in (True, False):
             event = dict(kind='key', code='Enter', pressed=pressed)
@@ -165,7 +171,7 @@ PY'''
         async with asyncio.timeout(2):
             while not receipt.exists() or not receipt.stat().st_size:
                 await asyncio.sleep(.01)
-        self.assertEqual(receipt.read_bytes(), 'metheus-测试'.encode())
+        self.assertEqual(receipt.read_bytes(), expected.encode())
 
     async def test_exiting_the_terminal_does_not_lose_the_desktop(self):
         await self.start()
