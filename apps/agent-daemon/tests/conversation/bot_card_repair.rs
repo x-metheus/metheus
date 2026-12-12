@@ -102,9 +102,18 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
         "Recorded"
     );
     assert_eq!(std::fs::read_to_string(log).unwrap(), "x");
-    let history = daemon.read(&client, id).await;
-    assert_eq!(history["messages"].as_array().unwrap().len(), 2);
-    assert!(!history.to_string().contains("DynamicString"));
+    let snapshot = daemon.snapshot(&client, id).await;
+    let timeline = super::timeline_items(&snapshot);
+    // The completed operation retains its approval. Presentation attempts have no entries.
+    assert_eq!(
+        timeline
+            .iter()
+            .map(|item| item["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["message", "approval", "message"]
+    );
+    assert_eq!(timeline[1]["approval"]["tool"], "shell");
+    assert!(!snapshot.to_string().contains("DynamicString"));
     assert!(provider.calls.is_empty());
     daemon.stop().await;
 }

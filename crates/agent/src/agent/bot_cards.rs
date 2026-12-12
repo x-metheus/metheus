@@ -261,8 +261,7 @@ fn show_card(
     calls: Query<&CallOf>,
     turns: Query<(&TurnOf, &Turn), Without<TurnOutcome>>,
     access: ReplyAccess,
-    bots: Query<&BotAgent>,
-    deliveries: Query<&TurnDelivery>,
+    (bots, deliveries): (Query<&BotAgent>, Query<&TurnDelivery>),
     (recall, runtime, wake): (Option<Res<RecallResource>>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
