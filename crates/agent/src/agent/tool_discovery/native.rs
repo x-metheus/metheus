@@ -43,6 +43,7 @@ impl Native {
         }
     }
 
+    /// Keywords and multi-word aliases share the same lexical matching rules.
     pub(in crate::agent) fn aliases(mut self, aliases: &'static [&'static str]) -> Self {
         self.aliases = aliases;
         self

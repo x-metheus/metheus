@@ -9,10 +9,8 @@ async fn lookup(
     id: &str,
     args: Value,
 ) -> (ProviderCall, Value) {
-    call.tools(&[(id, "tool_search", args)]).await;
-    let next = provider.next().await;
+    let (next, result) = super::scheduled_tasks::discovery::search(provider, call, id, args).await;
     assert!(!next.body.to_string().contains(CREDENTIAL));
-    let result = serde_json::from_str(latest_result(&next)).unwrap();
     (next, result)
 }
 

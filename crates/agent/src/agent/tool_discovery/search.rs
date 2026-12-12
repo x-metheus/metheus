@@ -1,8 +1,12 @@
 //! Selection uses the entire eligible set. Ordering and truncation affect presentation only.
 
+use std::cmp::Reverse;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use super::History;
 
 const MAX_RESULTS: usize = 5;
 const SUMMARY_BYTES: usize = 96;
@@ -45,13 +49,34 @@ pub(super) enum Selection<'a> {
 enum Match {
     Name,
     Capability,
+    Mention(Reverse<usize>),
     Partial,
+}
+
+// Chinese phrases and app names can be adjacent without separators. Preserve
+// English word boundaries so that, for example, `task` does not match `tasks`.
+fn mention_length(query: &str, phrase: &str) -> Option<usize> {
+    if phrase.is_empty() {
+        return None;
+    }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    query
+        .match_indices(phrase)
+        .any(|(start, _)| {
+            !(phrase.starts_with(word) && query[..start].ends_with(word)
+                || phrase.ends_with(word) && query[start + phrase.len()..].starts_with(word))
+        })
+        .then(|| phrase.chars().count())
 }
 
 impl Candidate<'_> {
     fn matches(self, query: &str) -> Option<Match> {
-        let name = self.name.to_lowercase().replace('_', " ");
-        if self.name.eq_ignore_ascii_case(query) || name == query {
+        if query.is_empty() {
+            return Some(Match::Partial);
+        }
+        let registered = self.name.to_lowercase();
+        let name = registered.replace('_', " ");
+        if registered == query || name == query {
             return Some(Match::Name);
         }
         if self
@@ -60,6 +85,16 @@ impl Candidate<'_> {
             .any(|alias| alias.eq_ignore_ascii_case(query))
         {
             return Some(Match::Capability);
+        }
+        let longest = self
+            .aliases
+            .iter()
+            .filter_map(|alias| mention_length(query, &alias.to_lowercase()))
+            .chain(mention_length(query, &registered))
+            .chain(mention_length(query, &name))
+            .max();
+        if let Some(length) = longest {
+            return Some(Match::Mention(Reverse(length)));
         }
         let text = format!("{name} {} {}", self.summary, self.aliases.join(" ")).to_lowercase();
         if query.len() >= 4
@@ -91,6 +126,7 @@ impl Search {
     pub(super) fn select<'a>(
         &self,
         eligible: impl Iterator<Item = Candidate<'a>>,
+        history: &History,
     ) -> Selection<'a> {
         let query = self.query.trim().to_lowercase();
         let mut matches: Vec<_> = eligible
@@ -113,7 +149,7 @@ impl Search {
         if !self.summaries_only
             && let [(kind, candidate)] = matches.as_slice()
             && candidate.source == Source::Builtin
-            && (*kind != Match::Partial || self.target.is_some())
+            && (matches!(kind, Match::Name | Match::Capability) || self.target.is_some())
         {
             return Selection::Load(*candidate);
         }
@@ -122,7 +158,9 @@ impl Search {
         } else {
             "ambiguous"
         };
-        matches.sort_unstable_by_key(|(kind, c)| (*kind, c.source, c.target));
+        matches.sort_unstable_by_key(|(kind, c)| {
+            (*kind, history.rank(c.source, c.target), c.source, c.target)
+        });
         let candidates: Vec<_> = matches
             .iter()
             .take(MAX_RESULTS)

@@ -1,4 +1,5 @@
 //! Tool Visibility belongs to a Rig turn, including turns without a Bot reply.
+//! Only successful discovery identifiers live as long as the Agent.
 
 mod mcp;
 mod native;
@@ -34,6 +35,7 @@ pub(super) fn install(app: &mut App) {
         mcp::search,
     )
     .add_observer(mcp::searched)
+    .register_required_components::<Agent, History>()
     .register_required_components::<Turn, Visibility>()
     .configure_sets(AgentPass, Eligibility.in_set(PrepareSystems::Edit))
     .add_systems(AgentPass, prepare.after(Eligibility).in_set(PrepareSystems::Edit));
@@ -44,10 +46,32 @@ struct Definition {
     deferred: Option<Arc<ToolDefinition>>,
 }
 
+type ToolId = (Source, String);
+
+#[derive(Component, Default)]
+struct History(Vec<ToolId>);
+
+impl History {
+    fn rank(&self, source: Source, target: &str) -> usize {
+        self.0
+            .iter()
+            .position(|(s, id)| *s == source && id == target)
+            .unwrap_or(self.0.len())
+    }
+
+    fn record(&mut self, id: &ToolId) {
+        // Keep a small working set so both storage and tie-breaking stay bounded.
+        const CAPACITY: usize = 8;
+        self.0.retain(|old| old != id);
+        self.0.truncate(CAPACITY - 1);
+        self.0.insert(0, id.clone());
+    }
+}
+
 #[derive(Component, Default)]
 pub(super) struct Visibility {
     eligible: Vec<Definition>,
-    loaded: BTreeMap<(Source, String), u64>,
+    loaded: BTreeMap<ToolId, u64>,
     remaining: u64,
 }
 
@@ -105,6 +129,7 @@ impl Visibility {
         &mut self,
         query: &Search,
         access: &ToolAccess,
+        history: &mut History,
         directory: &[mcp::Entry<'_>],
     ) -> Value {
         let eligible = self
@@ -120,13 +145,14 @@ impl Visibility {
                 aliases: native.aliases,
                 mcp: None,
             });
-        match query.select(eligible.chain(directory.iter().map(mcp::Entry::candidate))) {
+        let candidates = eligible.chain(directory.iter().map(mcp::Entry::candidate));
+        match query.select(candidates, history) {
             Selection::NoMatch => query.target.as_deref()
                 .and_then(|target| mcp::index_status(target, directory))
                 .unwrap_or_else(|| json!({"status":"no_match", "hint":"Try another name or remove a selector."})),
             Selection::Reply(reply) => reply,
             Selection::Load(candidate) => {
-                let status = self.load_native(candidate.target, access);
+                let status = self.load_native(candidate.target, access, history);
                 let mut result =
                     json!({"status":status,"source":candidate.source,"target":candidate.target});
                 if matches!(status, Load::BudgetExhausted) {
@@ -137,7 +163,7 @@ impl Visibility {
         }
     }
 
-    fn load_native(&mut self, name: &str, access: &ToolAccess) -> Load {
+    fn load_native(&mut self, name: &str, access: &ToolAccess, history: &mut History) -> Load {
         let Some(tool) = self
             .eligible
             .iter()
@@ -149,11 +175,11 @@ impl Visibility {
             let serialized = serde_json::to_string(definition).expect("serialize Rig tool");
             memory::definition_tokens(&serialized)
         });
-        self.load(Source::Builtin, name, cost)
+        self.load(Source::Builtin, name, cost, history)
     }
 
     // Only the first accepted load can spend budget or contribute to Agent history.
-    fn load(&mut self, source: Source, target: &str, cost: u64) -> Load {
+    fn load(&mut self, source: Source, target: &str, cost: u64, history: &mut History) -> Load {
         let std::collections::btree_map::Entry::Vacant(slot) =
             self.loaded.entry((source, target.to_owned()))
         else {
@@ -163,6 +189,7 @@ impl Visibility {
             return Load::BudgetExhausted;
         };
         self.remaining = remaining;
+        history.record(slot.key());
         slot.insert(cost);
         Load::Loaded
     }
@@ -171,7 +198,15 @@ impl Visibility {
 #[derive(SystemParam)]
 pub(super) struct Discovery<'w, 's> {
     calls: Query<'w, 's, (Option<&'static CallOf>, &'static mut Decision)>,
-    agents: Query<'w, 's, (&'static ActiveTurn, &'static ToolAccess)>,
+    agents: Query<
+        'w,
+        's,
+        (
+            &'static ActiveTurn,
+            &'static ToolAccess,
+            &'static mut History,
+        ),
+    >,
     turns: Query<'w, 's, (&'static TurnOf, &'static mut Visibility), Without<TurnOutcome>>,
 }
 
@@ -183,8 +218,8 @@ impl Discovery<'_, '_> {
         entry: &'static str,
         name: &str,
     ) {
-        self.resolve(call, agent, entry, |state, access| {
-            match state.load_native(name, access) {
+        self.resolve(call, agent, entry, |state, access, history| {
+            match state.load_native(name, access, history) {
                 Load::Loaded | Load::AlreadyLoaded => {
                     ToolResult::success(format!("{name} is available for this Turn.").into()).into()
                 }
@@ -201,7 +236,7 @@ impl Discovery<'_, '_> {
         call: Entity,
         agent: Entity,
         entry: &'static str,
-        complete: impl FnOnce(&mut Visibility, &ToolAccess) -> Outcome,
+        complete: impl FnOnce(&mut Visibility, &ToolAccess, &mut History) -> Outcome,
     ) {
         let Ok((origin, mut decision)) = self.calls.get_mut(call) else {
             return;
@@ -210,13 +245,13 @@ impl Discovery<'_, '_> {
             return;
         }
         let outcome = if let Some(&CallOf(turn)) = origin
-            && let Ok((active, access)) = self.agents.get(agent)
+            && let Ok((active, access, mut history)) = self.agents.get_mut(agent)
             && active.turn() == turn
             && access.allows(entry)
             && let Ok((&TurnOf(owner), mut state)) = self.turns.get_mut(turn)
             && owner == agent
         {
-            complete(&mut state, access)
+            complete(&mut state, access, &mut history)
         } else {
             Outcome::refused("Tool discovery requires an active turn.")
         };

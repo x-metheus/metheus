@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn search(
+pub(crate) async fn search(
     provider: &mut Provider,
     call: ProviderCall,
     id: &str,
@@ -11,6 +11,58 @@ pub(super) async fn search(
     let next = provider.next().await;
     let result = tool_json(&next);
     (next, result)
+}
+
+pub(crate) async fn web_choices(
+    provider: &mut Provider,
+    call: ProviderCall,
+    id: &str,
+    first: &str,
+) -> ProviderCall {
+    let (next, result) = search(
+        provider,
+        call,
+        id,
+        json!({"query":"web","source":"builtin"}),
+    )
+    .await;
+    assert_eq!(result["status"], "ambiguous");
+    assert_eq!(result["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(result["candidates"][0]["target"], first, "{id}");
+    next
+}
+
+#[tokio::test]
+async fn tool_discovery_history_is_local_to_each_scheduled_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let db = dir.path().join("runs/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let webhook = webhooks::Webhook::create(&daemon, &client, id, &mut provider).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Find web search.").await);
+    let call = provider.next().await;
+    let (call, _) = search(&mut provider, call, "root", json!({"query":"web_search"})).await;
+    let call = web_choices(&mut provider, call, "root_rank", "web_search").await;
+    chat_reply(call, &mut stream, "Found it.").await;
+    let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
+    for build in [1, 2] {
+        webhook
+            .accept(&daemon, &client, &json!({"build":build}))
+            .await;
+        let run = provider.next().await;
+        let run = web_choices(&mut provider, run, "new_run", "web_fetch").await;
+        let (run, _) = search(&mut provider, run, "load", json!({"query":"web_search"})).await;
+        let run = web_choices(&mut provider, run, "run_rank", "web_search").await;
+        reply(run, "Build checked.").await;
+        assert_eq!(
+            scheduled_result(&mut events).await["text"],
+            "Build checked."
+        );
+    }
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -173,6 +225,13 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
     );
     let first = provider.next().await;
     let root = discover_in_chat(&mut provider, first).await;
+    let (root, _) = search(
+        &mut provider,
+        root,
+        "root_web",
+        json!({"query":"web_search"}),
+    )
+    .await;
     let prompt = "Check service availability";
     root.tools(&[(
         "delegate",
@@ -180,7 +239,8 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
         json!({"description":"Research", "prompt":prompt}),
     )])
     .await;
-    let (root, mut child) = provider.delegated_calls(prompt).await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    let mut child = web_choices(&mut provider, child, "child_rank", "web_fetch").await;
     assert!(tool_definition(&root, TOOL).is_some());
     assert!(tool_definition(&child, TOOL).is_none());
     for name in [
@@ -200,6 +260,7 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
         }
         child = next;
     }
+    let root = web_choices(&mut provider, root, "root_rank", "web_search").await;
     chat_reply(root, &mut stream, "Research started.").await;
     let mut events = daemon
         .events(&client, bot_id(&bot), stream.cursor.unwrap())

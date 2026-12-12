@@ -99,8 +99,9 @@ pub(super) fn search(
 ) {
     let agent = called.agent;
     let Some(registry) = registry.filter(|_| called.args.source != Some(Source::Builtin)) else {
-        discovery.resolve(called.call, agent, SEARCH, |state, access| {
-            ToolResult::success(state.search(&called.args, access, &[]).to_string().into()).into()
+        discovery.resolve(called.call, agent, SEARCH, |state, access, history| {
+            let result = state.search(&called.args, access, history, &[]);
+            ToolResult::success(result.to_string().into()).into()
         });
         return;
     };
@@ -138,25 +139,30 @@ pub(super) fn searched(
         return;
     };
     commands.entity(ready.entity).remove::<Done<Lookup>>();
-    discovery.resolve(ready.entity, lookup.agent, SEARCH, |state, access| {
-        let Some(directory) = &lookup.directory else {
-            return Outcome::refused(
-                "The local MCP directory is unavailable. Retry or specify source builtin.",
-            );
-        };
-        if lookup.scope != scopes.for_call(ready.entity, lookup.agent) {
-            return Outcome::refused("Tool discovery scope changed.");
-        }
-        let Some(apps) = directory.current() else {
-            return Outcome::refused("MCP connections changed. Search again.");
-        };
-        let entries = if access.allows(CALL) && state.eligible.iter().any(|d| d.native.name == CALL)
-        {
-            apps.iter().flat_map(Entry::for_app).collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let result = state.search(&lookup.query, access, &entries);
-        ToolResult::success(result.to_string().into()).into()
-    });
+    discovery.resolve(
+        ready.entity,
+        lookup.agent,
+        SEARCH,
+        |state, access, history| {
+            let Some(directory) = &lookup.directory else {
+                return Outcome::refused(
+                    "The local MCP directory is unavailable. Retry or specify source builtin.",
+                );
+            };
+            if lookup.scope != scopes.for_call(ready.entity, lookup.agent) {
+                return Outcome::refused("Tool discovery scope changed.");
+            }
+            let Some(apps) = directory.current() else {
+                return Outcome::refused("MCP connections changed. Search again.");
+            };
+            let entries =
+                if access.allows(CALL) && state.eligible.iter().any(|d| d.native.name == CALL) {
+                    apps.iter().flat_map(Entry::for_app).collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+            let result = state.search(&lookup.query, access, history, &entries);
+            ToolResult::success(result.to_string().into()).into()
+        },
+    );
 }
