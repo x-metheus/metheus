@@ -29,6 +29,46 @@ async fn linux_executor_artifact() {
     artifact_flow(&db, Path::new(&socket), None).await;
 }
 
+#[tokio::test]
+#[ignore = "run deploy/agent-daemon/test_work.py IMAGE --conversation with an isolated image"]
+async fn linux_shared_login_keeps_project_work_in_its_own_conversation() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let socket = std::env::var_os("METHEUS_TEST_WORK_SOCKET").unwrap();
+    let mut provider = Provider::start().await;
+    let daemon = start(&db, &provider, Path::new(&socket)).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    for (bot, project, task, other) in [
+        (&a, "A", "invoice-381", "receipt-927"),
+        (&b, "B", "receipt-927", "invoice-381"),
+    ] {
+        let id = bot_id(bot);
+        let mut events = daemon.events(&client, id, 0).await;
+        let request =
+            format!("Run deskcheck task for {task} in projects/{project} on the Bot Computer.");
+        let mut stream = ReplyStream::new(daemon.send(&client, id, &request).await);
+        let first = provider.next().await;
+        let loaded = load_native(&mut provider, first, SHELL).await;
+        let args = json!({"command":"deskcheck task", "cwd":format!("projects/{project}")});
+        tool(loaded, 1, SHELL, args).await;
+        decide(&daemon, id, &mut events, SHELL, "approve").await;
+        let call = provider.next().await;
+        assert!(latest_result(&call).contains(&format!("alex compact {project} fresh")));
+        let messages = call.body["messages"].to_string();
+        assert!(messages.contains(task));
+        assert!(!messages.contains(other));
+        assert!(!messages.contains("deskcheck-secret-"));
+        chat_reply(call, &mut stream, task).await;
+    }
+    let first = daemon.read(&client, bot_id(&a)).await;
+    assert!(!first["messages"].to_string().contains("receipt-927"));
+    daemon.stop().await;
+}
+
 async fn artifact_flow(db: &Path, socket: &Path, executor: Option<&Executor>) {
     let mut provider = Provider::start().await;
     let daemon = start(db, &provider, socket).await;
@@ -75,6 +115,15 @@ async fn artifact_flow(db: &Path, socket: &Path, executor: Option<&Executor>) {
             executor.reply.lock().unwrap()["result"] = output;
         }
         let loaded = load_native(&mut provider, call, name).await;
+        if name == SHELL {
+            let instructions = tool_definition(&loaded, SHELL).unwrap()["description"]
+                .as_str()
+                .unwrap();
+            assert!(instructions.contains("CLI sign-ins"));
+            assert!(instructions.contains("Verify the account"));
+            assert!(instructions.contains("Takeover"));
+            assert!(instructions.contains("fresh session"));
+        }
         tool(loaded, index + 1, name, args.clone()).await;
         let event = if name == READ {
             let input = tokio::select! {
