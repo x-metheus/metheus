@@ -28,6 +28,11 @@ use super::{
 };
 
 mod application;
+pub(super) mod browser;
+
+pub(super) fn is_computer_tool(name: &str) -> bool {
+    name == WINDOWS || is_application(name) || browser::contains(name)
+}
 pub(super) use application::{CLICK, SCREENSHOT, TYPE_TEXT, is_application};
 
 pub(super) const WINDOWS: &str = "bot_computer_windows";
@@ -41,6 +46,7 @@ pub(super) struct Access {
     pub(super) revision: Uuid,
     pub(super) control: Uuid,
     pub(super) application: bool,
+    pub(super) browser: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -75,6 +81,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
         .register_required_components::<Turn, Observations>()
         .add_systems(AgentPass, protect_results.in_set(GateSystems::After));
     application::register(app);
+    browser::register(app);
     Native::shared(
         Loading::Deferred,
         WINDOWS,
@@ -86,7 +93,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
 
 const UNAVAILABLE: &str =
     "Bot Computer unavailable or session changed. Do not retry on another computer.";
-const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. Do not retry on another computer.";
+const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. For an uncertain submission, ask before repeating. Do not retry on another computer.";
 const DENIED: &str = "Bot Computer observation refused. Do not retry on another computer.";
 
 #[derive(SystemParam)]
@@ -231,7 +238,7 @@ fn protect_results(
             let expired = |part: &UserContent| {
                 part.as_tool_result().is_some_and(|result| {
                     let name = result.name.as_str();
-                    ((name == WINDOWS || is_application(name)) && stale.contains(&&result.call))
+                    (is_computer_tool(name) && stale.contains(&&result.call))
                         || (name == SCREENSHOT
                             && result
                                 .content

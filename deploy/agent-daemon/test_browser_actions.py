@@ -44,6 +44,7 @@ def action(screen, op, **args):
 
 def exercise():
     a, b = Screen('A'), Screen('B')
+    assert a.call('probe').get('browser_actions') is True
     opened = action(a, 'web_open', url=BASE + '/A')
     page = opened['page']
     assert opened['url'] == BASE + '/A'

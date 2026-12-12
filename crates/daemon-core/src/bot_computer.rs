@@ -25,6 +25,7 @@
 //! On resume drain human input before replying `available` with the new revision.
 
 mod application;
+pub mod browser;
 pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 mod viewer;
@@ -72,6 +73,9 @@ struct Observation {
     windows: Option<Vec<String>>,
     #[serde(default)]
     application: bool,
+    #[serde(default)]
+    browser_actions: bool,
+    web: Option<browser::Output>,
     controls: Option<Vec<serde_json::Value>>,
     screenshot: Option<String>,
     effect: Option<InputEffect>,
@@ -251,6 +255,10 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
         Some("screenshot") => (10, 5 * 1024 * 1024),
         Some("controls" | "type_text" | "click") => (10, 1024 * 1024),
         Some("open") => (6, 64 * 1024),
+        Some(
+            "web_open" | "web_pages" | "web_read" | "web_fill" | "web_upload" | "web_click"
+            | "web_download",
+        ) => (20, 1024 * 1024),
         Some("thumbnail") => (2, 64 * 1024),
         _ => (1, 64 * 1024),
     };

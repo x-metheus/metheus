@@ -183,6 +183,7 @@ impl Visibility {
     pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
         self.computer.filter(|access| {
             (!super::bot_computer::is_application(name) || access.application)
+                && (!super::bot_computer::browser::contains(name) || access.browser)
                 && self.loaded.contains_key(&(Source::Builtin, name.into()))
         })
     }
@@ -190,13 +191,15 @@ impl Visibility {
     pub(super) fn update_computer(&mut self, access: Option<super::bot_computer::Access>) {
         let name = super::bot_computer::WINDOWS;
         if self.computer != access {
-            self.reconcile(|tool| tool != name && !super::bot_computer::is_application(tool));
+            self.reconcile(|tool| !super::bot_computer::is_computer_tool(tool));
             self.computer = access;
         }
         self.eligible.retain(|d| {
             (access.is_some() || d.native.name != name)
                 && (access.is_some_and(|a| a.application)
                     || !super::bot_computer::is_application(d.native.name))
+                && (access.is_some_and(|a| a.browser)
+                    || !super::bot_computer::browser::contains(d.native.name))
         });
     }
 

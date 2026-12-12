@@ -272,7 +272,9 @@ class Screen:
         if self.desktop and self.desktop.browser:
             fields['browser'] = self.desktop.browser.status
         result = dict(fields, status="paused" if self.paused else "available",
-                      revision=self.revision, screen=self.state, application=True)
+                      revision=self.revision, screen=self.state, application=True,
+                      browser_actions=not self.desktop or not self.desktop.browser or
+                      self.desktop.browser.status not in ('lost', 'unavailable'))
         if self in self.pool.waiting:
             result.update(screen="queued", reason="screen_limit")
         return result
