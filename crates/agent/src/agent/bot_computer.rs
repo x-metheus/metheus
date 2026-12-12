@@ -4,6 +4,7 @@ use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_daemon_core::{
     approvals::{Check, Proposal, ReviewArguments, Source},
+    attachments::Stored,
     bot_computer::BotComputer,
     store::Store,
 };
@@ -24,13 +25,19 @@ use super::{
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     recovery::Journal,
+    staged_reply::StagedReply,
     tool_discovery::{Loading, Native, Visibility},
 };
 
 mod application;
+pub(super) mod work;
 pub(super) use application::{CLICK, SCREENSHOT, TYPE_TEXT, is_application};
 
 pub(super) const WINDOWS: &str = "bot_computer_windows";
+
+pub(super) fn is_computer_tool(name: &str) -> bool {
+    name == WINDOWS || is_application(name) || work::operation(name).is_some()
+}
 
 #[derive(Resource)]
 pub(super) struct Computer(pub(super) BotComputer);
@@ -74,6 +81,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
         .add_observer(observed)
         .register_required_components::<Turn, Observations>()
         .add_systems(AgentPass, protect_results.in_set(GateSystems::After));
+    work::install(app);
     application::register(app);
     Native::shared(
         Loading::Deferred,
@@ -134,7 +142,10 @@ fn called<T: application::Operation>(
             .while_running(access.bot, access.control, attempt)
             .await
         {
-            Some(result) => result,
+            Some(result) => result.map(|content| Observed {
+                content,
+                attachment: None,
+            }),
             None => {
                 computer.wait_for_handback(access.bot).await;
                 Err(INTERRUPTED)
@@ -157,20 +168,27 @@ fn called<T: application::Operation>(
 
 struct Observation {
     access: Access,
-    result: Result<ToolResultContent, &'static str>,
+    result: Result<Observed, &'static str>,
+}
+
+struct Observed {
+    content: ToolResultContent,
+    attachment: Option<Stored>,
 }
 
 fn observed(
     ready: On<Add<Done<Observation>>>,
-    calls: Query<(&CallOf, &Done<Observation>, &ToolRequest), Without<Outcome>>,
-    mut turns: Query<(&mut Visibility, &mut Observations), Without<TurnOutcome>>,
+    mut calls: Query<(&CallOf, &mut Done<Observation>, &ToolRequest), Without<Outcome>>,
+    mut turns: Query<(&mut Visibility, &mut Observations, &Turn, &TurnOf), Without<TurnOutcome>>,
+    mut staged: Query<&mut StagedReply>,
     computer: Res<Computer>,
     mut commands: Commands,
 ) {
-    let Ok((&CallOf(turn), Done(observation), request)) = calls.get(ready.entity) else {
+    let Ok((&CallOf(turn), mut done, request)) = calls.get_mut(ready.entity) else {
         return;
     };
-    let Ok((mut visibility, mut observations)) = turns.get_mut(turn) else {
+    let observation = &mut done.0;
+    let Ok((mut visibility, mut observations, turn, &TurnOf(agent))) = turns.get_mut(turn) else {
         return;
     };
     let outcome = if visibility.computer_access(request.call.function.name.as_str())
@@ -183,12 +201,36 @@ fn observed(
         visibility.update_computer(None);
         Outcome::refused(INTERRUPTED)
     } else {
-        match &observation.result {
-            Ok(content) => {
+        match &mut observation.result {
+            Ok(result) => {
+                if let Some(file) = result.attachment.take() {
+                    let stage = |staged: &mut StagedReply| {
+                        staged.attach_computer_file(
+                            turn.index,
+                            file,
+                            computer.0.clone(),
+                            observation.access,
+                        )
+                    };
+                    let attached = if let Ok(mut reply) = staged.get_mut(agent) {
+                        stage(&mut reply)
+                    } else {
+                        let mut reply = StagedReply::new(turn.index);
+                        let attached = stage(&mut reply);
+                        commands.entity(agent).insert(reply);
+                        attached
+                    };
+                    if !attached {
+                        commands
+                            .entity(ready.entity)
+                            .insert(Outcome::refused("Reply attachment limit reached."));
+                        return;
+                    }
+                }
                 observations
                     .0
                     .push((request.call.id.clone(), observation.access));
-                ToolResult::success(content.clone().into()).into()
+                ToolResult::success(result.content.clone().into()).into()
             }
             Err(message) => {
                 visibility.update_computer(None);
@@ -231,7 +273,7 @@ fn protect_results(
             let expired = |part: &UserContent| {
                 part.as_tool_result().is_some_and(|result| {
                     let name = result.name.as_str();
-                    ((name == WINDOWS || is_application(name)) && stale.contains(&&result.call))
+                    (is_computer_tool(name) && stale.contains(&&result.call))
                         || (name == SCREENSHOT
                             && result
                                 .content

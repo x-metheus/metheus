@@ -23,6 +23,7 @@ mod tests;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectScope {
     Daemon,
+    BotComputer,
     Desktop {
         device: Uuid,
     },
@@ -63,6 +64,14 @@ pub(super) fn effect_key(
     // MCP tool's arguments, even if its name matches a built-in operation.
     if let Some(fields) = arguments.as_object_mut() {
         match scope {
+            EffectScope::BotComputer if operation == "bot_computer_shell" => {
+                if fields
+                    .get("cwd")
+                    .is_some_and(|cwd| cwd.is_null() || cwd == ".")
+                {
+                    fields.remove("cwd");
+                }
+            }
             EffectScope::Desktop { .. } => {
                 fields.remove("device");
             }
@@ -284,6 +293,7 @@ pub(crate) fn completed_effect_labels(receipts: Vec<EffectReceipt>) -> Vec<Strin
         .map(|receipt| {
             let scope = match receipt.effect.scope {
                 EffectScope::Daemon => "Agent Daemon",
+                EffectScope::BotComputer => "Bot Computer",
                 EffectScope::Desktop { .. } => "paired desktop",
                 EffectScope::Mcp { .. } => "MCP connection",
                 EffectScope::Http { .. } => "HTTP destination",
