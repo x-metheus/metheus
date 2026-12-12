@@ -245,9 +245,19 @@ pub(super) fn submit(
         }
         record_provenance(&mut provenance, id, component, initial, edit, scope);
     }
-    if let Some((check, path)) =
-        checks::failed_response_check(button, DataScope::new(&filled, scope.item))
-    {
+    // A field may depend on another submitted value. Evaluate after all edits
+    // are applied, and report the field that owns the check.
+    let data = DataScope::new(&filled, scope.item);
+    for (id, component) in &fields {
+        if let Some((check, _)) = checks::failed_response_check(component, data) {
+            return Err(ValidationError::new(
+                Problem::CardCheckFailed,
+                format!("Bot Card field {id} failed check {check}."),
+            )
+            .at(format!("action.values.{id}")));
+        }
+    }
+    if let Some((check, path)) = checks::failed_response_check(button, data) {
         let field = path.and_then(|path| {
             fields.iter().find_map(|(&id, &component)| {
                 let binding = binding(component)?;

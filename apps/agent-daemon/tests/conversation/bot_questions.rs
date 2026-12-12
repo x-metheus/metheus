@@ -602,6 +602,56 @@ async fn free_text_and_an_optional_answer_race_in_commit_order_after_restart() {
 }
 
 #[tokio::test]
+async fn field_checks_apply_only_to_the_selected_decision_even_without_button_checks() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("checks/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Edit project.").await);
+    let mut form = super::bot_cards::fixture("independent forms");
+    for (field, button) in [(1, 2), (4, 5)] {
+        let checks = form["components"][button]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("@checks")
+            .unwrap();
+        form["components"][field]["properties"]["@checks"] = checks;
+    }
+    provider
+        .next()
+        .await
+        .tools(&[("project", "show_card", form)])
+        .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "project", "staged");
+    call.finish().await;
+    let reply = event(&mut stream, "committed").await;
+    let surface = &reply["cards"][0]["id"];
+    let mut action: Value =
+        serde_json::from_str(include_str!("../fixtures/bot-card-action.json")).unwrap();
+    action["action"]["surfaceId"] = surface.clone();
+    let mut body = json!({"requestId":Uuid::new_v4(),"card":{"messageId":reply["id"],"cardId":surface},"action":action});
+    let submit = |body: &Value| answer(&client, &daemon, id, SETTINGS_TOKEN, body).send();
+    body["action"]["action"]["metadata"]["extensions"]["metheus"]["values"]["name"] = json!("   ");
+    let rejected = submit(&body).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let problem = rejected.json::<Value>().await.unwrap();
+    assert_eq!(problem["code"], "card_check_failed");
+    assert_eq!(problem["field"], "action.values.name");
+    body["action"]["action"]["metadata"]["extensions"]["metheus"]["values"]["name"] =
+        json!("Orion");
+    let receipt = accepted(submit(&body).await.unwrap()).await;
+    assert_eq!(
+        receipt["cardResponse"]["enteredValues"],
+        json!({"name":{"value":"Orion"}})
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn independent_forms_deliver_only_the_submitted_decision_to_the_bot_and_paired_client() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
