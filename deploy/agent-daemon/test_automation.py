@@ -8,6 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
+
+from Xlib import X, display
 
 from test_application import GTK
 from test_lifecycle import SessionTest, identifier
@@ -147,15 +150,29 @@ PY'''
     async def check_committed_text(self, commits, expected):
         await self.start()
         bot, control = identifier(), identifier()
+        before = terminals()
         revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
         stopped = await self.request(bot, 'stop', revision, next_revision=control)
         self.assertEqual(stopped['status'], 'stopped')
+        stale = await self.request(bot, 'input', revision, text='过期')
+        self.assertEqual(stale['status'], 'temporarily_unavailable')
+        # A paste that takes either selection would evict the existing owner.
+        with patch.dict(os.environ, env):
+            connection = display.Display()
+        self.addCleanup(connection.close)
+        owner = connection.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+        selections = [connection.intern_atom(name) for name in ('PRIMARY', 'CLIPBOARD')]
+        for selection in selections:
+            owner.set_selection_owner(selection, X.CurrentTime)
+        connection.sync()
         receipt = Path('webkit-result')
         self.addCleanup(receipt.unlink, missing_ok=True)
         terminal = int(subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowpid'],
-                                               env=os.environ | terminals()[0]))
+                                               env=os.environ | env))
+        wake = None
         for text in commits:
-            if '测' in text:
+            if not text.isascii() and wake is None:
                 # Simulate a busy terminal while the X server continues processing input.
                 os.kill(terminal, signal.SIGSTOP)
                 wake = asyncio.get_running_loop().call_later(.25, os.kill, terminal, signal.SIGCONT)
@@ -172,6 +189,8 @@ PY'''
             while not receipt.exists() or not receipt.stat().st_size:
                 await asyncio.sleep(.01)
         self.assertEqual(receipt.read_bytes(), expected.encode())
+        for selection in selections:
+            self.assertEqual(connection.get_selection_owner(selection), owner)
 
     async def test_exiting_the_terminal_does_not_lose_the_desktop(self):
         await self.start()
