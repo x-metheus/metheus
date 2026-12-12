@@ -247,6 +247,17 @@ async fn handback_protects_completed_uploads_even_with_new_handles_in_the_same_t
     );
     document["element"] = json!(element);
     document["path"] = json!("projects/demo/bill.txt");
+    let mut call = call;
+    for (field, changed) in [("url", "https://other.test/form"), ("account", "other")] {
+        let mut wrong = document.clone();
+        wrong[field] = json!(changed);
+        call.tools(&[(field, UPLOAD, wrong)]).await;
+        call = tokio::select! {
+            _ = pending(&mut events) => panic!("an observation for demo cannot authorize another {field}"),
+            response = provider.next() => response,
+        };
+        assert!(call.last_message().to_string().contains("Inspect"));
+    }
     call.tools(&[("repeat", UPLOAD, document)]).await;
     let repeat = pending(&mut events).await;
     assert_eq!(repeat["outcomeUnknown"], true, "{repeat}");

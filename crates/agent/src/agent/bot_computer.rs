@@ -126,7 +126,15 @@ const DENIED: &str = "Bot Computer observation refused. Do not retry on another 
 #[derive(SystemParam)]
 struct Origin<'w, 's> {
     agents: Query<'w, 's, (Option<&'static BotAgent>, Option<&'static SpawnedBy>)>,
-    calls: Query<'w, 's, (&'static CallOf, Option<&'static UserMessageOrigin>)>,
+    calls: Query<
+        'w,
+        's,
+        (
+            &'static CallOf,
+            Option<&'static UserMessageOrigin>,
+            &'static ToolRequest,
+        ),
+    >,
     turns: Query<
         'w,
         's,
@@ -143,14 +151,20 @@ impl Origin<'_, '_> {
         agent: Entity,
         name: &str,
     ) -> Result<(Access, Option<Source>), &'static str> {
-        let (&CallOf(turn), origin) = self.calls.get(call).map_err(|_| UNAVAILABLE)?;
+        let (&CallOf(turn), origin, request) = self.calls.get(call).map_err(|_| UNAVAILABLE)?;
         let (&TurnOf(owner), visibility, observations) =
             self.turns.get(turn).map_err(|_| UNAVAILABLE)?;
         let access = visibility.computer_access(name).ok_or(UNAVAILABLE)?;
         if owner != agent || owning_bot(owner, &self.agents) != Some(access.bot) {
             return Err(UNAVAILABLE);
         }
-        if changes_state(name) && observations.needs_inspection(access) {
+        if changes_state(name)
+            && (observations.needs_inspection(access)
+                || observations
+                    .after_handback
+                    .as_ref()
+                    .is_some_and(|pages| !pages.allows(request)))
+        {
             return Err(
                 "Inspect the current page, application or file after handback before acting. Check the original destination, account and receipts. Skip completed steps and ask before repeating uncertain submissions.",
             );
@@ -289,7 +303,13 @@ fn observed(
                     }
                 }
                 if !changes_state(request.call.function.name.as_str()) {
-                    observations.interrupted = false;
+                    if observations.needs_inspection(access) {
+                        observations.after_handback = Some(browser::Inspections::default());
+                        observations.interrupted = false;
+                    }
+                    if let Some(pages) = &mut observations.after_handback {
+                        pages.record(request);
+                    }
                 }
                 observations.calls.push((request.call.id.clone(), access));
                 ToolResult::success(result.content.clone().into()).into()
@@ -313,6 +333,7 @@ fn observed(
 struct Observations {
     calls: Vec<(CallId, Access)>,
     interrupted: bool,
+    after_handback: Option<browser::Inspections>,
 }
 
 impl Observations {
