@@ -181,14 +181,17 @@ def exercise(directory, path):
     with ThreadPoolExecutor() as pool:
         pending = pool.submit(a, 'type_text', element=note['element'], text='x' * 1024)
         until(lambda: state('A')[0].endswith('x'))
+        queued = pool.submit(a, 'controls')
         (directory / 'A.action').write_text('cover')
         until(lambda: foreground() == 'Cover')
         subprocess.run(['xdotool', 'getactivewindow', 'mousemove', '--window', '%1', '80', '80',
                         'keydown', 'Shift_L', 'mousedown', '1'],
                        env=dict(os.environ, **env), check=True)
+        assert not queued.done()
         stopped = a('stop', next_revision=str(uuid.uuid4()))
         assert stopped['status'] == 'stopped', stopped
         assert pending.result()['status'] != 'available'
+        assert 'controls' not in queued.result()
         partial = state('A')[0]
         assert 0 < partial.count('x') < 1024
         assert 'screenshot' not in a('screenshot')

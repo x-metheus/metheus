@@ -305,6 +305,8 @@ class Screen:
         self.state = "idle"
         self.leases = {}
         self.web_work = set()
+        self.application_lock = asyncio.Lock()
+        self.application_task = None
         self.paused = False
         self.controlled = False
         self.fencing = False
@@ -376,8 +378,14 @@ class Screen:
                 await self.desktop.stop_capture()
             self.pool.released(self)
 
+    async def drain_application(self):
+        if self.application_task:
+            self.desktop.cancel_application()
+            await asyncio.gather(self.application_task, return_exceptions=True)
+
     async def close(self, state):
         self.pool.protect(self)
+        await self.drain_application()
         await self.revoke_viewers()
         desktop, self.desktop = self.desktop, None
         self.revision = str(uuid.uuid4())
@@ -471,6 +479,7 @@ class Screen:
                     page.selection = None
         try:
             async with self.lock:
+                await self.drain_application()
                 if message["revision"] != self.revision or (not stopping and self.leases):
                     return UNAVAILABLE
                 retry = self.paused and (stopping or self.controlled)
@@ -530,6 +539,39 @@ class Screen:
             self.fencing = False
             self.pool.released(self)
 
+    async def application(self, message, reader):
+        # Only desktop helpers share the control generation, pointer and
+        # readback state. A toolkit round trip must not stall independent pages.
+        async with self.application_lock:
+            async with self.lock:
+                if self.fencing or message['revision'] != self.revision or reader.at_eof():
+                    return UNAVAILABLE
+                if self.paused:
+                    return self.status()
+                if self.desktop and any(s.returncode is not None for s in self.desktop.services):
+                    await self.close('lost')
+                if self.state == 'lost':
+                    return UNAVAILABLE
+                if not self.desktop:
+                    if not await self.pool.reserve(self):
+                        return UNAVAILABLE if self.fencing else self.status()
+                    await self.open()
+                desktop = self.desktop
+                if self.fencing or desktop.input_unsettled:
+                    return UNAVAILABLE
+                self.pool.protect(self)
+                self.application_task = asyncio.create_task(
+                    desktop.application(message, reader, lambda: self.fencing))
+            try:
+                result = await self.application_task
+                if (self.fencing or self.paused or self.revision != message['revision'] or result == UNAVAILABLE
+                        or desktop is not self.desktop or any(s.returncode is not None for s in desktop.services)):
+                    return UNAVAILABLE
+                return self.status(**result)
+            finally:
+                self.application_task = None
+                self.pool.activity(self)
+
     async def dispatch(self, message, reader):
         op = message["op"]
         if op == "probe":
@@ -538,6 +580,8 @@ class Screen:
             return UNAVAILABLE
         if op in ("stop", "resume"):
             return await self.transition(message)
+        if op in ('controls', 'type_text', 'click', 'screenshot'):
+            return await self.application(message, reader)
         if op in browser_actions.OPERATIONS:
             return await browser_actions.dispatch(self, message, reader)
         if op in ('shell', 'install', 'read', 'write', 'edit', 'attach'):
@@ -618,26 +662,17 @@ class Screen:
                 self.pool.protect(self)
                 return self.status()
             if op == "close":
-                if self.leases or self.web_work:
+                if self.leases or self.web_work or self.application_task:
                     return UNAVAILABLE
                 await self.close("idle")
                 return self.status()
-            application = op in ('controls', 'type_text', 'click', 'screenshot')
-            if (not application and op not in ('open', 'windows', 'browser')) or (op != 'open' and self.state == 'lost'):
+            if op not in ('open', 'windows', 'browser') or (op != 'open' and self.state == 'lost'):
                 return UNAVAILABLE
             if not self.desktop:
                 if not await self.pool.reserve(self):
                     return UNAVAILABLE if self.fencing else self.status()
                 await self.open()
             try:
-                if application and not self.fencing:
-                    if self.desktop.input_unsettled:
-                        return UNAVAILABLE
-                    result = await self.desktop.application(message, reader, lambda: self.fencing)
-                    if (self.fencing or result == UNAVAILABLE or
-                            any(s.returncode is not None for s in self.desktop.services)):
-                        return UNAVAILABLE
-                    return self.status(**result)
                 if op == 'browser' and not self.fencing:
                     try:
                         await self.open_browser(message.get('url', 'about:blank'))

@@ -141,6 +141,8 @@ Open an HTTP(S) page or list existing tabs. Opening a page uses the shared Chrom
 
 For a signed-in read or any form action supply `page`, `url`, the expected `account` and a known `identity_path`. The path must be read-only and same-origin with no signed-in redirect. A plain-text response such as `demo` at `/identity` must also agree with any current-user markers on the document. Without a marker, only use a site whose sign-in cookie changes when accounts switch. The executor compares a keyed in-memory digest of the applicable cookies from before `browser_open` with the current session and refuses missing or changed cookies. Cookie contents and digests stay out of tool results and logs. This check cannot detect a server changing the account behind an unchanged cookie before the first read. Use Takeover for such sites or if the sign-in mechanism is unknown. A signed-in HTML account page such as `/settings` also works when both the visible document and a fresh account response have a matching current-user marker. Supported markers are the content of a `user-login` or `current-user` meta tag, a `data-current-user` attribute, or the exact text of an element with ID `account-email` or `current-user`. All markers must agree exactly after trimming. The account page must distinguish a credential-free request, which may return HTML without a populated marker, deny access or redirect to login. Never use an arbitrary public profile, a body mention or an editable field as proof of identity. Only use a trusted account path and expected identifier confirmed for that site. The executor checks the live session before reading or acting and checks again before releasing sensitive results. A document already bound to another identity requires fresh navigation. If the site cannot verify identity, needs a visual check or presents a challenge, stop and offer Takeover or cancellation. Human viewing remains available independently of model input support.
 
+Pages on one Bot Screen can work in parallel while another page waits for a response or a desktop application processes input. Each page orders its own checks, interaction and verification. A browser prompt, a transient HTML dialog or an unavailable control can invalidate an earlier selection. Changes to cookies applicable to the page or identity URL during an identity check also invalidate that check, including benign session rotation. Inspect the current page and account again before proceeding. These checks cannot make a third-party submission atomic with an account change.
+
 A signed-in read provides up to 64 single-use controls in the main document. Read again after each input. Upload requires explicit approval for one home-relative regular file up to 1 MiB under `projects/<name>/` or directly in `Downloads/<Bot UUID>/` for this Bot. Hidden path components, symbolic links, hard links and other roots are rejected. A page can send the file as soon as it is selected. A same-origin link download reports the completed home-relative path. Inspect a downloaded text file with `bot_computer_read`, then request `bot_computer_attach` to include it in the Conversation reply. The attachment limits of those tools apply. A click alone cannot establish business success. Check the receipt on the site before requesting another submission. After handback list pages and inspect again. Unconfirmed submissions require reconciliation and fresh approval.
 
 ## Restart, replace and recover
@@ -208,6 +210,17 @@ docker run --rm --init --network none --user desktop -w /home/desktop \
   --mount "type=bind,src=$PWD/deploy/agent-daemon/test_lifecycle.py,dst=/tests/test_lifecycle.py,readonly" \
   --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
   PYTHONPATH=/usr/local/lib/metheus python3 -B /tests/test_lifecycle.py -v
+```
+
+Run the concurrency fixture in a fresh container. A loopback site and a GTK ledger hold responses while the other windows work. It checks account changes, control replacement, dialogs, input destinations, counted submissions and Takeover with another Bot still running.
+
+```sh
+docker run --rm --init --network none --user desktop -w /home/desktop \
+  --cap-drop ALL --security-opt no-new-privileges --shm-size 256m \
+  --security-opt "seccomp=$PWD/metheus-browser.json" \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon,dst=/tests,readonly" \
+  --entrypoint env "$image" -i HOME=/home/desktop USER=desktop SHELL=/bin/bash \
+  LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin python3 -B /tests/test_concurrency.py
 ```
 
 For an offline structured browser test run `python3 deploy/agent-daemon/test_browser_actions.py CONTAINER --conversation` from the repository root with a disposable graphical container. It uses the synthetic loopback site on port 8703 and a temporary Unix relay to exercise the paired Conversation against the Linux executor. Omit `--conversation` for the private protocol tests alone.
