@@ -388,7 +388,10 @@ async fn discard_removes_only_the_chosen_revision_and_preserves_existing_leases(
     let id = Uuid::new_v4();
     let old = fixture.open(&sessions, id, 1, Some("old")).await;
     let other_revision = fixture.open(&sessions, id, 2, Some("other")).await;
-    sessions.discard(id, 1);
+    sessions.discard(Binding {
+        connection: id,
+        connection_revision: 1,
+    });
     let cached = timeout(DEADLINE, sessions.session(id, 2, &fixture.endpoint, None))
         .await
         .unwrap()
@@ -402,6 +405,40 @@ async fn discard_removes_only_the_chosen_revision_and_preserves_existing_leases(
         call.result(json!({"content": []}));
     });
     result.unwrap();
+}
+
+#[tokio::test]
+async fn discarding_a_failed_session_preserves_rotated_authorization_at_the_same_revision() {
+    let mut fixture = Fixture::start().await;
+    let sessions = Sessions::default();
+    let binding = Binding {
+        connection: Uuid::new_v4(),
+        connection_revision: 1,
+    };
+    let old = fixture
+        .open(&sessions, binding.connection, 1, Some("old"))
+        .await;
+    let key = SessionKey {
+        binding,
+        authorization: Uuid::new_v4(),
+    };
+    let endpoint = fixture.endpoint.clone();
+    let (current, ()) = tokio::join!(
+        sessions.authorized(key, None, &endpoint, None),
+        fixture.handshake(None, "2025-11-25", Some("current")),
+    );
+    let current = current.unwrap();
+    assert_eq!(sessions.discard_current(binding, &old), Some(Uuid::nil()));
+    assert_eq!(sessions.discard_current(binding, &old), None);
+    let cached = timeout(DEADLINE, sessions.authorized(key, None, &endpoint, None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&current, &cached));
+    assert_eq!(
+        sessions.discard_current(binding, &current),
+        Some(key.authorization)
+    );
 }
 
 #[tokio::test]

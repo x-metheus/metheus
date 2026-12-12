@@ -17,7 +17,7 @@ use crate::store::{Store, mcp::Publication};
 
 use super::authorization::{AuthorizationAttempts, OAuthSettings, Refreshes};
 use super::catalog::{AuthorizationUnavailable, CatalogEntry, CatalogInfo, Identity, Official};
-use super::client::{Error as HttpError, Session, Sessions, endpoint};
+use super::client::{Error as HttpError, Session, SessionKey, Sessions, endpoint};
 use super::{Definition, ToolSummary};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -86,7 +86,7 @@ pub struct Configuration {
     pub(crate) permission: Permission,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Binding {
     pub(crate) connection: Uuid,
     pub(crate) connection_revision: i64,
@@ -506,9 +506,7 @@ impl Registry {
             .await?
             .ok_or(SettingsError::AppNotFound)?;
         if let Some(old) = old {
-            self.0
-                .sessions
-                .discard(old.connection, old.connection_revision);
+            self.discard_transport(old);
         }
         Ok(self.summary(entry))
     }
@@ -533,9 +531,7 @@ impl Registry {
             .delete_mcp(id, None)
             .await?
             .ok_or(SettingsError::AppNotFound)?;
-        self.0
-            .sessions
-            .discard(old.connection, old.connection_revision);
+        self.discard_transport(old);
         Ok(())
     }
 
@@ -583,9 +579,7 @@ impl Registry {
             .delete_mcp(connection, Some(service.default_entry()))
             .await?
             .ok_or(SettingsError::ConnectionNotFound)?;
-        self.0
-            .sessions
-            .discard(old.connection, old.connection_revision);
+        self.discard_transport(old);
         Ok(())
     }
 
@@ -803,11 +797,10 @@ impl Registry {
             .0
             .sessions
             .authorized(
-                (
-                    binding.connection,
-                    binding.connection_revision,
+                SessionKey {
+                    binding,
                     authorization,
-                ),
+                },
                 Some(self.store()),
                 &entry.configuration.endpoint,
                 credential,
@@ -955,9 +948,7 @@ impl Registry {
     }
 
     pub(super) fn discard_transport(&self, binding: Binding) {
-        self.0
-            .sessions
-            .discard(binding.connection, binding.connection_revision);
+        self.0.sessions.discard(binding);
     }
 
     pub(super) async fn probe_authorized(
@@ -990,11 +981,7 @@ impl Registry {
         } else {
             None
         };
-        if let Some(authorization) = self.0.sessions.discard_current(
-            binding.connection,
-            binding.connection_revision,
-            session,
-        ) {
+        if let Some(authorization) = self.0.sessions.discard_current(binding, session) {
             let _ = self
                 .0
                 .store
