@@ -58,7 +58,8 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
         "Use the fixture token for this check.",
     )
     .await;
-    let mut call = provider.next().await;
+    let call = provider.next().await;
+    let mut call = load_native(&mut provider, call, "shell").await;
     let mut previous = Value::Null;
     let command = require_filtered_environment(READ_FILE);
     for (attempt, decision) in ["deny", "rotate", "approve"].into_iter().enumerate() {
@@ -503,7 +504,10 @@ async fn host_tools_credentials_refuse_unattended_runs_and_surface_a_drawer_fail
         .await
         .unwrap();
     assert_eq!(triggered.status(), StatusCode::ACCEPTED);
-    tool(provider.next().await, 1, "shell", call).await;
+    let run = provider.next().await;
+    let run =
+        crate::tool_discovery_search::external::unavailable(&mut provider, run, "shell").await;
+    tool(run, 1, "shell", call).await;
     let notification = alerts.until("device_notification").await;
     assert_eq!(notification["kind"], "actionable_failure");
     assert_eq!(notification["destination"], "scheduled_tasks");

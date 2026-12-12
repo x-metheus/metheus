@@ -1,0 +1,232 @@
+//! Keep SQLite reads and explicit connection discovery off the Agent loop,
+//! then select against the current turn's eligible native tools on completion.
+
+use bevy_tasks::AsyncComputeTaskPool;
+use metheus_daemon_core::execution_scope::ExecutionScope;
+pub(super) use metheus_daemon_core::mcp::search::Directory;
+use metheus_daemon_core::mcp::{
+    CALL, ToolSummary,
+    search::{Application, DefinitionScope, DiscoveryError, Index},
+};
+use rig_harness::prelude::*;
+use serde_json::{Value, json};
+
+use super::{Candidate, Discovery, SEARCH, Search, Source};
+use crate::agent::{
+    AbortOnDrop,
+    conversation::{BotAgent, UserMessageOrigin, owning_bot},
+    execution_permissions::ExecutionScopes,
+    mcp::Connections,
+};
+
+pub(super) struct Entry<'a> {
+    app: &'a Application,
+    target: String,
+    tool: Option<&'a ToolSummary>,
+    alias: Option<&'a str>,
+}
+
+impl<'a> Entry<'a> {
+    pub(super) fn for_app(app: &'a Application) -> impl Iterator<Item = Self> {
+        let application = Self {
+            app,
+            target: app.connection.to_string(),
+            tool: None,
+            alias: app.alias.as_deref(),
+        };
+        std::iter::once(application).chain(app.tools.iter().map(move |tool| {
+            Self {
+                app,
+                target: app.tool_target(&tool.name),
+                tool: Some(tool),
+                // A mention of an app must not surface its entire private catalog.
+                alias: None,
+            }
+        }))
+    }
+
+    pub(super) fn candidate(&self) -> Candidate<'_> {
+        Candidate {
+            source: Source::Mcp,
+            target: &self.target,
+            name: self.tool.map_or(&self.app.name, |tool| &tool.name),
+            summary: self.tool.map_or("MCP application", |tool| {
+                tool.description.as_deref().unwrap_or_default()
+            }),
+            aliases: self.alias.as_slice(),
+            mcp: Some(self),
+        }
+    }
+
+    pub(super) fn is_tool(&self) -> bool {
+        self.tool.is_some()
+    }
+
+    pub(super) fn in_app(&self, target: &str) -> bool {
+        uuid::Uuid::try_parse(target).is_ok_and(|id| id == self.app.id || id == self.app.connection)
+    }
+
+    pub(super) fn definition(&self, directory: &Directory) -> Option<(Value, DefinitionScope)> {
+        let tool = self.tool?;
+        let (schema, scope) = directory.selected_schema(self.app.connection, &tool.name)?;
+        Some((
+            json!({
+                "status":"loaded", "source":"mcp", "target":self.target,
+                "app":self.app.id, "connection":self.app.connection, "tool":tool.name,
+                "inputSchema":schema,
+                "hint":"Use mcp_call with app, connection, tool and arguments matching inputSchema. Pass the account exactly as the user named it."
+            }),
+            scope,
+        ))
+    }
+
+    pub(super) fn describe(&self, result: &mut Value) {
+        let app = self.app;
+        result["app"] = json!(app.id);
+        result["connection"] = json!(app.connection);
+        result["index"] = json!(app.index);
+        if self.tool.is_some() {
+            result["application"] = json!(app.name);
+        }
+        if let Some(account) = &app.account {
+            result["account"] = json!(&account[..account.floor_char_boundary(120)]);
+        }
+    }
+}
+
+// Resolve the owner only for discovery and index diagnostics. Candidate
+// selection still compares the entire tool ID, including its name hash.
+fn selector_owner(target: &str) -> Option<uuid::Uuid> {
+    let owner = match target.split_once(':') {
+        Some((connection, tool)) => {
+            uuid::Uuid::try_parse(tool).ok()?;
+            connection
+        }
+        None => target,
+    };
+    uuid::Uuid::try_parse(owner).ok()
+}
+
+pub(super) fn index_status(target: &str, entries: &[Entry<'_>]) -> Option<Value> {
+    let owner = selector_owner(target)?;
+    let mut apps = entries.iter().filter(|e| {
+        e.tool.is_none()
+            && (owner == e.app.connection || (!target.contains(':') && owner == e.app.id))
+    });
+    let app = apps.next()?.app;
+    if apps.next().is_some() {
+        return Some(json!({"status":"ambiguous", "hint":"Ask the user which account to use."}));
+    }
+    if matches!(app.index, Index::Current) {
+        return None;
+    }
+    Some(json!({"status":app.index, "hint":"Check the connection or browse by application name."}))
+}
+
+pub(super) struct Lookup {
+    agent: Entity,
+    scope: Option<ExecutionScope>,
+    query: Search,
+    directory: Result<Directory, DiscoveryError>,
+}
+
+pub(super) fn search(
+    called: On<ToolCalled<Search>>,
+    registry: Option<Res<Connections>>,
+    (scopes, sources): (ExecutionScopes, Query<&UserMessageOrigin>),
+    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
+    mut commands: Commands,
+    mut discovery: Discovery,
+) {
+    let agent = called.agent;
+    let Some(registry) = registry.filter(|_| called.args.source != Some(Source::Builtin)) else {
+        discovery.resolve(called.call, agent, SEARCH, |state, access, history| {
+            let result = state.search(&called.args, access, history, None);
+            ToolResult::success(result.to_string().into()).into()
+        });
+        return;
+    };
+    let registry = registry.0.clone();
+    let scope = scopes.for_call(called.call, agent);
+    let query = called.args.clone();
+    let mode = scope.map(|s| s.mode).unwrap_or_default();
+    let target = query.targeted().then(|| {
+        let source = owning_bot(agent, &owners).and_then(|bot| {
+            scopes.approval_source(called.call, agent, bot, sources.get(called.call).ok())
+        });
+        (query.target.clone(), query.account.clone(), source)
+    });
+    if target.is_some() && !discovery.can_discover(called.call, agent) {
+        discovery.resolve(called.call, agent, SEARCH, |_, _, _| {
+            Outcome::refused("MCP discovery unavailable.")
+        });
+        return;
+    }
+    let job = runtime.0.spawn(async move {
+        if let Some((target, account, source)) = target {
+            let id = target
+                .as_deref()
+                .and_then(selector_owner)
+                .ok_or(DiscoveryError::Unavailable)?;
+            registry
+                .discover_directory(id, account.as_deref(), source, mode)
+                .await
+        } else {
+            registry
+                .search_directory(mode)
+                .await
+                .map_err(DiscoveryError::from)
+        }
+    });
+    let abort = AbortOnDrop(job.abort_handle());
+    commands.entity(called.call).insert(Running::spawn(
+        AsyncComputeTaskPool::get(),
+        &wake,
+        async move {
+            let _abort = abort;
+            Lookup {
+                agent,
+                scope,
+                query,
+                directory: job.await.unwrap_or(Err(DiscoveryError::Storage)),
+            }
+        },
+    ));
+}
+
+pub(super) fn searched(
+    ready: On<Add<Done<Lookup>>>,
+    lookups: Query<(&Done<Lookup>, &ToolRequest), Without<Outcome>>,
+    mut commands: Commands,
+    scopes: ExecutionScopes,
+    mut discovery: Discovery,
+) {
+    let Ok((Done(lookup), request)) = lookups.get(ready.entity) else {
+        return;
+    };
+    commands.entity(ready.entity).remove::<Done<Lookup>>();
+    discovery.resolve(
+        ready.entity,
+        lookup.agent,
+        SEARCH,
+        |state, access, history| {
+            if lookup.scope != scopes.for_call(ready.entity, lookup.agent) {
+                return Outcome::refused("Tool discovery scope changed.");
+            }
+            let eligible =
+                access.allows(CALL) && state.eligible.iter().any(|d| d.native.name == CALL);
+            if lookup.query.targeted() && !eligible {
+                return Outcome::refused("MCP discovery unavailable.");
+            }
+            let result = match &lookup.directory {
+                Ok(directory) => state.search(&lookup.query, access, history, eligible.then_some((directory, &request.call.id))),
+                Err(DiscoveryError::Ambiguous) => json!({"status":"ambiguous", "hint":"Ask the user which account or workspace to use."}),
+                Err(DiscoveryError::Unavailable) => json!({"status":"unavailable", "hint":"Check the target ID and reconnect the requested account."}),
+                Err(DiscoveryError::Changed) => json!({"status":"changed", "hint":"MCP connections changed. Search again."}),
+                Err(DiscoveryError::Storage) => return Outcome::refused("MCP directory unavailable. Retry or specify source builtin."),
+            };
+            ToolResult::success(result.to_string().into()).into()
+        },
+    );
+}

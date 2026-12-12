@@ -3,7 +3,7 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
 use super::host_tools::{approval, latest_result, pair, review, set_permissions};
-use super::scheduled_tasks::tool_definition;
+use super::scheduled_tasks::{discovery::search, tool_definition};
 use super::{
     BOOTSTRAP_KEY, Daemon, MODEL, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply,
     http_client, unauthenticated_client,
@@ -13,6 +13,16 @@ const SAVED_BRAVE: &str = "private-brave-sqlite-key";
 const SAVED_TAVILY: &str = "private-tavily-sqlite-key";
 const ENV_BRAVE: &str = "private-brave-environment-key";
 const ENV_TAVILY: &str = "private-tavily-environment-key";
+
+pub(super) async fn configured(db: &std::path::Path, provider: &Provider) -> Daemon {
+    let mut command = Daemon::command(db, provider);
+    command
+        .env("BRAVE_API_KEY", ENV_BRAVE)
+        .env_remove("TAVILY_API_KEY")
+        .env("METHEUS_AGENT_MODEL", MODEL)
+        .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
+    Daemon::launch(command).await
+}
 
 #[tokio::test]
 async fn web_search_settings_are_authenticated_atomic_and_durable() {
@@ -180,13 +190,15 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
     );
 
     let call = provider.next().await;
-    let tool = tool_definition(&call, "web_search").expect("Web Search is available before setup");
-    assert!(
-        !tool["parameters"]["required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("provider"))
-    );
+    assert!(tool_definition(&call, "web_search").is_none());
+    let (call, result) = search(
+        &mut provider,
+        call,
+        "before_setup",
+        json!({"query":"web_search"}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match");
     call.tools(&[(
         "unconfigured",
         "web_search",
@@ -203,6 +215,22 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
         StatusCode::OK,
     )
     .await;
+    let (call, result) = search(
+        &mut provider,
+        call,
+        "discover",
+        json!({"query":"web_search"}),
+    )
+    .await;
+    assert_eq!(result["status"], "loaded");
+    assert!(!call.body.to_string().contains(SAVED_TAVILY));
+    let tool = tool_definition(&call, "web_search").unwrap();
+    assert!(
+        !tool["parameters"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("provider"))
+    );
     call.tools(&[(
         "now-configured",
         "web_search",
@@ -245,6 +273,15 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
         .await,
         unconfigured
     );
+    let (call, result) = search(
+        &mut provider,
+        call,
+        "after_removal",
+        json!({"query":"web_search"}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match");
+    assert!(tool_definition(&call, "web_search").is_none());
     call.tools(&[(
         "removed",
         "web_search",

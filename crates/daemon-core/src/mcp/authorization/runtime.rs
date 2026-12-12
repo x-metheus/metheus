@@ -285,7 +285,14 @@ impl Registry {
     ) -> AuthorizationStatus {
         match self
             .store()
-            .save_mcp_grant(app, entry, existing, device, credential)
+            .save_mcp_grant(
+                app,
+                entry,
+                existing,
+                device,
+                credential,
+                self.reviews().clone(),
+            )
             .await
         {
             Ok(GrantSave::Saved) => {

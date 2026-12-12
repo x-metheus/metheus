@@ -1,6 +1,7 @@
 use tempfile::TempDir;
 
 use super::super::host_tools::{latest_result, pair};
+use super::super::tool_discovery_search::load_native;
 use super::webhooks::Webhook;
 use super::{
     Client, DEADLINE, Daemon, Duration, Provider, ProviderCall, ReplyStream, StatusCode, Value,
@@ -100,7 +101,7 @@ impl FindingsTask {
 
     async fn ask(&mut self, questions: Value) -> ProviderCall {
         let call = self.provider.next().await;
-        assert!(tool_definition(&call, "ask_question").is_some());
+        let call = load_native(&mut self.provider, call, "ask_question").await;
         assert!(tool_definition(&call, "write").is_none());
         call.tools(&[("question", "ask_question", json!({"questions": questions}))])
             .await;
@@ -321,7 +322,11 @@ mod cards {
         id: &str,
         card: Value,
     ) -> ProviderCall {
-        assert!(tool_definition(&call, "show_card").is_some());
+        let call = if tool_definition(&call, "show_card").is_none() {
+            load_native(&mut task.provider, call, "show_card").await
+        } else {
+            call
+        };
         call.tools(&[(id, "show_card", card)]).await;
         let call = task.provider.next().await;
         let result = latest_result(&call);
@@ -337,7 +342,7 @@ mod cards {
         let mut events = task.events().await;
         task.trigger().await;
         let call = task.provider.next().await;
-        assert!(tool_definition(&call, "card_components").is_some());
+        let call = load_native(&mut task.provider, call, "card_components").await;
         call.tools(&[(
             "reference",
             "card_components",
@@ -348,6 +353,7 @@ mod cards {
         let reference: Value = serde_json::from_str(latest_result(&call)).unwrap();
         assert!(reference["components"]["Text"].is_object(), "{reference}");
         let call = show(&mut task, call, "first", display_card("Build health")).await;
+        let call = load_native(&mut task.provider, call, "ask_question").await;
         call.tools(&[(
             "logs",
             "ask_question",
@@ -404,7 +410,9 @@ mod cards {
                 .to_string()
                 .contains("<replies>")
         );
+        let mut call = call;
         for name in ["ask_question", "show_card", "card_components"] {
+            call = load_native(&mut task.provider, call, name).await;
             assert!(tool_definition(&call, name).is_some());
         }
         for name in [
@@ -424,6 +432,7 @@ mod cards {
         task.trigger().await;
         let call = task.provider.next().await;
         let call = show(&mut task, call, "inspect", logs_card(false)).await;
+        let call = load_native(&mut task.provider, call, "ask_question").await;
         call.tools(&[("optional", "ask_question", json!({
             "blocking":false, "questions":[{"id":"extra", "kind":"text", "prompt":"Any feedback?"}]
         }))]).await;

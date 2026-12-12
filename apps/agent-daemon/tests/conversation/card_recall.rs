@@ -1,4 +1,5 @@
 use super::bot_cards::{expect_tool_result, message_item};
+use super::tool_discovery_search::load_native;
 use super::{Daemon, FULL_CONTEXT_MODEL, Provider, ReplyStream, bot_id, chat_reply, http_client};
 use serde_json::{Value, json};
 
@@ -40,21 +41,26 @@ async fn chat_refresh_commits_in_place_and_replays_both_revisions() {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Show the build.").await);
-    provider
-        .next()
-        .await
-        .tools(&[("build", "show_card", report())])
-        .await;
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "show_card").await;
+    call.tools(&[("build", "show_card", report())]).await;
     provider.next().await.finish().await;
     let committed = reply.expect("committed").await;
     let original = &committed["cards"][0];
     let card_id = &original["id"];
     let mut refresh = ReplyStream::new(daemon.send(&client, id, "Refresh the build.").await);
-    provider.next().await.tools(&[("refresh", "show_card", json!({
-        "card_id":card_id,"base_revision":1,"summary":"Atlas passed.","components":[],"data":{},
-        "updates":[{"path":"/build/state","value":"Passed"},
-            {"components":[{"id":"title","component":"Text","properties":{"text":"Atlas"}}]}]
-    }))]).await;
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "show_card").await;
+    call.tools(&[(
+        "refresh",
+        "show_card",
+        json!({
+            "card_id":card_id,"base_revision":1,"summary":"Atlas passed.","components":[],"data":{},
+            "updates":[{"path":"/build/state","value":"Passed"},
+                {"components":[{"id":"title","component":"Text","properties":{"text":"Atlas"}}]}]
+        }),
+    )])
+    .await;
     let call = provider.next().await;
     expect_tool_result(&call, "refresh", "staged");
     assert_eq!(
@@ -78,14 +84,17 @@ async fn chat_refresh_commits_in_place_and_replays_both_revisions() {
     );
     assert_eq!(surface["components"][1]["text"], "Atlas");
     let mut check = ReplyStream::new(daemon.send(&client, id, "Compare both versions.").await);
-    provider
-        .next()
-        .await
-        .tools(&[
-            ("old", "recall", json!({"card_id":card_id,"revision":1})),
-            ("latest", "recall", json!({"card_id":card_id})),
-        ])
-        .await;
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "recall").await;
+    let recall = super::scheduled_tasks::tool_definition(&call, "recall").unwrap();
+    for key in ["query", "card_id", "revision"] {
+        assert!(recall["parameters"]["properties"][key].is_object());
+    }
+    call.tools(&[
+        ("old", "recall", json!({"card_id":card_id,"revision":1})),
+        ("latest", "recall", json!({"card_id":card_id})),
+    ])
+    .await;
     let call = provider.next().await;
     assert_eq!(result(&call, "old")["card"], *original);
     assert_eq!(result(&call, "latest")["card"], *current);

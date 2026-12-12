@@ -1,3 +1,4 @@
+mod mcp;
 mod v4;
 mod vault;
 
@@ -12,6 +13,27 @@ use super::{
     BUSY_TIMEOUT, KeySource, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize,
     open,
 };
+
+#[test]
+fn a_v9_mcp_directory_upgrades_to_revision_aware_card_responses() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize(&mut db, None, &MIGRATIONS[..9]).unwrap();
+    let v9 = schema(&db);
+    assert!(v9.iter().any(|(_, name, _)| name == "mcp_directory"));
+    assert!(!v9.iter().any(|(_, name, _)| name == "card_requests"));
+
+    initialize(&mut db, None, &MIGRATIONS[..13]).unwrap();
+    assert_eq!(pragma::<i32>(&db, "user_version"), 13);
+    let upgraded = schema(&db);
+    assert!(upgraded.iter().any(|(_, name, _)| name == "mcp_directory"));
+    assert!(
+        upgraded
+            .iter()
+            .any(|(_, name, _)| name == "bot_card_sources")
+    );
+    db.prepare("SELECT displayed_revision, request_fingerprint FROM card_responses")
+        .unwrap();
+}
 
 const ADD_SETTINGS: Migration = Migration {
     apply: |tx, _| {

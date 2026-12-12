@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::{ReplyAccess, SHOW_CARD};
 use crate::agent::staged_reply::CARD_TOOLS;
+use crate::agent::tool_discovery::{Eligibility, SEARCH};
 
 const FALLBACK: &str = "No corrections left. Give the useful result and any necessary question in prose or Markdown. Keep staged items. Do not repeat completed work.";
 const PRESENTATION_ONLY: &str =
@@ -19,7 +20,7 @@ pub(super) fn register(app: &mut App) {
         AgentPass,
         (
             review.in_set(ReviewSystems::Edit),
-            restrict_requests.in_set(PrepareSystems::Edit),
+            restrict_requests.in_set(Eligibility),
             guard.in_set(PrepareSystems::Input),
         ),
     );
@@ -43,7 +44,7 @@ struct Correction {
 
 impl Repairs {
     fn allows(&self, name: &str) -> bool {
-        !self.pending.is_empty() && CARD_TOOLS.contains(&name)
+        !self.pending.is_empty() && (name == SEARCH || CARD_TOOLS.contains(&name))
     }
 
     fn reserve(&mut self, request: &mut ToolRequest, full_batch: bool) -> Option<Correction> {
@@ -93,11 +94,9 @@ fn restrict_requests(
                         json!({"type":"string", "enum":repairs.pending.keys().collect::<Vec<_>>()});
                 }
             } else {
-                // Rig flattens tool history to ordinary text if no tools are declared.
-                // Keep the smallest reference tool and prohibit calls explicitly.
-                request
-                    .tools
-                    .retain(|tool| tool.name.as_str() == super::CARD_COMPONENTS);
+                // Rig flattens tool history without a definition. Keep a Core Tool
+                // even if no deferred schema was loaded, but prohibit every call.
+                request.tools.retain(|tool| tool.name.as_str() == SEARCH);
                 request.tool_choice = Some(ToolChoice::None);
             }
         }
@@ -157,13 +156,27 @@ fn guard(
         };
         let name = request.call.function.name.as_str();
         if repairs.allows(name) {
-            if name != SHOW_CARD {
-                continue;
-            }
-            let full_batch = batches.get(&turn) == Some(&(repairs.presentations, true));
-            if let Some(slot) = repairs.reserve(&mut request, full_batch) {
-                commands.entity(entity).insert(slot);
-                continue;
+            match name {
+                SEARCH => {
+                    // Eligibility narrowed the built-ins to presentation tools. Do
+                    // not consult MCP directories or connections during repair.
+                    let args = &mut request.call.function.arguments;
+                    if args
+                        .get("source")
+                        .is_none_or(|s| s.is_null() || s == "builtin")
+                    {
+                        args.insert("source".into(), json!("builtin"));
+                        continue;
+                    }
+                }
+                SHOW_CARD => {
+                    let full_batch = batches.get(&turn) == Some(&(repairs.presentations, true));
+                    if let Some(slot) = repairs.reserve(&mut request, full_batch) {
+                        commands.entity(entity).insert(slot);
+                        continue;
+                    }
+                }
+                _ => continue,
             }
         }
         let why = if repairs.allows(SHOW_CARD) {

@@ -21,6 +21,7 @@ use super::providers;
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
 use super::staged_reply::StagedReply;
+use super::tool_discovery::{ConversationTools, Loading, Native};
 use super::{ShutdownState, Writer};
 use metheus_daemon_core::conversation_writer::{ReplySink, SettledTurn, WriterError};
 use metheus_daemon_core::logging::{ActivityKind, DestinationKind, TerminalStatus, agent_wait};
@@ -110,13 +111,6 @@ impl ModelUserInput {
         };
         Some(&text.text)
     }
-}
-
-/// Tools explicitly offered to Bot Agents through Rig.
-#[derive(Resource)]
-pub(crate) struct ConversationTools {
-    pub(crate) shared: Vec<&'static str>,
-    pub(crate) root_only: Vec<&'static str>,
 }
 
 #[derive(Component)]
@@ -225,15 +219,21 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
             }));
         }
     }
+    app.init_resource::<ConversationTools>();
+    Native::shared(Loading::Core, TASK, "Delegate work to a Subagent")
+        .aliases(&["delegate work", "委派任务", "分派任务"])
+        .register(app);
+    Native::shared(Loading::Core, MESSAGE, "Message another Agent")
+        .aliases(&["send a message", "发消息"])
+        .register(app);
+    Native::shared(Loading::Core, WAIT, "Wait for delegated work")
+        .aliases(&["wait for results", "等待子代理", "等待结果"])
+        .register(app);
     app.insert_resource(Conversations {
         roots: HashMap::new(),
         pending,
         deferred: VecDeque::new(),
         settled: Vec::new(),
-    })
-    .insert_resource(ConversationTools {
-        shared: vec![TASK, MESSAGE, WAIT],
-        root_only: Vec::new(),
     })
     .add_observer(limit_subagent_tools)
     .add_observer(on_delivery)
@@ -619,7 +619,7 @@ impl Conversations {
             .expect("admission restores the profile for a new root")
             .bot;
         let tools = world.resource::<ConversationTools>();
-        let tools = ToolAccess::only(tools.shared.iter().chain(&tools.root_only).copied());
+        let tools = ToolAccess::only(tools.all());
         let choice = ModelChoice(model.spec.reference());
         let work_dir = world
             .get_resource::<WorkspaceRoot>()
@@ -776,11 +776,7 @@ fn limit_subagent_tools(
         let scheduled = parents
             .get(added.entity)
             .is_ok_and(|parent| scopes.for_call(added.entity, parent.0).is_some());
-        let allowed = tools
-            .shared
-            .iter()
-            .copied()
-            .chain(scheduled.then_some(DESKTOP_SHELL));
+        let allowed = tools.shared().chain(scheduled.then_some(DESKTOP_SHELL));
         commands.entity(child).insert(access.narrow(allowed));
     }
 }

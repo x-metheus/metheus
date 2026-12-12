@@ -19,6 +19,92 @@ const CATALOG_ID: &str = "BUD-917-X";
 // Use a catalog model with an 8,192-token context window for pressure fixtures.
 const SMALL_MODEL: &str = "gpt-4";
 const UNLISTED_MODEL: &str = "scripted-model";
+// Leave 192 tokens in the fallback input budget for the activated observation
+// and recent tail. The unobserved catalog must still force a wait.
+const OBSERVATION_PRESSURE: usize = 56_320 - 192;
+
+// Match Rig's 3.5 characters per system/tool token and the daemon's two bytes
+// per plain-text token. Keep total pressure stable as reply guidance changes.
+fn pressure_text(call: &ProviderCall, phrase: &str, tokens: usize) -> String {
+    let estimate = |text: &str| (text.chars().count() * 2).div_ceil(7);
+    let fixed = estimate(system_prompt(call)) + estimate(&call.body["tools"].to_string());
+    phrase.repeat((tokens - fixed) * 2 / phrase.len())
+}
+
+#[tokio::test]
+async fn tool_discovery_declines_a_definition_that_would_exhaust_the_turn() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let daemon = Daemon::launch(memory_command(&db, &provider, UNLISTED_MODEL)).await;
+    let bot = daemon.create(&client).await;
+    // Near the fallback 64K window, leave room for a brief refusal but not the plan schema.
+    let probe = daemon.create(&client).await;
+    let mut greeting = ReplyStream::new(daemon.send(&client, bot_id(&probe), "Hello.").await);
+    let call = provider.next().await;
+    let text = pressure_text(&call, "notes ", 55_250);
+    chat_reply(call, &mut greeting, "Hi.").await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), &text).await);
+    let call = tokio::select! {
+        call = provider.next() => call,
+        error = stream.expect("error") => panic!("initial request must fit: {error}"),
+    };
+    let initial = call.body["tools"].clone();
+    call.tools(&[("find", "tool_search", json!({"query":"scheduled_tasks"}))])
+        .await;
+    let next = tokio::select! {
+        call = provider.next() => call,
+        error = stream.expect("error") => panic!("refusal must fit: {error}"),
+    };
+    assert!(
+        next.last_message().to_string().contains("budget_exhausted"),
+        "{}",
+        next.last_message()
+    );
+    assert_eq!(next.body["tools"], initial);
+    chat_reply(next, &mut stream, "Try a new turn.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn tool_discovery_stays_out_of_observational_memory() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_memory_daemon(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let notes = "sample notes ".repeat(225);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, &notes).await);
+    provider
+        .next()
+        .await
+        .tools(&[("find", "tool_search", json!({"query":"reminders"}))])
+        .await;
+    let next = provider.next().await;
+    assert!(next.last_message().to_string().contains("scheduled_tasks"));
+    let next =
+        super::tool_discovery_search::load_native(&mut provider, next, "inspect_user_memory").await;
+    chat_reply(next, &mut stream, "Saved.").await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Continue.").await);
+    let (observer, chat) = observation_and_chat(&mut provider).await;
+    let observed = transcript_sent_to_observer(&observer);
+    assert!(observed.contains("sample notes"));
+    for marker in [
+        "reminders",
+        "tool_search",
+        "scheduled_tasks",
+        "inspect_user_memory",
+    ] {
+        assert!(!observed.contains(marker));
+    }
+    observer.text("Saved notes").await;
+    observer.finish().await;
+    chat_reply(chat, &mut stream, "Done.").await;
+    daemon.stop().await;
+}
 
 #[tokio::test]
 async fn an_oversized_active_turn_fails_before_dispatch() {
@@ -572,17 +658,16 @@ async fn reflection_backstop_waits_and_a_failed_reflector_keeps_the_complete_log
             .send(&client, bot, "Above the reflection backstop")
             .await,
     );
-    assert!(
-        timeout(Duration::from_millis(80), provider.next())
-            .await
-            .is_err()
-    );
+    // Keep the first reflection pending while this turn reaches the backstop.
+    // If it finishes before preparation, the new turn can start its own reflection.
+    assert_waits_for_slow_worker(&mut provider, &mut stream).await;
     let invalid_label = "Unchanged-size reflection";
     let padding = notes[0].len() + notes[1].len() - invalid_label.len();
     let invalid_result = format!("{invalid_label}{}", "x".repeat(padding));
     reflector.text(&invalid_result).await;
     reflector.finish().await;
     let chat = provider.next().await;
+    assert!(!chat.is_reflection(), "the held turn retried reflection");
     let system = system_prompt(&chat);
     assert!(!system.contains("Unchanged-size reflection"));
     for label in ["ALPHA", "BETA", "GAMMA", "DELTA", "EPSILON"] {
@@ -1424,10 +1509,14 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     record_catalog(&daemon, &client, &mut provider, first, CATALOG_ID).await;
     let mut stream = ReplyStream::new(daemon.send(&client, first, "Confirm the label").await);
     let (observer, chat) = observation_and_chat(&mut provider).await;
+    // The live input fits with the observation and recent tail after activation.
+    let pending_text = pressure_text(
+        &chat,
+        "More background for the catalog. ",
+        OBSERVATION_PRESSURE,
+    );
     chat_reply(chat, &mut stream, "Label confirmed").await;
 
-    // The live input fits with the observation and recent tail after activation.
-    let pending_text = "More background for the catalog. ".repeat(3_100);
     let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
     let mut other = ReplyStream::new(daemon.send(&client, second, "Independent request").await);
     let chat = tokio::select! {
@@ -1440,11 +1529,10 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     observer.text("The historical catalog was confirmed.").await;
     observer.finish().await;
     let chat = provider.next().await;
+    let resumed = chat.last_message()["content"].as_str().unwrap();
     assert!(
-        chat.last_message()["content"]
-            .as_str()
-            .unwrap()
-            .starts_with("More background")
+        resumed == pending_text.trim(),
+        "the complete held input must resume"
     );
     assert!(system_prompt(&chat).contains("The historical catalog was confirmed."));
     chat_reply(chat, &mut pending, "Catalog reply").await;
@@ -1607,8 +1695,12 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
             .await,
     );
     let (held_observation, chat) = observation_and_chat(&mut provider).await;
+    let pressure = pressure_text(
+        &chat,
+        "More background for the catalog. ",
+        OBSERVATION_PRESSURE,
+    );
     chat_reply(chat, &mut stream, "Checked.").await;
-    let pressure = "More background for the catalog. ".repeat(3_140);
     let _held = daemon.send(&client, pending, &pressure).await;
     assert!(
         timeout(Duration::from_millis(80), provider.next())

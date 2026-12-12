@@ -94,8 +94,12 @@ const MIGRATIONS: &[Migration] = &[
         disable_foreign_keys: false,
     },
     Migration {
+        apply: |tx, _| super::mcp::migrate_directory(tx),
+        disable_foreign_keys: false,
+    },
+    Migration {
         apply: |tx, _| {
-            tx.execute_batch(include_str!("schema/v9_card_requests.sql"))?;
+            tx.execute_batch(include_str!("schema/v10_card_requests.sql"))?;
             Ok(())
         },
         disable_foreign_keys: false,
@@ -110,24 +114,21 @@ const MIGRATIONS: &[Migration] = &[
                 !populated,
                 "This development database contains incompatible card requests. Reinitialize it manually to use decision groups."
             );
-            tx.execute_batch(include_str!("schema/v10_card_decisions.sql"))?;
+            tx.execute_batch(include_str!("schema/v11_card_decisions.sql"))?;
             Ok(())
         },
         disable_foreign_keys: false,
     },
     Migration {
         apply: |tx, _| {
-            tx.execute_batch(include_str!("schema/v11_bot_card_revisions.sql"))?;
+            tx.execute_batch(include_str!("schema/v12_bot_card_revisions.sql"))?;
             Ok(())
         },
         disable_foreign_keys: false,
     },
     Migration {
         apply: |tx, _| {
-            tx.execute_batch(
-                "ALTER TABLE card_responses ADD COLUMN displayed_revision INTEGER;
-                              ALTER TABLE card_responses ADD COLUMN request_fingerprint BLOB;",
-            )?;
+            tx.execute_batch(include_str!("schema/v13_card_response_receipts.sql"))?;
             Ok(())
         },
         disable_foreign_keys: false,

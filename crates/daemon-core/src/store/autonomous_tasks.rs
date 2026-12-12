@@ -119,7 +119,7 @@ impl Store {
 
     /// Charge before dispatch, including requests whose usage is missing or whose response fails.
     pub fn reserve_autonomous_tokens(&self, bot: Uuid, tokens: u64) -> Result<bool> {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         reserve(&db.connection, bot, Utc::now().date_naive(), tokens)
     }
 

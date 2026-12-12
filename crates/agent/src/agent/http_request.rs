@@ -5,6 +5,7 @@ mod transport;
 #[cfg(test)]
 mod vault_http_policy;
 
+use super::tool_discovery::{Loading, Native};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +25,7 @@ use zeroize::Zeroizing;
 
 use self::template::{Prepared, Template};
 use self::transport::Destination;
-use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
+use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
@@ -112,10 +113,13 @@ struct RequestArgs {
 }
 
 pub(super) fn register_list(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(LIST);
+    Native::shared(
+        Loading::Deferred,
+        LIST,
+        "List saved Credential Vault entries",
+    )
+    .aliases(&["saved credentials", "凭据库", "已保存的凭据"])
+    .register(app);
     app.add_open_tool(
         LIST,
         "Find saved Vault Credentials by name or description. Returns bounded metadata and visible fields, including opaque handles for use with bound HTTP requests.",
@@ -125,10 +129,13 @@ pub(super) fn register_list(app: &mut App) {
 }
 
 pub(crate) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(REQUEST);
+    Native::shared(
+        Loading::Deferred,
+        REQUEST,
+        "Send an authenticated HTTP request",
+    )
+    .aliases(&["call API", "调用接口", "发送请求", "HTTP 请求"])
+    .register(app);
     app.add_systems(AgentPass, declare_reads.in_set(PrepareSystems::Edit))
         .add_open_tool(
             REQUEST,

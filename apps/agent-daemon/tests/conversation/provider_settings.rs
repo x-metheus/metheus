@@ -45,8 +45,8 @@ impl ModelsCall {
     }
 }
 
-struct Upstream {
-    provider: Provider,
+pub(super) struct Upstream {
+    pub(super) provider: Provider,
     models: mpsc::Receiver<ModelsCall>,
 }
 
@@ -165,7 +165,7 @@ async fn retry_budget_failure(
     state: State<(mpsc::Sender<ProviderCall>, ObserverReplies)>,
     uri: Uri,
     headers: HeaderMap,
-    body: Json<Value>,
+    body: Bytes,
 ) -> Response {
     // Record the request through the same fixture used for streamed replies.
     drop(completion(state, uri, headers, body).await);
@@ -179,7 +179,7 @@ async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &st
     assert!(stream.next().await.is_none());
 }
 
-async fn send_responses_reply(call: ProviderCall, text: &str) {
+pub(super) async fn send_responses_reply(call: ProviderCall, text: &str) {
     let item = json!({
         "type": "message", "id": "msg_fixture", "role": "assistant", "status": "completed",
         "content": [{"type": "output_text", "text": text, "annotations": []}]
@@ -204,14 +204,24 @@ async fn send_responses_reply(call: ProviderCall, text: &str) {
 }
 
 async fn responses_tool(call: ProviderCall, name: &str) {
-    let tool = json!({"type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
-        "name": name, "arguments": "{}", "status": "completed"});
+    send_responses_tool(call, TOOL_ITEM_ID, TOOL_CALL_ID, name, json!({})).await;
+}
+
+pub(super) async fn send_responses_tool(
+    call: ProviderCall,
+    item: &str,
+    id: &str,
+    name: &str,
+    args: Value,
+) {
+    let tool = json!({"type": "function_call", "id": item, "call_id": id,
+        "name": name, "arguments": args.to_string(), "status": "completed"});
     for frame in [
         json!({"type": "response.output_item.added", "output_index": 0, "item": {
-            "type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
+            "type": "function_call", "id": item, "call_id": id,
             "name": name, "arguments": ""
         }}),
-        json!({"type": "response.function_call_arguments.delta", "output_index": 0, "delta": "{}"}),
+        json!({"type": "response.function_call_arguments.delta", "output_index": 0, "delta": args.to_string()}),
         json!({"type": "response.output_item.done", "output_index": 0, "item": tool}),
         json!({"type": "response.completed", "response": {
             "id": "resp_tool_fixture", "object": "response", "model": call.body["model"],
@@ -262,13 +272,10 @@ async fn paired_device(client: &Client, daemon: &Daemon) -> Value {
         .unwrap()
 }
 
-#[tokio::test]
-async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
+pub(super) async fn start_responses(db: &std::path::Path) -> (Daemon, Upstream) {
     let mut upstream = Upstream::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
     let client = http_client();
-    let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
+    let daemon = Daemon::launch(settings_command(db, &upstream.provider)).await;
     let save = request(&client, &daemon, Method::POST, "")
         .bearer_auth(SETTINGS_TOKEN)
         .json(
@@ -279,7 +286,15 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
         upstream.list("schedule", None).await.reply(&[MODEL]);
     });
     settings_json(response.unwrap(), StatusCode::OK).await;
+    (daemon, upstream)
+}
 
+#[tokio::test]
+async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let (daemon, mut upstream) = start_responses(&db).await;
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(
         daemon
@@ -287,7 +302,8 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
             .await,
     );
     let call = upstream.turn("schedule", None, MODEL).await;
-    assert!(tool_definition(&call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(&call, "tool_search").is_some());
+    assert!(tool_definition(&call, DISCOVER_TOOL).is_none());
     assert!(tool_definition(&call, TOOL).is_none());
     responses_tool(call, DISCOVER_TOOL).await;
     let continued = upstream.turn("schedule", None, MODEL).await;

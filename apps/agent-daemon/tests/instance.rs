@@ -13,7 +13,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4853;
-const CURRENT_SCHEMA_VERSION: i32 = 12;
+const CURRENT_SCHEMA_VERSION: i32 = 13;
 const MANAGED_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 const MANAGED_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
@@ -705,6 +705,10 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         "user_memory_forgotten",
         "provider_credentials",
         "provider_configurations",
+        "mcp_directory",
+        "card_requests",
+        "bot_card_sources",
+        "card_responses",
         "scheduled_tasks",
         "scheduled_precheck_runs",
     ] {

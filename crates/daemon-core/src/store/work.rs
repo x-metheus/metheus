@@ -298,7 +298,7 @@ pub(super) fn source_message(
 
 impl Store {
     pub fn report_source(&self, bot: Uuid, report: &Report) -> Result<Option<UserMessageSource>> {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         let message_id = source_message(&db.connection, bot, report)?;
         Ok(message_id.map(|message_id| UserMessageSource { bot, message_id }))
     }
@@ -342,7 +342,7 @@ impl Store {
         source: UserMessageSource,
         history: super::History,
     ) -> Result<Option<(Admission, Option<Continuation>)>> {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         let Some(model) = db.settings.admission_snapshot() else {
             return Ok(None);
         };

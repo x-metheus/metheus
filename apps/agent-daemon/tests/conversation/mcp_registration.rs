@@ -29,7 +29,16 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
         server.endpoint
     );
     let mut reply = ReplyStream::new(daemon.send(&client, first, &request).await);
-    let call = provider.next().await;
+    let initial = provider.next().await;
+    assert!(scheduled_tasks::tool_definition(&initial, REGISTER).is_none());
+    let (call, result) = scheduled_tasks::discovery::search(
+        &mut provider,
+        initial,
+        "register",
+        json!({"query":"添加连接", "source":"builtin"}),
+    )
+    .await;
+    assert_eq!(result["target"], REGISTER);
     assert!(
         call.body["tools"]
             .as_array()

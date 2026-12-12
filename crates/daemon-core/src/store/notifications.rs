@@ -190,7 +190,7 @@ impl Store {
     ) -> Result<()> {
         // Desktop dispatch runs on Bevy workers. Lock the store before checking the session,
         // in the same order as retry confirmation.
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         if is_pending() {
             append(&db.connection, bot, Kind::DesktopApprovalRequired)?;
             self.events_changed();
