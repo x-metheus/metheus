@@ -29,6 +29,47 @@ def authority(number, cookie):
     return struct.pack("!H", 256) + b"".join(struct.pack("!H", len(f)) + f for f in fields)
 
 
+# Translate physical KeyboardEvent codes to fixed X keysyms. Never pass a
+# client-supplied command, option, display or window selector to xdotool.
+KEYS = {
+    **{f'Key{c}': c.lower() for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'},
+    **{f'Digit{n}': str(n) for n in range(10)},
+    **{f'F{n}': f'F{n}' for n in range(1, 13)},
+    **{'Arrow' + direction: direction for direction in ('Up', 'Down', 'Left', 'Right')},
+    **{key: key for key in ('Tab', 'Escape', 'Delete', 'Home', 'End', 'Insert')},
+    'ControlLeft': 'Control_L', 'ControlRight': 'Control_R', 'ShiftLeft': 'Shift_L',
+    'ShiftRight': 'Shift_R', 'AltLeft': 'Alt_L', 'AltRight': 'Alt_R',
+    'MetaLeft': 'Super_L', 'MetaRight': 'Super_R', 'Enter': 'Return', 'NumpadEnter': 'KP_Enter',
+    'Space': 'space', 'Backspace': 'BackSpace', 'PageUp': 'Prior', 'PageDown': 'Next',
+    'Minus': 'minus', 'Equal': 'equal', 'Backquote': 'grave', 'BracketLeft': 'bracketleft',
+    'BracketRight': 'bracketright', 'Backslash': 'backslash', 'Semicolon': 'semicolon',
+    'Quote': 'apostrophe', 'Comma': 'comma', 'Period': 'period', 'Slash': 'slash',
+}
+
+
+def input_args(event):
+    kind = event['kind']
+    if kind in ('key', 'button') and type(event['pressed']) is not bool:
+        raise ValueError('Invalid input state')
+    if kind == 'key':
+        return ['keydown' if event['pressed'] else 'keyup', KEYS[event['code']]]
+    x, y = event['x'], event['y']
+    if type(x) is not int or type(y) is not int or not (0 <= x < 1280 and 0 <= y < 800):
+        raise ValueError('Invalid pointer')
+    args = ['mousemove', str(x), str(y)]
+    if kind == 'button' and type(event['button']) is int and 1 <= event['button'] <= 3:
+        args.extend(['mousedown' if event['pressed'] else 'mouseup', str(event['button'])])
+    elif kind == 'wheel':
+        for axis, negative, positive in [('dx', '6', '7'), ('dy', '4', '5')]:
+            steps = event[axis]
+            if type(steps) is not int or abs(steps) > 4:
+                raise ValueError('Invalid wheel delta')
+            args.extend(['click', negative if steps < 0 else positive] * abs(steps))
+    elif kind != 'move':
+        raise ValueError('Invalid pointer event')
+    return args
+
+
 class Desktop:
     def __init__(self):
         self.runtime = tempfile.TemporaryDirectory(prefix="screen-")
@@ -75,9 +116,14 @@ class Desktop:
             await self.stop_capture()
             raise
 
-    async def display(self, op, text=None):
-        if op == "input":
-            helper = await self.launch("xdotool", "type", "--delay", "1", "--file", "-",
+    async def display(self, op, text=None, event=None):
+        if event is not None:
+            helper = await self.launch('xdotool', *input_args(event))
+        elif op == "input":
+            # Non-ASCII typing installs temporary X key mappings. Give GTK
+            # time to consume each mapping before xdotool reuses it.
+            delay = '1' if text.isascii() else '15'
+            helper = await self.launch("xdotool", "type", "--delay", delay, "--file", "-",
                                        stdin=asyncio.subprocess.PIPE)
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
@@ -339,13 +385,31 @@ class Screen:
                 await self.close("lost")
             if self.fencing or message["revision"] != self.revision:
                 return UNAVAILABLE
+            if op == "control_frame":
+                # The pause protects the desktop. A controller never acquires
+                # a viewer lease or bypasses the normal frame/thumbnail fence.
+                if not self.paused or not self.controlled or not self.desktop:
+                    return UNAVAILABLE
+                jpeg = await self.desktop.frame()
+                if self.fencing or any(s.returncode is not None for s in self.desktop.services):
+                    return UNAVAILABLE
+                return dict(status="control_frame", revision=self.revision, jpeg=jpeg)
             if op == "input":
                 text = message.get("text")
-                if not self.controlled or not isinstance(text, str) or not text or "\0" in text:
+                event = message.get('event')
+                if not self.controlled or (self.desktop.browser and self.desktop.browser.lost):
                     return UNAVAILABLE
-                if self.desktop.browser and self.desktop.browser.lost:
+                if isinstance(event, dict) and text is None:
+                    await self.desktop.display('input', event=event)
+                elif event is None and isinstance(text, str) and text and '\0' not in text:
+                    browser = self.desktop.browser
+                    inserted = browser and await browser.insert_text(self.revision, text)
+                    if self.fencing:
+                        return UNAVAILABLE
+                    if not inserted:
+                        await self.desktop.display('input', text.encode())
+                else:
                     return UNAVAILABLE
-                await self.desktop.display("input", text.encode())
                 if self.desktop.browser:
                     await self.desktop.browser.drain(self.revision)
                 return dict(status="delivered", revision=self.revision)

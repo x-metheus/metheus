@@ -28,7 +28,7 @@ mod application;
 pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 mod viewer;
-pub use control::{Action, ControlError, Controls};
+pub use control::{Action, ControlError, ControlFeed, Controls};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -101,6 +101,10 @@ enum State {
     },
     Delivered {
         revision: Uuid,
+    },
+    ControlFrame {
+        revision: Uuid,
+        jpeg: String,
     },
     Available {
         revision: Uuid,
@@ -252,6 +256,7 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
         Some("controls" | "type_text" | "click") => (10, 1024 * 1024),
         Some("open") => (6, 64 * 1024),
         Some("thumbnail") => (2, 64 * 1024),
+        Some("control_frame") => (2, 1_400_000),
         _ => (1, 64 * 1024),
     };
     tokio::time::timeout(Duration::from_secs(seconds), async {

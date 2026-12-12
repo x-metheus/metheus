@@ -30,11 +30,10 @@ pub(crate) struct StreamRequest {
 
 impl StreamRequest {
     fn validate(&self) -> Result<usize, ShellError> {
-        if let Some(bot) = self
-            .path
-            .strip_prefix("/bots/")
-            .and_then(|path| path.strip_suffix("/computer/watch"))
-        {
+        if let Some(bot) = self.path.strip_prefix("/bots/").and_then(|path| {
+            path.strip_suffix("/computer/watch")
+                .or_else(|| path.strip_suffix("/computer/controller"))
+        }) {
             if !valid_segment(bot) {
                 return Err(request_denied("path"));
             }

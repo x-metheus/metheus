@@ -37,6 +37,15 @@ class BrowserSite(Site):
             self.send_header('Content-Disposition', 'attachment; filename="report.txt"')
             self.end_headers()
             self.wfile.write(('owner-' + self.path[-1]).encode())
+        elif self.path.startswith('/control/'):
+            side = self.path[-1]
+            color = '#bb3311' if side == 'A' else '#1177aa'
+            self.reply(f'''<body bgcolor="{color}"><input style="width:240px;height:100px" id="field">
+                <script>let wheel = 0;
+                function report() {{document.title = '{side} ' + field.value + ' ' + wheel}}
+                field.oninput = report;
+                document.onwheel = e => {{wheel += Math.sign(e.deltaY); report()}};
+                </script>''', content_type='text/html')
         elif self.path == '/dialog':
             self.reply('''<body bgcolor="#ddaa22"><button style="width:200px;height:100px" onclick="
                 document.title = prompt('Enter code') || 'dismissed'">Prompt</button>''', content_type='text/html')
@@ -177,6 +186,39 @@ class Screen:
         wait_for(self.side + ' static first frame', lambda: run(self.env, 'python3', '-I', '-c', PIXEL) == color)
 
 
+def human_input(screen):
+    side = screen.side
+    assert screen.call('browser', url=BASE + '/control/' + side)['browser'] == 'active'
+    screen.frame()
+    revision = str(uuid.uuid4())
+    assert screen.call('stop', next_revision=revision)['status'] == 'stopped'
+    screen.revision = revision
+    point = dict(x=screen.left + 80, y=screen.top + 45)
+
+    def event(kind, **data):
+        reply = screen.call('input', event=dict(kind=kind, **data))
+        assert reply['status'] == 'delivered', reply
+
+    for pressed in (True, False):
+        event('button', button=1, pressed=pressed, **point)
+    assert screen.call('input', text='replace')['status'] == 'delivered'
+    title = lambda: screen.x('getactivewindow', 'getwindowname')
+    wait_for('field focused', lambda: title().startswith(side + ' replace 0'))
+    for code, pressed in [('ControlLeft', True), ('KeyA', True), ('KeyA', False), ('ControlLeft', False)]:
+        event('key', code=code, pressed=pressed)
+    text = side + '中文测试English'
+    assert screen.call('input', text=text)['status'] == 'delivered'
+    event('wheel', dx=0, dy=-1, **point)
+    print('Chromium input result', side, title())
+    wait_for('own input and wheel on ' + side, lambda: title().startswith(side + ' ' + text + ' -1'))
+    event('key', code='ShiftLeft', pressed=True)
+    event('button', button=1, pressed=True, **point)
+    fresh = str(uuid.uuid4())
+    assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
+    assert screen.call('input', text='stale')['status'] == 'temporarily_unavailable'
+    assert screen.call('resume', revision=fresh, next_revision=str(uuid.uuid4()))['status'] == 'available'
+
+
 def exercise(mode):
     a = Screen('A')
     if mode == 'blocked':
@@ -213,6 +255,11 @@ def exercise(mode):
         print('Verified keyboard launcher, sign-in and bookmark bar in mode', mode)
         return
     b = Screen('B')
+    if mode == 'input':
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(human_input, [a, b]))
+        print('Verified independent Chromium input, shortcuts, wheel, held input release and stale grants')
+        return
     assert a.call('browser', revision=b.revision)['status'] == 'temporarily_unavailable'
     def listeners():
         return run({}, 'sh', '-c', '''awk '$4=="0A" {print $2}' /proc/net/tcp* | sort''')

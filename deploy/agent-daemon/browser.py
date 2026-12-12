@@ -432,7 +432,7 @@ class BrowserView:
                 message = json.loads(line)
                 if message['kind'] == 'drain':
                     if self.barrier and not self.barrier.done():
-                        self.barrier.set_result(message['revision'] if message['verified'] else None)
+                        self.barrier.set_result(message if message['verified'] else None)
                     continue
                 page = self.pages.get(message['target'])
                 if page and not self.blocked:
@@ -462,17 +462,32 @@ class BrowserView:
         async with asyncio.timeout(1.5):
             self.barrier = asyncio.get_running_loop().create_future()
             self.send(None, 'drain', revision=revision, release=release)
-            if await self.barrier != revision or self.lost != lost or self.uncertain:
+            reply = await self.barrier
+            if not reply or reply['revision'] != revision or self.lost != lost or self.uncertain:
                 raise OSError('Browser input uncertain')
             if self.jobs:
                 await asyncio.wait(tuple(self.jobs))
             for page in list(self.pages.values()):
-                for method, event in page.held.values():
-                    await page.call(method, **event)
-                page.held.clear()
+                if release:
+                    for method, event in page.held.values():
+                        await page.call(method, **event)
+                    page.held.clear()
                 info = await self.chrome.call('Target.getTargetInfo', targetId=page.target)
                 if info['targetInfo']['targetId'] != page.target or not page.session:
                     raise OSError('Browser target changed')
+            return reply.get('focused')
+
+    async def insert_text(self, revision, text):
+        # A committed IME string must reach the focused page intact. Do not
+        # synthesize temporary X mappings or borrow either clipboard for it.
+        target = await self.drain(revision)
+        if not target:
+            return False
+        page = self.pages.get(target)
+        if not page or self.blocked:
+            raise OSError('Browser target changed')
+        await page.call('Input.insertText', text=text)
+        return True
 
     async def action(self, page, message):
         kind = message['kind']
