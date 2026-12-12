@@ -95,6 +95,29 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.get('screen'), 'active', result)
         return revision
 
+    async def test_thumbnail_requires_active_screen_and_preserves_idle_deadline(self):
+        await self.start(idle_seconds=12, limit=1)
+        a, b, lease = identifier(), identifier(), identifier()
+        ra = await self.open(a)
+        await self.request(a, 'retain', ra, kind='work', lease=lease)
+        idle = await self.request(b)
+        rb = idle['revision']
+        self.assertNotIn('jpeg', await self.request(b, 'thumbnail', rb))
+        self.assertEqual(await self.request(b), idle)
+        queued = await self.request(b, 'open', rb)
+        self.assertEqual(queued['screen'], 'queued')
+        self.assertNotIn('jpeg', await self.request(b, 'thumbnail', rb))
+        self.assertEqual(await self.request(b), queued)
+
+        await self.request(a, 'release', ra, lease=lease)
+        self.assertEqual((await self.wait_screen(b, 'active'))['revision'], rb)
+        self.clock.advance(11)
+        frame = await self.request(b, 'thumbnail', rb)
+        self.assertEqual((frame['screen'], frame['revision']), ('active', rb))
+        self.assertTrue(frame['jpeg'])
+        self.clock.advance(1)
+        self.assertNotEqual((await self.wait_screen(b, 'idle'))['revision'], rb)
+
     async def test_retained_activity(self):
         await self.start(idle_seconds=12)
         bot = identifier()
