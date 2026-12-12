@@ -26,7 +26,7 @@ import {
   type WireTimelineItem,
   type WireTimelinePage,
 } from "./agentDaemon.ts";
-import { cardSelector, reconcileCardSubmission, reconcileDecisions, submissionKey, type Decision } from "./conversationCards.ts";
+import { cardSelector, forgetCardSubmission, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
@@ -51,12 +51,14 @@ export interface CardResponseFeedback {
   problem: DisplayProblem;
 }
 
+type OnAccepted = (() => void) & { editIds?: string[] };
+
 export interface CardControls {
   disabled: boolean;
   attempt: CardResponseInput | undefined;
   feedback?: CardResponseFeedback | undefined;
   reload?: () => void;
-  respond: (input: CardResponseInput, onAccepted?: () => void) => Promise<void>;
+  respond: (input: CardResponseInput, onAccepted?: OnAccepted) => Promise<void>;
 }
 
 const timelinePageSize = 30;
@@ -94,7 +96,8 @@ export interface ConversationFeed {
   attachments: DraftAttachment[];
   failure: "" | DisplayProblem;
   submitting: boolean;
-  cardSubmissions: Map<string, { request: CardResponseRequest; submitting: boolean; onAccepted?: (() => void) | undefined }>;
+  drafts?: { scope: ConnectionScope; botId: string } | undefined;
+  cardSubmissions: Map<string, { request: CardResponseRequest; submitting: boolean; onAccepted?: OnAccepted | undefined }>;
   cardResponseFeedback: Map<string, CardResponseFeedback>;
   version: number;
   listeners: Set<() => void>;
@@ -121,8 +124,9 @@ export interface ConversationTransport {
   respondToCard?: (botId: string, request: CardResponseRequest) => Promise<AgentMessage>;
 }
 
-export function createConversationFeed(): ConversationFeed {
+export function createConversationFeed(drafts?: ConversationFeed["drafts"]): ConversationFeed {
   return {
+    drafts,
     cursor: "0",
     messages: new Map(),
     placements: new Map(),
@@ -321,6 +325,7 @@ function placeTimelineItem(
     case "message": {
       const id = item.message.id;
       feed.messages.set(id, item.message);
+      restoreCardSubmissions(feed, item.message);
       if (item.work) feed.work.set(id, item.work);
       if (!item.cardStates) feed.cardOutcomes.delete(id);
       else {
@@ -457,7 +462,7 @@ export async function submitCardResponse(
   feed: ConversationFeed,
   input: CardResponseInput,
   submit: (request: CardResponseRequest) => Promise<AgentMessage>,
-  onAccepted?: () => void,
+  onAccepted?: OnAccepted,
 ): Promise<void> {
   const id = submissionKey(feed, input);
   if (!id) return;
@@ -466,25 +471,27 @@ export async function submitCardResponse(
     previous.request.card.messageId !== input.card.messageId ||
     JSON.stringify(previous.request.answers ?? previous.request.selection ?? previous.request.action) !==
       JSON.stringify(input.answers ?? input.selection ?? input.action))) return;
-  const attempt = { request: previous?.request ?? { ...input, requestId: crypto.randomUUID() }, submitting: true, onAccepted };
+  const attempt = previous ?? { request: { ...input, requestId: crypto.randomUUID() }, submitting: true, onAccepted };
+  attempt.submitting = true;
   feed.cardSubmissions.set(id, attempt);
+  if (!previous) rememberCardSubmission(feed, id);
   feed.cardResponseFeedback.delete(id);
   notifyConversationFeed(feed);
   try {
     const message = await submit(attempt.request);
     if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
-    if (feed.cardSubmissions.get(id) === attempt) feed.cardSubmissions.delete(id);
     // A single-use decision can already be closed by the synced message.
     attempt.onAccepted?.();
+    if (feed.cardSubmissions.get(id) === attempt) forgetCardSubmission(feed, id);
     reconcileCardSubmission(feed, message);
   } catch (error) {
     if (feed.cardSubmissions.get(id) !== attempt) return;
     if (isTerminalDaemonError(error)) {
-      feed.cardSubmissions.delete(id);
+      forgetCardSubmission(feed, id);
     } else if (error instanceof DaemonError && (error.code === "provider_unconfigured" ||
       error.code === "shell_daemon_certificate_untrusted" || error.code === "desktop_connection_changed" ||
       (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408))) {
-      feed.cardSubmissions.delete(id);
+      forgetCardSubmission(feed, id);
       feed.cardResponseFeedback.set(id, { input, problem: error.problem });
     } else {
       attempt.submitting = false;
@@ -555,6 +562,7 @@ export function useConversationSession(
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    if (scope) feed.drafts = { scope, botId };
 
     void followWithReconnect(async () => {
     await activeTransport.verifyConnection?.(signal);
@@ -603,7 +611,7 @@ export function useConversationSession(
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
-  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount]);
+  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount, scope]);
 
   const reloadConversation = useCallback(() => {
     setConnection("connecting");
@@ -695,7 +703,7 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
-  const respondToCard = useCallback(async (input: CardResponseInput, onAccepted?: () => void) => {
+  const respondToCard = useCallback(async (input: CardResponseInput, onAccepted?: OnAccepted) => {
     const submit = activeTransport.respondToCard;
     if (connection !== "connected" || feed.submitting || !submit) return;
     await submitCardResponse(feed, input, request => submit(botId, request), onAccepted);

@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BotCardValue } from "./agentDaemon.ts";
+import type { BotCardValue, CardResponseRequest } from "./agentDaemon.ts";
 import { instanceKey } from "./botCardGraph.ts";
 import type { Decision } from "./conversationCards.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 
 const prefix = "metheus.cardDraft.v1:";
+const submissions = "metheus.cardSubmissions.v1:";
 
 export function draftKey(scope: ConnectionScope, botId: string, messageId: number, cardId: string) {
   return prefix + JSON.stringify([scope.expectedOrigin, botId, messageId, cardId, scope.connectionGeneration]);
@@ -15,12 +16,14 @@ export function draftKey(scope: ConnectionScope, botId: string, messageId: numbe
 export function removeCardDrafts(remove: (origin: string, botId: string) => boolean, startupGeneration?: string) {
   try {
     const storage = window.localStorage;
-    for (let index = storage.length - 1; index >= 0; index--) {
-      const key = storage.key(index);
-      if (!key?.startsWith(prefix)) continue;
+    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+    for (const key of keys) {
+      if (!key) continue;
+      const namespace = [prefix, submissions].find(name => key.startsWith(name));
+      if (!namespace) continue;
       let identity;
       try {
-        identity = JSON.parse(key.slice(prefix.length));
+        identity = JSON.parse(key.slice(namespace.length));
       } catch {
         storage.removeItem(key);
         continue;
@@ -29,13 +32,43 @@ export function removeCardDrafts(remove: (origin: string, botId: string) => bool
       const [origin, botId, messageId, cardId, generation] = identity;
       if (!remove(origin, botId)) {
         if (startupGeneration === undefined || startupGeneration === generation) continue;
-        const next = draftKey({ expectedOrigin: origin, connectionGeneration: startupGeneration }, botId, messageId, cardId);
+        const next = namespace + JSON.stringify([origin, botId, messageId, cardId, startupGeneration]);
         const saved = storage.getItem(key);
         if (saved && !storage.getItem(next)) storage.setItem(next, saved);
       }
       storage.removeItem(key);
     }
   } catch { /* Storage may be unavailable in this client. */ }
+}
+
+type PendingAction = { id: string; request: CardResponseRequest; editIds: string[] };
+
+// Keep the exact request off the timeline and in the same local pairing as its
+// edits. A card may have several independently retryable decisions or rows.
+export function pendingActions(key: string) {
+  const storageKey = submissions + key.slice(prefix.length);
+  function read(): PendingAction[] {
+    try {
+      const actions = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]");
+      if (Array.isArray(actions)) return actions.filter(({ id, request, editIds }: PendingAction) =>
+        typeof id === "string" && typeof request?.requestId === "string" && typeof request.card?.cardId === "string" &&
+        typeof request.action?.action?.sourceComponentId === "string" && request.action.action.metadata?.extensions?.metheus &&
+        Array.isArray(editIds) && editIds.every(id => typeof id === "string"));
+    } catch { /* Ignore unavailable or unreadable storage, as for drafts. */ }
+    return [];
+  }
+  function save(actions: PendingAction[]) {
+    try {
+      if (actions.length) window.localStorage.setItem(storageKey, JSON.stringify(actions));
+      else window.localStorage.removeItem(storageKey);
+    } catch { /* The live feed still holds the request for manual retry. */ }
+  }
+  return {
+    read,
+    add: (action: PendingAction) => save([...read(), action]),
+    remove: (requestId: string) => save(read().filter(action => action.request.requestId !== requestId)),
+    clear: () => save([]),
+  };
 }
 
 export type DraftField = {
@@ -79,12 +112,12 @@ export function clearCardDraft(key: string) {
 const mounted = new Map<string, (ids: string[]) => void>();
 
 export function onDraftAccepted(key: string, ids: string[]) {
-  return () => {
+  return Object.assign(() => {
     const edits = loadDraft(key);
     const remaining = edits.filter(edit => !ids.includes(edit.id));
     if (remaining.length !== edits.length) saveDraft(key, remaining);
     mounted.get(key)?.(ids);
-  };
+  }, { editIds: ids });
 }
 
 export function useCardDraft(key: string, fields: ReadonlyMap<string, DraftField> | undefined,

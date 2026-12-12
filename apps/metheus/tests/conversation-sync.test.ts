@@ -1247,6 +1247,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "local draft recovery" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft submission during navigation" },
+  { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "repeatable submission after restart" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "dynamic draft labels" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "localized functions" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
@@ -1341,7 +1342,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const stored = JSON.stringify(displayCard).replace("100000000000000000000", "1e+20");
       dataModel.padding = "x".repeat(64 * 1024 - stored.length);
     }
-    const feed = createConversationFeed();
+    let feed = createConversationFeed({ scope: daemonScope, botId: bot.id });
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
@@ -1380,6 +1381,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       ["localized functions", checkLocalizedFunctions],
       ["dynamic draft labels", checkDraftLabels],
       ["draft submission during navigation", checkNavigationDuringSubmission],
+      ["repeatable submission after restart", checkRepeatRestart],
       ["draft invalidation", checkDraftInvalidation],
       ["local draft recovery", checkLocalRecovery],
       ["independent forms", checkIndependentForms],
@@ -1542,6 +1544,66 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(warnings()).toHaveLength(2);
       expect(note().value).toBe("Local edit");
       expect(submitted).toHaveLength(0);
+    }
+    async function checkRepeatRestart() {
+      const description = () => container.querySelectorAll("input")[1]!;
+      const submit = () => container.querySelectorAll("button")[1]!.click();
+      const edit = async (text: string) => act(async () => {
+        description().value = text;
+        description().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      const restart = async (requestId?: string, scope = daemonScope) => {
+        await act(async () => root.render(null));
+        feed = createConversationFeed({ scope, botId: bot.id });
+        const snapshot = messageSnapshot([message]);
+        if (requestId) snapshot.items[0] = { ...snapshot.items[0]!, kind: "message", message, settled: false, cardStates: [
+          { cardId: surfaceId, groupId: "title", outcome: "pending" },
+          { cardId: surfaceId, groupId: "details", repeatRequestId: requestId, outcome: {
+            card: { messageId: message.id, cardId: surfaceId }, selection: { componentId: "saveDescription", groupId: "details" },
+            enteredValues: { description: { text: "Submitted description" } }, botAuthored: { actionName: "describe", label: "Save description" },
+          } },
+        ] };
+        reconcileConversationSnapshot(feed, snapshot);
+        await render(scope);
+      };
+      const anotherView = createConversationFeed({ scope: daemonScope, botId: bot.id });
+      reconcileConversationSnapshot(anotherView, messageSnapshot([message]));
+      await edit("Submitted description");
+      await act(async () => submit());
+      // Simulate termination with the HTTP request still in flight.
+      await restart(undefined, { ...daemonScope, connectionGeneration: "different" });
+      expect(description().value).toBe("");
+      expect(description().disabled).toBe(false);
+      await restart(crypto.randomUUID());
+      expect(submitted).toHaveLength(1);
+      expect(description().value).toBe("Submitted description");
+      expect(description().disabled).toBe(true);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      expect(submitted[1]).toEqual(submitted[0]!);
+      await act(async () => receipt.reject(new Error("lost acknowledgment")));
+      await restart(submitted[0]!.requestId);
+      expect(description().value).toBe("");
+      expect(description().disabled).toBe(false);
+      expect(submitted).toHaveLength(2);
+      await edit("Submitted description");
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      expect(submitted[2]!.requestId).not.toBe(submitted[0]!.requestId);
+      await act(async () => receipt.reject(new DaemonError(400, { code: "card_check_failed", field: "action.values.description" })));
+      await restart();
+      expect(description().value).toBe("Submitted description");
+      expect(description().disabled).toBe(false);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      await act(async () => root.render(null));
+      feed = anotherView;
+      await render();
+      await edit("A newer local description");
+      await restart(submitted[3]!.requestId);
+      expect(description().value).toBe("A newer local description");
+      expect(description().disabled).toBe(false);
+      expect(submitted).toHaveLength(4);
     }
     async function checkNavigationDuringSubmission() {
       const input = () => container.querySelectorAll("input")[1]!;
