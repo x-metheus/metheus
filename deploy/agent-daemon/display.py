@@ -57,19 +57,29 @@ elif sys.argv[1] == "drain":
     target = foreground()
     if not target or list(held()) or target != foreground():
         sys.exit(1)
-elif sys.argv[1] == "thumbnail":
+elif sys.argv[1] in ("thumbnail", "frame"):
     import base64
     import io
     from PIL import Image
 
-    # Only the fixed Xvfb screen is sampled. No full-resolution pixels leave this process.
-    pixels = root.get_image(0, 0, 1280, 800, X.ZPixmap, 0xffffffff)
-    image = Image.frombytes("RGB", (1280, 800), pixels.data, "raw", "BGRX")
-    preview = image.resize((320, 200), Image.Resampling.BOX)
-    with io.BytesIO() as output:
-        preview.save(output, format="JPEG", quality=70)
-        if output.tell() > 45 * 1024:
-            sys.exit(1)
-        print(json.dumps(base64.b64encode(output.getvalue()).decode("ascii")))
+    def capture(live):
+        # Only sample this Xvfb screen. Preserve full chroma resolution for text.
+        pixels = root.get_image(0, 0, 1280, 800, X.ZPixmap, 0xffffffff)
+        image = Image.frombytes("RGB", (1280, 800), pixels.data, "raw", "BGRX")
+        if not live:
+            image = image.resize((320, 200), Image.Resampling.BOX)
+        for quality in ((85, 60) if live else (70,)):
+            with io.BytesIO() as output:
+                image.save(output, format="JPEG", quality=quality, subsampling=0 if live else 2)
+                if output.tell() <= (1024 if live else 45) * 1024:
+                    print(json.dumps(base64.b64encode(output.getvalue()).decode("ascii")), flush=True)
+                    return
+        sys.exit(1)
+
+    if sys.argv[1] == "thumbnail":
+        capture(False)
+    else:
+        while sys.stdin.readline() == "frame\n":
+            capture(True)
 elif sys.argv[1] == "windows":
     print(json.dumps(list(titles())))

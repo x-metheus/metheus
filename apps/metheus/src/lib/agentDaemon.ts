@@ -237,6 +237,18 @@ export const agentDaemon = {
     json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope),
   screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
+  watchScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (jpeg: string | null) => void) {
+    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    return followDaemonEvents(scope, { path: `${botPath(id)}/computer/watch`, lastEventId: null }, signal, payload => {
+      if (payload.kind === "connected") return;
+      if (payload.event === "unchanged" && !payload.id) return receive(null);
+      const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
+      if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
+        throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+      }
+      receive(jpeg);
+    });
+  },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
   create: (name: string, scope: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
