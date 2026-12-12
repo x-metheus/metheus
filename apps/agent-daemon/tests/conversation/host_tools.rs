@@ -1034,9 +1034,9 @@ const TIMEOUT_COMMAND: &str = "printf 'before-timeout\\n'; sleep 10";
 const TIMEOUT_COMMAND: &str = "[Console]::WriteLine('before-timeout'); Start-Sleep -Seconds 10";
 
 #[cfg(unix)]
-const APPEND_FIXTURE: &str = "printf x >> report.txt";
+pub(super) const APPEND_FIXTURE: &str = "printf x >> report.txt";
 #[cfg(windows)]
-const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Value x -NoNewline";
+pub(super) const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Value x -NoNewline";
 
 #[tokio::test]
 async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write()

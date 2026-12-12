@@ -578,7 +578,7 @@ function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode; proce
       const event = feedback?.input.action?.action;
       const itemKey = event?.metadata.extensions.metheus.itemKey;
       const actionLabel = event && model.buttons.get(instanceKey(event.sourceComponentId, itemKey))?.label;
-      const label = actionLabel && itemKey ? `${actionLabel} · ${itemKey}` : actionLabel;
+      const label = actionLabel && itemKey ? `${actionLabel} · ${itemKey}` : actionLabel ?? itemKey;
       return <Fragment key={id}>
         {isActionResponse(outcome) && <ActionAnswer answer={outcome} />}
         {feedback && !visibleProblems.has(feedback.problem) && <div role="group" aria-label={label}>

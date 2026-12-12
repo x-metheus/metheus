@@ -126,6 +126,11 @@ impl<'a> Placement<'a> {
             .map(move |item| DataScope::new(root, item))
     }
 
+    pub(super) fn identity(&self) -> Option<(&'a str, &'a str, &'a str)> {
+        let template = self.template?;
+        Some((template.list, template.path, template.row_key?))
+    }
+
     pub(super) fn list(&self) -> Option<&'a str> {
         self.template.map(|template| template.list)
     }

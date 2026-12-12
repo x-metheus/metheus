@@ -152,7 +152,7 @@ struct ShowCard {
     /// Event Button {componentId,groupId,blocking,lifetime:single_use|single_use_per_item|repeatable,fieldIds?:string[]}.
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
-    responses: Vec<decisions::ResponseRule>,
+    responses: Option<Vec<decisions::ResponseRule>>,
     #[serde(default)]
     summary: String,
 }
@@ -426,7 +426,8 @@ impl ShowCard {
             }
         }
         Self::validate(&messages, &inputs, references)?;
-        decisions::validate(&messages, &self.responses)?;
+        let responses = self.responses.as_deref().unwrap_or_default();
+        decisions::validate(&messages, responses)?;
         if revision > 1 {
             // Each revision replays independently. Do not charge old patches against
             // every subsequent revision's size limit.
@@ -443,7 +444,7 @@ impl ShowCard {
             summary: self.summary.trim().to_owned(),
             catalog_version: catalog_version(),
             revision,
-            responses: self.responses.clone(),
+            responses: responses.to_vec(),
             messages: Box::new(messages),
         };
         let size = serialized_size(&card);

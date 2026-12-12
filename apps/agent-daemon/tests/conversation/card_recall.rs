@@ -245,13 +245,13 @@ async fn in_card_refresh_replays_at_the_original_position_without_a_bot_message(
             (
                 "interactive",
                 "show_card",
-                update(controls, 1, change.clone()),
+                update(controls, 1, json!({"path":"/status","value":"Ready"})),
             ),
             ("refresh", "show_card", update(display, 1, change)),
         ])
         .await;
     let call = provider.next().await;
-    expect_tool_result(&call, "interactive", "display");
+    expect_tool_result(&call, "interactive", "staged");
     expect_tool_result(&call, "refresh", "staged");
     call.finish().await;
     let mut replay = daemon.events(&client, id, cursor).await;
@@ -263,7 +263,18 @@ async fn in_card_refresh_replays_at_the_original_position_without_a_bot_message(
                 item["position"],
                 message_item(&before, &committed)["position"]
             );
-            assert_eq!(item["message"]["cards"][1], committed["cards"][1]);
+            assert_eq!(item["message"]["cards"][1]["revision"], 2);
+            assert_eq!(
+                item["message"]["cards"][1]["responses"],
+                committed["cards"][1]["responses"]
+            );
+            assert!(
+                item["cardStates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|state| state["outcome"]["selection"]["componentId"] == "refresh")
+            );
             break;
         }
     }
@@ -499,29 +510,17 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     confirmation.finish().await;
     events.until("committed").await;
     events.until("committed").await;
+    let mut refresh = ReplyStream::new(daemon.send(&client, id, "Refresh inbox").await);
+    let remaining = &inbox["card"]["data"]["mail/items"][0];
+    provider.next().await.tools(&[("update", "show_card", json!({
+        "card_id":card_id,"base_revision":1,"summary":"One email remains", "components":[], "data":{},
+        "updates":[{"path":"/mail~1items", "value":[remaining]}]
+    }))]).await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "update", "staged");
+    call.finish().await;
+    refresh.expect("committed").await;
     daemon.stop().await;
-
-    // Stand in for a later committed display revision, before show_card supports updates.
-    let mut current = original.clone();
-    current.as_object_mut().unwrap().remove("responses");
-    current["revision"] = json!(2);
-    current["summary"] = json!("Inbox cleared");
-    current["messages"][0]["createSurface"]["components"] =
-        json!([{"id":"root","component":"Text","text":"No mail"}]);
-    current["messages"][0]["createSurface"]["dataModel"] = json!({});
-    {
-        let mut connection = rusqlite::Connection::open(&db).unwrap();
-        let tx = connection.transaction().unwrap();
-        let source = committed["id"].as_i64().unwrap();
-        tx.execute(
-            "UPDATE message_cards SET cards = ?1 WHERE message_id = ?2",
-            rusqlite::params![json!([current]).to_string(), source],
-        )
-        .unwrap();
-        tx.execute("DELETE FROM card_requests WHERE message_id = ?1", [source])
-            .unwrap();
-        tx.commit().unwrap();
-    }
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
     let mut reply = ReplyStream::new(
         daemon
@@ -544,8 +543,19 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     let call = provider.next().await;
     let latest = result(&call, "latest");
     assert_eq!(latest["historical"], true);
-    assert_eq!(latest["card"], current);
-    assert_eq!(latest["actions"], json!([]));
+    assert_eq!(latest["card"]["revision"], 2);
+    assert_eq!(
+        latest["card"]["messages"][0]["createSurface"]["dataModel"]["mail/items"],
+        json!([remaining])
+    );
+    assert!(
+        latest["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| action["item_key"] == "msg-2"
+                && action["response"] == accepted["cardResponse"])
+    );
     let old = result(&call, "original");
     assert_eq!(old["historical"], true);
     assert_eq!(old["bot_id"], id);

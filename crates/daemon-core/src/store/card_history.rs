@@ -17,15 +17,14 @@ pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Resul
         CardPart::Withdrawn { id, revision, .. } => (id, revision, true),
         CardPart::Question { .. } => anyhow::bail!("Only Bot Cards can be refreshed"),
     };
-    ensure!(!card.is_interactive() && *revision > 1);
+    ensure!(*revision > 1);
     let (message_id, index): (i64, i64) = tx.prepare_cached(
         "SELECT s.message_id, c.key FROM bot_card_sources s
          JOIN conversation_timeline t ON t.message_id = s.message_id
          JOIN message_cards m ON m.message_id = s.message_id, json_each(m.cards) c
          WHERE s.card_id = ?1 AND t.bot_id = ?2 AND c.value ->> 'id' = s.card_id
-           AND c.value ->> 'kind' = 'bot_card' AND c.value ->> 'revision' = ?3 AND s.reread_required = 0
-           AND (?5 OR NOT EXISTS (SELECT 1 FROM card_requests WHERE message_id = s.message_id AND card_id = ?4))"
-    )?.query_row(params![id.to_string(), bot.as_bytes(), revision - 1, id.as_bytes(), withdrawing], |row| {
+           AND c.value ->> 'kind' = 'bot_card' AND c.value ->> 'revision' = ?3 AND s.reread_required = 0"
+    )?.query_row(params![id.to_string(), bot.as_bytes(), revision - 1], |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?;
     // The archive trigger must see the old surface and all of its requests.
@@ -37,11 +36,27 @@ pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Resul
             message_id
         ],
     )?;
-    if withdrawing {
-        tx.execute(
-            "DELETE FROM card_requests WHERE message_id = ?1 AND card_id = ?2",
-            params![message_id, id.as_bytes()],
-        )?;
+    // A refresh rebuilds only outstanding scopes. Answered and skipped keys
+    // remain settled even if their records disappear and then return.
+    tx.execute(
+        "DELETE FROM card_requests WHERE message_id = ?1 AND card_id = ?2
+         AND (?3 OR (skipped = 0 AND response_id IS NULL))",
+        params![message_id, id.as_bytes(), withdrawing],
+    )?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(message_id, card_id, group_id, item_key) DO NOTHING",
+    )?;
+    for request in card.requests() {
+        insert.execute(params![
+            message_id,
+            id.as_bytes(),
+            request.group_id,
+            request.item_key,
+            request.blocking,
+            request.repeatable
+        ])?;
     }
     super::timeline::publish_card_states(tx, bot, message_id)
 }

@@ -530,7 +530,7 @@ pub struct SingleSelection {
     option_id: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct QuestionAnswer {
     question_id: String,

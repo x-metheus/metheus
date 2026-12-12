@@ -541,6 +541,11 @@ impl From<WriterError> for ApiError {
 impl From<CardRejection> for ApiError {
     fn from(rejection: CardRejection) -> Self {
         match rejection {
+            CardRejection::RequestConflict => Self::coded(
+                StatusCode::CONFLICT,
+                DaemonProblem::RequestInvalid,
+                "This request ID already belongs to a different answer.",
+            ),
             CardRejection::NotFound => Self::coded(
                 StatusCode::NOT_FOUND,
                 DaemonProblem::CardNotFound,

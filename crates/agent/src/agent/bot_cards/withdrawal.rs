@@ -20,7 +20,7 @@ pub(super) async fn load(
     }
     if input.has_initial_surface()
         || !input.updates.is_empty()
-        || !input.responses.is_empty()
+        || input.responses.is_some_and(|rules| !rules.is_empty())
         || !input.summary.is_empty()
     {
         return Err("Withdraw with only card_id, base_revision and withdraw_reason.".into());

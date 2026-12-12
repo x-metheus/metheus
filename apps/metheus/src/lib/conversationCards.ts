@@ -53,7 +53,11 @@ export function submissionKey(feed: ConversationFeed, input: CardResponseInput) 
   const id = submissionId(input, rule);
   const state = feed.cardOutcomes.get(input.card.messageId)?.find(state => key(state.cardId, state.groupId, state.itemKey) === id);
   if (state && (state.outcome === "skipped" || (state.outcome !== "pending" && rule?.lifetime !== "repeatable"))) return;
-  for (const message of feed.messages.values()) if (closes(message, input, rule)) return;
+  for (const message of feed.messages.values()) {
+    // The originating message predates requests introduced by a later refresh.
+    if (state && input.action && !message.cardResponse) continue;
+    if (closes(message, input, rule)) return;
+  }
   return id;
 }
 
@@ -114,16 +118,20 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
     function outcome(groupId?: string, skip = true, itemKey?: string): CardOutcome {
       const answer = answers.get(key(card.id, groupId, itemKey));
       if (answer?.card.messageId === messageId) return answer;
-      const stored = saved?.find(state => state.groupId === groupId && state.itemKey === itemKey)?.outcome ?? "pending";
-      return stored === "pending" && skip && latestText > messageId ? "skipped" : stored;
+      const stored = saved?.find(state => state.groupId === groupId && state.itemKey === itemKey)?.outcome;
+      if (stored !== undefined) return stored;
+      return skip && latestText > messageId ? "skipped" : "pending";
     }
     if (card.kind === "question") return { card, messageId, outcome: outcome() };
-    if (card.kind === "withdrawn" || !card.responses?.length) return { card, messageId, outcome: undefined };
+    if (card.kind === "withdrawn") return { card, messageId, outcome: undefined };
+    const rejected = [...feed.cardResponseFeedback.values()].filter(({ input }) =>
+      input.card.messageId === messageId && input.card.cardId === card.id);
+    if (!card.responses?.length && !rejected.length) return { card, messageId, outcome: undefined };
     const decisions = new Map<string, Decision>();
     // Sync supplies only available groups. A newly committed reply may precede its timeline item.
     const surface = !saved ? readCardSurface(card) : undefined;
     const graph = surface && buildCardGraph(surface.components, surface.dataModel);
-    for (const rule of card.responses) {
+    for (const rule of card.responses ?? []) {
       const { groupId, componentId, lifetime, blocking } = rule;
       const placement = graph?.placements.get(componentId);
       const keys = saved ? saved.filter(state => state.groupId === groupId).map(state => state.itemKey)
@@ -143,6 +151,14 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
     }
     const groups = [...decisions.values()];
     const status = groups.some(group => group.available) ? "pending" : groups[0]?.outcome;
+    // A sync may have already removed the row when the daemon rejects its click.
+    // Keep the explanation on the card without enabling a replacement row.
+    for (const feedback of rejected) {
+      if (groups.some(group => group.feedback === feedback)) continue;
+      const event = feedback.input.action?.action;
+      const id = JSON.stringify(["removed", event?.sourceComponentId, event?.metadata.extensions.metheus.itemKey]);
+      decisions.set(id, { outcome: "pending", available: false, blocking: false, submitting: false, attempt: undefined, feedback });
+    }
     return { card, messageId, outcome: status, decisions };
   };
 }

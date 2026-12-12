@@ -1,6 +1,6 @@
 //! Read committed surfaces through the same Conversation boundary as exact Recall.
 
-use metheus_daemon_core::cards::{CardPart, catalog_version};
+use metheus_daemon_core::cards::{CardPart, catalog_version, decisions::ResponseRule};
 use metheus_daemon_core::recall::{CardRead, Recall, RecallScope};
 use metheus_protocol::bot_card::BotCardMessages;
 use rig_harness::prelude::*;
@@ -19,6 +19,7 @@ pub(super) struct Refresh {
     revision: u32,
     input: ShowCard,
     current: Box<BotCardMessages>,
+    responses: Vec<ResponseRule>,
 }
 
 pub(super) async fn read_card(
@@ -54,7 +55,7 @@ async fn read(
     scope: RecallScope,
     id: Uuid,
     revision: Option<u32>,
-) -> Result<(u32, Box<BotCardMessages>), String> {
+) -> Result<(u32, Box<BotCardMessages>, Vec<ResponseRule>), String> {
     match read_card(recall, scope, id, revision).await? {
         CardPart::BotCard {
             revision,
@@ -62,8 +63,8 @@ async fn read(
             messages,
             responses,
             ..
-        } if responses.is_empty() && version == catalog_version() => Ok((revision, messages)),
-        _ => Err("Only current catalog display cards can be refreshed.".into()),
+        } if version == catalog_version() => Ok((revision, messages, responses)),
+        _ => Err("Only current catalog Bot Cards can be refreshed.".into()),
     }
 }
 
@@ -77,19 +78,17 @@ impl ShowCard {
                 .await
                 .map(Change::Withdraw);
         }
-        if self.has_initial_surface() || self.updates.is_empty() || !self.responses.is_empty() {
-            return Err(
-                "Provide updates for a display card with components [], data {} and no responses."
-                    .into(),
-            );
+        if self.has_initial_surface() || self.updates.is_empty() {
+            return Err("Provide updates without initial components or data.".into());
         }
-        let (revision, current) = read(&recall, scope, id, None).await?;
+        let (revision, current, responses) = read(&recall, scope, id, None).await?;
         if base != revision {
-            let (_, previous) = read(&recall, scope, id, Some(base)).await?;
-            if self
-                .updates
-                .iter()
-                .any(|change| change.conflicts(&previous, &current))
+            let (_, previous, rules) = read(&recall, scope, id, Some(base)).await?;
+            if (self.responses.is_some() && rules != responses)
+                || self
+                    .updates
+                    .iter()
+                    .any(|change| change.conflicts(&previous, &current))
             {
                 return Err(conflict(&recall, scope, id).await);
             }
@@ -99,6 +98,7 @@ impl ShowCard {
             revision,
             input: self,
             current,
+            responses,
         })))
     }
 }
@@ -133,13 +133,16 @@ impl Refresh {
             .checked_add(1)
             .ok_or("Bot Card revision limit reached.")?;
         let mut surface = &self.current;
+        let mut rules = &self.responses;
         if let Some(CardPart::BotCard {
             messages,
             revision: pending,
+            responses,
             ..
         }) = staged
         {
             if *pending != revision
+                || (self.input.responses.is_some() && *responses != self.responses)
                 || self
                     .input
                     .updates
@@ -151,7 +154,9 @@ impl Refresh {
                 );
             }
             surface = messages;
+            rules = responses;
         }
+        self.input.responses.get_or_insert_with(|| rules.clone());
         self.input.components = Some(
             surface
                 .components()

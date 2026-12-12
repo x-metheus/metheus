@@ -115,8 +115,8 @@ export const enProblems = problemMessages({
   // Card Responses (#176)
   card_not_found: "This Bot Card or Bot Question is no longer available. Reload the Conversation.",
   card_closed: "This Bot Card or Bot Question is closed. Reload the Conversation to see the latest updates.",
-  card_action_unavailable: "Choose an action offered by this Bot Card.",
-  card_item_unavailable: "Choose an action on one of the available items.",
+  card_action_unavailable: "This action changed or is unavailable. Review the latest Bot Card and choose again.",
+  card_item_unavailable: "This item is no longer available. Review the latest Bot Card.",
   card_definition_invalid: "This Bot Card cannot accept a response. Ask the Bot for a new one.",
   card_field_unknown: "This Card Response includes an unavailable field. Reload the Conversation before trying again.",
   card_text_invalid: "Enter text in this field.",
