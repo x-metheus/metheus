@@ -16,6 +16,14 @@ The executor for a **Bot** that handles its messages and coordinates its ongoing
 
 An **Agent** that another **Agent** starts to carry out delegated work and report back.
 
+**Delegation**
+
+A request from an **Agent** to a **Subagent** to carry out work. The same **Subagent** can have several outstanding requests from that **Agent**.
+
+**Subagent Report**
+
+A **Subagent**’s response to the **Agent** that delegated work to it. A single report can resolve several **Delegations** and can indicate success or failure.
+
 **Scheduled Task**
 
 A saved plan for a **Bot** that specifies its **Trigger** and what work to do during a **Run**.
