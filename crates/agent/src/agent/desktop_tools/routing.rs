@@ -1,7 +1,7 @@
 //! A tool name supplied by the model cannot select an environment. Apply the
 //! same operation boundaries to discovery and to direct calls, including retries.
 use rig_core::{message::ToolFunction, tool::Tool};
-use rig_harness::rig_tools::Read;
+use rig_harness::rig_tools::{Read, Shell};
 
 use super::{
     ATTACH_IMAGES, Device, chinese_clauses, chinese_desktop_selectors, chinese_mentions_scope,
@@ -52,6 +52,53 @@ fn ambiguous(text: &str, qualified: bool) -> bool {
         || (text.contains("the file") && !text.trim_end_matches('.').contains(['.', '/']))
         || text.contains(" or ")
         || text.contains('或')
+}
+
+// In a mixed request, `job.py` inside `run python job.py` is a filename,
+// never approval to execute `job.py` by itself. Strip only target grammar.
+fn computer_step(clause: &str) -> Option<(&'static str, &str)> {
+    let clause = clause.trim_start_matches("然后").trim();
+    if let Some(qualified) = clause.strip_prefix('在')
+        && let Some(end) = qualified.find(['上', '里', '中'])
+        && matches!(
+            qualified[..end].trim(),
+            "bot电脑" | "bot 电脑" | "bot computer"
+        )
+    {
+        return chinese_operation(&qualified[end + '上'.len_utf8()..]);
+    }
+    if let Some(step) = chinese_operation(clause) {
+        return Some(step);
+    }
+    let action = operation_tool(clause)?;
+    let clause = clause
+        .strip_prefix("could you ")
+        .or_else(|| clause.strip_prefix("can you "))
+        .unwrap_or(clause);
+    let (_, args) = clause
+        .strip_prefix("please ")
+        .unwrap_or(clause)
+        .split_once(' ')?;
+    let args = args.trim_end_matches('.');
+    let args = [
+        " on the bot computer",
+        " on bot computer",
+        " in the bot computer",
+        " in bot computer",
+    ]
+    .iter()
+    .find_map(|suffix| args.strip_suffix(suffix))
+    .unwrap_or(args);
+    Some((action, args.trim()))
+}
+
+fn exact_command(args: &str, command: &str) -> bool {
+    let args = args.trim();
+    let quoted = args.chars().next().and_then(|open| {
+        args.strip_prefix(open)?
+            .strip_suffix(super::closing_quote(open)?)
+    });
+    args == command || quoted == Some(command)
 }
 
 impl<'a> Selection<'a> {
@@ -139,7 +186,11 @@ impl<'a> Selection<'a> {
             let mut found = false;
             for &(target, clause) in &self.steps {
                 let clause = clause.replace('\\', "/");
+                let step = (target == Environment::Computer)
+                    .then(|| computer_step(&clause))
+                    .flatten();
                 if !chinese_mentions_scope(&clause, devices, scope)
+                    && !step.is_some_and(|(_, args)| mentions_scope(args, scope))
                     && !(target == Environment::Desktop && mentions_scope(&clause, basename))
                 {
                     continue;
@@ -150,16 +201,10 @@ impl<'a> Selection<'a> {
                 if target == Environment::Computer
                     && let Some(tool) = computer_tool
                 {
-                    let action = operation_tool(&clause).or_else(|| {
-                        let operation = clause.trim_start_matches("然后");
-                        let operation =
-                            ["在bot电脑上", "在bot 电脑上", "在bot电脑里", "在bot 电脑里"]
-                                .iter()
-                                .find_map(|prefix| operation.strip_prefix(prefix))
-                                .unwrap_or(operation);
-                        chinese_operation(operation).map(|(action, _)| action)
-                    });
-                    if action != Some(tool) {
+                    let Some((action, args)) = step else {
+                        return false;
+                    };
+                    if action != tool || (tool == Shell::NAME && !exact_command(args, scope)) {
                         return false;
                     }
                 }

@@ -1,9 +1,14 @@
 """Offline Bot Computer smoke test. Run with python3 test_work.py IMAGE."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+from pathlib import Path
+import socketserver
 import subprocess
 import sys
-import time
+import tempfile
+from threading import Thread
 import uuid
 
 from test_screens import EXCHANGE, TERMINALS
@@ -13,11 +18,43 @@ def docker(*args, data=None):
     return subprocess.check_output(['docker', *args], text=True, input=data).strip()
 
 
-def exercise(image):
+def conversation(name):
+    # Let the paired daemon test use the real peer on Linux, including from a
+    # macOS development checkout. No container port or host profile is exposed.
+    class Bridge(socketserver.StreamRequestHandler):
+        def handle(self):
+            line = self.rfile.readline()
+            reply = docker('exec', '-i', '-u', 'metheus', name, 'python3', '-I',
+                           '-c', EXCHANGE, data=line.decode().strip())
+            self.wfile.write(reply.encode() + b'\n')
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = str(Path(directory) / 'work.sock')
+        with socketserver.ThreadingUnixStreamServer(path, Bridge) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                subprocess.run(['cargo', 'test', '--locked', '-p', 'metheus-agent-daemon',
+                                '--no-default-features', '--test', 'conversation', '--', '--ignored',
+                                '--exact', 'bot_computer::official::work::linux_executor_artifact'],
+                               env=dict(os.environ, METHEUS_TEST_WORK_SOCKET=path), check=True)
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+def exercise(image, directory):
+    cert, key = directory / 'cert.pem', directory / 'key.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-subj', '/CN=localhost', '-keyout', key, '-out', cert],
+                   check=True, stderr=subprocess.DEVNULL)
+    pem = directory / 'server.pem'
+    pem.write_bytes(cert.read_bytes() + key.read_bytes())
+    pem.chmod(0o444)
     name = 'metheus399-' + uuid.uuid4().hex
     bot = str(uuid.uuid4())
 
-    def request(op, **fields):
+    def request(op, bot=bot, **fields):
         message = dict(version=1, bot=bot, op=op, **fields)
         response = json.loads(docker('exec', '-i', '-u', 'metheus', name, 'python3', '-I',
                                      '-c', EXCHANGE, data=json.dumps(message)))
@@ -26,12 +63,15 @@ def exercise(image):
 
     def ready():
         docker('exec', '-u', 'metheus', name, 'timeout', '10', 'python3', '-I', '-c', '''
-import os, socket, time
+import http.client, json, os, socket, time
 while True:
     try:
         with socket.socket(socket.AF_UNIX) as peer:
             peer.connect(os.environ['METHEUS_BOT_COMPUTER_SOCKET'])
-            break
+        client = http.client.HTTPConnection('127.0.0.1', 8765, timeout=2)
+        client.request('GET', '/health')
+        assert json.load(client.getresponse())['service'] == 'metheus-agent-daemon'
+        break
     except (FileNotFoundError, ConnectionRefusedError):
         time.sleep(.05)
 ''')
@@ -45,19 +85,26 @@ while True:
         docker('run', '--name', name, '-d', '--network', 'none', '--user', '0:0',
                '--cap-drop', 'ALL', '--cap-add', 'SETUID', '--cap-add', 'SETGID',
                '--security-opt', 'no-new-privileges', '-v', name + ':/home/desktop',
-               '--entrypoint', 'python3', image, '-I', '-c',
-               'import os, runpy; os.umask(0o077); '
-               'runpy.run_path("/usr/local/lib/metheus/serve.py")["start_executor"]().wait()')
+               '-v', f'{pem}:/home/daemon/tls/server.pem:ro', image)
         revision = ready()
+
         def shell(command):
             result = request('shell', revision=revision, command=command, cwd='.')
             assert result.get('screen') == 'idle' and result['status'] == 'available', result
             return result['result']
 
+        if '--conversation' in sys.argv:
+            desktop('sh', '-c', 'printf "Invoice 14" > statement.txt')
+            conversation(name)
+            assert desktop('cat', 'result.txt') == 'Friday'
+            desktop('rm', 'result.txt', 'job.py')
+
         assert shell('id -u; pwd') == dict(kind='shell', exit_code=0, output='12001\n/home/desktop\n')
-        assert shell('command -v sudo node npm')['exit_code'] != 0
+        assert shell('command -v sudo node npm')['output'] == ''
         assert shell('env | grep -E "METHEUS_|DISPLAY|TOKEN|KEY"')['output'] == ''
-        assert shell('cat /home/daemon/.metheus/config.toml')['exit_code'] != 0
+        denied = shell('cat /home/daemon/.metheus/config.toml')
+        assert denied['exit_code'] != 0 and 'self_update' not in denied['output']
+
         def file(op, path, **args):
             result = request(op, revision=revision, path=path, **args)
             assert result.get('screen') == 'idle' and result['status'] == 'available', result
@@ -84,7 +131,8 @@ while True:
         assert shell('uv python find --managed-python --offline')['exit_code'] == 0
         interpreter = shell("python -c 'import sys; print(sys.executable)'")['output'].strip()
         desktop('/opt/desktop/bin/mise', '--version')
-        assert request('open', revision=revision)['screen'] == 'active'
+        opened = request('open', revision=revision)
+        assert opened.get('screen') == 'active', opened
         terminal, = json.loads(desktop('python3', '-I', '-c', TERMINALS))
         command = ('mise exec -- uv run --offline --no-project python -c '
                    "'import sys; print(sys.executable)' > interpreter")
@@ -93,10 +141,29 @@ while True:
         desktop('timeout', '5', 'sh', '-c', 'until test -s interpreter; do sleep .05; done')
         assert 'cpython-3.13.12' in desktop('readlink', '-f', interpreter)
         assert desktop('readlink', '-f', interpreter) == desktop('readlink', '-f', desktop('cat', 'interpreter'))
+
+        # A shell can start an independent process group. Takeover must wait
+        # for that descendant as well as the immediate Bash process.
+        other = str(uuid.uuid4())
+        other_revision = request('probe', bot=other)['revision']
+        with ThreadPoolExecutor(1) as jobs:
+            command = "echo hidden; setsid sh -c 'echo $$ > child; exec sleep 20' & wait"
+            pending = jobs.submit(request, 'shell', revision=revision, command=command)
+            desktop('timeout', '5', 'sh', '-c', 'until test -s child; do sleep .05; done')
+            control = str(uuid.uuid4())
+            stopped = request('stop', revision=revision, next_revision=control)
+            assert stopped['status'] == 'stopped' and stopped['cleanup_complete'], stopped
+            assert 'result' not in pending.result()
+            desktop('sh', '-c', 'test ! -e /proc/$(cat child)')
+            assert 'result' not in request('read', revision=control, path='result.txt')
+            assert 'result' not in request('shell', revision=revision, command='rm result.txt')
+            assert request('read', bot=other, revision=other_revision,
+                           path='result.txt')['result']['content'] == 'Friday'
     finally:
         subprocess.run(['docker', 'rm', '-f', name], check=False)
         subprocess.run(['docker', 'volume', 'rm', name], check=False)
 
 
 if __name__ == '__main__':
-    exercise(sys.argv[1])
+    with tempfile.TemporaryDirectory() as scratch:
+        exercise(sys.argv[1], Path(scratch))

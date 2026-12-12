@@ -561,6 +561,9 @@ fn chinese_workspace_clause(text: &str) -> Option<(&'static str, &str)> {
     let text = text.strip_prefix("然后").unwrap_or(text).trim_start();
     if let Some(qualified) = text.strip_prefix('在') {
         let qualified = qualified.trim_start();
+        if let Some(step) = qualified.strip_prefix("工作区").and_then(chinese_operation) {
+            return Some(step);
+        }
         let end = qualified.find(['上', '里', '中'])?;
         if is_workspace_selector(qualified[..end].trim()) {
             return chinese_operation(&qualified[end + '上'.len_utf8()..]);

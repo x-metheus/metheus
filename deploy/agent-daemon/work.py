@@ -26,17 +26,21 @@ def reap():
     # Linux reparents orphaned grandchildren to this dedicated subreaper, even
     # if they started a new session. Do not acknowledge cleanup until ECHILD.
     pid = os.getpid()
-    children = Path(f'/proc/{pid}/task/{pid}/children')
+    # Some Linux kernels omit /proc/.../children. Read the parent field of
+    # stat after the final ')' because a process name can contain spaces and
+    # parentheses. A direct child cannot reuse its pid until we reap it.
     while True:
         try:
             if os.waitpid(-1, os.WNOHANG)[0]:
                 continue
         except ChildProcessError:
             return
-        for child in children.read_text().split():
+        for process in Path('/proc').glob('[0-9]*'):
             try:
-                os.kill(int(child), signal.SIGKILL)
-            except ProcessLookupError:
+                fields = (process / 'stat').read_bytes().rpartition(b') ')[2].split()
+                if int(fields[1]) == pid:
+                    os.kill(int(process.name), signal.SIGKILL)
+            except (FileNotFoundError, ProcessLookupError):
                 pass
         # A fork concurrent with a kill can add another adopted child.
         time.sleep(0.005)
