@@ -1372,7 +1372,38 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       return;
     }
     expect(before).not.toBeNull();
-    if (vector.name === "staged surface") {
+    // The shared vectors above always exercise classification and mounting. Only
+    // named interaction scenarios need additional steps in this renderer fixture.
+    const scenarios = new Map<string, () => Promise<void>>([
+      ["staged surface", checkStagedSurface],
+      ["accessible form", checkAccessibleForm],
+      ["localized functions", checkLocalizedFunctions],
+      ["dynamic draft labels", checkDraftLabels],
+      ["draft submission during navigation", checkNavigationDuringSubmission],
+      ["draft invalidation", checkDraftInvalidation],
+      ["local draft recovery", checkLocalRecovery],
+      ["independent forms", checkIndependentForms],
+      ["withdrawn actions", checkWithdrawal],
+      ["independent actions", checkIndependentActions],
+      ["chart only", checkChart],
+      ["bounded storage report", checkStorageReport],
+      ["per-item list drafts", checkItemDrafts],
+      ["empty templated list", checkEmptyList],
+      ["local list functions", checkListFunctions],
+      ["batch form", checkBatchForm],
+      ["response buttons", checkButtons],
+      ["link only", checkButtons],
+      ["empty table", checkEmptyTable],
+      ["build row decisions", checkBuildDecisions],
+      ["build table", checkBuildTable],
+      ["comparison tabs", checkComparisonTabs],
+      ["refused image host", checkRefusedImage],
+      ["display summary", checkDisplaySummary],
+    ]);
+    const scenario = scenarios.get(vector.name);
+    if (scenario) return await scenario();
+
+    async function checkStagedSurface() {
       expect(before?.textContent).toBe("Build AtlasReady");
       const status = before!.querySelector('[aria-label="Build status"]');
       expect(status?.getAttribute("aria-description")).toBe("Atlas");
@@ -1404,7 +1435,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
-    if (vector.name === "accessible form") {
+    async function checkAccessibleForm() {
       const named = (selector: string, label: string) => {
         const target = before!.querySelector<HTMLElement>(selector)!;
         expect(target.getAttribute("aria-label")).toBe(label);
@@ -1478,7 +1509,6 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.textContent).toContain("Singular");
       expect(submitted).toHaveLength(0);
     }
-    if (vector.name === "localized functions") return await checkLocalizedFunctions();
     async function checkDraftLabels() {
       const revised = structuredClone(displayCard);
       const components = revised.messages[1]!.updateComponents!.components;
@@ -1513,8 +1543,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(note().value).toBe("Local edit");
       expect(submitted).toHaveLength(0);
     }
-    if (vector.name === "dynamic draft labels") return await checkDraftLabels();
-    if (vector.name === "draft submission during navigation") {
+    async function checkNavigationDuringSubmission() {
       const input = () => container.querySelectorAll("input")[1]!;
       const restart = async () => {
         await act(async () => root.render(null));
@@ -1560,7 +1589,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(retry()).toBeUndefined();
       return;
     }
-    if (vector.name === "draft invalidation") {
+    async function checkDraftInvalidation() {
       const fields = () => [...container.querySelectorAll("input")];
       const edit = (index: number, value: string) => act(async () => {
         const input = fields()[index]!;
@@ -1619,7 +1648,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
-    if (vector.name === "local draft recovery") {
+    async function checkLocalRecovery() {
       const fields = () => [...container.querySelectorAll("input")].map(input => input.value);
       const name = before!.querySelector("input")!;
       await act(async () => {
@@ -1685,7 +1714,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(recovered()).toBeNull();
       return;
     }
-    if (vector.name === "independent forms") {
+    async function checkIndependentForms() {
       const [name, description] = [...before!.querySelectorAll("input")] as [HTMLInputElement, HTMLInputElement];
       const [saveName, saveDescription] = [...before!.querySelectorAll("button")] as [HTMLButtonElement, HTMLButtonElement];
       const edit = (input: HTMLInputElement, value: string) => {
@@ -1755,7 +1784,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
-    if (vector.name === "withdrawn actions") {
+    async function checkWithdrawal() {
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
       await act(async () => button("Ship").click());
       await act(async () => receipt.reject(new Error("lost acknowledgment")));
@@ -1787,7 +1816,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(2);
       return;
     }
-    if (vector.name === "independent actions") {
+    async function checkIndependentActions() {
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
       const ship = button("Ship");
       const hold = button("Hold");
@@ -1871,7 +1900,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Refresh")?.disabled ?? true).toBe(true);
       return;
     }
-    if (vector.name === "chart only") {
+    async function checkChart() {
       expect(isInteractiveCard(displayCard)).toBe(false);
       const chart = before?.querySelector('figure[aria-label="Build time"]');
       expect(chart?.textContent).toContain("1–4 June 2026");
@@ -1892,7 +1921,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
-    if (vector.name === "bounded storage report") {
+    async function checkStorageReport() {
       expect(before?.textContent).toContain("Included storage10 GB");
       expect(before?.textContent).toContain("Within budget");
       expect(before?.textContent).toContain("May–June 2026");
@@ -1909,7 +1938,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
-    if (vector.name === "per-item list drafts") {
+    async function checkItemDrafts() {
       const rows = () => [...container.querySelectorAll("ul > li")];
       const field = (index: number) => rows()[index]!.querySelector("input")!;
       const archive = (index: number) => rows()[index]!.querySelector("button")!;
@@ -1950,13 +1979,13 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(field(1).value).toBe("Invoice draft");
       return;
     }
-    if (vector.name === "empty templated list") {
+    async function checkEmptyList() {
       expect(isInteractiveCard(displayCard)).toBe(false);
       expect(before?.querySelectorAll("li")).toHaveLength(0);
       expect(before?.querySelector("button")).toBeNull();
       return;
     }
-    if (vector.name === "local list functions") {
+    async function checkListFunctions() {
       expect([...before!.querySelectorAll("li")].map(row => row.textContent)).toEqual(["Choice 1 Tea", "Choice 2 Coffee", "0", "1"]);
       expect(before!.textContent).toContain("Preview Hot");
       const input = before!.querySelector("input")!;
@@ -2100,7 +2129,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
-    if (vector.name === "batch form") {
+    async function checkBatchForm() {
       const noteField = () => before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
       const controls = [...before!.querySelectorAll("button")];
       const confirm = controls.find(button => button.textContent === "Confirm all")!;
@@ -2160,7 +2189,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.querySelector<HTMLInputElement>('input[value="Quarterly review"]')?.disabled).toBe(true);
       return;
     }
-    if ("interactive" in vector && (vector.name === "response buttons" || vector.name === "link only")) {
+    async function checkButtons() {
+      if (!("interactive" in vector)) throw new Error("Expected a button scenario");
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
@@ -2238,13 +2268,13 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Open docs").disabled).toBe(false);
       return;
     }
-    if (vector.name === "empty table") {
+    async function checkEmptyTable() {
       expect(before!.querySelector("th")?.textContent).toBe("Build");
       expect(before!.querySelector('[role="status"]')?.textContent).toBe("No rows available");
       expect(before!.querySelector("input, button")).toBeNull();
       return;
     }
-    if (vector.name === "build row decisions") {
+    async function checkBuildDecisions() {
       expect(isInteractiveCard(displayCard)).toBe(true);
       const button = (label: string) => [...before!.querySelectorAll("button")].find(item => item.textContent === label)!;
       const search = (value: string) => act(async () => {
@@ -2344,7 +2374,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
-    if (vector.name === "build table") {
+    async function checkBuildTable() {
       expect(isInteractiveCard(displayCard)).toBe(false);
       const headers = [...before!.querySelectorAll('th[scope="col"]')];
       expect(headers.map(header => header.textContent)).toEqual(["Build", "Checks", "Coverage", "Completed", "Status"]);
@@ -2411,7 +2441,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toEqual([]);
       return;
     }
-    if (vector.name === "comparison tabs") {
+    async function checkComparisonTabs() {
       expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("0");
       expect(before?.querySelector("table")?.textContent).toBe("PlanSeatsTeam10");
       expect(before?.querySelector("svg")?.closest('[aria-hidden="true"][inert]')).not.toBeNull();
@@ -2432,30 +2462,31 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(before?.querySelector("img")).toBeNull();
       return;
     }
-    if (vector.name === "refused image host") {
+    async function checkRefusedImage() {
       expect(before?.querySelector("img")).toBeNull();
       expect(before?.textContent).toBe("Internal chart");
       return;
     }
-    if (vector.name !== "display summary") return;
-    expect(before?.querySelector("strong")?.textContent).toBe("Build results");
-    expect(before?.textContent).toContain("Preview chart");
-    expect(before?.querySelector("img")).toBeNull();
-    expect(before?.querySelector('[role="separator"]')).not.toBeNull();
-    expect(before?.textContent).toContain("Checks42Passing");
-    const display = before?.innerHTML;
+    async function checkDisplaySummary() {
+      expect(before?.querySelector("strong")?.textContent).toBe("Build results");
+      expect(before?.textContent).toContain("Preview chart");
+      expect(before?.querySelector("img")).toBeNull();
+      expect(before?.querySelector('[role="separator"]')).not.toBeNull();
+      expect(before?.textContent).toContain("Checks42Passing");
+      const display = before?.innerHTML;
 
-    reconcileConversationSnapshot(feed, messageSnapshot([user, message, { ...user, id: 12, text: "Thanks." }]));
-    const after = await render();
-    expect(container.textContent).toContain("Thanks.");
-    expect(after).toBe(before);
-    expect(after?.innerHTML).toBe(display);
-    expect(selectConversationTimeline(feed)).toContainEqual({
-      kind: "message", message, cards: [
-        { card: displayCard, messageId: message.id, outcome: undefined },
-        { card, messageId: message.id, outcome: "skipped" },
-      ],
-    });
+      reconcileConversationSnapshot(feed, messageSnapshot([user, message, { ...user, id: 12, text: "Thanks." }]));
+      const after = await render();
+      expect(container.textContent).toContain("Thanks.");
+      expect(after).toBe(before);
+      expect(after?.innerHTML).toBe(display);
+      expect(selectConversationTimeline(feed)).toContainEqual({
+        kind: "message", message, cards: [
+          { card: displayCard, messageId: message.id, outcome: undefined },
+          { card, messageId: message.id, outcome: "skipped" },
+        ],
+      });
+    }
   } finally {
     await act(async () => root.unmount());
     element.remove();
