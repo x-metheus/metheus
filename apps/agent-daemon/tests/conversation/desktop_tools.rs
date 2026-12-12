@@ -764,6 +764,69 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
 }
 
 #[tokio::test]
+async fn an_offline_device_does_not_block_an_independent_workspace_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(
+        client
+            .post(format!("{}/bots/{id}/messages", daemon.url))
+            .bearer_auth(&sender)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(&json!({"text": "Read Documents/order.txt on this computer, then write OK to status.txt in the Agent Workspace regardless of the read result."}))
+            .send()
+            .await
+            .unwrap(),
+    );
+    tool(
+        provider.next().await,
+        1,
+        "desktop_read",
+        json!({"device":"this computer","path":"Documents/order.txt"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Laptop is offline"));
+    tool(
+        call,
+        2,
+        "write",
+        json!({"path":"status.txt","content":"guessed"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Laptop"));
+    assert!(!work.join("status.txt").exists());
+    tool(
+        call,
+        3,
+        "write",
+        json!({"path":"status.txt","content":"OK"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert_eq!(
+        std::fs::read_to_string(work.join("status.txt"))
+            .ok()
+            .as_deref(),
+        Some("OK"),
+        "{}",
+        latest_result(&call)
+    );
+    chat_reply(
+        call,
+        &mut reply,
+        "Laptop offline. Wrote the requested status.",
+    )
+    .await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;

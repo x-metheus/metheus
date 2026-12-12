@@ -477,7 +477,7 @@ fn deliver(world: &mut World) {
             let response_input = card_response.is_some();
             // Recovery prompts are internal. Retain the original request for destination
             // checks without treating it as newly authored approval evidence.
-            let routing = (!response_input).then(|| RoutingInput(text.to_lowercase().into()));
+            let routing = (!response_input).then(|| RoutingInput::new(&text));
             let mut incoming = if let Some(continuation) = &continuation {
                 let mut text = String::from(
                     "Continue the interrupted work identified by [Input to resume] in the committed Conversation history. \

@@ -118,6 +118,44 @@ type Sinks<'w, 's> = Query<
     (ReadyToStart, Without<Approved>),
 >;
 
+// A failed read has no payload. Only accept a literal explicitly assigned to
+// this workspace path, never arbitrary text mentioned elsewhere in the turn.
+fn independent_workspace_write(
+    input: &super::RoutingInput,
+    function: &rig_core::message::ToolFunction,
+    devices: &[super::Device],
+) -> bool {
+    let (Some(content), Some(path)) = (
+        function.arguments.get("content").and_then(|v| v.as_str()),
+        function.arguments.get("path").and_then(|v| v.as_str()),
+    ) else {
+        return false;
+    };
+    super::chinese_clauses(&input.original)
+        .flat_map(|part| super::operations(part, devices))
+        .any(|step| {
+            let step = step.trim();
+            let step = step.strip_prefix("then ").unwrap_or(step);
+            let lower = step.to_lowercase();
+            if !super::names_workspace(&lower) || super::names_desktop(&lower, devices) {
+                return false;
+            }
+            let Some((verb, arguments)) = step.split_once(' ') else {
+                return false;
+            };
+            verb.eq_ignore_ascii_case("write")
+                && [content, &format!("\"{content}\""), &format!("“{content}”")]
+                    .iter()
+                    .any(|literal| {
+                        arguments
+                            .strip_prefix(*literal)
+                            .and_then(|tail| tail.strip_prefix(" to "))
+                            .and_then(|tail| tail.strip_prefix(path))
+                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+                    })
+        })
+}
+
 fn gate(
     mut calls: Sinks,
     turns: Query<&Sources>,
@@ -142,23 +180,22 @@ fn gate(
         let Ok(sources) = turns.get(turn) else {
             continue;
         };
-        // A literal the user supplied for an independent step did not come
-        // from a tool. Never treat a guessed replacement as a successful read.
-        if let Some(input) = input
-            && operation == Write::NAME
-            && function
-                .arguments
-                .get("content")
-                .and_then(|value| value.as_str())
-                .is_some_and(|content| {
-                    let literal = content.to_lowercase();
-                    input.0.contains(&format!("\"{literal}\""))
-                        || input.0.contains(&format!("“{literal}”"))
-                })
-        {
-            continue;
-        }
+        // Quoted text in the request cannot authorize a transfer. Once data was
+        // observed elsewhere, the destination needs its own transfer decision.
         if let Some(failed) = sources.failed.iter().find(|source| **source != destination) {
+            if destination == Location::Workspace
+                && operation == Write::NAME
+                && sources.observed.iter().all(|source| *source == destination)
+                && input.is_some_and(|input| {
+                    independent_workspace_write(
+                        input,
+                        function,
+                        &desktops.store.desktop_device_snapshot(),
+                    )
+                })
+            {
+                continue;
+            }
             decision.decide(Decider::plugin("transfer"), Outcome::refused(format!(
                 "Cannot transfer from {} after a failed operation. Verify the source before continuing.", failed.label()
             )));
@@ -174,7 +211,7 @@ fn gate(
             // data by guessing, or reuse its previous approval.
             if computer.is_some()
                 && let Some(input) = input
-                && Selection::new(&input.0, &desktops.store.desktop_device_snapshot())
+                && Selection::new(&input.normalized, &desktops.store.desktop_device_snapshot())
                     .requires_source(destination.environment())
             {
                 decision.decide(Decider::plugin("transfer"), Outcome::refused(
