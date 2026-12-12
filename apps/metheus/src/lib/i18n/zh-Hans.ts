@@ -279,6 +279,7 @@ export const zhHans = {
   "conversation.card.checkBox": "复选框",
   "conversation.card.choices": "选项",
   "conversation.card.value": "值",
+  "conversation.card.missing": "缺失",
   "conversation.card.time": "时间",
   "conversation.card.date": "日期",
   "conversation.card.dateTime": "日期和时间",
