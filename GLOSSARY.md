@@ -95,17 +95,21 @@ _Avoid_: multi-turn message, progress bubble
 
 **Bot Question**
 
-A set of questions a **Bot** asks the user in a **Conversation**, each answered by choosing from offered options or entering a short reply. It is skipped when the user sends another message instead of answering.
+One or more related questions a **Bot** asks in a **Conversation**, answered together by choosing options or entering short replies. A new text message skips an unanswered **Bot Question**, while answering a separate request leaves it open.
 _Avoid_: question card, poll
 
 **Bot Card**
 
-Structured content that a **Bot** composes in a **Conversation**, optionally offering the user one single-use action. A **Bot Card** that offers an action is skipped when the user sends another message instead of taking it. A **Bot Card** that only displays information is never skipped.
+A visual or interactive part of a **Bot** reply that brings together data, controls, or actions in a **Conversation**. A **Bot Card** can be read-only, and responding to one leaves other cards available.
 _Avoid_: surface, widget, card
+
+**Pending Bot Card**
+
+A **Bot Card** with at least one open question the **Bot** needs answered to continue its work. When records need separate answers, each required record counts independently. Once those questions close, optional actions can remain available.
 
 **Card Response**
 
-The user's answer to a **Bot Question** or action on a **Bot Card**, delivered to the **Bot** as user input.
+The user's answer to a **Bot Question** or a single decision on a **Bot Card**. The same record supplies feedback on the original item and one user entry in the **Conversation Timeline**. Unsubmitted edits stay on the user's device. Any approval required for a subsequent operation remains separate.
 _Avoid_: card submission, card reply
 
 **Device Notification**
