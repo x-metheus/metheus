@@ -1,0 +1,30 @@
+FROM rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97 AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY apps/agent-daemon apps/agent-daemon
+COPY apps/metheus/src-tauri/Cargo.toml apps/metheus/src-tauri/Cargo.toml
+# Cargo resolves the desktop workspace member, but does not build it.
+RUN mkdir apps/metheus/src-tauri/src && touch apps/metheus/src-tauri/src/main.rs
+RUN cargo build --locked --release --no-default-features -p metheus-agent-daemon
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates haproxy python3 \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
+    && useradd -u 12001 -U -d /home/desktop -s /bin/bash desktop \
+    && install -d -m 0700 -o desktop -g desktop /home/desktop \
+    && install -d -m 0700 -o metheus -g metheus /home/daemon /home/daemon/tls \
+        /home/daemon/.metheus /home/daemon/.config/metheus /home/daemon/tmp \
+    && umask 077 && printf 'self_update = false\n' > /home/daemon/.metheus/config.toml \
+    && chown metheus:metheus /home/daemon/.metheus/config.toml
+COPY deploy/agent-daemon/haproxy.cfg /etc/metheus/haproxy.cfg
+COPY deploy/agent-daemon/serve.py /usr/local/lib/metheus/serve.py
+COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/
+COPY deploy/agent-daemon/pair-device /usr/local/bin/
+USER metheus
+ENV HOME=/home/daemon TMPDIR=/home/daemon/tmp \
+    METHEUS_BOT_COMPUTER=official \
+    METHEUS_BOT_COMPUTER_SOCKET=/home/daemon/bot-computer.sock
+EXPOSE 8443
+ENTRYPOINT ["python3", "-I", "/usr/local/lib/metheus/serve.py"]
