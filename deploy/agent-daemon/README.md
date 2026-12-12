@@ -14,7 +14,10 @@ docker build -f deploy/agent-daemon/Dockerfile -t "$image" .
 docker volume create metheus-home
 docker volume create metheus-vault
 docker volume create metheus-desktop
+python3 deploy/agent-daemon/browser-seccomp.py > metheus-browser.json
 ```
+
+Chromium needs a Linux kernel with unprivileged user namespaces. Inspect `browser-seccomp.py` and the generated profile before use. It checks a pinned Moby 27.5.1 default profile and allows specific namespace flags for `clone` and `unshare`, plus `chroot`, for this container only. These allowances apply to desktop programs too. Reassess the baseline on Engine upgrades. Use an appropriate host security policy. If namespaces are blocked, leave the browser unavailable. Do not disable Chromium’s sandbox, seccomp or the host’s security protections.
 
 Provision the certificate chain and its unencrypted private key outside the repository. Use PEM files issued for your private DNS name. Replace the example address and paths with your own. A private CA must be trusted by every client. Do not disable certificate verification.
 
@@ -33,6 +36,7 @@ The bind mount must be readable by container UID 12000. Adjust host ownership fo
 start_metheus() {
   docker run -d --name metheus --restart unless-stopped \
     --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+    --security-opt "seccomp=$PWD/metheus-browser.json" --shm-size 256m \
     -p "$address:8443:8443" \
     --mount type=volume,src=metheus-home,dst=/home/daemon/.metheus \
     --mount type=volume,src=metheus-vault,dst=/home/daemon/.config/metheus \
@@ -95,7 +99,15 @@ The private streaming exception to the single-request rule is `retain` with `kin
 
 For protocol 10 and later, authenticated `GET /bots/{bot}/capabilities` includes `screen` when the graphical executor reports its state. Earlier builds may omit this field. Only paired devices can call `POST /bots/{bot}/computer/open` or `GET /bots/{bot}/computer/thumbnail`. Both use the current Bot and accept no display selector. A thumbnail response includes `jpeg` only on success. Screen revisions stay private to the daemon and executor.
 
-The executor implements the daemon's `stop`, `input` and `resume` handshake for its own observations and text input. It rejects a stop without a verifiable active target, preserves the pause and requires a fresh control transition. An explicit open may recreate a missing target without resuming automation. No automated shell, browser, capture stream or general input tool is provided here. Future executors must drain their own work before acknowledging a stop.
+The executor implements the daemon's `stop`, `input` and `resume` handshake for its own observations and text input. It rejects a stop without a verifiable active target, preserves the pause and requires a fresh control transition. An explicit open may recreate a missing target without resuming automation. The browser waits for the owning GTK input queue, releases held page input and verifies its Chromium targets before acknowledging a stop. Future automated operations must independently confirm that their work has stopped.
+
+### Chromium on a Bot Screen
+
+Press Ctrl+Alt+B on the desired screen to open a tab. Ctrl+L selects the address, Ctrl+T opens another tab and Ctrl+W closes one. Use the arrows and Reload for navigation. Ctrl+D toggles a bookmark, Ctrl+Shift+B toggles the bookmark bar and Alt+1 through Alt+9 open visible bookmarks. A popup appears as a tab on its opener’s screen. The native chooser selects regular files in the desktop home outside the browser profile. Downloads go to `~/Downloads/<Bot UUID>/` without overwriting existing names. Site dialogs and one-time text clipboard permissions are local to the requesting tab. Other device permissions and the full headed Chromium interface are unsupported. Never assume that a tab still has the same signed-in user after another Bot used the site.
+
+One ordinary-user Chromium owns `~/.local/share/metheus/chromium` on the desktop volume. The executor checks Chromium’s namespace and seccomp sandbox before navigating. It uses inherited connected sockets with no debugging listener. It starts no browser on a probe or ordinary desktop open. Cookies, site data, bookmarks and the bookmark bar setting are shared and persistent. Sessions can expire or depend on a particular live tab. Keep this volume private, use only one writer, and stop the container gracefully before replacement so Chromium can flush data and release its profile lock. After an abrupt shutdown check for another live writer before recovery. Never work around a profile lock by starting a second writer.
+
+The private `browser` operation opens a new tab on the selected Bot’s screen with an optional HTTP(S) `url`. The default is `about:blank`. Apply the same admission, revision, lease and pause checks as for `windows`. A queued request defers only screen startup. Recheck before requesting browser work again. `probe` can include `browser` equal to `active`, `idle`, `unavailable` or `lost` after use. A failed launch returns `temporarily_unavailable` with `browser` equal to `unavailable`. Inspect container namespace support and profile ownership. Browser loss requires an explicit fresh open. Never redirect input to the terminal or a personal browser. A failed browser input drain leaves the Bot paused.
 
 ## Restart, replace and recover
 
@@ -131,5 +143,7 @@ docker run --rm --init --network none --user desktop -w /home/desktop \
   --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
   PYTHONPATH=/usr/local/lib/metheus python3 -B /tests/test_lifecycle.py -v
 ```
+
+For browser verification, use only a disposable graphical container with synthetic data and no concurrent clients. `python3 deploy/agent-daemon/test_browser.py CONTAINER` drives real X input on two screens against the loopback fixture. It uses TCP 8703 inside the container and synthetic files `A.txt`, `B.txt` in its disposable desktop home. Run `seed` as a second argument on a clean volume, stop gracefully, replace the container with the same storage and run `restored` to check persistent authentication and bookmarks. Additional modes `dialog`, `loss` and `fence` exercise prompts, a killed browser and a suspended view respectively. Use fresh containers for disruptive modes. `blocked` expects a host policy preventing the sandbox from starting.
 
 This checks the desktop protocol directly. It does not drive a native desktop UI or verify a production VPN, certificate issuer or model provider.
