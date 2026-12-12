@@ -4,17 +4,19 @@ import json
 import sys
 import time
 
-from Xlib import X, display
-from Xlib.error import BadWindow, XError
-from Xlib.ext import xtest
+operation = sys.argv[1] if __name__ == '__main__' else None
+if operation not in ('thumbnail', 'frame'):
+    from Xlib import X, display
+    from Xlib.error import BadWindow, XError
+    from Xlib.ext import xtest
+    from Xlib.protocol import request
 
-
-connection = display.Display()
-root = connection.screen().root
+    connection = display.Display()
+    root = connection.screen().root
 
 
 def property_value(window, name, length=1):
-    value = window.get_property(connection.intern_atom(name), X.AnyPropertyType, 0, length)
+    value = window.get_property(connection.get_atom(name), X.AnyPropertyType, 0, length)
     return value.value if value else []
 
 
@@ -31,8 +33,12 @@ def titles():
 
 
 def foreground():
+    # Ask X for both live values in one round trip. Only the atom ID is
+    # cached. The original and final foreground checks stay independent.
+    pending = request.GetInputFocus(display=root.display, defer=True)
     active = property_value(root, "_NET_ACTIVE_WINDOW")
-    focus = connection.get_input_focus().focus
+    pending.reply()
+    focus = pending.focus
     # The focus can be a child widget of the active top-level window.
     while active and hasattr(focus, "id") and focus != root:
         if focus.id == active[0]:
@@ -62,7 +68,6 @@ def drain():
     return None
 
 
-operation = sys.argv[1] if __name__ == '__main__' else None
 if operation == "terminal":
     import select
     import socket
@@ -104,12 +109,15 @@ elif operation == 'browser-unavailable':
 elif operation in ("thumbnail", "frame"):
     import base64
     import io
-    from PIL import Image
+    import os
+    from PIL import Image, ImageGrab
 
     def capture(live):
-        # Only sample this Xvfb screen. Preserve full chroma resolution for text.
-        pixels = root.get_image(0, 0, 1280, 800, X.ZPixmap, 0xffffffff)
-        image = Image.frombytes("RGB", (1280, 800), pixels.data, "raw", "BGRX")
+        # An explicit display uses Pillow's XCB path directly. Never fall back
+        # to another screen or a system screenshot program.
+        image = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+        if image.size != (1280, 800):
+            raise OSError('Unexpected desktop size')
         if not live:
             image = image.resize((320, 200), Image.Resampling.BOX)
         for quality in ((85, 60) if live else (70,)):
