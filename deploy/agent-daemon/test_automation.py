@@ -1,0 +1,236 @@
+"""Run inside the offline Linux image as desktop, with a disposable home."""
+
+import asyncio
+import json
+import os
+import signal
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+from test_lifecycle import SessionTest, identifier
+from test_screens import TERMINALS
+
+
+# A synthetic coding task. The launcher exits, the agent leads its own session
+# and has no terminal descriptors. Each prompt reads the active window and
+# enters a shell command. EOF externally witnesses the end of the task.
+AGENT = '''
+import os, socket, subprocess, sys
+if len(sys.argv) == 2:
+    subprocess.Popen([sys.executable, __file__, sys.argv[1], 'agent'], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sys.exit()
+with socket.create_connection(('127.0.0.1', int(sys.argv[1]))) as client:
+    client.sendall(str(os.getuid()).encode() + b'\\n')
+    for line in client.makefile():
+        if line == 'stream\\n':
+            while True:
+                title = subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowname'])
+                subprocess.run(['xdotool', 'key', 'Shift_L'], check=True)
+                client.sendall(title)
+        title = subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowname'])
+        subprocess.run(['xdotool', 'type', '--delay', '1', 'echo done > ' + line], check=True)
+        client.sendall(title)
+'''
+
+
+def terminals():
+    return json.loads(subprocess.check_output([sys.executable, '-I', '-c', TERMINALS]))
+
+
+SERVICE = '''
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Service(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'still serving')
+
+with HTTPServer(('127.0.0.1', 0), Service) as server:
+    print(server.server_port, flush=True)
+    server.serve_forever()
+'''
+
+
+class Automation(SessionTest):
+    async def test_command_cannot_connect_even_with_desktop_addresses_and_cookie(self):
+        await self.start()
+        before = terminals()
+        bot = identifier()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        # Give the task the exact paths, including the session bus and X cookie.
+        # The private peer here is deliberately reachable by the same UID.
+        script = f'''python3 - <<'PY'
+import os, socket, subprocess
+os.environ.update({env!r})
+print(subprocess.run(['xdotool', 'getactivewindow'], capture_output=True).returncode != 0)
+for path in [{self.path!r}, os.environ['XDG_RUNTIME_DIR'] + '/bus', '/home/daemon/bot-computer.sock']:
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect(path)
+    except OSError:
+        print('blocked')
+    else:
+        print('accessible')
+PY'''
+        response = await self.request(bot, 'shell', revision, command=script)
+        self.assertEqual(response['result']['output'], 'True\nblocked\nblocked\nblocked\n')
+
+    async def test_exiting_the_terminal_does_not_lose_the_desktop(self):
+        await self.start()
+        before = terminals()
+        bot = identifier()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        process = await asyncio.create_subprocess_exec('xdotool', 'type', '--delay', '2', 'exit\n',
+                                                       env=os.environ | env)
+        self.assertEqual(await process.wait(), 0)
+        async with asyncio.timeout(5):
+            while True:
+                result = await self.request(bot, 'windows', revision)
+                self.assertEqual(result.get('screen'), 'active', result)
+                if 'Terminal' not in result['windows']:
+                    break
+        self.assertEqual((await self.request(bot))['screen'], 'active')
+
+    async def test_unresponsive_terminal_keeps_the_screen_paused_until_verified_retry(self):
+        await self.start()
+        before = terminals()
+        bot = identifier()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        # Suspend the terminal's parent as a fault injection. Only the public
+        # stop, probe and input replies determine whether takeover succeeded.
+        path = Path('stalled')
+        self.addCleanup(path.unlink, missing_ok=True)
+        command = 'kill -STOP $PPID && echo $PPID > stalled\n'
+        process = await asyncio.create_subprocess_exec('xdotool', 'type', '--delay', '2', command,
+                                                       env=os.environ | env)
+        self.assertEqual(await process.wait(), 0)
+        async with asyncio.timeout(5):
+            while not path.exists() or not path.read_text():
+                await asyncio.sleep(.01)
+        control = identifier()
+        try:
+            async with asyncio.timeout(2):
+                result = await self.request(bot, 'stop', revision, next_revision=control)
+            self.assertEqual(result['status'], 'temporarily_unavailable')
+            self.assertEqual(result['reason'], 'stop_unconfirmed')
+            self.assertEqual((await self.request(bot))['status'], 'paused')
+            refused = await self.request(bot, 'input', control, text='echo wrong')
+            self.assertEqual(refused['status'], 'temporarily_unavailable')
+        finally:
+            os.kill(int(path.read_text()), signal.SIGCONT)
+        retry = await self.request(bot, 'stop', control, next_revision=identifier())
+        self.assertEqual(retry['status'], 'stopped')
+        resumed = await self.request(bot, 'resume', retry['revision'], next_revision=identifier())
+        self.assertEqual(resumed['status'], 'available')
+
+    async def test_disconnecting_cancels_the_running_command_and_its_detached_child(self):
+        await self.start()
+        bot = identifier()
+        revision = await self.open(bot)
+        connections = asyncio.Queue()
+        server = await asyncio.start_server(lambda *pair: connections.put_nowait(pair), '127.0.0.1', 0)
+        self.addCleanup(server.close)
+        port = server.sockets[0].getsockname()[1]
+        _, client = await asyncio.open_unix_connection(self.path)
+        self.addCleanup(client.close)
+        command = f'''setsid python3 -c 'import socket; socket.create_connection(("127.0.0.1", {port})).recv(1)' & wait'''
+        client.write(json.dumps(dict(version=1, bot=bot, revision=revision, op='shell', command=command)).encode() + b'\n')
+        reader, writer = await asyncio.wait_for(connections.get(), 5)
+        self.addCleanup(writer.close)
+        client.close()
+        await client.wait_closed()
+        self.assertEqual(await asyncio.wait_for(reader.read(1), 2), b'')
+        stopped = await self.request(bot, 'stop', revision, next_revision=identifier())
+        self.assertEqual(stopped['status'], 'stopped', stopped)
+        resumed = await self.request(bot, 'resume', stopped['revision'], next_revision=identifier())
+        self.assertEqual(resumed['status'], 'available')
+
+    async def test_takeover_stops_detached_terminal_agent_only_on_its_own_screen(self):
+        await self.start()
+        a, b = identifier(), identifier()
+        connections = asyncio.Queue()
+        server = await asyncio.start_server(lambda *pair: connections.put_nowait(pair), '127.0.0.1', 0)
+        self.addCleanup(server.close)
+        port = server.sockets[0].getsockname()[1]
+        script = Path('agent.py')
+        script.write_text(AGENT)
+        self.addCleanup(script.unlink)
+
+        async def launch(bot):
+            before = terminals()
+            revision = await self.open(bot)
+            env, = [env for env in terminals() if env not in before]
+            command = f'python3 agent.py {port}\n'
+            process = await asyncio.create_subprocess_exec('xdotool', 'type', '--delay', '2', command,
+                                                           env=os.environ | env)
+            self.assertEqual(await process.wait(), 0)
+            reader, writer = await connections.get()
+            self.addCleanup(writer.close)
+            self.assertEqual(await reader.readline(), b'12001\n')
+            return revision, reader, writer, env
+
+        async def prompt(reader, writer, name):
+            writer.write(name.encode() + b'\n')
+            self.assertEqual(await reader.readline(), b'Terminal\n')
+            path = Path(name)
+            self.addCleanup(path.unlink, missing_ok=True)
+            while not path.exists() or not path.read_text():
+                await asyncio.sleep(.01)
+            self.assertEqual(path.read_text(), 'done\n')
+
+        service = await asyncio.create_subprocess_exec(sys.executable, '-I', '-c', SERVICE,
+                                                       stdout=asyncio.subprocess.PIPE)
+        self.addAsyncCleanup(service.wait)
+        self.addCleanup(service.terminate)
+        http_port = int(await asyncio.wait_for(service.stdout.readline(), 5))
+
+        async def check_service(revision):
+            command = ("python3 -c 'from urllib.request import urlopen; "
+                       f"print(urlopen(\"http://127.0.0.1:{http_port}\", timeout=2).read().decode())'")
+            result = await self.request(b, 'shell', revision, command=command)
+            self.assertEqual(result['result']['output'], 'still serving\n')
+
+        async with asyncio.timeout(30):
+            ra, left, wa, first = await launch(a)
+            rb, right, wb, _ = await launch(b)
+            await check_service(rb)
+            await asyncio.gather(prompt(left, wa, 'left'), prompt(right, wb, 'right'))
+            wa.write(b'stream\n')
+            for _ in range(2):
+                self.assertEqual(await left.readline(), b'Terminal\n')
+            control = identifier()
+            stopped = await self.request(a, 'stop', ra, next_revision=control)
+            self.assertEqual(stopped['status'], 'stopped', stopped)
+            await prompt(right, wb, 'again')
+            await check_service(rb)
+            # Drain any in-flight replies. A surviving agent keeps the stream open.
+            await asyncio.wait_for(left.read(), 1)
+            result = await self.request(a, 'input', control, text='echo human > confirmed\n')
+            self.assertEqual(result['status'], 'delivered')
+            while not Path('confirmed').exists():
+                await asyncio.sleep(.01)
+            self.assertEqual(Path('confirmed').read_text(), 'human\n')
+            Path('confirmed').unlink()
+            # Text already delivered to the terminal belongs to the user.
+            # Handback must keep the visible line (as in the paired suite).
+            await self.request(a, 'input', control, text='echo kept > confirmed')
+            resumed = await self.request(a, 'resume', control, next_revision=identifier())
+            self.assertEqual(resumed['status'], 'available')
+            process = await asyncio.create_subprocess_exec('xdotool', 'key', 'Return', env=os.environ | first)
+            self.assertEqual(await process.wait(), 0)
+            async with asyncio.timeout(2):
+                while not Path('confirmed').exists():
+                    await asyncio.sleep(.01)
+            self.assertEqual(Path('confirmed').read_text(), 'kept\n')
+            Path('confirmed').unlink()
+
+
+if __name__ == '__main__':
+    unittest.main()

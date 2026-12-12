@@ -891,6 +891,123 @@ async fn takeover_invalidates_a_queued_approval_before_dispatch() {
     daemon.stop().await;
 }
 
+const SHELL: &str = "bot_computer_shell";
+
+async fn approve_shell(daemon: &Daemon, id: &str, events: &mut ReplyStream) {
+    let pending = super::host_tools::approval(events).await;
+    assert_eq!(pending["tool"], SHELL);
+    assert_eq!(pending["status"], "pending");
+    let approval_id = pending["id"].as_str().unwrap();
+    http_client()
+        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn restart_after_a_stop_timeout_keeps_the_shell_effect_uncertain() {
+    use super::tool_discovery_search::load_native;
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let prompt = "Run python submit.py on the Bot Computer";
+    let args = json!({"command":"python submit.py"});
+    let stream = daemon.send(&client, id, prompt).await;
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, SHELL).await;
+    call.tools(&[("submit", SHELL, args.clone())]).await;
+    approve_shell(&daemon, id, &mut events).await;
+    let pending = executor.expect(id, "shell").await;
+    assert_eq!(session.change("takeover").await, StatusCode::ACCEPTED);
+    session.expect("stopping").await;
+    let stop = executor.expect(id, "stop").await;
+    session.expect("failed_to_stop").await;
+    assert_eq!(session.state["reason"], "stop_unconfirmed");
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    daemon.stop().await;
+    drop((stream, pending, events, session));
+    stop.stopped().await;
+
+    let daemon = start(dir.path(), &provider).await;
+    let recovery = executor.expect(id, "stop").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    recovery.stopped().await;
+    session.expect("paused").await;
+    session.handback(&mut executor, id).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, prompt).await);
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, SHELL).await;
+    call.tools(&[("retry", SHELL, args)]).await;
+    let blocked = provider.next().await;
+    assert!(
+        blocked
+            .last_message()
+            .to_string()
+            .contains("may have taken effect")
+    );
+    super::chat_reply(blocked, &mut stream, "I need to verify the submission.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn takeover_interrupts_the_owning_bots_subagent_shell_and_discards_late_output() {
+    use super::tool_discovery_search::load_native;
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let prompt = "Run python agent.py on the Bot Computer";
+    let mut stream = ReplyStream::new(daemon.send(&client, id, prompt).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "delegate",
+            "task",
+            json!({"description":"Coding task", "prompt":prompt}),
+        )])
+        .await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    let child = load_native(&mut provider, child, SHELL).await;
+    super::chat_reply(root, &mut stream, "Starting the coding task.").await;
+    child
+        .tools(&[("run", SHELL, json!({"command":"python agent.py"}))])
+        .await;
+    approve_shell(&daemon, id, &mut events).await;
+    let shell = executor.expect(id, "shell").await;
+    assert_eq!(shell.0["command"], "python agent.py");
+    let revision = shell.0["revision"].clone();
+    session.takeover(&mut executor, id).await;
+    shell
+        .reply(json!({"status":"available", "revision":revision,
+        "result":{"kind":"shell", "exit_code":0, "output":"obsolete-agent-result"}}))
+        .await;
+    session.handback(&mut executor, id).await;
+    let child = provider.next().await;
+    assert!(!child.body.to_string().contains("obsolete-agent-result"));
+    assert!(child.last_message().to_string().contains("interrupted"));
+    child.text("I will verify what changed.").await;
+    child.finish().await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn paused_subagent_can_be_cancelled_and_a_run_cannot_observe() {
     use super::scheduled_tasks::{discovery::search, webhooks::Webhook};
