@@ -141,6 +141,33 @@ PY'''
         await self.wait_screen(waiting, 'active')
         self.assertEqual((await self.request(bot))['screen'], 'idle')
 
+    async def test_terminal_renders_distinct_chinese_glyphs(self):
+        await self.start()
+        before = terminals()
+        bot, grant = identifier(), identifier()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        stopped = await self.request(bot, 'stop', revision, next_revision=grant)
+        self.assertEqual(stopped['status'], 'stopped')
+        with patch.dict(os.environ, env):
+            connection = display.Display()
+        self.addCleanup(connection.close)
+        terminal = connection.get_input_focus().focus
+        size = terminal.get_geometry()
+        self.assertLessEqual(size.width, connection.screen().width_in_pixels)
+        self.assertLessEqual(size.height, connection.screen().height_in_pixels)
+        # Separate glyphs so antialiasing from a neighbor cannot affect the comparison.
+        command = r"printf '\033[2J\033[H 执 测 执 试 \n\033]2;Rendered\007'" + '\n'
+        result = await self.request(bot, 'input', grant, text=command)
+        self.assertEqual(result['status'], 'delivered')
+        await self.wait_for_window(env, 'Rendered')
+        # The 96 by 32 terminal has two pixels of internal padding.
+        width, height = size.width // 96, size.height // 32
+        cells = [terminal.get_image(2 + column * width, 2, 2 * width, height, X.ZPixmap, 0xffffffff).data
+                 for column in (1, 4, 7, 10)]
+        self.assertEqual(cells[0], cells[2])
+        self.assertEqual(len(set(cells)), 3)
+
     async def test_busy_terminal_receives_committed_text_before_enter(self):
         await self.check_committed_text('printf %s metheus-测试 > ~/webkit-result', 'metheus-测试')
 
