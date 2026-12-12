@@ -15,6 +15,7 @@ use std::sync::LazyLock;
 use unicode_ident::{is_xid_continue, is_xid_start};
 use uuid::Uuid;
 
+mod lookup;
 mod measurements;
 
 use super::conversation::ConversationTools;
@@ -38,14 +39,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     assert_eq!(METHEUS.protocol_version, catalog.protocol_version);
     // Project the registered schemas onto the model's properties-only input.
     // Discriminators, catalog routing and the A2UI envelopes belong to the daemon.
-    for (name, schema) in &METHEUS.components {
-        assert!(
-            catalog
-                .components
-                .insert(name.clone(), schema.clone())
-                .is_none()
-        );
-    }
+    lookup::include_extension(&mut catalog, &METHEUS);
     let defs = catalog
         .definitions
         .as_object_mut()
@@ -84,7 +78,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .retain(|field| field != "component");
         fields["properties"]["@accessibility"] = json!({"$ref": "#/$defs/AccessibilityAttributes"});
         fields["additionalProperties"] = json!(false);
-        schema["$defs"] = catalog.definitions.clone();
+        schema["$defs"] = lookup::references(schema, &catalog.definitions);
     }
     // Only the trusted Button gesture path can invoke openUrl.
     let open_url = catalog
@@ -108,7 +102,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         let mut args = schema["properties"]["args"].take();
         args["description"] = schema["description"].take();
         args["returnType"] = schema["returnType"].take();
-        args["$defs"] = catalog.definitions.clone();
+        args["$defs"] = lookup::references(&args, &catalog.definitions);
         *schema = args;
     }
     catalog
@@ -133,6 +127,7 @@ struct Catalog {
 #[serde(deny_unknown_fields)]
 struct ShowCard {
     components: Vec<ComponentInput>,
+    #[schemars(schema_with = "open_object")]
     data: Map<String, Value>,
     // Avoid repeating the component schema and enum in every model request.
     // Serde still checks each update against SurfaceUpdate before staging.
@@ -160,7 +155,14 @@ struct ComponentInput {
     id: String,
     #[schemars(schema_with = "component_names")]
     component: String,
+    #[schemars(schema_with = "open_object")]
     properties: Map<String, Value>,
+}
+
+// JSON Schema permits additional properties by default. Avoid paying to repeat
+// that default on the two free-form objects in every initial tool list.
+fn open_object(_: &mut schemars::SchemaGenerator) -> Schema {
+    json!({"type": "object"}).try_into().expect("object schema")
 }
 
 fn component_names(_: &mut schemars::SchemaGenerator) -> Schema {
@@ -172,7 +174,10 @@ fn component_names(_: &mut schemars::SchemaGenerator) -> Schema {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentReference {
+    #[serde(default)]
     components: Vec<String>,
+    #[serde(default)]
+    functions: Vec<String>,
 }
 
 pub(super) fn register(app: &mut App) {
@@ -191,16 +196,24 @@ pub(super) fn register(app: &mut App) {
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Get UI schemas, examples and functions.",
+        "Look up missing show_card schemas only.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
         card_components,
+    )
+    .add_systems(
+        AgentPass,
+        lookup::reuse_visible_definitions
+            .in_set(Stage::Prepare)
+            .after(PrepareSystems::Fit),
     );
 }
 
 fn card_components(
     called: On<ToolCalled<ComponentReference>>,
+    calls: Query<&CallOf>,
+    turns: Query<&TurnOf, Without<TurnOutcome>>,
     access: ReplyAccess,
     mut decisions: Query<&mut Decision>,
 ) {
@@ -211,30 +224,14 @@ fn card_components(
         return;
     }
     let result = (|| {
-        if !access.allows(called.agent) {
+        let owner = calls
+            .get(called.call)
+            .ok()
+            .and_then(|call| turns.get(call.0).ok());
+        if !access.allows(called.agent) || owner.is_none_or(|owner| owner.0 != called.agent) {
             return Err("Bot Cards need an active Conversation reply.".into());
         }
-        let mut components = HashMap::with_capacity(called.args.components.len());
-        for name in &called.args.components {
-            let schema = CATALOG
-                .components
-                .get(name)
-                .ok_or_else(|| unknown_component(name))?;
-            components.insert(name, property_reference(schema));
-        }
-        let functions: HashMap<_, _> = CATALOG
-            .functions
-            .iter()
-            .map(|(name, schema)| (name, property_reference(schema)))
-            .collect();
-        Ok(ToolResult::success(
-            json!({
-                "components": components,
-                "$defs": CATALOG.definitions,
-                "functionArguments": functions,
-            })
-            .into(),
-        ))
+        Ok(ToolResult::success(called.args.lookup()?.into()))
     })();
     decision.decide(Decider::plugin(CARD_COMPONENTS), tool_outcome(result));
 }
