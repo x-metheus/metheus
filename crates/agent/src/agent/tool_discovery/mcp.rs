@@ -1,7 +1,7 @@
 //! Keep SQLite reads and explicit connection discovery off the Agent loop,
 //! then select against the current turn's eligible native tools on completion.
 
-use bevy_tasks::AsyncComputeTaskPool;
+use bevy_tasks::{AsyncComputeTaskPool, TaskPool};
 use metheus_daemon_core::execution_scope::ExecutionScope;
 pub(super) use metheus_daemon_core::mcp::search::Directory;
 use metheus_daemon_core::mcp::{
@@ -207,13 +207,12 @@ pub(super) fn search(
     let job = runtime
         .0
         .spawn(async move { tokio::join!(directory, probe) });
-    let abort = AbortOnDrop(job.abort_handle());
-    commands.entity(called.call).insert(Running::spawn(
+    commands.entity(called.call).insert(spawn_lookup(
         AsyncComputeTaskPool::get(),
         &wake,
-        async move {
-            let _abort = abort;
-            let (directory, computer) = job.await.unwrap_or((Err(DiscoveryError::Storage), None));
+        job,
+        move |result| {
+            let (directory, computer) = result.unwrap_or((Err(DiscoveryError::Storage), None));
             Lookup {
                 agent,
                 scope,
@@ -223,6 +222,32 @@ pub(super) fn search(
             }
         },
     ));
+}
+
+// Rig cancels Running on despawn, but its future may be dropped on a later
+// compute-pool tick. Abort the Tokio discovery at the call's lifetime boundary
+// as well, before a late peer response can populate the shared directory.
+#[derive(Component)]
+struct PendingLookup {
+    _abort: AbortOnDrop,
+}
+
+fn spawn_lookup<T: Send + 'static>(
+    pool: &TaskPool,
+    wake: &Wake,
+    job: tokio::task::JoinHandle<T>,
+    finish: impl FnOnce(Option<T>) -> Lookup + Send + 'static,
+) -> impl Bundle {
+    let pending = PendingLookup {
+        _abort: AbortOnDrop(job.abort_handle()),
+    };
+    // Running can also be cancelled while its entity remains alive.
+    let abort = AbortOnDrop(job.abort_handle());
+    let running = Running::spawn(pool, wake, async move {
+        let _abort = abort;
+        finish(job.await.ok())
+    });
+    (pending, running)
 }
 
 pub(super) fn searched(
@@ -237,7 +262,9 @@ pub(super) fn searched(
     let Ok((Done(lookup), request)) = lookups.get(ready.entity) else {
         return;
     };
-    commands.entity(ready.entity).remove::<Done<Lookup>>();
+    commands
+        .entity(ready.entity)
+        .remove::<(Done<Lookup>, PendingLookup)>();
     discovery.resolve(
         ready.entity,
         lookup.agent,
@@ -281,4 +308,38 @@ pub(super) fn searched(
             ToolResult::success(result.to_string().into()).into()
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn despawning_the_call_cancels_discovery_before_the_compute_pool_runs() {
+        // Hold the worker that would normally drop the cancelled Rig future.
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(0).build();
+        let mut world = World::new();
+        let (reply, response) = tokio::sync::oneshot::channel::<()>();
+        let (publish, published) = tokio::sync::oneshot::channel();
+        let job = tokio::spawn(async move {
+            if response.await.is_ok() {
+                let _ = publish.send(());
+            }
+        });
+        let call = world
+            .spawn(spawn_lookup(
+                &pool,
+                &Wake::default(),
+                job,
+                |_| unreachable!(),
+            ))
+            .id();
+        tokio::task::yield_now().await;
+        world.despawn(call);
+        let _ = reply.send(());
+        assert!(
+            published.await.is_err(),
+            "disposed lookup published a late listing"
+        );
+    }
 }
