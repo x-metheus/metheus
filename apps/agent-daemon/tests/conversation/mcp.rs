@@ -791,6 +791,12 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
     let mut edited_default = typed.clone();
     edited_default["data"]["request"] = json!("Update all inventory");
     let mut cancel_form = batch.clone();
+    // This case verifies provenance when clearing an optional Bot default.
+    // The shared batch form's required note cannot legally be cleared.
+    cancel_form["components"][1]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("@checks");
     let defaults = cancel_form["data"]["form"].as_object_mut().unwrap();
     defaults.remove("notify");
     defaults.remove("priority");

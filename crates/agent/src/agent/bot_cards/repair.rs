@@ -198,7 +198,12 @@ fn review(mut calls: CardResults, access: ReplyAccess, mut commands: Commands) {
     for (entity, &CallOf(turn), &ForAgent(agent), at, request, correction, mut outcome) in
         &mut calls
     {
-        if request.call.function.name.as_str() != SHOW_CARD || !access.allows(agent) {
+        // Withdrawal is a lifecycle operation with no new presentation. A failed
+        // withdrawal must still be able to reread the exact committed revision.
+        if request.call.function.name.as_str() != SHOW_CARD
+            || !access.allows(agent)
+            || matches!(Target::of(request), Target::Withdraw(_))
+        {
             continue;
         }
         let result = outcome.tool_result();
