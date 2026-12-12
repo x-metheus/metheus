@@ -181,14 +181,17 @@ def exercise(directory, path):
     with ThreadPoolExecutor() as pool:
         pending = pool.submit(a, 'type_text', element=note['element'], text='x' * 1024)
         until(lambda: state('A')[0].endswith('x'))
+        queued = pool.submit(a, 'controls')
         (directory / 'A.action').write_text('cover')
         until(lambda: foreground() == 'Cover')
         subprocess.run(['xdotool', 'getactivewindow', 'mousemove', '--window', '%1', '80', '80',
                         'keydown', 'Shift_L', 'mousedown', '1'],
                        env=dict(os.environ, **env), check=True)
+        assert not queued.done()
         stopped = a('stop', next_revision=str(uuid.uuid4()))
         assert stopped['status'] == 'stopped', stopped
         assert pending.result()['status'] != 'available'
+        assert 'controls' not in queued.result()
         partial = state('A')[0]
         assert 0 < partial.count('x') < 1024
         assert 'screenshot' not in a('screenshot')
@@ -204,17 +207,29 @@ def exercise(directory, path):
         # Lose the application response after dispatch. Reaping the helper
         # cannot establish that the toolkit finished processing the input.
         note_b = find(b, 'Note B')
-        (directory / 'B.block').touch()
-        pending = pool.submit(b, 'type_text', element=note_b['element'], text='!')
-        until(lambda: state('B')[0].endswith('!'))
-        try:
-            failed = b('stop', next_revision=str(uuid.uuid4()))
-            assert failed['status'] == 'temporarily_unavailable', failed
-            assert b('probe')['status'] == 'paused'
-            assert pending.result()['status'] != 'available'
-        finally:
-            second.kill()
-            second.wait()
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            port = server.getsockname()[1]
+            command = f"""python3 -c 'import socket; socket.create_connection(("127.0.0.1", {port})).recv(1)'"""
+            job = pool.submit(b, 'shell', command=command)
+            server.settimeout(8)
+            connection, _ = server.accept()
+        with connection:
+            (directory / 'B.block').touch()
+            pending = pool.submit(b, 'type_text', element=note_b['element'], text='!')
+            until(lambda: state('B')[0].endswith('!'))
+            try:
+                stopping = pool.submit(b, 'stop', next_revision=str(uuid.uuid4()))
+                # The stalled toolkit cannot delay cancellation of other work.
+                connection.settimeout(8)
+                assert connection.recv(1) == b'' and not pending.done()
+                assert 'result' not in job.result()
+                failed = stopping.result()
+                assert failed['status'] == 'temporarily_unavailable', failed
+                assert b('probe')['status'] == 'paused'
+                assert pending.result()['status'] != 'available'
+            finally:
+                second.kill()
+                second.wait()
 
 
 if __name__ == '__main__':

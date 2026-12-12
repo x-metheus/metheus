@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import stat
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 import uuid
 
 from browser import BrowserView
@@ -26,7 +26,7 @@ HUMAN = '''
         /captcha|verify you are human|人机验证|验证码/i.test(text) ||
         (!text.trim() && root.querySelector('canvas, video, img:not([alt]), iframe'));
     const body = document.body?.innerText || '';
-    const needsHuman = challenge(document, body);
+    const needsHuman = challenge(document, body) || document.querySelector(':modal, [aria-modal=true]');
 '''
 
 # One cancellable deadline for all probes. A controlling service worker could
@@ -103,12 +103,28 @@ IDENTITY = '''async function(path, account) {''' + HUMAN + NETWORK + '''
     finally { self.metheusAbort = null; }
 }'''
 
-READ = '''function(snapshot) {''' + HUMAN + '''
+CONTROLS = HUMAN + '''
+    const available = n => n.isConnected && !n.matches(':disabled') && n.type !== 'hidden' &&
+        !n.closest('[inert], [aria-disabled=true]') && n.checkVisibility({visibilityProperty:true,opacityProperty:true});
+'''
+
+READ = '''function(snapshot) {''' + CONTROLS + '''
+    self.metheusVerify = null;
+    self.metheus?.observer.disconnect();
+    self.metheus = null;
     if (needsHuman) return {effect:'human'};
     const nodes = Array.from(document.querySelectorAll('input, textarea, button, a[href], select'))
-        .filter(n => n.checkVisibility({visibilityProperty:true,opacityProperty:true}) && !n.disabled &&
-            !n.closest('[inert]') && n.type !== 'hidden').slice(0,64);
-    self.metheus = {snapshot, nodes, html:nodes.map(n => n.outerHTML)};
+        .filter(available).slice(0,64);
+    // Closing a dialog does not restore the authority of an earlier read.
+    // Observe the open attribute even if it changed twice in one script turn.
+    const observer = new MutationObserver(records => {
+        if (records.some(r => r.target.localName === 'dialog' || r.attributeName === 'aria-modal')) {
+            observer.disconnect();
+            self.metheus = null;
+        }
+    });
+    observer.observe(document, {subtree:true, attributeFilter:['open','aria-modal']});
+    self.metheus = {snapshot, nodes, observer, html:nodes.map(n => n.outerHTML)};
     return {text:body.slice(0,8000), elements:nodes.map(n => ({
         kind:n.type || n.localName, href:n.localName === 'a' ? n.href : '',
         label:(n.getAttribute('aria-label') || n.labels?.[0]?.innerText || n.innerText || n.placeholder || n.name || n.id || '').slice(0,120)
@@ -116,18 +132,19 @@ READ = '''function(snapshot) {''' + HUMAN + '''
 }'''
 
 
-ACT = '''function(snapshot, index, op, value) {''' + HUMAN + '''
-    if (needsHuman) return 'human';
+ACT = '''function(snapshot, index, op, value) {''' + CONTROLS + '''
     const state = self.metheus;
+    state?.observer.disconnect();
     self.metheus = null;
+    if (needsHuman) return 'human';
     const n = state?.nodes[index];
-    if (!n || state.snapshot !== snapshot || !n.isConnected || n.disabled || n.outerHTML !== state.html[index] ||
-        !n.checkVisibility({visibilityProperty:true,opacityProperty:true})) return 'stale';
+    if (!n || state.snapshot !== snapshot || !available(n) || n.outerHTML !== state.html[index]) return 'stale';
     if (op === 'web_fill' && ['text','email','search','tel','url','number','textarea'].includes(n.type) && !n.readOnly) {
         n.value = value;
         n.dispatchEvent(new Event('input', {bubbles:true}));
         n.dispatchEvent(new Event('change', {bubbles:true}));
-        return n.value === value ? 'verified' : 'uncertain';
+        self.metheusVerify = () => available(n) && n.value === value;
+        return 'pending';
     }
     if (op === 'web_upload' && n.type === 'file') {
         const transfer = new DataTransfer();
@@ -137,13 +154,21 @@ ACT = '''function(snapshot, index, op, value) {''' + HUMAN + '''
         n.files = transfer.files;
         n.dispatchEvent(new Event('input', {bubbles:true}));
         n.dispatchEvent(new Event('change', {bubbles:true}));
-        return n.files[0] === file ? 'verified' : 'uncertain';
+        self.metheusVerify = () => available(n) && n.files[0] === file;
+        return 'pending';
     }
     if (op === 'web_download' && (n.localName !== 'a' || n.origin !== location.origin)) return 'stale';
     if (!['web_click','web_download'].includes(op) || n.type === 'file' ||
         (n.localName === 'a' && !['http:', 'https:'].includes(n.protocol))) return 'stale';
     n.click();
     return 'uncertain';
+}'''
+
+
+VERIFY = '''function() {''' + CONTROLS + '''
+    const verify = self.metheusVerify;
+    self.metheusVerify = null;
+    return !needsHuman && verify?.() ? 'verified' : 'uncertain';
 }'''
 
 
@@ -237,11 +262,11 @@ class Attempt:
         self.page.identity_probe = None
         return result
 
-    async def session_stamp(self):
-        # Compare only the cookies applicable to this exact URL. Never return,
+    async def session_stamp(self, *additional_urls):
+        # Compare only cookies applicable to the approved URLs. Never return,
         # log or persist their contents. The stamp alone cannot identify a user.
         self.check()
-        reply = await self.page.call('Network.getCookies', urls=[self.args['url']])
+        reply = await self.page.call('Network.getCookies', urls=[self.args['url'], *additional_urls])
         self.check()
         cookies = sorted((c['domain'], c['path'], c['name'], c['value']) for c in reply['cookies'])
         if cookies:
@@ -256,8 +281,12 @@ class Attempt:
         # Do not let a new expected account relabel that old document.
         if self.page.identity not in (None, (path, account)):
             return False
+        # A delayed identity reply can describe a session that another page
+        # has already replaced, even when the document has an account marker.
+        identity_url = urljoin(self.args['url'], path)
+        before = await self.session_stamp(identity_url)
         proof = await self.probe(IDENTITY, path, account)
-        if not proof:
+        if not proof or before != await self.session_stamp(identity_url):
             return False
         if proof == 'unmarked':
             # A live account endpoint alone cannot identify an old document.
@@ -282,7 +311,7 @@ class Attempt:
             if page.url == self.args['url']:
                 page.navigation_stamp = stamp
             return describe(page)
-        if page.dialog or page.chooser or page.permission:
+        if page.awaiting_response:
             return dict(effect='human')
         self.context = page.context
         if not self.context or not describe(page)['url']:
@@ -303,12 +332,16 @@ class Attempt:
         if not await self.identify():
             page.selection = None
             return dict(effect='identity_changed')
+        if page.awaiting_response:
+            return dict(effect='human')
         if self.args['op'] != 'web_read':
             return await self.act(value)
         snapshot = str(uuid.uuid4())
         result = await self.invoke(READ, snapshot)
         if not await self.identify():
             return dict(effect='identity_changed')
+        if page.awaiting_response:
+            return dict(effect='human')
         elements = {}
         for index, node in enumerate(result.get('elements', [])):
             key = node['element'] = str(uuid.uuid4())
@@ -332,9 +365,20 @@ class Attempt:
         if op == 'web_download':
             page.download = (href, future)
         try:
-            effect = await self.deliver(self.invoke(ACT, snapshot, index, op, value))
-            if effect == 'verified' and not await self.identify():
-                return dict(effect='uncertain')
+            async def interact():
+                # Delivery runs in a tracked task. A browser prompt can arrive
+                # between scheduling it and writing to Chromium's pipe.
+                if page.awaiting_response:
+                    return 'human'
+                return await self.invoke(ACT, snapshot, index, op, value)
+
+            effect = await self.deliver(interact())
+            if effect == 'pending':
+                # Event handlers may replace the control during the session
+                # check. Read back that exact node after the final network wait.
+                if not await self.identify() or page.awaiting_response:
+                    return dict(effect='uncertain')
+                effect = await self.invoke(VERIFY)
             if effect != 'uncertain' or op != 'web_download':
                 return dict(effect=effect)
             path = await asyncio.wait_for(future, 3)
