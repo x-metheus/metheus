@@ -7,45 +7,16 @@ use rig_harness::prelude::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, ConversationTools, TurnDelivery};
-use metheus_daemon_core::recall::{Hit, LookupScope, QueryError, Recall, RecallScope, TOOL_NAME};
+use metheus_daemon_core::recall::{
+    CardRead, Hit, LookupScope, QueryError, Recall, RecallScope, TOOL_NAME,
+};
 
 #[derive(Clone, Resource)]
 pub(super) struct RecallResource {
     pub(super) recall: Recall,
-    // Only a successful model-facing exact read can discharge a conflict. An
-    // internal lookup for show_card or a ranked Recall hit is insufficient.
-    conflicts: Arc<Mutex<HashMap<Uuid, u32>>>,
-}
-
-impl RecallResource {
-    pub(super) fn require_reread(&self, card: Uuid, revision: u32) {
-        self.conflicts
-            .lock()
-            .expect("card conflicts")
-            .insert(card, revision);
-    }
-
-    pub(super) fn needs_reread(&self, card: Uuid) -> bool {
-        self.conflicts
-            .lock()
-            .expect("card conflicts")
-            .contains_key(&card)
-    }
-
-    fn read(&self, card: Uuid, revision: u32) {
-        let mut conflicts = self.conflicts.lock().expect("card conflicts");
-        if conflicts
-            .get(&card)
-            .is_some_and(|required| revision >= *required)
-        {
-            conflicts.remove(&card);
-        }
-    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -60,10 +31,7 @@ struct RecallArgs {
 }
 
 pub(crate) fn register(app: &mut App, recall: Recall) {
-    app.insert_resource(RecallResource {
-        recall,
-        conflicts: Default::default(),
-    });
+    app.insert_resource(RecallResource { recall });
     app.world_mut()
         .resource_mut::<ConversationTools>()
         .root_only
@@ -112,13 +80,8 @@ fn recall_called(
         match (query, card_id, revision, lookup) {
             (Some(query), None, None, lookup) => query_result(recall.recall.query(scope, lookup, &query).await),
             (None, Some(id), revision, LookupScope::CurrentBot) => {
-                let mut result = match recall.recall.card(scope, id, revision).await {
-                    Ok(Some(card)) => {
-                        if let metheus_daemon_core::cards::CardPart::BotCard { revision, .. } = &card.card {
-                            recall.read(id, *revision);
-                        }
-                        json!(card)
-                    },
+                let mut result = match recall.recall.card(scope, id, revision, CardRead::Recall).await {
+                    Ok(Some(card)) => json!(card),
                     Ok(None) => json!({"status": "unavailable", "card_id": id, "revision": revision}),
                     Err(error) => return query_result(Err(error)),
                 };

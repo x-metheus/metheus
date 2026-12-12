@@ -46,8 +46,18 @@ pub struct Hit {
     pub(crate) end_byte: usize,
 }
 
+#[derive(Clone, Copy)]
+pub enum CardRead {
+    /// Exact evidence returned to the model can satisfy a reread after a conflict.
+    Recall,
+    /// Loading the surface to validate a proposed update cannot satisfy a reread.
+    Refresh,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CardEvidence {
+    #[serde(skip)]
+    pub reread_required: bool,
     pub(crate) bot_id: Uuid,
     pub(crate) message_id: i64,
     pub card: CardPart,
@@ -239,10 +249,27 @@ impl Recall {
         scope: RecallScope,
         card_id: Uuid,
         revision: Option<u32>,
+        purpose: CardRead,
     ) -> Result<Option<CardEvidence>, QueryError> {
         self.0
             .store
-            .recall_card(scope, card_id, revision)
+            .recall_card(scope, card_id, revision, purpose)
+            .await
+            .map_err(|_| QueryError::Failed)
+    }
+
+    /// Require an exact read of the current card after a conflicting update.
+    ///
+    /// # Errors
+    /// Returns [`QueryError::Failed`] if the card is unavailable or the write fails.
+    pub async fn require_reread(
+        &self,
+        scope: RecallScope,
+        card_id: Uuid,
+    ) -> Result<(), QueryError> {
+        self.0
+            .store
+            .require_card_reread(scope, card_id)
             .await
             .map_err(|_| QueryError::Failed)
     }
