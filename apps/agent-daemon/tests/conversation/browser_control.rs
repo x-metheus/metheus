@@ -306,6 +306,64 @@ async fn handback_protects_completed_uploads_even_with_new_handles_in_the_same_t
 }
 
 #[tokio::test]
+async fn live_turn_must_inspect_before_its_first_action_after_takeover() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let other = daemon.create(&client).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let request = "Submit the order once on my Bot Computer.";
+    let mut stream = ReplyStream::new(daemon.send(&client, id, request).await);
+    let call = provider.next().await;
+    let mut other_stream = ReplyStream::new(daemon.send(&client, bot_id(&other), request).await);
+    let other_call = provider.next().await;
+    session.takeover(&mut executor, id).await;
+    session.handback(&mut executor, id).await;
+    let args = json!({"page":Uuid::new_v4(),"url":"https://supplier.test/form", "account":"demo","identity_path":"/account", "element":Uuid::new_v4()});
+    load_native(&mut provider, call, CLICK)
+        .await
+        .tools(&[("first", CLICK, args.clone())])
+        .await;
+    let call = tokio::select! {
+        _ = pending(&mut events) => panic!("the interrupted Turn must inspect before approval"),
+        response = provider.next() => response,
+    };
+    assert!(call.last_message().to_string().contains("Inspect"));
+    chat_reply(call, &mut stream, "Check the order before continuing.").await;
+
+    // Neither a different Bot's live Turn nor a new Turn inherits this interruption.
+    let mut other_events = daemon.events(&client, bot_id(&other), 0).await;
+    let mut fresh = ReplyStream::new(daemon.send(&client, id, request).await);
+    let fresh_call = provider.next().await;
+    for (bot, call, events, stream) in [
+        (
+            bot_id(&other),
+            other_call,
+            &mut other_events,
+            &mut other_stream,
+        ),
+        (id, fresh_call, &mut events, &mut fresh),
+    ] {
+        load_native(&mut provider, call, CLICK)
+            .await
+            .tools(&[("new", CLICK, args.clone())])
+            .await;
+        let approval = pending(events).await;
+        assert_eq!(approval["tool"], CLICK);
+        decide(&daemon, bot, &approval, "deny").await;
+        chat_reply(provider.next().await, stream, "No submission.").await;
+    }
+    assert!(executor.incoming.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn takeover_drops_late_browser_reads_and_fences_pending_and_dispatched_clicks() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));

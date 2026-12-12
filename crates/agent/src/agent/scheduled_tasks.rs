@@ -70,6 +70,8 @@ struct ScheduledSpawn(ScheduledRun);
 pub(super) struct ActionAttempt {
     request: SpawnSubagent,
     routing: RoutingInput,
+    // Retain the original grant across replacement Agents and delegated work.
+    pub(super) control: Option<Uuid>,
     prechecked: bool,
     transient_retries: u8,
     retried_findings: bool,
@@ -553,8 +555,16 @@ pub(super) fn spawn(
     let run = ScheduledRun::new(id, &task);
     let scope = action_scope(&task, id, finding.as_ref());
     let prechecked = finding.is_some();
+    let control = world
+        .get_resource::<super::bot_computer::Computer>()
+        .and_then(|computer| {
+            computer
+                .0
+                .automation_revision(world.get::<BotAgent>(root)?.0)
+        });
     let attempt = ActionAttempt {
         routing: RoutingInput::new(&task.saved_instructions),
+        control,
         request: SpawnSubagent::task(task.name, brief(task.instructions, finding)),
         prechecked,
         transient_retries: 0,
