@@ -19,12 +19,15 @@ OPERATIONS = {'web_open': {'url'}, 'web_pages': set(), 'web_read': PAGE,
 # Only these fixed functions run, in a Chromium isolated world. Neither a page
 # nor a caller supplies code, a selector, a session or a debugging target.
 IDENTITY = '''async function(path, account) {
+    const controller = self.metheusAbort = new AbortController();
     try {
         const response = await fetch(path, {mode:'same-origin', credentials:'same-origin',
-            cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2200)});
+            cache:'no-store', redirect:'error',
+            signal:AbortSignal.any([controller.signal, AbortSignal.timeout(3200)])});
         return response.ok && response.headers.get('content-type')?.startsWith('text/plain') &&
             (await response.text()).trim() === account;
     } catch { return false; }
+    finally { self.metheusAbort = null; }
 }'''
 
 HUMAN = '''
@@ -164,7 +167,12 @@ class Attempt:
         # Do not let a new expected account relabel that old document.
         if self.page.identity not in (None, (path, account)):
             return False
-        if not await self.invoke(IDENTITY, path, account):
+        # Leave the probe registered on cancellation so the takeover barrier
+        # can stop the renderer's fetch as well as the Python waiter.
+        self.page.identity_probe = self.world
+        verified = await self.invoke(IDENTITY, path, account)
+        self.page.identity_probe = None
+        if not verified:
             return False
         self.page.identity = (path, account)
         return True

@@ -2,31 +2,43 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
+import urllib.request
 import uuid
 
-import test_browser as fixture
-from test_browser import BASE, HANDLER, SERVER, Screen, desktop
+BASE = 'http://127.0.0.1:8703'
 
 
 BARRIER = '''
+import select
 entered = threading.Event()
 clicking = threading.Event()
 armed = threading.Event()
 release = threading.Event()
+cancelled = threading.Event()
+downloads = []
 class HeldSite(BrowserSite):
+    def wait_for_cancel(self):
+        release.wait(8)
+        if select.select([self.connection], [], [], 0.5)[0] and not self.connection.recv(1):
+            cancelled.set()
+        else:
+            self.reply('demo')
+
     def do_GET(self):
         if self.path == '/wait':
             entered.set()
-            release.wait(8)
-            self.reply('demo')
+            self.wait_for_cancel()
         elif self.path == '/before-click':
             if armed.is_set():
                 clicking.set()
-                release.wait(8)
-            self.reply('demo')
+                self.wait_for_cancel()
+            else:
+                self.reply('demo')
         elif self.path == '/arm':
             armed.set()
             self.reply('armed')
@@ -34,7 +46,12 @@ class HeldSite(BrowserSite):
             self.reply(str(entered.wait(5) and clicking.wait(5)))
         elif self.path == '/release':
             release.set()
-            self.reply('done')
+            self.reply(str(cancelled.wait(1)))
+        elif self.path == '/downloads':
+            self.reply(json.dumps(downloads))
+        elif self.path.startswith('/download/'):
+            downloads.append(self.path)
+            super().do_GET()
         elif self.path == '/report':
             self.reply('<a href="/download/A">Report</a>', 'session=fixture', 'text/html')
         elif self.path == '/visual':
@@ -48,7 +65,25 @@ BrowserSite = HeldSite
 
 
 def get(path):
-    return fixture.run({}, 'python3', '-I', '-c', f'import urllib.request; print(urllib.request.urlopen("{BASE}{path}").read().decode())')
+    with urllib.request.urlopen(BASE + path, timeout=10) as response:
+        return response.read().decode()
+
+
+class Screen:
+    def __init__(self):
+        self.bot = str(uuid.uuid4())
+        self.revision = None
+        self.revision = self.call('probe')['revision']
+
+    def call(self, op, **args):
+        message = dict(version=1, bot=self.bot, revision=self.revision, op=op, **args)
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(20)
+            peer.connect(os.environ['METHEUS_BOT_COMPUTER_SOCKET'])
+            peer.sendall(json.dumps(message).encode() + b'\n')
+            reply = json.loads(peer.makefile('rb').readline())
+            assert reply['bot'] == self.bot and reply['version'] == 1, reply
+            return reply
 
 
 def action(screen, op, **args):
@@ -58,7 +93,7 @@ def action(screen, op, **args):
 
 
 def exercise():
-    a, b = Screen('A'), Screen('B')
+    a, b = Screen(), Screen()
     assert a.call('probe').get('browser_actions') is True
     opened = action(a, 'web_open', url=BASE + '/A')
     page = opened['page']
@@ -90,7 +125,9 @@ def exercise():
     saved = action(a, 'web_download', **download)
     path = 'Downloads/' + a.bot + '/report.txt'
     assert saved == {'path': path}, saved
-    assert fixture.run({}, 'head', '-c', '20', path) == 'owner-A'
+    assert a.call('read', path=path)['result']['content'] == 'owner-A'
+    assert 'result' not in b.call('attach', path=path)
+    assert 'result' not in b.call('read', path=path)
     assert action(a, 'web_download', **download) == {'effect': 'stale'}
     print('Owned download, file inspection and single-use link')
 
@@ -129,9 +166,10 @@ def exercise():
         click = pool.submit(a.call, 'web_click', **target, element=link['element'])
         assert get('/entered') == 'True'
         assert 'elements' in action(a, 'web_read', **report, **account)
+        assert not delayed.done() and not click.done()
         stopped = str(uuid.uuid4())
         assert a.call('stop', next_revision=stopped)['status'] == 'stopped'
-        get('/release')
+        assert get('/release') == 'True'
         assert 'web' not in delayed.result()
         assert 'web' not in click.result()
     a.revision = stopped
@@ -139,22 +177,30 @@ def exercise():
     assert a.call('resume', next_revision=resumed)['status'] == 'available'
     a.revision = resumed
     assert 'web' not in a.call('web_read', **form, **account)
-    assert fixture.run({}, 'ls', 'Downloads/' + a.bot) == 'report.txt'
+    assert json.loads(get('/downloads')) == ['/download/A']
     print('Human verification, concurrent page progress and Takeover during read and before click')
 
 
-if __name__ == '__main__':
+if __name__ == '__main__' and sys.argv[1] == '--inside':
+    exercise()
+elif __name__ == '__main__':
+    import test_browser as fixture
     fixture.container = sys.argv[1]
     site = Path(__file__).resolve().parents[2] / 'tools/bot-screen-probe/fixture.py'
-    site_code = HANDLER + BARRIER + SERVER
-    with subprocess.Popen(desktop({}, 'python3', '-I', '-c', site.read_text() + site_code),
+    site_code = fixture.HANDLER + BARRIER + fixture.SERVER
+    with subprocess.Popen(fixture.desktop({}, 'python3', '-I', '-c', site.read_text() + site_code),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
         try:
             assert server.stdout.readline().strip() == 'ready'
-            exercise()
             if '--conversation' in sys.argv:
                 from test_work import conversation
                 conversation(fixture.container, 'bot_computer::official::browser::linux_browser_download',
                              'METHEUS_TEST_BROWSER_SOCKET')
+            else:
+                # Keep the test on the Unix peer. Multiple Docker launches
+                # between a held response and Takeover can mask a late input.
+                subprocess.run(['docker', 'exec', '-i', '-u', 'metheus', fixture.container,
+                                'python3', '-I', '-u', '-', '--inside'],
+                               input=Path(__file__).read_bytes(), check=True)
         finally:
             server.stdin.close()

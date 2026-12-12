@@ -264,6 +264,7 @@ class Page:
         self.selection = None
         self.identity = None
         self.action_world = None
+        self.identity_probe = None
         self.loader = None
         self.ready = asyncio.Event()
         self.url = 'about:blank'
@@ -333,7 +334,7 @@ class Page:
                 elif context['name'] == 'metheus-actions':
                     self.action_world = context
         elif method == 'Runtime.executionContextsCleared':
-            self.context = self.permission = self.action_world = None
+            self.context = self.permission = self.action_world = self.identity_probe = None
         elif method == 'Runtime.bindingCalled' and params['name'] == 'requestClipboard':
             if not self.context or self.permission or self.context['id'] != params['executionContextId']:
                 return
@@ -509,6 +510,12 @@ class BrowserView:
                 if self.uncertain:
                     raise OSError('Browser input uncertain')
             for page in list(self.pages.values()):
+                if release and page.identity_probe:
+                    result = await page.call('Runtime.callFunctionOn', uniqueContextId=page.identity_probe,
+                                             functionDeclaration='function(){self.metheusAbort?.abort()}')
+                    if 'exceptionDetails' in result:
+                        raise OSError('Browser identity check still pending')
+                    page.identity_probe = None
                 for method, event in page.held.values():
                     await page.call(method, **event)
                 page.held.clear()
