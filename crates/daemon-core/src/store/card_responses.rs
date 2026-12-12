@@ -208,12 +208,13 @@ pub(super) fn resolve(
             Err(error) => return Ok(Err(Rejection::InvalidSelection(error))),
         };
     }
-    if !card.is_interactive() {
-        return Ok(Err(Rejection::NotFound));
-    }
     // The committed button selects the decision. A client cannot nominate another group.
     let rule = match &mut card {
+        CardPart::Withdrawn { .. } => return Ok(Err(Rejection::Closed)),
         CardPart::Question { .. } => None,
+        card @ CardPart::BotCard { .. } if !card.is_interactive() => {
+            return Ok(Err(Rejection::NotFound));
+        }
         CardPart::BotCard { responses, .. } => {
             let component = submitted
                 .action
@@ -287,7 +288,7 @@ pub(super) fn resolve(
             Problem::QuestionResponseMismatch,
             "Provide an answer in the format offered by the Bot Question.",
         )),
-        (CardPart::BotCard { .. }, ..) => Err(ValidationError::new(
+        (CardPart::BotCard { .. } | CardPart::Withdrawn { .. }, ..) => Err(ValidationError::new(
             Problem::CardActionUnavailable,
             "Provide the action offered by the Bot Card.",
         )),

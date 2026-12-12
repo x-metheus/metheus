@@ -267,6 +267,7 @@ export const ja = {
   "conversation.attachment.saveSubmittedContent": "送信した内容を保存",
   "conversation.card.answerNotice": "回答は Bot に送信され、会話に残ります。パスワードやワンタイムコードは共有しないでください。",
   "conversation.card.skipped": "スキップ済み",
+  "conversation.card.withdrawn": "Bot カードが取り下げられました",
   "conversation.card.pending": "保留中",
   "conversation.card.answered": "回答済み",
   "conversation.card.answeredCard": "回答済みの Bot カード",

@@ -62,7 +62,21 @@ export function submissionKey(feed: ConversationFeed, input: CardResponseInput) 
 }
 
 export function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage) {
-  if (message.role !== "user") return;
+  if (message.role !== "user") {
+    for (const card of message.cards ?? []) {
+      if (card.kind !== "withdrawn") continue;
+      const removed = (input: CardResponseInput) => input.card.messageId === message.id && input.card.cardId === card.id;
+      for (const [id, attempt] of feed.cardSubmissions) {
+        if (!removed(attempt.request)) continue;
+        attempt.onAccepted = undefined;
+        feed.cardSubmissions.delete(id);
+      }
+      for (const [id, { input }] of feed.cardResponseFeedback) {
+        if (removed(input)) feed.cardResponseFeedback.delete(id);
+      }
+    }
+    return;
+  }
   for (const [id, { request }] of feed.cardSubmissions) {
     if (closes(message, request, ruleFor(feed, request))) feed.cardSubmissions.delete(id);
   }
@@ -109,6 +123,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
       return skip && latestText > messageId ? "skipped" : "pending";
     }
     if (card.kind === "question") return { card, messageId, outcome: outcome() };
+    if (card.kind === "withdrawn") return { card, messageId, outcome: undefined };
     const rejected = [...feed.cardResponseFeedback.values()].filter(({ input }) =>
       input.card.messageId === messageId && input.card.cardId === card.id);
     if (!card.responses?.length && !rejected.length) return { card, messageId, outcome: undefined };

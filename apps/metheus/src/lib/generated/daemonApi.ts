@@ -115,7 +115,7 @@ export type CardPart = {
 } & {
 	id: string,
 	blocking: boolean,
-} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; responses?: ResponseRule[]; messages: BotCardMessages };
+} & QuestionForm | ({ kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; responses?: ResponseRule[]; messages: BotCardMessages }) & { reason?: never } | ({ kind: "withdrawn"; id: string; revision: number; reason: string; messages: [DeleteSurfaceMessage] }) & { catalogVersion?: never; responses?: never; summary?: never };
 
 export type CardResponse = {
 	card: CardLink,
@@ -204,6 +204,19 @@ path: string;
 expectedSha256: string | null } | {
 	kind: "script",
 } & Script;
+
+export type DeleteSurface = {
+	surfaceId: string,
+};
+
+/**
+ *  Terminal A2UI operation. A withdrawn card carries only this message, so replay
+ *  never has to instantiate the former surface (or know its catalog).
+ */
+export type DeleteSurfaceMessage = {
+	version: string,
+	deleteSurface: DeleteSurface,
+};
 
 export type DeviceNotification = {
 	sequence: string,

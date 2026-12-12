@@ -267,6 +267,7 @@ export const zhHant = {
   "conversation.attachment.saveSubmittedContent": "儲存已提交的內容",
   "conversation.card.answerNotice": "回答會傳送給 Bot，並保留在對話中。請勿分享密碼或一次性驗證碼。",
   "conversation.card.skipped": "已略過",
+  "conversation.card.withdrawn": "Bot 卡片已撤回",
   "conversation.card.pending": "待處理",
   "conversation.card.answered": "已回答",
   "conversation.card.answeredCard": "已回答的 Bot 卡片",

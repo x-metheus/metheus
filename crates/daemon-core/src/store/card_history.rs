@@ -12,22 +12,21 @@ use crate::recall::{ActionEvidence, CardEvidence, CardRead, Outcome, RecallScope
 /// Compare again under the writer transaction. A revision staged by an earlier
 /// Turn cannot replace a newer surface, even if both read the same head.
 pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Result<()> {
-    let CardPart::BotCard { id, revision, .. } = card else {
-        anyhow::bail!("Only Bot Cards can be refreshed");
+    let (id, revision, withdrawing) = match card {
+        CardPart::BotCard { id, revision, .. } => (id, revision, false),
+        CardPart::Withdrawn { id, revision, .. } => (id, revision, true),
+        CardPart::Question { .. } => anyhow::bail!("Only Bot Cards can be refreshed"),
     };
     ensure!(*revision > 1);
-    let (message_id, index): (i64, i64) = tx
-        .prepare_cached(
-            "SELECT s.message_id, c.key FROM bot_card_sources s
+    let (message_id, index): (i64, i64) = tx.prepare_cached(
+        "SELECT s.message_id, c.key FROM bot_card_sources s
          JOIN conversation_timeline t ON t.message_id = s.message_id
          JOIN message_cards m ON m.message_id = s.message_id, json_each(m.cards) c
          WHERE s.card_id = ?1 AND t.bot_id = ?2 AND c.value ->> 'id' = s.card_id
-           AND c.value ->> 'revision' = ?3 AND s.reread_required = 0",
-        )?
-        .query_row(
-            params![id.to_string(), bot.as_bytes(), revision - 1],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+           AND c.value ->> 'kind' = 'bot_card' AND c.value ->> 'revision' = ?3 AND s.reread_required = 0"
+    )?.query_row(params![id.to_string(), bot.as_bytes(), revision - 1], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
     // The archive trigger must see the old surface and all of its requests.
     tx.execute(
         "UPDATE message_cards SET cards = json_set(cards, ?1, json(?2)) WHERE message_id = ?3",
@@ -37,12 +36,12 @@ pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Resul
             message_id
         ],
     )?;
-    // Rebuild only outstanding scopes. An answered or skipped key stays settled
-    // even when the record disappears for a revision and later returns.
+    // A refresh rebuilds only outstanding scopes. Answered and skipped keys
+    // remain settled even if their records disappear and then return.
     tx.execute(
         "DELETE FROM card_requests WHERE message_id = ?1 AND card_id = ?2
-         AND skipped = 0 AND response_id IS NULL",
-        params![message_id, id.as_bytes()],
+         AND (?3 OR (skipped = 0 AND response_id IS NULL))",
+        params![message_id, id.as_bytes(), withdrawing],
     )?;
     let mut insert = tx.prepare_cached(
         "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
@@ -140,6 +139,7 @@ impl Store {
             let card: CardPart = serde_json::from_str(&content)?;
             ensure!(
                 matches!(&card, CardPart::BotCard { id, revision: actual, .. }
+                | CardPart::Withdrawn { id, revision: actual, .. }
                 if *id == card_id && revision.is_none_or(|requested| requested == *actual))
             );
             let mut evidence = Vec::new();

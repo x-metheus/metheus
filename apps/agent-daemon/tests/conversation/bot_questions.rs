@@ -26,7 +26,7 @@ fn submission(message_id: &Value, card_id: &Value) -> Value {
     })
 }
 
-fn answer(
+pub(super) fn answer(
     client: &Client,
     daemon: &Daemon,
     bot: &str,
@@ -40,7 +40,7 @@ fn answer(
         .json(body)
 }
 
-async fn accepted(response: Response) -> Value {
+pub(super) async fn accepted(response: Response) -> Value {
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     response.json().await.unwrap()
 }

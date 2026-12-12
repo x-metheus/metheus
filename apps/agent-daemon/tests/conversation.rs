@@ -37,6 +37,8 @@ mod bot_questions;
 mod card_functions;
 #[path = "conversation/card_recall.rs"]
 mod card_recall;
+#[path = "conversation/card_withdrawal.rs"]
+mod card_withdrawal;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]

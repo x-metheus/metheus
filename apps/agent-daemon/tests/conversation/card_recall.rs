@@ -17,7 +17,7 @@ fn update(id: &Value, base: u32, change: Value) -> Value {
     json!({"card_id":id,"base_revision":base,"summary":"Build updated.","components":[],"data":{},"updates":[change]})
 }
 
-fn result(call: &super::ProviderCall, id: &str) -> Value {
+pub(super) fn result(call: &super::ProviderCall, id: &str) -> Value {
     let message = call.body["messages"]
         .as_array()
         .unwrap()
