@@ -92,6 +92,54 @@ async fn only_complete_modern_pages_with_valid_hints_are_reused() {
 }
 
 #[tokio::test]
+async fn targeted_choices_are_bounded_and_follow_live_definition_changes_and_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let mut catalog = page("inventory");
+    catalog["tools"] = Value::Array(
+        (0..50)
+            .map(|i| page(&format!("inventory_{i}"))["tools"][0].take())
+            .collect(),
+    );
+    let peer = Mcp::with_pages(
+        "inventory",
+        ToolPages::Script {
+            modern: true,
+            pages: vec![catalog, page("replacement"), Value::Null, Value::Null],
+        },
+    )
+    .await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let route = format!("/{}", saved["id"].as_str().unwrap());
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+    let call = provider.next().await;
+    let args = json!({"query":"", "target":saved["id"], "intent":"discover"});
+    let (call, result) = search(&mut provider, call, "bounded", args.clone()).await;
+    assert_eq!(result["status"], "summaries");
+    assert_eq!(result["candidates"].as_array().unwrap().len(), 5);
+    assert_eq!(result["more"], true);
+    assert!(!call.body.to_string().contains("schema-marker"));
+    assert_eq!(traffic(&peer), [1, 1, 0]);
+    // Explicit Settings detail is a live operation even during a fresh TTL.
+    let detail = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(detail["tools"][0]["name"], "replacement");
+    let (call, result) = search(&mut provider, call, "updated", args.clone()).await;
+    assert_eq!(result["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(result["candidates"][0]["name"], "replacement");
+    assert_eq!(traffic(&peer), [1, 2, 0]);
+    let detail = app(&daemon, Method::GET, &route, None).await;
+    assert_eq!(detail["status"], "unavailable");
+    let (call, result) = search(&mut provider, call, "failed", args).await;
+    assert_eq!(result["status"], "unavailable");
+    assert!(result.get("candidates").is_none());
+    assert_eq!(traffic(&peer), [1, 4, 0]);
+    chat_reply(call, &mut stream, "Unavailable.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn invalid_pages_never_publish_partial_tools_and_empty_is_distinct() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
