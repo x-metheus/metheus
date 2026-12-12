@@ -112,7 +112,7 @@ class HeldSite(BrowserSite):
         elif self.path == '/visual':
             self.reply('<canvas>Drawn challenge</canvas>', content_type='text/html')
         elif self.path == '/verify':
-            self.reply('<title>Verification</title><input style="width:95vw;height:85vh" autocomplete="one-time-code" '
+            self.reply('<title>Verification</title><input style="width:95vw;height:85vh;background:#1177aa" autocomplete="one-time-code" '
                        'oninput="document.title=`Checked-${this.value}`"><button>Verify</button>', content_type='text/html')
         else:
             super().do_GET()

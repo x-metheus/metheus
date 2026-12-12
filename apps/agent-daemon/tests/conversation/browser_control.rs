@@ -28,6 +28,36 @@ async fn decide(daemon: &Daemon, bot: &str, request: &Value, decision: &str) {
         .unwrap();
 }
 
+// Structured reads can finish before Chromium owns a visible window. Wait for
+// the fixture's blue field in the paired preview before taking control.
+pub(super) async fn wait_for_form(daemon: &Daemon, id: &str, token: &str) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let client = http_client();
+    timeout(DEADLINE, async {
+        loop {
+            let preview: Value = client
+                .get(format!("{}/bots/{id}/computer/thumbnail", daemon.url))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let jpeg = STANDARD.decode(preview["jpeg"].as_str().unwrap()).unwrap();
+            let image = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+            let [red, green, blue] = image.get_pixel(80, 100).0;
+            if red < 40 && (100..140).contains(&green) && (150..190).contains(&blue) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the synthetic form is visible");
+}
+
 #[tokio::test]
 #[ignore = "run test_browser_actions.py CONTAINER --handback on the offline Chromium fixture"]
 async fn linux_counted_handback() {
@@ -92,33 +122,8 @@ async fn linux_counted_handback() {
                 }
             }
         }
-        // A structured read can finish before the new desktop window is
-        // visible. A person takes over only after seeing the actual form.
         if outcome == "accepted" {
-            use base64::{Engine, engine::general_purpose::STANDARD};
-            timeout(DEADLINE, async {
-                loop {
-                    let preview: Value = client
-                        .get(format!("{}/bots/{id}/computer/thumbnail", daemon.url))
-                        .bearer_auth(&token)
-                        .send()
-                        .await
-                        .unwrap()
-                        .error_for_status()
-                        .unwrap()
-                        .json()
-                        .await
-                        .unwrap();
-                    let jpeg = STANDARD.decode(preview["jpeg"].as_str().unwrap()).unwrap();
-                    let image = image::load_from_memory(&jpeg).unwrap().to_rgb8();
-                    let [red, green, blue] = image.get_pixel(80, 100).0;
-                    if red < 40 && (100..140).contains(&green) && (150..190).contains(&blue) {
-                        break;
-                    }
-                }
-            })
-            .await
-            .expect("the synthetic submit button is visible");
+            wait_for_form(&daemon, id, &token).await;
         }
         let mut control = Control::open(&daemon, id, &token).await;
         assert_eq!(control.change("takeover").await, StatusCode::ACCEPTED);
