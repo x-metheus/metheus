@@ -34,8 +34,10 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
         ["items"]["properties"];
     let names = component["component"]["enum"].as_array().unwrap();
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 20);
     for name in [
+        "Chart",
+        "Progress",
         "Table",
         "Tabs",
         "Icon",
@@ -54,7 +56,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     call.tools(&[(
         "reference",
         "card_components",
-        json!({"components": ["Divider", "Icon", "TextField", "List"]}),
+        json!({"components": ["Divider", "Icon", "TextField", "List", "Chart", "Progress"]}),
     )])
     .await;
     let call = provider.next().await;
@@ -68,6 +70,10 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         "@checks",
         "componentId",
         "/emails",
+        "points",
+        "period",
+        "unit",
+        "max",
     ] {
         assert!(reference.contains(expected), "{reference}");
     }
