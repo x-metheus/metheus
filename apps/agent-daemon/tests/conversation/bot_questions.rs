@@ -602,6 +602,56 @@ async fn free_text_and_an_optional_answer_race_in_commit_order_after_restart() {
 }
 
 #[tokio::test]
+async fn field_checks_apply_only_to_the_selected_decision_even_without_button_checks() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("checks/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Edit project.").await);
+    let mut form = super::bot_cards::fixture("independent forms");
+    for (field, button) in [(1, 2), (4, 5)] {
+        let checks = form["components"][button]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("@checks")
+            .unwrap();
+        form["components"][field]["properties"]["@checks"] = checks;
+    }
+    provider
+        .next()
+        .await
+        .tools(&[("project", "show_card", form)])
+        .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "project", "staged");
+    call.finish().await;
+    let reply = event(&mut stream, "committed").await;
+    let surface = &reply["cards"][0]["id"];
+    let mut action: Value =
+        serde_json::from_str(include_str!("../fixtures/bot-card-action.json")).unwrap();
+    action["action"]["surfaceId"] = surface.clone();
+    let mut body = json!({"requestId":Uuid::new_v4(),"card":{"messageId":reply["id"],"cardId":surface},"action":action});
+    let submit = |body: &Value| answer(&client, &daemon, id, SETTINGS_TOKEN, body).send();
+    body["action"]["action"]["metadata"]["extensions"]["metheus"]["values"]["name"] = json!("   ");
+    let rejected = submit(&body).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let problem = rejected.json::<Value>().await.unwrap();
+    assert_eq!(problem["code"], "card_check_failed");
+    assert_eq!(problem["field"], "action.values.name");
+    body["action"]["action"]["metadata"]["extensions"]["metheus"]["values"]["name"] =
+        json!("Orion");
+    let receipt = accepted(submit(&body).await.unwrap()).await;
+    assert_eq!(
+        receipt["cardResponse"]["enteredValues"],
+        json!({"name":{"value":"Orion"}})
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn independent_forms_deliver_only_the_submitted_decision_to_the_bot_and_paired_client() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -925,6 +975,80 @@ fn retry_build(committed: &Value, revision: u32) -> Value {
 }
 
 #[tokio::test]
+async fn stale_array_write_requires_the_same_record_even_when_the_value_matches() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("write/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut builds = optional_builds();
+    for row in builds["data"]["builds"].as_array_mut().unwrap() {
+        row["status"] = json!("failed");
+    }
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "List failed builds").await);
+    provider
+        .next()
+        .await
+        .tools(&[("builds", "show_card", builds.clone())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let card = &committed["cards"][0]["id"];
+    let rows = builds["data"]["builds"].as_array_mut().unwrap();
+    rows.swap(1, 2);
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        1,
+        json!([{"path":"/builds","value":rows}]),
+    )
+    .await;
+    // A stayed in place. B and C exchanged positions but both still say failed.
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        1,
+        json!([{"path":"/builds/0/status","value":"passed"}]),
+    )
+    .await;
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Mark B passed").await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "stale",
+            "show_card",
+            json!({
+                "card_id": card, "base_revision":1, "summary":"B passed",
+                "updates":[{"path":"/builds/1/status","value":"passed"}]
+            }),
+        )])
+        .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "stale", "conflict");
+    call.tools(&[("reread", "recall", json!({"card_id":card}))])
+        .await;
+    let call = provider.next().await;
+    let current = super::card_recall::result(&call, "reread");
+    assert_eq!(current["card"]["revision"], 3);
+    let rows = &current["card"]["messages"][0]["createSurface"]["dataModel"]["builds"];
+    assert_eq!(rows[0]["status"], "passed");
+    assert_eq!(rows[1]["id"], "c");
+    assert_eq!(rows[1]["status"], "failed");
+    call.text("The list moved.").await;
+    call.finish().await;
+    reply.expect("fragment").await;
+    reply.expect("committed").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -1037,6 +1161,125 @@ async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_res
         1
     );
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_receipt() {
+    for (before, after) in [
+        ("repeatable", "single_use"),
+        ("single_use", "single_use_per_item"),
+    ] {
+        let mut provider = Provider::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("scope/.metheus/metheus.sqlite3");
+        let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+        let client = http_client();
+        let desktop = pair(&daemon, &client, "Desktop").await;
+        let laptop = pair(&daemon, &client, "Laptop").await;
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let builds = |lifetime: &str| {
+            let mut builds = optional_builds();
+            for rule in builds["responses"].as_array_mut().unwrap() {
+                rule["lifetime"] = json!(lifetime);
+            }
+            builds
+        };
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Failed builds").await);
+        provider
+            .next()
+            .await
+            .tools(&[("builds", "show_card", builds(before))])
+            .await;
+        provider.next().await.finish().await;
+        let committed = reply.expect("committed").await;
+        let first = retry_build(&committed, 1);
+        let submit =
+            |device: &str, input: &Value| answer(&client, &daemon, id, device, input).send();
+        let old = accepted(submit(&desktop, &first).await.unwrap()).await;
+        let call = provider.next().await;
+        assert_delivered(&call, &old);
+        call.text("Retried Beta.").await;
+        call.finish().await;
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Change retry policy").await);
+        provider.next().await.tools(&[("policy", "show_card", json!({
+            "card_id": committed["cards"][0]["id"], "base_revision":1, "summary":"Updated policy",
+            "responses":builds(after)["responses"],
+            "updates":[{"path":"/builds","value":optional_builds()["data"]["builds"]}]
+        }))]).await;
+        let next = provider.next().await;
+        super::bot_cards::expect_tool_result(&next, "policy", "staged");
+        next.finish().await;
+        reply.expect("committed").await;
+        if before == "repeatable" {
+            let mut recall =
+                ReplyStream::new(daemon.send(&client, id, "Compare both revisions").await);
+            let card = &committed["cards"][0]["id"];
+            provider
+                .next()
+                .await
+                .tools(&[
+                    ("current", "recall", json!({"card_id":card})),
+                    ("old", "recall", json!({"card_id":card,"revision":1})),
+                ])
+                .await;
+            let call = provider.next().await;
+            for (name, available) in [("old", true), ("current", false)] {
+                let evidence = super::card_recall::result(&call, name);
+                let beta = evidence["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["item_key"] == "b")
+                    .unwrap();
+                assert_eq!(beta["available"], available, "{beta}");
+                assert_eq!(beta["response"], old["cardResponse"]);
+            }
+            call.text("Policy checked.").await;
+            call.finish().await;
+            recall.expect("fragment").await;
+            recall.expect("committed").await;
+        }
+        if after == "single_use_per_item" {
+            let mut missing = retry_build(&committed, 2);
+            missing["action"]["action"]["metadata"]["extensions"]["metheus"]
+                .as_object_mut()
+                .unwrap()
+                .remove("itemKey");
+            let rejected = submit(&laptop, &missing).await.unwrap();
+            assert_eq!(
+                rejected.json::<Value>().await.unwrap()["code"],
+                "card_item_unavailable"
+            );
+        }
+        let new = accepted(submit(&laptop, &retry_build(&committed, 2)).await.unwrap()).await;
+        let call = provider.next().await;
+        assert_delivered(&call, &new);
+        call.text("Done.").await;
+        call.finish().await;
+        assert_eq!(accepted(submit(&desktop, &first).await.unwrap()).await, old);
+        assert_eq!(
+            submit(&desktop, &retry_build(&committed, 2))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let snapshot = daemon.snapshot(&client, id).await;
+        let states = super::bot_cards::message_item(&snapshot, &committed)["cardStates"]
+            .as_array()
+            .unwrap();
+        for (lifetime, receipt) in [(before, old), (after, new)] {
+            let key = if lifetime == "single_use" {
+                Value::Null
+            } else {
+                json!("b")
+            };
+            let state = states.iter().find(|state| state["itemKey"] == key).unwrap();
+            assert_eq!(state["outcome"], receipt["cardResponse"]);
+        }
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -1207,6 +1450,13 @@ async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_ed
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut form = super::bot_cards::fixture("batch form");
+    form["data"]["destination"] = json!("Atlas");
+    form["data"]["title"] = json!("Atlas");
+    form["data"]["template"] = json!("Washers for ${/destination}");
+    form["components"][3]["properties"]["options"][0]["label"] =
+        json!({"@call":"formatString","args":{"value":{"@path":"/template"}}});
+    form["components"][3]["properties"]["label"] =
+        json!({"@call":"formatString","args":{"value":"Parts for ${/title}"}});
     for rule in form["responses"].as_array_mut().unwrap() {
         rule["blocking"] = json!(false);
     }
@@ -1250,6 +1500,10 @@ async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_ed
         ),
         (3, json!([{"components":[component("items"),changed]}])),
         (4, json!([{"components":[renamed]}])),
+        (
+            5,
+            json!([{"components":[component("confirm")]},{"path":"/destination","value":"Other"}]),
+        ),
     ] {
         refresh_builds(&daemon, &mut provider, id, card, base, updates).await;
         let response = submit().await.unwrap();
@@ -1265,11 +1519,14 @@ async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_ed
         &mut provider,
         id,
         card,
-        5,
-        json!([{"components":[component("confirm")]}]),
+        6,
+        json!([{"path":"/destination","value":"Atlas"},{"path":"/unrelated","value":"Other"}]),
     )
     .await;
     let response = accepted(submit().await.unwrap()).await;
+    let items = &response["cardResponse"]["botAuthored"]["fields"]["items"];
+    assert_eq!(items["label"], "Parts for Atlas");
+    assert_eq!(items["optionLabels"]["washers"], "Washers for Atlas");
     assert_eq!(
         response["cardResponse"]["botAuthored"]["prefilledValues"]["note"],
         "Quarterly review"

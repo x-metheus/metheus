@@ -223,7 +223,7 @@ struct Decision<'a> {
     checks: &'a Value,
     accessibility: [&'a Value; 2],
     fields: BTreeMap<&'a str, &'a BotCardComponent>,
-    bindings: BTreeMap<&'a str, Option<&'a Value>>,
+    bindings: BTreeMap<String, Option<&'a Value>>,
 }
 
 fn decision<'a>(
@@ -269,7 +269,7 @@ fn decision<'a>(
     ];
     let mut paths = BTreeSet::new();
     for property in [checks].into_iter().chain(accessibility) {
-        super::forms::collect_bindings(property, &mut paths);
+        super::forms::collect_bindings(property, scope, &mut paths).map_err(|_| changed())?;
     }
     let mut fields = BTreeMap::new();
     for field in &rule.field_ids {
@@ -279,12 +279,15 @@ fn decision<'a>(
             .ok_or_else(changed)?;
         fields.insert(field.as_str(), component);
         for property in component.properties.values() {
-            super::forms::collect_bindings(property, &mut paths);
+            super::forms::collect_bindings(property, scope, &mut paths).map_err(|_| changed())?;
         }
     }
     let bindings = paths
         .into_iter()
-        .map(|path| (path, scope.pointer(path)))
+        .map(|path| {
+            let value = scope.pointer(&path);
+            (path, value)
+        })
         .collect();
     Ok(Decision {
         rule,

@@ -207,21 +207,21 @@ pub(super) fn skip_unsupported_catalog_cards(db: &mut Connection) -> Result<()> 
 pub(super) fn answer_card(
     db: &Connection,
     bot: Uuid,
-    answer: &CardResponse,
+    answer: &super::card_responses::Resolved,
     response: i64,
 ) -> Result<()> {
-    let card = answer.card;
+    let card = answer.response.card;
     let updated = db
         .prepare_cached(
             "UPDATE card_requests SET response_id = ?3 WHERE message_id = ?1 AND card_id = ?2
-         AND group_id = ?4 AND item_key IN ('', ?5) AND skipped = 0 AND (response_id IS NULL OR repeatable = 1)",
+         AND group_id = ?4 AND item_key = ?5 AND skipped = 0 AND (response_id IS NULL OR repeatable = 1)",
         )?
         .execute(params![
             card.message_id,
             card.card_id.as_bytes(),
             response,
-            answer.group_id(),
-            answer.item_key()
+            answer.response.group_id(),
+            answer.request_key
         ])?;
     anyhow::ensure!(updated == 1, "selected card request was no longer open");
     publish_card_states(db, bot, card.message_id)

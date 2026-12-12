@@ -39,11 +39,19 @@ function ruleFor(feed: ConversationFeed, input: CardResponseInput) {
   if (source?.kind === "bot_card") return source.responses?.find(rule => rule.componentId === input.action?.action.sourceComponentId);
 }
 
-function closes(message: AgentMessage, input: CardResponseInput, rule: Rule | undefined) {
+// Synced card states carry the exact original decision scope. Applying today's
+// rule to a historical receipt could close a different request after a refresh.
+function hasSyncedDecision(feed: ConversationFeed, message: AgentMessage) {
+  const response = message.cardResponse;
+  return response && "groupId" in response.selection && feed.placements.has(message.id) &&
+    feed.cardOutcomes.get(response.card.messageId)?.some(state => state.cardId === response.card.cardId);
+}
+
+function closes(feed: ConversationFeed, message: AgentMessage, input: CardResponseInput, rule: Rule | undefined) {
   if (message.role !== "user" || message.id <= input.card.messageId) return false;
   const response = message.cardResponse;
   if (!response) return !input.action || rule?.blocking;
-  return rule?.lifetime !== "repeatable" && response.card.messageId === input.card.messageId &&
+  return !hasSyncedDecision(feed, message) && rule?.lifetime !== "repeatable" && response.card.messageId === input.card.messageId &&
     responseKey(response, rule) === submissionId(input, rule);
 }
 
@@ -64,7 +72,7 @@ export function submissionKey(feed: ConversationFeed, input: CardResponseInput) 
   for (const message of feed.messages.values()) {
     // The originating message predates requests introduced by a later refresh.
     if (state && input.action && !message.cardResponse) continue;
-    if (closes(message, input, rule)) return;
+    if (closes(feed, message, input, rule)) return;
   }
   return id;
 }
@@ -86,10 +94,10 @@ export function reconcileCardSubmission(feed: ConversationFeed, message: AgentMe
     return;
   }
   for (const [id, { request }] of feed.cardSubmissions) {
-    if (closes(message, request, ruleFor(feed, request))) feed.cardSubmissions.delete(id);
+    if (closes(feed, message, request, ruleFor(feed, request))) feed.cardSubmissions.delete(id);
   }
   for (const [id, { input }] of feed.cardResponseFeedback) {
-    if (closes(message, input, ruleFor(feed, input))) feed.cardResponseFeedback.delete(id);
+    if (closes(feed, message, input, ruleFor(feed, input))) feed.cardResponseFeedback.delete(id);
   }
 }
 
@@ -114,6 +122,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
   let latestText = 0;
   for (const message of messages) {
     if (message.cardResponse) {
+      if (hasSyncedDecision(feed, message)) continue;
       const { card, selection } = message.cardResponse;
       const source = feed.messages.get(card.messageId)?.cards?.find(c => c.id === card.cardId);
       const rule = source?.kind === "bot_card" && "groupId" in selection
@@ -136,23 +145,25 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
       input.card.messageId === messageId && input.card.cardId === card.id);
     if (!card.responses?.length && !rejected.length) return { card, messageId, outcome: undefined };
     const decisions = new Map<string, Decision>();
-    // Sync supplies only available groups. A newly committed reply may precede its timeline item.
-    const surface = !saved ? readCardSurface(card) : undefined;
+    // Sync retains receipts for removed records. Only live placements offer decisions.
+    const surface = readCardSurface(card);
     const graph = surface && buildCardGraph(surface.components, surface.dataModel);
     for (const rule of card.responses ?? []) {
       const { groupId, componentId, blocking } = rule;
       const placement = graph?.placements.get(componentId);
-      const records = saved ? saved.filter(state => state.groupId === groupId)
-        : (placement?.outside ? [undefined] : placement?.template?.keys ?? []).map(itemKey => ({ itemKey }));
+      const records = !graph ? saved?.filter(state => state.groupId === groupId).map(state => state.itemKey) ?? []
+        : placement?.outside ? [undefined] : placement?.template?.keys ?? [];
       for (const record of records) {
-        const itemKey = scope(rule, record.itemKey);
+        const itemKey = scope(rule, record);
+        const state = saved?.find(state => state.groupId === groupId && state.itemKey === itemKey);
+        if (saved && !state) continue;
         const group = decisionKey(rule, itemKey);
         if (decisions.has(group)) continue;
         const id = key(card.id, groupId, itemKey);
         const submission = feed.cardSubmissions.get(id);
         const result = outcome(groupId, blocking, itemKey);
         decisions.set(group, {
-          outcome: result, available: available(result, rule, "outcome" in record ? record : undefined), blocking,
+          outcome: result, available: available(result, rule, state), blocking,
           attempt: submission?.request, submitting: Boolean(submission?.submitting), feedback: feed.cardResponseFeedback.get(id),
         });
       }

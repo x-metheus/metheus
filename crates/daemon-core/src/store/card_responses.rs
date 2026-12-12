@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::{Message, Role, Store};
+use crate::cards::decisions::ActionLifetime;
 use crate::cards::response::ValidationError;
 use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
 
@@ -186,11 +187,17 @@ pub(super) fn work_is_current(db: &Connection, bot: Uuid, turn: Uuid) -> anyhow:
     Ok(true)
 }
 
+pub(super) struct Resolved {
+    pub response: CardResponse,
+    // A group-wide choice can still carry a selected record in the receipt.
+    pub request_key: String,
+}
+
 pub(super) fn resolve(
     db: &Connection,
     bot: Uuid,
     submitted: Submission,
-) -> rusqlite::Result<Result<CardResponse, Rejection>> {
+) -> rusqlite::Result<Result<Resolved, Rejection>> {
     let Some(mut card) = current_card(db, bot, submitted.card)? else {
         return Ok(Err(Rejection::NotFound));
     };
@@ -209,47 +216,55 @@ pub(super) fn resolve(
         };
     }
     // The committed button selects the decision. A client cannot nominate another group.
-    let rule = match &mut card {
+    let (rule, request_key) = match &card {
         CardPart::Withdrawn { .. } => return Ok(Err(Rejection::Closed)),
-        CardPart::Question { .. } => None,
-        card @ CardPart::BotCard { .. } if !card.is_interactive() => {
-            return Ok(Err(Rejection::NotFound));
-        }
+        CardPart::Question { .. } => (None, String::new()),
         CardPart::BotCard { responses, .. } => {
-            let component = submitted
-                .action
-                .as_deref()
-                .map(actions::ActionSubmission::component_id);
-            let Some(index) = responses
+            let offered = card.requests();
+            if offered.is_empty() {
+                return Ok(Err(Rejection::NotFound));
+            }
+            let action = submitted.action.as_deref();
+            let component = action.map(actions::ActionSubmission::component_id);
+            let Some(rule) = responses
                 .iter()
-                .position(|rule| Some(rule.component_id.as_str()) == component)
+                .find(|rule| Some(rule.component_id.as_str()) == component)
             else {
                 return Ok(Err(Rejection::InvalidSelection(ValidationError::new(
                     Problem::CardActionUnavailable,
                     "Provide the action offered by the Bot Card.",
                 ))));
             };
-            Some(responses.swap_remove(index))
+            // A single-use alternative may select a row while settling the whole
+            // group. Missing keys on keyed groups must never select an old receipt.
+            let key = match rule.lifetime {
+                ActionLifetime::SingleUse => None,
+                _ => action.and_then(actions::ActionSubmission::item_key),
+            };
+            let Some(request) = offered.iter().find(|request| {
+                request.group_id == rule.group_id
+                    && (!request.item_key.is_empty()).then_some(request.item_key) == key
+            }) else {
+                return Ok(Err(
+                    Rejection::InvalidSelection(actions::unavailable_item()),
+                ));
+            };
+            (Some(rule.clone()), request.item_key.to_owned())
         }
     };
     // Admission serializes this check with settling the selected request and recording work.
-    // Single-use groups share the empty scope even when a keyed button is chosen.
-    let item_key = submitted
-        .action
-        .as_deref()
-        .and_then(actions::ActionSubmission::item_key);
     let available: Option<bool> = db
         .prepare_cached(
             "SELECT skipped = 0 AND (response_id IS NULL OR repeatable = 1)
              FROM card_requests WHERE message_id = ?1 AND card_id = ?2
-             AND group_id = ?3 AND item_key IN ('', ?4)",
+             AND group_id = ?3 AND item_key = ?4",
         )?
         .query_row(
             params![
                 submitted.card.message_id,
                 submitted.card.card_id.as_bytes(),
                 rule.as_ref().map_or("", |rule| rule.group_id.as_str()),
-                item_key
+                request_key
             ],
             |row| row.get(0),
         )
@@ -293,5 +308,10 @@ pub(super) fn resolve(
             "Provide the action offered by the Bot Card.",
         )),
     };
-    Ok(response.map_err(Rejection::InvalidSelection))
+    Ok(response
+        .map(|response| Resolved {
+            response,
+            request_key,
+        })
+        .map_err(Rejection::InvalidSelection))
 }

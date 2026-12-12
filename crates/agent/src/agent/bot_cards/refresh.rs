@@ -9,6 +9,19 @@ use uuid::Uuid;
 
 use super::{ComponentInput, ComponentReference, ShowCard, StagedReply, SurfaceUpdate, stage};
 
+// Revision conflicts require an exact read. They are not invalid presentations
+// and must leave Recall available to the model.
+pub(super) enum ChangeError {
+    Read(&'static str),
+    Invalid(&'static str),
+}
+
+impl From<&'static str> for ChangeError {
+    fn from(message: &'static str) -> Self {
+        Self::Invalid(message)
+    }
+}
+
 pub(super) enum Change {
     Refresh(Box<Refresh>),
     Withdraw(CardPart),
@@ -27,27 +40,27 @@ pub(super) async fn read_card(
     scope: RecallScope,
     id: Uuid,
     revision: Option<u32>,
-) -> Result<CardPart, String> {
+) -> Result<CardPart, ChangeError> {
     let evidence = recall
         .card(scope, id, revision, CardRead::Refresh)
         .await
-        .map_err(|_| "Could not read this Bot Card.")?
-        .ok_or("Bot Card revision unavailable in this Conversation.")?;
+        .map_err(|_| ChangeError::Read("Could not read this Bot Card."))?
+        .ok_or(ChangeError::Read(
+            "Bot Card revision unavailable in this Conversation.",
+        ))?;
     if evidence.reread_required {
-        return Err(
-            "Use recall with card_id to reread the current revision before retrying.".into(),
-        );
+        return Err(ChangeError::Read(
+            "Use recall with card_id to reread the current revision before retrying.",
+        ));
     }
     Ok(evidence.card)
 }
 
-pub(super) async fn conflict(recall: &Recall, scope: RecallScope, id: Uuid) -> String {
-    match recall.require_reread(scope, id).await {
-        Ok(()) => {
-            "Revision conflict. Use recall with card_id to reread the current revision.".into()
-        }
-        Err(_) => "Could not record this Bot Card conflict.".into(),
-    }
+pub(super) async fn conflict(recall: &Recall, scope: RecallScope, id: Uuid) -> ChangeError {
+    ChangeError::Read(match recall.require_reread(scope, id).await {
+        Ok(()) => "Revision conflict. Use recall with card_id to reread the current revision.",
+        Err(_) => "Could not record this Bot Card conflict.",
+    })
 }
 
 async fn read(
@@ -55,7 +68,7 @@ async fn read(
     scope: RecallScope,
     id: Uuid,
     revision: Option<u32>,
-) -> Result<(u32, Box<BotCardMessages>, Vec<ResponseRule>), String> {
+) -> Result<(u32, Box<BotCardMessages>, Vec<ResponseRule>), ChangeError> {
     match read_card(recall, scope, id, revision).await? {
         CardPart::BotCard {
             revision,
@@ -69,7 +82,11 @@ async fn read(
 }
 
 impl ShowCard {
-    pub(super) async fn change(self, recall: Recall, scope: RecallScope) -> Result<Change, String> {
+    pub(super) async fn change(
+        self,
+        recall: Recall,
+        scope: RecallScope,
+    ) -> Result<Change, ChangeError> {
         let (Some(id), Some(base)) = (self.card_id, self.base_revision) else {
             return Err("Provide both card_id and base_revision.".into());
         };
@@ -117,9 +134,61 @@ impl SurfaceUpdate {
             Self::Data { path, .. } => {
                 let path = if path == "/" { "" } else { path };
                 base.data().pointer(path) != current.data().pointer(path)
+                    || path.match_indices('/').any(|(offset, _)| {
+                        let parent = &path[..offset];
+                        let old = base.data().pointer(parent);
+                        let new = current.data().pointer(parent);
+                        if !old.is_some_and(Value::is_array) && !new.is_some_and(Value::is_array) {
+                            return false;
+                        }
+                        let index = path[offset + 1..].split('/').next().unwrap_or_default();
+                        match (
+                            row_identity(base, parent, index),
+                            row_identity(current, parent, index),
+                        ) {
+                            // A changed unkeyed array cannot prove which row the writer saw.
+                            (None, None) => old != new,
+                            (before, after) => before != after,
+                        }
+                    })
             }
         }
     }
+}
+
+// Array offsets are not identities. Require an unambiguous declaration and
+// unique key at each changed enclosing array, even for a nested scalar patch.
+fn row_identity<'a>(
+    surface: &'a BotCardMessages,
+    path: &str,
+    index: &str,
+) -> Option<(&'a str, &'a str)> {
+    let rows = surface.data().pointer(path)?.as_array()?;
+    let mut keys = surface.components().iter().filter_map(|component| {
+        let binding = match component.component.as_str() {
+            "Table" => &component.property("rows")["@path"],
+            "List" => &component.property("children")["path"],
+            _ => return None,
+        };
+        (binding.as_str()? == path)
+            .then(|| component.property("rowKey").as_str())
+            .flatten()
+    });
+    let field = keys.next()?;
+    if keys.any(|other| field != other) {
+        return None;
+    }
+    let key = rows
+        .get(index.parse::<usize>().ok()?)?
+        .get(field)?
+        .as_str()?;
+    (!key.is_empty()
+        && rows
+            .iter()
+            .filter(|row| row.get(field).and_then(Value::as_str) == Some(key))
+            .count()
+            == 1)
+        .then_some((field, key))
 }
 
 impl Refresh {
@@ -199,7 +268,7 @@ fn remove_function_catalog(value: &mut Value) {
     }
 }
 
-type Loaded = Done<Result<Change, String>>;
+type Loaded = Done<Result<Change, ChangeError>>;
 
 pub(super) fn stage_refresh(
     ready: On<Add<Loaded>>,
@@ -213,7 +282,7 @@ pub(super) fn stage_refresh(
     };
     let Ok(active) = turns.get(turn) else { return };
     let index = active.index;
-    let result = std::mem::replace(&mut refresh.0, Err(String::new()));
+    let result = std::mem::replace(&mut refresh.0, Err(ChangeError::Read("Already loaded.")));
     commands.queue(move |world: &mut World| {
         if world.get_entity(call).is_err()
             || world.get::<Outcome>(call).is_some()
@@ -222,6 +291,18 @@ pub(super) fn stage_refresh(
             return;
         }
         let mut references = ComponentReference::default();
+        let result = match result {
+            Err(ChangeError::Read(message)) => {
+                let error = ToolExecutionError::new(rig_core::tool::ToolErrorKind::Other, message)
+                    .with_model_feedback(message);
+                world
+                    .entity_mut(call)
+                    .insert(Outcome::from(ToolResult::failed(error)));
+                return;
+            }
+            Err(ChangeError::Invalid(message)) => Err(message.to_owned()),
+            Ok(change) => Ok(change),
+        };
         let result = result.and_then(|change| {
             let card = match change {
                 Change::Refresh(change) => {

@@ -1,43 +1,45 @@
 //! Normalize the A2UI formatString grammar to the same path and call objects
-//! as structured expressions. No string interpolation runs on the daemon.
+//! as structured expressions for validation, decision scope and label evidence.
 
-use super::super::{ComponentReference, DataScope, MAX_COMPONENT_DEPTH, check_directives};
+use super::graph::MAX_COMPONENT_DEPTH;
 use serde_json::{Map, Value, json};
 use unicode_ident::is_xid_continue;
 
-pub(super) fn validate(
-    template: &str,
-    relative: bool,
-    data: Option<DataScope<'_>>,
-    depth: usize,
-    references: &mut ComponentReference,
-) -> Result<(), String> {
+/// Parse literal segments and expressions without executing renderer functions.
+pub fn parse(template: &str, depth: usize) -> Result<Vec<Value>, &'static str> {
     if template.encode_utf16().take(10_001).count() > 10_000 {
-        return Err("formatString templates may contain at most 10000 UTF-16 code units.".into());
+        return Err("formatString templates may contain at most 10000 UTF-16 code units.");
     }
     let mut rest = template;
-    let mut parts = 0;
+    let mut parts = Vec::new();
     while let Some((prefix, expression)) = rest.split_once("${") {
-        parts += 1 + usize::from(!prefix.is_empty());
-        if parts > 1_000 {
-            return Err("formatString has too many interpolation parts.".into());
+        let literal = prefix.strip_suffix('\\').unwrap_or(prefix);
+        if !literal.is_empty() {
+            parts.push(json!(literal));
         }
-        rest = expression;
+        if parts.len() >= 1_000 {
+            return Err("formatString has too many interpolation parts.");
+        }
         if prefix.ends_with('\\') {
+            parts.push(json!("${"));
+            rest = expression;
             continue;
         }
         let mut parser = Parser(expression);
         let value = parser.value(depth + 1)?;
         if !parser.consume("}") {
-            return Err("formatString interpolation is missing a closing '}'.".into());
+            return Err("formatString interpolation is missing a closing '}'.");
         }
-        check_directives(&value, relative, data, depth + 1, references)?;
+        parts.push(value);
         rest = parser.0;
     }
-    if parts == 1_000 && !rest.is_empty() {
-        return Err("formatString has too many interpolation parts.".into());
+    if !rest.is_empty() {
+        if parts.len() == 1_000 {
+            return Err("formatString has too many interpolation parts.");
+        }
+        parts.push(json!(rest));
     }
-    Ok(())
+    Ok(parts)
 }
 
 struct Parser<'a>(&'a str);

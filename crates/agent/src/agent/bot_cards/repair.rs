@@ -1,6 +1,8 @@
 //! Keep correction attempts on the originating Turn. Only a failed show_card
 //! result advances the budget, never a model request or transport retry.
 
+use std::collections::BTreeMap;
+
 use rig_core::{message::ToolChoice, tool::ToolErrorKind};
 use rig_harness::prelude::*;
 use serde_json::json;
@@ -27,31 +29,45 @@ pub(super) fn register(app: &mut App) {
 // correction before any of them run, so parallel calls cannot spend it twice.
 #[derive(Component, Default)]
 struct Repairs {
-    first: usize,
-    second: usize,
+    pending: BTreeMap<String, Correction>,
+    presentations: usize,
 }
 
-#[derive(Component, Clone, Copy)]
-enum Correction {
-    First,
-    Second,
+#[derive(Component, Clone)]
+struct Correction {
+    id: String,
+    index: u32,
+    target: Target,
+    remaining: u8,
 }
 
 impl Repairs {
     fn allows(&self, name: &str) -> bool {
-        (self.first > 0 || self.second > 0) && CARD_TOOLS.contains(&name)
+        !self.pending.is_empty() && CARD_TOOLS.contains(&name)
     }
 
-    fn reserve(&mut self) -> Option<Correction> {
-        if self.second > 0 {
-            self.second -= 1;
-            Some(Correction::Second)
-        } else if self.first > 0 {
-            self.first -= 1;
-            Some(Correction::First)
-        } else {
-            None
+    fn reserve(&mut self, request: &mut ToolRequest, full_batch: bool) -> Option<Correction> {
+        let target = Target::of(request);
+        let args = &mut request.call.function.arguments;
+        let id = match args.remove("repair_id") {
+            Some(id) => id.as_str()?.to_owned(),
+            // An ordinary single correction or a complete ordered batch needs no
+            // extra argument. Partial batches must identify the original failure.
+            None if self.presentations == 1 || full_batch => self
+                .pending
+                .values()
+                .filter(|slot| slot.target == target)
+                .min_by_key(|slot| slot.index)?
+                .id
+                .clone(),
+            None => return None,
+        };
+        if self.pending.get(&id)?.target != target {
+            return None;
         }
+        let mut slot = self.pending.remove(&id)?;
+        slot.remaining -= 1;
+        Some(slot)
     }
 }
 
@@ -68,6 +84,14 @@ fn restrict_requests(
                 request
                     .tools
                     .retain(|tool| repairs.allows(tool.name.as_str()));
+                if let Some(tool) = request
+                    .tools
+                    .iter_mut()
+                    .find(|tool| tool.name.as_str() == SHOW_CARD)
+                {
+                    std::sync::Arc::make_mut(tool).parameters["properties"]["repair_id"] =
+                        json!({"type":"string", "enum":repairs.pending.keys().collect::<Vec<_>>()});
+                }
             } else {
                 // Rig flattens tool history to ordinary text if no tools are declared.
                 // Keep the smallest reference tool and prohibit calls explicitly.
@@ -80,25 +104,34 @@ fn restrict_requests(
     }
 }
 
-// Refreshes and withdrawals have a separate conflict path. A creation correction
-// must never gain permission to mutate an already published card.
-fn refresh(request: &ToolRequest) -> bool {
-    request.call.function.name.as_str() == SHOW_CARD
-        && ["card_id", "base_revision", "withdraw_reason"]
-            .iter()
-            .any(|key| {
-                request
-                    .call
-                    .function
-                    .arguments
-                    .get(*key)
-                    .is_some_and(|value| !value.is_null())
-            })
+// A correction cannot switch operations or mutate a different published card.
+#[derive(Clone, PartialEq)]
+enum Target {
+    Create,
+    Update(Option<uuid::Uuid>),
+    Withdraw(Option<uuid::Uuid>),
+}
+
+impl Target {
+    fn of(request: &ToolRequest) -> Self {
+        let args = &request.call.function.arguments;
+        let has = |key: &str| args.get(key).is_some_and(|value| !value.is_null());
+        let id = args
+            .get("card_id")
+            .and_then(|value| value.as_str()?.parse().ok());
+        if has("withdraw_reason") {
+            Self::Withdraw(id)
+        } else if has("card_id") || has("base_revision") {
+            Self::Update(id)
+        } else {
+            Self::Create
+        }
+    }
 }
 
 // Rig permits calls by name even when omitted from the model's tool list.
 fn guard(
-    mut calls: Query<(Entity, &CallOf, &InReply, &ToolRequest, &mut Decision), Added<Admitted>>,
+    mut calls: Query<(Entity, &CallOf, &InReply, &mut ToolRequest, &mut Decision), Added<Admitted>>,
     mut repairs: Query<&mut Repairs>,
     mut commands: Commands,
 ) {
@@ -107,21 +140,34 @@ fn guard(
     }
     let mut calls = calls.iter_mut().collect::<Vec<_>>();
     calls.sort_unstable_by_key(|(_, _, at, ..)| at.at());
-    for (entity, &CallOf(turn), _, request, mut decision) in calls {
+    let mut batches = BTreeMap::new();
+    for (_, turn, _, request, _) in &calls {
+        if request.call.function.name.as_str() == SHOW_CARD {
+            let batch = batches.entry(turn.0).or_insert((0, true));
+            batch.0 += 1;
+            batch.1 &= !request.call.function.arguments.contains_key("repair_id")
+                && repairs
+                    .get(turn.0)
+                    .is_ok_and(|state| state.pending.len() == state.presentations);
+        }
+    }
+    for (entity, &CallOf(turn), _, mut request, mut decision) in calls {
         let Ok(mut repairs) = repairs.get_mut(turn) else {
             continue;
         };
         let name = request.call.function.name.as_str();
-        if repairs.allows(name) && !refresh(request) {
-            if name == SHOW_CARD
-                && let Some(slot) = repairs.reserve()
-            {
-                commands.entity(entity).insert(slot);
+        if repairs.allows(name) {
+            if name != SHOW_CARD {
+                continue;
             }
-            continue;
+            let full_batch = batches.get(&turn) == Some(&(repairs.presentations, true));
+            if let Some(slot) = repairs.reserve(&mut request, full_batch) {
+                commands.entity(entity).insert(slot);
+                continue;
+            }
         }
         let why = if repairs.allows(SHOW_CARD) {
-            PRESENTATION_ONLY
+            "Use the repair_id of an outstanding failed presentation once. Do not repeat work."
         } else {
             FALLBACK
         };
@@ -139,24 +185,24 @@ type CardResults<'w, 's> = Query<
         Entity,
         &'static CallOf,
         &'static ForAgent,
+        &'static InReply,
         &'static ToolRequest,
         Option<&'static Correction>,
         &'static mut Outcome,
     ),
-    (
-        ReadyToSettle,
-        With<InReply>,
-        Without<SupersededBy>,
-        Without<Reviewed>,
-    ),
+    (ReadyToSettle, Without<SupersededBy>, Without<Reviewed>),
 >;
 
 // Include argument failures that Rig detects before opening the typed tool.
 fn review(mut calls: CardResults, access: ReplyAccess, mut commands: Commands) {
-    for (entity, &CallOf(turn), &ForAgent(agent), request, correction, mut outcome) in &mut calls {
+    for (entity, &CallOf(turn), &ForAgent(agent), at, request, correction, mut outcome) in
+        &mut calls
+    {
+        // Withdrawal is a lifecycle operation with no new presentation. A failed
+        // withdrawal must still be able to reread the exact committed revision.
         if request.call.function.name.as_str() != SHOW_CARD
             || !access.allows(agent)
-            || refresh(request)
+            || matches!(Target::of(request), Target::Withdraw(_))
         {
             continue;
         }
@@ -165,26 +211,40 @@ fn review(mut calls: CardResults, access: ReplyAccess, mut commands: Commands) {
             continue;
         }
         commands.entity(entity).insert(Reviewed);
-        let correction = correction.copied();
-        commands
-            .entity(turn)
-            .entry::<Repairs>()
-            .or_default()
-            .and_modify(move |mut repairs| match correction {
-                None => repairs.first += 1,
-                Some(Correction::First) => repairs.second += 1,
-                Some(Correction::Second) => {}
-            });
+        let initial = correction.is_none();
+        let slot = correction.cloned().unwrap_or_else(|| Correction {
+            id: at.at().wire(),
+            index: at.at().index,
+            target: Target::of(request),
+            remaining: 2,
+        });
+        let remaining = slot.remaining;
         let mut feedback = result
             .output()
             .as_json()
             .cloned()
             .unwrap_or_else(|| json!({"error":result.output().render()}));
-        feedback["next"] = match correction {
-            None => json!(format!("2 corrections left. {PRESENTATION_ONLY}")),
-            Some(Correction::First) => json!(format!("1 correction left. {PRESENTATION_ONLY}")),
-            Some(Correction::Second) => json!(FALLBACK),
-        };
+        if remaining > 0 {
+            feedback["repair_id"] = json!(slot.id);
+            let count = if remaining == 2 {
+                "2 corrections"
+            } else {
+                "1 correction"
+            };
+            feedback["next"] = json!(format!(
+                "{count} left. Pass this repair_id. {PRESENTATION_ONLY}"
+            ));
+            commands
+                .entity(turn)
+                .entry::<Repairs>()
+                .or_default()
+                .and_modify(move |mut repairs| {
+                    repairs.presentations += usize::from(initial);
+                    repairs.pending.insert(slot.id.clone(), slot);
+                });
+        } else {
+            feedback["next"] = json!(FALLBACK);
+        }
         *outcome = Outcome::from(result.with_output(feedback.into()));
     }
 }

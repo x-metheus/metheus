@@ -1,6 +1,6 @@
 import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { A2uiSurface, createComponentImplementation, type ReactA2uiComponentProps } from "@a2ui/react";
-import { Catalog, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
+import { Catalog, DataContext, getValue, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -15,7 +15,7 @@ import type { BotCardPart, BotCardValue, CardResponse, ReplyCard } from "../lib/
 import { bindingResolver, initialFieldValue, isFormField, record, resolveA2uiPointer, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { clearCardDraft, draftKey, onDraftAccepted, useCardDraft, type DraftField } from "../lib/botCardDrafts.ts";
 import { validCardContent } from "../lib/botCardContent.ts";
-import { localFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
+import { localizedFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
 import { buildCardGraph, fieldOwners, instanceKey, readCardSurface, supportsBotCardCatalog } from "../lib/botCardGraph.ts";
 import { decisionKey } from "../lib/conversationCards.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
@@ -323,7 +323,11 @@ const implementations = [
       className={cn("rounded-lg", imageVariants[variant], size, imageFits[fit ?? "fill"])} />;
   }),
 ];
-const catalog = schema.withEntries(implementations.filter(entry => schema.components.has(entry.name)), localFunctions);
+function localizedCatalog(locale: Locale) {
+  const { functions, setLocale } = localizedFunctions(locale);
+  const catalog = schema.withEntries(implementations.filter(entry => schema.components.has(entry.name)), functions);
+  return { catalog, setLocale };
+}
 const metheusCatalog = extensionSchema.withEntries(implementations.filter(entry => extensionSchema.components.has(entry.name)), []);
 
 function withinDataDepth(value: unknown, remaining: number): boolean {
@@ -331,7 +335,7 @@ function withinDataDepth(value: unknown, remaining: number): boolean {
   return remaining > 0 && Object.values(value).every(child => withinDataDepth(child, remaining - 1));
 }
 
-function cardSurface(card: BotCardPart) {
+function cardSurface(card: BotCardPart, catalog: ReturnType<typeof localizedCatalog>["catalog"]) {
   const state = readCardSurface(card);
   if (!state || !withinDataDepth(state.dataModel, 8)) return;
   const { surfaceId, components, dataModel, batches } = state;
@@ -394,15 +398,6 @@ function cardSurface(card: BotCardPart) {
         : component === "CheckBox" ? false
         : component === "Slider" ? (props.min as number | undefined) ?? 0 : undefined;
       fields.set(id, { kind: component, path: typeof path === "string" ? path : undefined, fallback });
-      const owner = owners.get(id)!;
-      for (const { key } of instances) {
-        draftFields.set(instanceKey(id, key), {
-          decision: decisionKey(owner, key),
-          identity: JSON.stringify([owner.groupId, key, id, component, path]),
-          baseline: JSON.stringify([props, initialFieldValue(props, dataModel)]),
-          label: [typeof props.label === "string" ? props.label : id, key].filter(Boolean).join(" · "),
-        });
-      }
     }
   }
   // This catalog checks v1.0 directives explicitly. The processor's legacy path scan
@@ -412,6 +407,31 @@ function cardSurface(card: BotCardPart) {
   const surface = processor.model.surfacesMap.get(surfaceId);
   if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
 
+  // Resolve only this field's visible text against the committed surface before
+  // applying edits. A row reorder or another record's changes must not conflict.
+  const context = new DataContext(surface, "");
+  for (const { id, component, ...props } of components) {
+    const field = fields.get(id);
+    if (!field) continue;
+    const owner = owners.get(id)!;
+    const template = graph.placements.get(id)!.template;
+    for (const [index, key] of (template?.keys ?? [undefined]).entries()) {
+      const row = template ? context.nested(`${template.path}/${index}`, index) : context;
+      const text = (value: unknown) => {
+        if (value === undefined) return;
+        const resolved = getValue(row.resolveSignal(value));
+        return typeof resolved === "string" ? resolved : undefined;
+      };
+      const label = text(props.label);
+      const choices = Array.isArray(props.options) ? props.options.map(option => text(record(option)?.label)) : undefined;
+      draftFields.set(instanceKey(id, key), {
+        decision: decisionKey(owner, key),
+        identity: JSON.stringify([owner.groupId, key, id, component, field.path]),
+        baseline: JSON.stringify([props, initialFieldValue(props, dataModel), label, choices]),
+        label: [label ?? id, key].filter(Boolean).join(" · "),
+      });
+    }
+  }
   return { processor, surface, buttons, data: dataModel, fields, draftFields, graph, owners, errors: trackRendererErrors(surface) };
 }
 
@@ -528,7 +548,9 @@ export function BotCard({ card, scope, botId, ...props }: Omit<BotCardProps, "ca
 function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: React.ReactNode; processor: React.RefObject<MessageProcessor | undefined> }) {
   const { locale } = useDisplayLanguage();
   const { card, outcome, processor } = props;
-  const model = useMemo(() => cardSurface(card), [card]);
+  const [{ catalog, setLocale }] = useState(() => localizedCatalog(locale));
+  useLayoutEffect(() => setLocale(locale), [locale, setLocale]);
+  const model = useMemo(() => cardSurface(card, catalog), [card, catalog]);
   useLayoutEffect(() => { processor.current = model?.processor; }, [processor, model]);
   const failed = useRendererFailed(model?.errors);
   const descriptionId = useId();

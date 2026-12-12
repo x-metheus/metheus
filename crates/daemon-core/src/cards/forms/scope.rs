@@ -14,10 +14,11 @@ pub(in crate::cards) fn validate_scopes(
     components: &[BotCardComponent],
     rules: &[ResponseRule],
     graph: &Graph<'_>,
+    data: &serde_json::Value,
 ) -> Result<(), String> {
     let mut owners = HashMap::new();
     for rule in rules {
-        for id in fields(components, rule, graph)?.keys() {
+        for id in fields(components, rule, graph, data)?.keys() {
             if owners
                 .insert(*id, &rule.group_id)
                 .is_some_and(|group| group != &rule.group_id)
@@ -40,6 +41,7 @@ pub(super) fn fields<'a>(
     components: &'a [BotCardComponent],
     rule: &ResponseRule,
     graph: &Graph<'_>,
+    data: &serde_json::Value,
 ) -> Result<BTreeMap<&'a str, &'a BotCardComponent>, String> {
     let button = components
         .iter()
@@ -86,12 +88,14 @@ pub(super) fn fields<'a>(
         .chain(selected.values().copied())
     {
         for value in component.properties.values() {
-            checks::collect_bindings(value, &mut paths);
+            for scope in placement.scopes(data) {
+                checks::collect_bindings(value, scope, &mut paths)?;
+            }
         }
     }
     if paths.into_iter().any(|path| {
         (placement.outside || path.starts_with('/'))
-            && excluded.iter().any(|other| overlaps(path, other))
+            && excluded.iter().any(|other| overlaps(&path, other))
     }) {
         return Err(format!(
             "Button '{}' references an input outside its fieldIds.",

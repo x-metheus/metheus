@@ -13,7 +13,7 @@ pub(super) async fn load(
     scope: RecallScope,
     id: Uuid,
     base: u32,
-) -> Result<CardPart, String> {
+) -> Result<CardPart, refresh::ChangeError> {
     let reason = input.withdraw_reason.as_deref().unwrap_or_default().trim();
     if reason.is_empty() || reason.chars().count() > 1024 {
         return Err("Provide a withdrawal reason of 1 to 1024 characters.".into());

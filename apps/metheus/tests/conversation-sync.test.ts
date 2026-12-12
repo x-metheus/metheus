@@ -90,8 +90,12 @@ function messageFrame(id: string, position: string, message: AgentMessage, work?
   return itemFrame(id, { kind: "message", position, message, settled, ...(work && { work }) });
 }
 
+function inLanguage(content: ReactNode, language: string) {
+  return createElement(DisplayLanguageProvider, { preferredLanguages: [language], children: content });
+}
+
 function inEnglish(content: ReactNode) {
-  return createElement(DisplayLanguageProvider, { preferredLanguages: ["en"], children: content });
+  return inLanguage(content, "en");
 }
 
 function conversationMarkup(feed: ConversationFeed, language = "en") {
@@ -1243,6 +1247,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "local draft recovery" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft submission during navigation" },
+  { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "dynamic draft labels" },
+  { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "localized functions" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1339,8 +1345,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
-    const render = async (scope = daemonScope, botId = bot.id) => {
-      await act(async () => root.render(inEnglish(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
+    const render = async (scope = daemonScope, botId = bot.id, language = "en") => {
+      await act(async () => root.render(inLanguage(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind !== "question" && createElement(BotCard, {
@@ -1348,7 +1354,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
             ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             respond: (input, onAccepted) => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }, onAccepted),
           })));
-      })))));
+      })), language)));
       return container.querySelector(`[aria-label="${summary}"]`);
     };
     const before = await render();
@@ -1366,7 +1372,38 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       return;
     }
     expect(before).not.toBeNull();
-    if (vector.name === "staged surface") {
+    // The shared vectors above always exercise classification and mounting. Only
+    // named interaction scenarios need additional steps in this renderer fixture.
+    const scenarios = new Map<string, () => Promise<void>>([
+      ["staged surface", checkStagedSurface],
+      ["accessible form", checkAccessibleForm],
+      ["localized functions", checkLocalizedFunctions],
+      ["dynamic draft labels", checkDraftLabels],
+      ["draft submission during navigation", checkNavigationDuringSubmission],
+      ["draft invalidation", checkDraftInvalidation],
+      ["local draft recovery", checkLocalRecovery],
+      ["independent forms", checkIndependentForms],
+      ["withdrawn actions", checkWithdrawal],
+      ["independent actions", checkIndependentActions],
+      ["chart only", checkChart],
+      ["bounded storage report", checkStorageReport],
+      ["per-item list drafts", checkItemDrafts],
+      ["empty templated list", checkEmptyList],
+      ["local list functions", checkListFunctions],
+      ["batch form", checkBatchForm],
+      ["response buttons", checkButtons],
+      ["link only", checkButtons],
+      ["empty table", checkEmptyTable],
+      ["build row decisions", checkBuildDecisions],
+      ["build table", checkBuildTable],
+      ["comparison tabs", checkComparisonTabs],
+      ["refused image host", checkRefusedImage],
+      ["display summary", checkDisplaySummary],
+    ]);
+    const scenario = scenarios.get(vector.name);
+    if (scenario) return await scenario();
+
+    async function checkStagedSurface() {
       expect(before?.textContent).toBe("Build AtlasReady");
       const status = before!.querySelector('[aria-label="Build status"]');
       expect(status?.getAttribute("aria-description")).toBe("Atlas");
@@ -1398,7 +1435,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
-    if (vector.name === "accessible form") {
+    async function checkAccessibleForm() {
       const named = (selector: string, label: string) => {
         const target = before!.querySelector<HTMLElement>(selector)!;
         expect(target.getAttribute("aria-label")).toBe(label);
@@ -1440,7 +1477,73 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
-    if (vector.name === "draft submission during navigation") {
+    async function checkLocalizedFunctions() {
+      const revised = structuredClone(displayCard);
+      const components = revised.messages[1]!.updateComponents!.components;
+      const children = components.find(component => component.id === "root")!.children as string[];
+      children.push("month", "count");
+      components.push(
+        { id: "month", component: "Text", text: { "@call": "formatDate", args: { value: "2027-03-15T12:00:00Z", format: "MMMM" } } },
+        // The SDK gives exact 0/1/2 forms priority. -1 exercises locale plural rules.
+        { id: "count", component: "Text", text: { "@call": "pluralize", args: { value: -1, one: "Singular", other: "Other" } } },
+      );
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
+      await render();
+      expect(container.textContent).toContain("March");
+      expect(container.textContent).toContain("Singular");
+      const note = container.querySelector("input")!;
+      await act(async () => {
+        note.focus();
+        note.value = "Draft for later";
+        note.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await render(daemonScope, bot.id, "ja");
+      expect(container.textContent).not.toContain("March");
+      expect(container.textContent).toContain("3月");
+      expect(container.textContent).toContain("Other");
+      const current = container.querySelector("input")!;
+      expect(current.value).toBe("Draft for later");
+      expect(current === note && container.ownerDocument.activeElement === note).toBe(true);
+      await render();
+      expect(container.textContent).toContain("March");
+      expect(container.textContent).toContain("Singular");
+      expect(submitted).toHaveLength(0);
+    }
+    async function checkDraftLabels() {
+      const revised = structuredClone(displayCard);
+      const components = revised.messages[1]!.updateComponents!.components;
+      const items = components.find(component => component.id === "items")!;
+      const options = items.options as { label: unknown }[];
+      options[0]!.label = { "@call": "formatString", args: { value: "Washers for ${/destination}" } };
+      components.find(component => component.id === "note")!.label = { "@path": "/title" };
+      const refresh = async (destination: string, title: string) => {
+        revised.revision++;
+        revised.messages[2]!.updateDataModel!.value = { ...dataModel, destination, title, unrelated: revised.revision };
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [structuredClone(revised)] }]));
+        await render();
+      };
+      const note = () => container.querySelector("input")!;
+      const washers = () => container.querySelectorAll<HTMLElement>('[role="checkbox"]')[1]!;
+      const warnings = () => [...container.querySelectorAll('[role="status"]')].filter(status => status.textContent?.includes("changed"));
+      await refresh("Atlas", "Note");
+      expect(container.textContent).toContain("Washers for Atlas");
+      await act(async () => {
+        note().value = "Local edit";
+        note().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        washers().click();
+      });
+      await refresh("Atlas", "Note");
+      expect(warnings()).toHaveLength(0);
+      await refresh("Orion", "Note");
+      expect(container.textContent).toContain("Washers for Orion");
+      expect(warnings()).toHaveLength(1);
+      expect(washers().getAttribute("aria-checked")).toBe("false");
+      await refresh("Orion", "Delivery note");
+      expect(warnings()).toHaveLength(2);
+      expect(note().value).toBe("Local edit");
+      expect(submitted).toHaveLength(0);
+    }
+    async function checkNavigationDuringSubmission() {
       const input = () => container.querySelectorAll("input")[1]!;
       const restart = async () => {
         await act(async () => root.render(null));
@@ -1486,7 +1589,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(retry()).toBeUndefined();
       return;
     }
-    if (vector.name === "draft invalidation") {
+    async function checkDraftInvalidation() {
       const fields = () => [...container.querySelectorAll("input")];
       const edit = (index: number, value: string) => act(async () => {
         const input = fields()[index]!;
@@ -1545,7 +1648,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
-    if (vector.name === "local draft recovery") {
+    async function checkLocalRecovery() {
       const fields = () => [...container.querySelectorAll("input")].map(input => input.value);
       const name = before!.querySelector("input")!;
       await act(async () => {
@@ -1611,7 +1714,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(recovered()).toBeNull();
       return;
     }
-    if (vector.name === "independent forms") {
+    async function checkIndependentForms() {
       const [name, description] = [...before!.querySelectorAll("input")] as [HTMLInputElement, HTMLInputElement];
       const [saveName, saveDescription] = [...before!.querySelectorAll("button")] as [HTMLButtonElement, HTMLButtonElement];
       const edit = (input: HTMLInputElement, value: string) => {
@@ -1681,7 +1784,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
-    if (vector.name === "withdrawn actions") {
+    async function checkWithdrawal() {
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
       await act(async () => button("Ship").click());
       await act(async () => receipt.reject(new Error("lost acknowledgment")));
@@ -1713,7 +1816,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(2);
       return;
     }
-    if (vector.name === "independent actions") {
+    async function checkIndependentActions() {
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
       const ship = button("Ship");
       const hold = button("Hold");
@@ -1797,7 +1900,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Refresh")?.disabled ?? true).toBe(true);
       return;
     }
-    if (vector.name === "chart only") {
+    async function checkChart() {
       expect(isInteractiveCard(displayCard)).toBe(false);
       const chart = before?.querySelector('figure[aria-label="Build time"]');
       expect(chart?.textContent).toContain("1–4 June 2026");
@@ -1818,7 +1921,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
-    if (vector.name === "bounded storage report") {
+    async function checkStorageReport() {
       expect(before?.textContent).toContain("Included storage10 GB");
       expect(before?.textContent).toContain("Within budget");
       expect(before?.textContent).toContain("May–June 2026");
@@ -1835,7 +1938,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toHaveLength(0);
       return;
     }
-    if (vector.name === "per-item list drafts") {
+    async function checkItemDrafts() {
       const rows = () => [...container.querySelectorAll("ul > li")];
       const field = (index: number) => rows()[index]!.querySelector("input")!;
       const archive = (index: number) => rows()[index]!.querySelector("button")!;
@@ -1876,13 +1979,13 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(field(1).value).toBe("Invoice draft");
       return;
     }
-    if (vector.name === "empty templated list") {
+    async function checkEmptyList() {
       expect(isInteractiveCard(displayCard)).toBe(false);
       expect(before?.querySelectorAll("li")).toHaveLength(0);
       expect(before?.querySelector("button")).toBeNull();
       return;
     }
-    if (vector.name === "local list functions") {
+    async function checkListFunctions() {
       expect([...before!.querySelectorAll("li")].map(row => row.textContent)).toEqual(["Choice 1 Tea", "Choice 2 Coffee", "0", "1"]);
       expect(before!.textContent).toContain("Preview Hot");
       const input = before!.querySelector("input")!;
@@ -2026,7 +2129,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
-    if (vector.name === "batch form") {
+    async function checkBatchForm() {
       const noteField = () => before!.querySelector<HTMLInputElement>('input[value="Quarterly review"]')!;
       const controls = [...before!.querySelectorAll("button")];
       const confirm = controls.find(button => button.textContent === "Confirm all")!;
@@ -2086,7 +2189,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.querySelector<HTMLInputElement>('input[value="Quarterly review"]')?.disabled).toBe(true);
       return;
     }
-    if ("interactive" in vector && (vector.name === "response buttons" || vector.name === "link only")) {
+    async function checkButtons() {
+      if (!("interactive" in vector)) throw new Error("Expected a button scenario");
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
@@ -2164,13 +2268,13 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Open docs").disabled).toBe(false);
       return;
     }
-    if (vector.name === "empty table") {
+    async function checkEmptyTable() {
       expect(before!.querySelector("th")?.textContent).toBe("Build");
       expect(before!.querySelector('[role="status"]')?.textContent).toBe("No rows available");
       expect(before!.querySelector("input, button")).toBeNull();
       return;
     }
-    if (vector.name === "build row decisions") {
+    async function checkBuildDecisions() {
       expect(isInteractiveCard(displayCard)).toBe(true);
       const button = (label: string) => [...before!.querySelectorAll("button")].find(item => item.textContent === label)!;
       const search = (value: string) => act(async () => {
@@ -2246,9 +2350,31 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       receipt = Promise.withResolvers<AgentMessage>();
       await act(async () => current.click());
       expect(submitted[3]?.action?.action.metadata.extensions.metheus).toMatchObject({ revision: 2, itemKey: "c" });
+      for (const lifetime of ["single_use", "single_use_per_item"] as const) {
+        const policy = { ...displayCard, revision: 3, responses: displayCard.responses!.map(rule => ({ ...rule, lifetime })) };
+        const source = { ...message, cards: [policy] };
+        const synced = messageSnapshot([source, response]);
+        const previous = lifetime === "single_use" ? { itemKey: "b", repeatRequestId: "previous" } : {};
+        const active = lifetime === "single_use" ? {} : { itemKey: "b" };
+        synced.items[0] = { ...synced.items[0]!, kind: "message", message: source, settled: false, cardStates: [
+          { cardId: displayCard.id, groupId: "build", ...previous, outcome: response.cardResponse! },
+          { cardId: displayCard.id, groupId: "build", ...active, outcome: "pending" },
+        ] };
+        reconcileConversationSnapshot(feed, synced);
+        await render();
+        const filter = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        await act(async () => {
+          filter.value = "Beta";
+          filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        });
+        const retry = [...container.querySelectorAll("button")].find(item => item.textContent === "Retry")!;
+        expect(retry.disabled).toBe(false);
+        await act(async () => retry.click());
+        expect(submitted.at(-1)?.action?.action.metadata.extensions.metheus).toMatchObject({ revision: 3, itemKey: "b" });
+      }
       return;
     }
-    if (vector.name === "build table") {
+    async function checkBuildTable() {
       expect(isInteractiveCard(displayCard)).toBe(false);
       const headers = [...before!.querySelectorAll('th[scope="col"]')];
       expect(headers.map(header => header.textContent)).toEqual(["Build", "Checks", "Coverage", "Completed", "Status"]);
@@ -2315,7 +2441,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(submitted).toEqual([]);
       return;
     }
-    if (vector.name === "comparison tabs") {
+    async function checkComparisonTabs() {
       expect(before?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("0");
       expect(before?.querySelector("table")?.textContent).toBe("PlanSeatsTeam10");
       expect(before?.querySelector("svg")?.closest('[aria-hidden="true"][inert]')).not.toBeNull();
@@ -2336,30 +2462,31 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(before?.querySelector("img")).toBeNull();
       return;
     }
-    if (vector.name === "refused image host") {
+    async function checkRefusedImage() {
       expect(before?.querySelector("img")).toBeNull();
       expect(before?.textContent).toBe("Internal chart");
       return;
     }
-    if (vector.name !== "display summary") return;
-    expect(before?.querySelector("strong")?.textContent).toBe("Build results");
-    expect(before?.textContent).toContain("Preview chart");
-    expect(before?.querySelector("img")).toBeNull();
-    expect(before?.querySelector('[role="separator"]')).not.toBeNull();
-    expect(before?.textContent).toContain("Checks42Passing");
-    const display = before?.innerHTML;
+    async function checkDisplaySummary() {
+      expect(before?.querySelector("strong")?.textContent).toBe("Build results");
+      expect(before?.textContent).toContain("Preview chart");
+      expect(before?.querySelector("img")).toBeNull();
+      expect(before?.querySelector('[role="separator"]')).not.toBeNull();
+      expect(before?.textContent).toContain("Checks42Passing");
+      const display = before?.innerHTML;
 
-    reconcileConversationSnapshot(feed, messageSnapshot([user, message, { ...user, id: 12, text: "Thanks." }]));
-    const after = await render();
-    expect(container.textContent).toContain("Thanks.");
-    expect(after).toBe(before);
-    expect(after?.innerHTML).toBe(display);
-    expect(selectConversationTimeline(feed)).toContainEqual({
-      kind: "message", message, cards: [
-        { card: displayCard, messageId: message.id, outcome: undefined },
-        { card, messageId: message.id, outcome: "skipped" },
-      ],
-    });
+      reconcileConversationSnapshot(feed, messageSnapshot([user, message, { ...user, id: 12, text: "Thanks." }]));
+      const after = await render();
+      expect(container.textContent).toContain("Thanks.");
+      expect(after).toBe(before);
+      expect(after?.innerHTML).toBe(display);
+      expect(selectConversationTimeline(feed)).toContainEqual({
+        kind: "message", message, cards: [
+          { card: displayCard, messageId: message.id, outcome: undefined },
+          { card, messageId: message.id, outcome: "skipped" },
+        ],
+      });
+    }
   } finally {
     await act(async () => root.unmount());
     element.remove();

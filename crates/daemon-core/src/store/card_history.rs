@@ -144,6 +144,10 @@ impl Store {
                 | CardPart::Withdrawn { id, revision: actual, .. }
                 if *id == card_id && revision.is_none_or(|requested| requested == *actual))
             );
+            // Receipts outlive removed actions. Compare against this exact revision,
+            // including its original row keys, even when reading an archived card.
+            let offered: std::collections::HashSet<_> = card.requests().into_iter()
+                .map(|request| (request.group_id, request.item_key)).collect();
             let mut evidence = Vec::new();
             for request in serde_json::from_str::<Vec<Request>>(&actions)? {
                 let repeatable = request.repeatable != 0;
@@ -196,12 +200,14 @@ impl Store {
                 } else {
                     Outcome::Pending
                 };
+                let available = request.skipped == 0 && (repeatable || response_id.is_none())
+                    && offered.contains(&(request.group_id.as_str(), request.item_key.as_deref().unwrap_or_default()));
                 evidence.push(ActionEvidence {
                     group_id: request.group_id,
                     item_key: request.item_key,
                     blocking: request.blocking != 0,
                     repeatable,
-                    available: request.skipped == 0 && (repeatable || response_id.is_none()),
+                    available,
                     outcome,
                 });
             }
