@@ -251,7 +251,7 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
     // Bound the entire exchange, including connect and partial or unterminated responses.
     // Desktop startup has its own five-second deadline. Keep short observations bounded.
     let (seconds, limit) = match request["op"].as_str() {
-        Some("shell") => (35, 256 * 1024),
+        Some("shell" | "install") => (35, 256 * 1024),
         Some("attach") => (5, 2 * 1024 * 1024),
         Some("read" | "write" | "edit") => (5, 512 * 1024),
         Some("screenshot") => (10, 5 * 1024 * 1024),

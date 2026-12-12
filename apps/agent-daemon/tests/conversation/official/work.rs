@@ -245,7 +245,194 @@ async fn mixed_transfer(request: &str) {
 }
 
 #[tokio::test]
-async fn a_runtime_default_needs_explicit_approval_even_in_run_all() {
+async fn project_file_rules_apply_to_the_current_request_even_in_run_all() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = super::routing::container(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let request = "Write and edit projects/demo/report.txt on the Bot Computer, then read it.";
+    let path = "projects/demo/report.txt";
+    set_permissions(&daemon, json!({"mode":"run_all", "alwaysAsk":["Read a report"], "allowWithoutAsking":["Write and edit project reports"]})).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, id, request).await);
+    let mut call = provider.next().await;
+    for (index, (name, args, expected, output)) in [
+        (
+            WRITE,
+            json!({"path":path,"content":"private"}),
+            json!({"path":path,"content_omitted":true}),
+            json!({"kind":"write","bytes":7}),
+        ),
+        (
+            "bot_computer_edit",
+            json!({"path":path,"old_text":"private","new_text":"revised"}),
+            json!({"path":path,"old_text_omitted":true,"new_text_omitted":true}),
+            json!({"kind":"edit","bytes":7}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        executor.reply.lock().unwrap()["result"] = output;
+        let loaded = load_native(&mut provider, call, name).await;
+        tool(loaded, index + 1, name, args).await;
+        let input = tokio::select! {
+            input = review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"match"}"#) => input,
+            event = approval(&mut events) => panic!("project operation skipped review: {event}"),
+        };
+        assert_eq!(input["request"], request);
+        assert_eq!(input["proposed_call"]["arguments"], expected);
+        assert!(!input.to_string().contains("private"));
+        let event = approval(&mut events).await;
+        assert_eq!(event["reason"]["code"], "approval_allow_without_asking");
+        assert_eq!(event["target"], "bot_computer");
+        call = provider.next().await;
+        assert!(latest_result(&call).contains("bytes"));
+    }
+    let loaded = load_native(&mut provider, call, READ).await;
+    tool(loaded, 3, READ, json!({"path":path})).await;
+    review(
+        &mut provider,
+        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+    )
+    .await;
+    let denied = decide(&daemon, id, &mut events, READ, "deny").await;
+    assert_eq!(denied["reason"]["code"], "approval_always_ask");
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("denied"));
+    assert_eq!(executor.actions.lock().unwrap().len(), 2);
+    chat_reply(call, &mut stream, "Read denied.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_project_dependency_uses_command_rules_and_rechecks_control_before_installing() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = super::routing::container(directory.path(), &provider).await;
+    set_permissions(&daemon, json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Install Python wheels in the demo project"]})).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    for (index, package) in ["demo-1.0-py3-none-any.whl", "idna==3.10"]
+        .into_iter()
+        .enumerate()
+    {
+        let command = format!("uv pip install --target .packages {package}");
+        let request = format!("Run {command} in projects/demo on the Bot Computer.");
+        let mut stream = ReplyStream::new(daemon.send(&client, id, &request).await);
+        let first = provider.next().await;
+        let call = load_native(&mut provider, first, SHELL).await;
+        executor.reply.lock().unwrap()["result"] =
+            json!({"kind":"shell", "exit_code":0, "output":"Installed"});
+        let args = json!({"cwd":"projects/demo", "command":command});
+        tool(call, 1, SHELL, args.clone()).await;
+        let reviewer = tokio::select! {
+            call = provider.next() => call,
+            event = approval(&mut events) => panic!("install skipped review: {event}"),
+        };
+        let content = &reviewer.last_message()["content"];
+        let input: Value = serde_json::from_str(
+            content
+                .as_str()
+                .or_else(|| content[0]["text"].as_str())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(input["request"], request);
+        assert_eq!(input["proposed_call"]["arguments"], args);
+        if index == 1 {
+            executor.reply.lock().unwrap()["revision"] = json!(Uuid::new_v4());
+        }
+        reviewer
+            .text(r#"{"always_ask":"no_match","allow_without_asking":"match"}"#)
+            .await;
+        reviewer.finish().await;
+        assert_eq!(
+            approval(&mut events).await["reason"]["code"],
+            "approval_allow_without_asking"
+        );
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains(if index == 0 {
+                "Installed"
+            } else {
+                "session changed"
+            }),
+            "{}",
+            latest_result(&call)
+        );
+        chat_reply(call, &mut stream, "Checked installation.").await;
+    }
+    let actions = executor.actions.lock().unwrap().clone();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0]["op"], "install");
+    assert_eq!(actions[0]["cwd"], "projects/demo");
+    assert_eq!(actions[0]["package"], "demo-1.0-py3-none-any.whl");
+    assert!(actions[0].get("command").is_none());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_lost_project_write_acknowledgement_cannot_be_retried_by_rule() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = super::routing::container(directory.path(), &provider).await;
+    set_permissions(&daemon, json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Write project reports"]})).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    for (attempt, expected) in ["could not be verified", "may have taken effect", "denied"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut stream = ReplyStream::new(
+            daemon
+                .send(
+                    &client,
+                    id,
+                    "Write projects/demo/report on the Bot Computer.",
+                )
+                .await,
+        );
+        let first = provider.next().await;
+        let call = load_native(&mut provider, first, WRITE).await;
+        tool(
+            call,
+            1,
+            WRITE,
+            json!({"path":"projects/demo/report", "content":"checked"}),
+        )
+        .await;
+        if attempt == 0 {
+            review(
+                &mut provider,
+                r#"{"always_ask":"no_match","allow_without_asking":"match"}"#,
+            )
+            .await;
+            assert_eq!(approval(&mut events).await["status"], "allowed");
+        } else if attempt == 2 {
+            let event = decide(&daemon, id, &mut events, WRITE, "deny").await;
+            assert_eq!(event["outcomeUnknown"], true);
+        }
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains(expected),
+            "{}",
+            latest_result(&call)
+        );
+        chat_reply(call, &mut stream, "Check the file before repeating.").await;
+    }
+    assert_eq!(executor.actions.lock().unwrap().len(), 1);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn shared_defaults_and_arbitrary_project_scripts_need_explicit_consent_even_in_run_all() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -256,38 +443,65 @@ async fn a_runtime_default_needs_explicit_approval_even_in_run_all() {
     let daemon = start(&db, &provider, &socket).await;
     set_permissions(
         &daemon,
-        json!({"mode":"run_all","alwaysAsk":[],"allowWithoutAsking":[]}),
+        json!({"mode":"run_all","alwaysAsk":[],"allowWithoutAsking":["Allow all project work"]}),
     )
     .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut events = daemon.events(&client, id, 0).await;
-    let mut stream = ReplyStream::new(
-        daemon
-            .send(&client, id, "Run mise use -g node@lts on the Bot Computer")
-            .await,
-    );
-    let first = provider.next().await;
-    let call = load_native(&mut provider, first, SHELL).await;
-    tool(
-        call,
-        1,
-        SHELL,
-        json!({"command":"mise use -g node@lts", "cwd":"."}),
-    )
-    .await;
-    let pending = decide(&daemon, id, &mut events, SHELL, "deny").await;
-    assert_eq!(pending["target"], "bot_computer");
-    assert!(
-        pending["operation"]
-            .as_str()
-            .unwrap()
-            .contains("mise use -g node@lts")
-    );
-    let call = provider.next().await;
-    assert!(latest_result(&call).contains("Bot Computer"));
-    assert!(executor.actions.lock().unwrap().is_empty());
-    chat_reply(call, &mut stream, "The command was refused.").await;
+    for (name, args, operation) in [
+        (
+            SHELL,
+            json!({"command":"mise use -g node@lts", "cwd":"."}),
+            "mise use -g node@lts",
+        ),
+        (
+            SHELL,
+            json!({"command":"python install.py", "cwd":"projects/demo"}),
+            "python install.py",
+        ),
+        (
+            SHELL,
+            json!({"command":"uv pip install --target .packages demo && python job.py", "cwd":"projects/demo"}),
+            "&& python job.py",
+        ),
+        (
+            WRITE,
+            json!({"path":".config/mise/config.toml", "content":"[tools]"}),
+            ".config/mise/config.toml",
+        ),
+        (
+            READ,
+            json!({"path":".config/mise/config.toml"}),
+            ".config/mise/config.toml",
+        ),
+        (
+            ATTACH,
+            json!({"path":"projects/demo/report.txt"}),
+            "projects/demo/report.txt",
+        ),
+    ] {
+        let mut stream = ReplyStream::new(
+            daemon
+                .send(
+                    &client,
+                    id,
+                    &format!("Use the Bot Computer for this project operation {operation}."),
+                )
+                .await,
+        );
+        let first = provider.next().await;
+        let call = load_native(&mut provider, first, name).await;
+        tool(call, 1, name, args).await;
+        let pending = decide(&daemon, id, &mut events, name, "deny").await;
+        assert_eq!(pending["target"], "bot_computer");
+        assert_eq!(pending["reason"]["code"], "approval_request_unverified");
+        assert!(pending["operation"].as_str().unwrap().contains(operation));
+        let call = provider.next().await;
+        assert!(latest_result(&call).contains("denied"));
+        assert!(executor.actions.lock().unwrap().is_empty());
+        chat_reply(call, &mut stream, "The operation was refused.").await;
+    }
     daemon.stop().await;
 }

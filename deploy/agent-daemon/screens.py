@@ -379,7 +379,7 @@ class Screen:
             return UNAVAILABLE
         if op in ("stop", "resume"):
             return await self.transition(message)
-        if op in ('shell', 'read', 'write', 'edit', 'attach'):
+        if op in ('shell', 'install', 'read', 'write', 'edit', 'attach'):
             return await self.work(message)
         async with self.lock:
             if self.desktop and any(s.returncode is not None for s in self.desktop.services):

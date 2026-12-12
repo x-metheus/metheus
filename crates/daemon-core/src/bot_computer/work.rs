@@ -38,6 +38,11 @@ pub struct Edit {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Work {
     Shell(Shell),
+    /// A structured wheel install. Never send a reviewed command to Bash.
+    Install {
+        cwd: String,
+        package: String,
+    },
     Read(File),
     Attach(File),
     Write(Write),
@@ -69,7 +74,9 @@ impl BotComputer {
             return None;
         }
         match (work, &result) {
-            (Work::Shell(_), Output::Shell { output, .. }) if output.len() <= 32 * 1024 => {
+            (Work::Shell(_) | Work::Install { .. }, Output::Shell { output, .. })
+                if output.len() <= 32 * 1024 =>
+            {
                 Some(result)
             }
             (Work::Read(_), Output::Read { content })

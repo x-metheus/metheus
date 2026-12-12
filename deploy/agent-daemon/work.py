@@ -5,12 +5,14 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import selectors
 import stat
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -46,18 +48,14 @@ def reap():
         time.sleep(0.005)
 
 
-def shell(message):
+def run(argv, cwd, env=None):
     # PR_SET_CHILD_SUBREAPER is per process. Never sweep by uid or kill another
     # Bot's jobs. If adoption fails, refuse to start even a short command.
     if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
         raise OSError('subreaper unavailable')
-    cwd = Path(message.get('cwd') or '.')
-    if cwd.is_absolute() or '..' in cwd.parts or not cwd.resolve().is_relative_to(Path.home()):
-        raise ValueError('invalid directory')
     deadline = time.monotonic() + 30
     output = bytearray()
-    process = subprocess.Popen(['/bin/bash', '--noprofile', '--norc', '-c', message['command']],
-                               cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    process = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True)
     try:
         with selectors.DefaultSelector() as selector:
@@ -95,18 +93,47 @@ def read_file(name, limit):
     return data
 
 
-def files(message):
-    path = Path(message['path'])
-    if path.is_absolute() or '..' in path.parts or not path.name:
-        return None
+def enter(parts):
     # This helper owns its cwd. Pin each directory before opening the next
-    # component so a concurrent symlink replacement cannot redirect a read.
-    for directory in path.parts[:-1]:
+    # component so a concurrent symlink replacement cannot redirect the work.
+    for directory in parts:
         fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fchdir(fd)
         finally:
             os.close(fd)
+
+
+def install(message):
+    parts = message['cwd'].split('/')
+    package = message['package']
+    if (len(parts) < 2 or parts[0] != 'projects' or any(not p or p.startswith('.') for p in parts)
+            or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]*(?:==[a-zA-Z0-9][a-zA-Z0-9._-]*)?', package)):
+        return None
+    enter(parts)
+    if os.path.lexists('.packages'):
+        return None
+    # Do not load a user shim, project configuration, build backend or existing
+    # environment. Publish a complete new directory only on successful install.
+    with tempfile.TemporaryDirectory(dir='.') as stage:
+        env = dict(HOME=os.path.abspath(stage), PATH='/usr/bin:/bin', LANG='C.UTF-8')
+        argv = ['/opt/desktop/bin/uv', '--no-config', '--no-cache', '--no-python-downloads',
+                'pip', 'install', '--python', '/opt/desktop/bin/python', '--only-binary', ':all:',
+                '--target', '.packages']
+        if package.endswith('.whl'):
+            (Path(stage) / package).write_bytes(read_file(package, 64 * 1024 * 1024))
+            argv.append('--no-index')
+        result = run([*argv, package], stage, env)
+        if result and result['exit_code'] == 0 and not stopping:
+            os.rename(Path(stage) / '.packages', '.packages')
+        return result
+
+
+def files(message):
+    path = Path(message['path'])
+    if path.is_absolute() or '..' in path.parts or not path.name:
+        return None
+    enter(path.parts[:-1])
     name, op = path.name, message['op']
     limit = 64 * 1024
     if op == 'attach':
@@ -153,7 +180,15 @@ if __name__ == '__main__':
     result = None
     try:
         if not stopping:
-            result = shell(message) if message['op'] == 'shell' else files(message)
+            if message['op'] == 'shell':
+                cwd = Path(message.get('cwd') or '.')
+                if cwd.is_absolute() or '..' in cwd.parts or not cwd.resolve().is_relative_to(Path.home()):
+                    raise ValueError('invalid directory')
+                result = run(['/bin/bash', '--noprofile', '--norc', '-c', message['command']], cwd)
+            elif message['op'] == 'install':
+                result = install(message)
+            else:
+                result = files(message)
     except (ValueError, OSError):
         pass
     print(json.dumps(None if stopping else result))

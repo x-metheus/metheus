@@ -9,6 +9,7 @@ import socket
 import tempfile
 import unittest
 import uuid
+import zipfile
 
 import screens
 
@@ -94,6 +95,31 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         result = await self.request(bot, 'open', revision)
         self.assertEqual(result.get('screen'), 'active', result)
         return revision
+
+    async def test_project_install_uses_the_image_uv_and_a_fresh_local_target(self):
+        await self.start()
+        bot = identifier()
+        revision = (await self.request(bot))['revision']
+        root = Path('projects')
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            project = Path(directory)
+            wheel = project / 'demo-1.0-py3-none-any.whl'
+            with zipfile.ZipFile(wheel, 'w') as archive:
+                archive.writestr('demo.py', 'answer = 42\n')
+                archive.writestr('demo-1.0.dist-info/METADATA', 'Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n')
+                archive.writestr('demo-1.0.dist-info/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+                archive.writestr('demo-1.0.dist-info/RECORD', 'demo.py,,\n')
+            target = project / '.packages'
+            target.symlink_to(Path.home())
+            args = dict(cwd=str(project), package=wheel.name)
+            self.assertNotIn('result', await self.request(bot, 'install', revision, **args))
+            target.unlink()
+            result = await self.request(bot, 'install', revision, **args)
+            self.assertEqual(result.get('screen'), 'idle', result)
+            self.assertEqual(result['result']['exit_code'], 0, result)
+            self.assertEqual((target / 'demo.py').read_text(), 'answer = 42\n')
+            self.assertNotIn('result', await self.request(bot, 'install', revision, **args))
 
     async def test_thumbnail_requires_active_screen_and_preserves_idle_deadline(self):
         await self.start(idle_seconds=12, limit=1)

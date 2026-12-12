@@ -1,13 +1,17 @@
 //! File and terminal work uses the ordinary Bot Computer account. None of these
 //! operations should allocate a Bot Screen or borrow an Agent Workspace handle.
 
-use super::super::staged_reply::ReplyAccess;
+use super::super::{effect_owners::EffectOwners, staged_reply::ReplyAccess};
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use metheus_daemon_core::{
-    approvals::authorize_computer_work,
+    approvals::authorize_repeat,
     attachments::{Input, Stored, Submission},
     bot_computer::work::{Edit, File, Output, Shell, Work, Write},
+    store::recovery::{
+        ReceiptOwner,
+        dispatch::{DispatchError, EffectPermit, Settlement},
+    },
     workspace_path,
 };
 use rig_core::tool::Tool;
@@ -34,7 +38,7 @@ pub(in crate::agent) fn operation(name: &str) -> Option<&'static str> {
 pub(super) fn install(app: &mut App) {
     app.add_open_tool(
         SHELL,
-        "Run a short Bash command on the Bot Computer as the ordinary desktop user. Use a home-relative cwd. Python, uv and mise are installed. No sudo, display, credentials or background tasks. Each command needs approval. Explain any account-wide runtime change first. Check exit_code and verify effects before retrying.",
+        "Run a short Bash command on the Bot Computer as the ordinary desktop user. Use a home-relative cwd. Python, uv and mise are installed. No sudo, display, credentials or background tasks. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
         ToolOptions::default(),
         called::<Shell>,
     );
@@ -119,6 +123,27 @@ impl Operation for Edit {
     }
 }
 
+const INSTALL: &str = "uv pip install --target .packages ";
+
+// Parse only one literal package argument. The executor receives structured
+// data, so no shell expansion, flags, scripts or user-selected uv can run.
+fn package_spec(command: &str) -> Option<&str> {
+    let spec = command.strip_prefix(INSTALL)?;
+    let literal = |part: &str| {
+        part.as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    };
+    let valid = match spec.split_once("==") {
+        Some((name, version)) => literal(name) && literal(version),
+        None => literal(spec),
+    };
+    valid.then_some(spec)
+}
+
 impl Operation for Shell {
     const NAME: &'static str = SHELL;
 
@@ -130,6 +155,21 @@ impl Operation for Shell {
             || (cwd != "." && workspace_path::validate(cwd).is_err())
         {
             return None;
+        }
+        if project_directory(cwd)
+            && let Some(package) = package_spec(&self.command)
+        {
+            let description = format!(
+                "Install wheels in a new .packages directory, cwd {cwd:?}: {:?}",
+                self.command
+            );
+            return Some((
+                Work::Install {
+                    cwd: cwd.to_owned(),
+                    package: package.to_owned(),
+                },
+                description,
+            ));
         }
         let description = format!(
             "Shared desktop account (may change runtime defaults), cwd {cwd:?}: {:?}",
@@ -144,7 +184,7 @@ fn called<A: Operation>(
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,
-    replies: ReplyAccess,
+    (replies, owners): (ReplyAccess, EffectOwners),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -163,18 +203,20 @@ fn called<A: Operation>(
         call.insert(Outcome::refused("Invalid Bot Computer operation. Use a specific home-relative path and a bounded command."));
         return;
     };
+    let scope = origin.scopes.for_call(called.call, called.agent);
+    let owner = owners.for_call(called.call, called.agent, scope);
+    let proposal = Proposal {
+        bot: access.bot,
+        source,
+        target: "bot_computer".into(),
+        tool: A::NAME.into(),
+        operation: description,
+        arguments: review_arguments(&work),
+    };
     let computer = computer.0.clone();
     let store = journal.store.clone();
     let job = runtime.0.spawn(async move {
-        let attempt = execute(
-            &store,
-            &computer,
-            access,
-            source,
-            A::NAME,
-            description,
-            work,
-        );
+        let attempt = execute(&store, &computer, access, owner, proposal, work);
         match computer
             .while_running(access.bot, access.control, attempt)
             .await
@@ -200,33 +242,63 @@ fn called<A: Operation>(
     ));
 }
 
+// Account configuration and user-installed executables live in the same home.
+// Only a named project tree is eligible for rule-approved changes. The worker
+// pins each directory without following links and replaces regular files only.
+fn ordinary(path: &str) -> bool {
+    !path.split('/').any(|part| part.starts_with('.'))
+}
+
+fn project_directory(path: &str) -> bool {
+    path.starts_with("projects/") && ordinary(path)
+}
+
+fn project_file(path: &str) -> bool {
+    path.rsplit_once('/')
+        .is_some_and(|(parent, name)| project_directory(parent) && ordinary(name))
+}
+
+fn review_arguments(work: &Work) -> ReviewArguments {
+    use serde_json::json;
+    match work {
+        Work::Install { cwd, package } => ReviewArguments::BotComputerProject(json!({
+            "command": format!("{INSTALL}{package}"), "cwd": cwd,
+        })),
+        Work::Read(file) if ordinary(&file.path) => ReviewArguments::BotComputerRead(file.clone()),
+        Work::Write(file) if project_file(&file.path) => {
+            ReviewArguments::BotComputerProject(json!(file))
+        }
+        Work::Edit(file) if project_file(&file.path) => {
+            ReviewArguments::BotComputerProject(json!(file))
+        }
+        _ => ReviewArguments::BotComputerExplicit,
+    }
+}
+
 async fn execute(
     store: &Store,
     computer: &BotComputer,
     access: Access,
-    source: Option<Source>,
-    name: &str,
-    description: String,
+    owner: Option<ReceiptOwner>,
+    proposal: Proposal,
     work: Work,
 ) -> Result<Observed, &'static str> {
     let Access { bot, revision, .. } = access;
     if computer.probe(bot).await != Ok(revision) {
         return Err(UNAVAILABLE);
     }
-    let approval = if let Work::Read(file) = &work
-        && !file.path.split('/').any(|part| part.starts_with('.'))
+    let effect = store.prepare_computer_effect(bot, owner, &work).await.map_err(|error| match error {
+        DispatchError::AlreadyRunning => "The Bot Computer operation is already running. Do not retry.",
+        DispatchError::OutcomeUnknown => "The Bot Computer operation may have taken effect. Inspect and verify before retrying with fresh approval.",
+        _ => REJECTED,
+    })?;
+    let approval = if effect
+        .as_ref()
+        .is_some_and(EffectPermit::requires_confirmation)
     {
-        let proposal = Proposal {
-            bot,
-            source,
-            target: "bot_computer".into(),
-            tool: name.into(),
-            operation: description,
-            arguments: ReviewArguments::BotComputerRead(file.clone()),
-        };
-        authorize_attempt(store, proposal, Check::bot_exists(bot)).await
+        authorize_repeat(store, proposal, Check::bot_exists(bot)).await
     } else {
-        authorize_computer_work(store, bot, name, description).await
+        authorize_attempt(store, proposal, Check::bot_exists(bot)).await
     }
     .map_err(|_| REJECTED)?
     .ok_or(REJECTED)?;
@@ -244,11 +316,29 @@ async fn execute(
         Ok(())
     };
     verify().await?;
+    let reservation = if let Some(effect) = effect {
+        Some(
+            effect
+                .reserve_approved(store, Some(approval.revision()), Check::bot_exists(bot))
+                .await
+                .map_err(|_| REJECTED)?,
+        )
+    } else {
+        None
+    };
+    // Cancellation or a missing/invalid reply drops the live reservation as
+    // outcome unknown. Never auto-approve a repeat after losing the receipt.
     let output = computer
         .execute_work(bot, revision, &work)
         .await
         .ok_or(FAILED)?;
     verify().await?;
+    if let Some(reservation) = reservation {
+        reservation
+            .settle(Settlement::Completed)
+            .await
+            .map_err(|_| FAILED)?;
+    }
     if let (Work::Attach(file), Output::Attach { data }) = (&work, &output) {
         let name = file.path.rsplit('/').next().ok_or(FAILED)?;
         let bytes = STANDARD.decode(data).map_err(|_| FAILED)?;
