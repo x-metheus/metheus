@@ -225,6 +225,14 @@ def human_input(screen, both):
             for pressed in (True, False):
                 event('button', button=1, pressed=pressed, x=screen.left + 80, y=screen.top + 190)
             wait_for('own prompt on ' + side, lambda: title() == 'Site dialog')
+            # The human click is already in the prompt handler. A disconnect
+            # must let a new controller answer that prompt without replaying it.
+            for _ in ('disconnect', 'reenter'):
+                fresh = str(uuid.uuid4())
+                assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
+                assert screen.call('input', text='stale')['status'] == 'temporarily_unavailable'
+                screen.revision = fresh
+                assert screen.call('probe')['status'] == 'paused' and title() == 'Site dialog'
             assert screen.call('input', text='verified' + side)['status'] == 'delivered'
             for pressed in (True, False):
                 event('key', code='Enter', pressed=pressed)
@@ -285,7 +293,21 @@ def exercise(mode):
                     task.result()
             finally:
                 both.abort()
-        print('Verified independent Chromium input, shortcuts, wheel, held input release and stale grants')
+        # A prompt opened outside a controller's input has no such receipt.
+        # Retrying a failed takeover cannot turn it into a controller prompt.
+        a.revision = a.call('probe')['revision']
+        a.navigate('/dialog')
+        a.frame(color='ddaa22')
+        a.click(65)
+        wait_for('site prompt', lambda: a.x('getactivewindow', 'getwindowname') == 'Site dialog')
+        for _ in range(2):
+            fresh = str(uuid.uuid4())
+            assert a.call('stop', next_revision=fresh)['status'] == 'temporarily_unavailable'
+            a.revision = fresh
+            assert a.call('probe')['status'] == 'paused'
+            assert a.call('input', text='stale')['status'] == 'temporarily_unavailable'
+            assert a.call('control_frame')['status'] == 'temporarily_unavailable'
+        print('Verified independent Chromium input, dialog re-entry, held input release and stale grants')
         return
     assert a.call('browser', revision=b.revision)['status'] == 'temporarily_unavailable'
     def listeners():
