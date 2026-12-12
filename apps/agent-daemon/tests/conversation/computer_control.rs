@@ -18,6 +18,7 @@ use tokio::{
 use uuid::Uuid;
 
 mod application;
+mod browser_control;
 
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
 struct Request(Value, UnixStream, Screens);
@@ -114,6 +115,7 @@ impl Executor {
                 if request.0["op"] == "probe" {
                     let mut capabilities = current;
                     capabilities["application"] = json!(true);
+                    capabilities["browser_actions"] = json!(true);
                     request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);

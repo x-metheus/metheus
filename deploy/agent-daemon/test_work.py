@@ -18,26 +18,44 @@ def docker(*args, data=None):
     return subprocess.check_output(['docker', *args], text=True, input=data).strip()
 
 
-def conversation(name):
+def conversation(name, test='bot_computer::official::work::linux_executor_artifact',
+                 socket_variable='METHEUS_TEST_WORK_SOCKET'):
     # Let the paired daemon test use the real peer on Linux, including from a
     # macOS development checkout. No container port or host profile is exposed.
+    # Start Docker once. Launching docker exec for every discovery probe can
+    # exhaust the one-second deadline before the real worker sees the request.
+    relay = '''
+import os, socket, sys
+print('ready', flush=True)
+for line in sys.stdin.buffer:
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(35)
+        peer.connect(os.environ['METHEUS_BOT_COMPUTER_SOCKET'])
+        peer.sendall(line)
+        sys.stdout.buffer.write(peer.makefile('rb').readline() or b'\\n')
+        sys.stdout.buffer.flush()
+'''
     class Bridge(socketserver.StreamRequestHandler):
         def handle(self):
-            line = self.rfile.readline()
-            reply = docker('exec', '-i', '-u', 'metheus', name, 'python3', '-I',
-                           '-c', EXCHANGE, data=line.decode().strip())
-            self.wfile.write(reply.encode() + b'\n')
+            if line := self.rfile.readline():
+                process.stdin.write(line)
+                process.stdin.flush()
+                self.wfile.write(process.stdout.readline())
 
-    with tempfile.TemporaryDirectory() as directory:
+    command = ['docker', 'exec', '-i', '-u', 'metheus', name, 'python3', '-I', '-u', '-c', relay]
+    with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        assert process.stdout.readline() == b'ready\n'
         path = str(Path(directory) / 'work.sock')
-        with socketserver.ThreadingUnixStreamServer(path, Bridge) as server:
+        with socketserver.UnixStreamServer(path, Bridge) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
                 subprocess.run(['cargo', 'test', '--locked', '-p', 'metheus-agent-daemon',
                                 '--no-default-features', '--test', 'conversation', '--', '--ignored',
-                                '--exact', 'bot_computer::official::work::linux_executor_artifact'],
-                               env=dict(os.environ, METHEUS_TEST_WORK_SOCKET=path), check=True)
+                                '--exact', test],
+                               cwd=Path(__file__).resolve().parents[2],
+                               env={**os.environ, socket_variable: path}, check=True)
             finally:
                 server.shutdown()
                 thread.join()

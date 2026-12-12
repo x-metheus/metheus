@@ -38,6 +38,19 @@ if (self === top && isSecureContext && navigator.clipboard) {
 '''
 
 
+def foreign_download(bot, path):
+    # Ordinary home files are shared. The UUID directories created by the
+    # download broker belong to their respective Bots.
+    parts = path.parts
+    if len(parts) < 2 or parts[0] != 'Downloads':
+        return False
+    try:
+        owner = str(uuid.UUID(parts[1]))
+    except ValueError:
+        return False
+    return owner != bot
+
+
 def launch(fd):
     # A connected socket pair cannot be reopened via /proc/<pid>/fd like an
     # anonymous pipe. Chromium expects a NUL-delimited DevTools stream on 3/4.
@@ -181,13 +194,18 @@ class Chromium:
         if event == 'Browser.downloadWillBegin':
             owner = next((page for page in self.targets.values() if params['frameId'] in page.frames), None)
             if owner:
-                self.downloads[guid] = owner, Path(params['suggestedFilename']).name
+                ticket = owner.download
+                if ticket and ticket[0] == params['url']:
+                    owner.download = None
+                else:
+                    ticket = None
+                self.downloads[guid] = owner, Path(params['suggestedFilename']).name, ticket
         elif params['state'] != 'inProgress':
             record = self.downloads.pop(guid, None)
             source = STAGING / guid
             try:
                 if record and params['state'] == 'completed':
-                    page, name = record
+                    page, name, ticket = record
                     directory = Path.home() / 'Downloads' / page.view.bot
                     directory.mkdir(parents=True, exist_ok=True)
                     if directory.resolve() != directory or not name or name in ('.', '..'):
@@ -199,6 +217,8 @@ class Chromium:
                         destination = directory / (guid + '-' + name)
                         os.link(source, destination)
                     page.view.send(page.target, 'download', path=str(destination))
+                    if ticket and not ticket[1].done():
+                        ticket[1].set_result(str(destination.relative_to(Path.home())))
             except OSError:
                 if record:
                     record[0].view.send(record[0].target, 'error')
@@ -258,6 +278,15 @@ class Page:
     def __init__(self, view, target):
         self.view = view
         self.target = target
+        self.handle = str(uuid.uuid4())
+        self.actions = asyncio.Lock()
+        self.download = None
+        self.selection = None
+        self.identity = None
+        self.action_world = None
+        self.identity_probe = None
+        self.loader = None
+        self.ready = asyncio.Event()
         self.url = 'about:blank'
         self.session = None
         self.chooser = None
@@ -320,10 +349,13 @@ class Page:
         elif method == 'Runtime.executionContextCreated':
             context = params['context']
             aux = context.get('auxData', {})
-            if aux.get('isDefault') and aux.get('frameId') == self.target:
-                self.context = context
+            if aux.get('frameId') == self.target:
+                if aux.get('isDefault'):
+                    self.context = context
+                elif context['name'] == 'metheus-actions':
+                    self.action_world = context
         elif method == 'Runtime.executionContextsCleared':
-            self.context = self.permission = None
+            self.context = self.permission = self.action_world = self.identity_probe = None
         elif method == 'Runtime.bindingCalled' and params['name'] == 'requestClipboard':
             if not self.context or self.permission or self.context['id'] != params['executionContextId']:
                 return
@@ -351,7 +383,13 @@ class Page:
         elif method == 'Page.fileChooserOpened' and 'backendNodeId' in params:
             self.chooser = params['backendNodeId']
             self.view.send(self.target, 'choose', node=self.chooser, multiple=params['mode'] == 'selectMultiple')
+        elif method == 'Page.domContentEventFired':
+            self.ready.set()
         elif method == 'Page.frameNavigated' and 'parentId' not in params['frame']:
+            self.selection = self.identity = None
+            self.ready.clear()
+            self.loader = params['frame']['loaderId']
+            self.url = params['frame']['url']
             self.chooser = None
             self.view.send(self.target, 'dismiss')
         elif method == 'Page.screencastFrame':
@@ -408,6 +446,7 @@ class BrowserView:
         task = asyncio.create_task(work)
         self.jobs.add(task)
         task.add_done_callback(self.done)
+        return task
 
     def done(self, task):
         self.jobs.discard(task)
@@ -446,8 +485,9 @@ class BrowserView:
         target = (await self.chrome.call('Target.createTarget', url='about:blank', newWindow=True))['targetId']
         page = Page(self, target)
         await page.attach()
-        if not self.blocked:
+        if not self.blocked and url != 'about:blank':
             await page.call('Page.navigate', url=url)
+        return page
 
     def send(self, target, kind, **params):
         if self.writer and not self.writer.is_closing():
@@ -503,7 +543,15 @@ class BrowserView:
                     raise OSError('Browser input awaiting dialog response')
             if self.jobs:
                 await asyncio.wait(tuple(self.jobs))
+                if self.uncertain:
+                    raise OSError('Browser input uncertain')
             for page in list(self.pages.values()):
+                if release and page.identity_probe:
+                    result = await page.call('Runtime.callFunctionOn', uniqueContextId=page.identity_probe,
+                                             functionDeclaration='function(){self.metheusAbort?.abort()}')
+                    if 'exceptionDetails' in result:
+                        raise OSError('Browser identity check still pending')
+                    page.identity_probe = None
                 if release:
                     for method, event in page.held.values():
                         await page.call(method, **event)
@@ -542,6 +590,7 @@ class BrowserView:
             node, page.chooser = page.chooser, None
             files = [Path(path).resolve(strict=True) for path in message['files']]
             if any(not path.is_relative_to(Path.home()) or path.is_relative_to(PROFILE)
+                   or foreign_download(self.bot, path.relative_to(Path.home()))
                    or not path.is_file() for path in files):
                 raise ValueError('Unsupported file')
             await page.call('DOM.setFileInputFiles', backendNodeId=node, files=list(map(str, files)))

@@ -208,6 +208,38 @@ impl Store {
         .await
     }
 
+    /// Bind a possible browser submission to the shared site and account. A
+    /// fresh observation or handback changes every handle, even if the form
+    /// and its effects are unchanged. Never use those handles as retry keys.
+    pub async fn prepare_browser_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        action: &crate::bot_computer::browser::Action,
+    ) -> Result<Option<EffectPermit>, DispatchError> {
+        use crate::bot_computer::browser::Action;
+        let operation = match action {
+            Action::WebPages | Action::WebRead(_) => return Ok(None),
+            Action::WebOpen { .. } => "bot_computer_browser_open",
+            Action::WebClick { .. } => "bot_computer_browser_click",
+            Action::WebDownload { .. } => "bot_computer_browser_download",
+            Action::WebFill { .. } => "bot_computer_browser_fill",
+            Action::WebUpload { .. } => "bot_computer_browser_upload",
+        };
+        let mut arguments =
+            serde_json::to_value(action).map_err(|error| DispatchError::storage(error.into()))?;
+        if let Some(fields) = arguments.as_object_mut() {
+            fields.remove("page");
+            fields.remove("element");
+            fields.remove("identity_path");
+        }
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::BotComputer, operation, arguments)
+        })
+        .await
+        .map(Some)
+    }
+
     /// Shared-account effects survive a screen revision or a change of Bot.
     pub async fn prepare_computer_effect(
         &self,
