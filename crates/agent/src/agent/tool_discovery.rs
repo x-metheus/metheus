@@ -83,6 +83,7 @@ struct Loaded {
 #[derive(Component, Default)]
 pub(super) struct Visibility {
     eligible: Vec<Definition>,
+    computer: Option<super::bot_computer::Access>,
     loaded: BTreeMap<ToolId, Loaded>,
     summaries: Vec<(CallId, SummaryScope)>,
     remaining: u64,
@@ -170,6 +171,24 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
+    pub(super) fn computer_access(&self) -> Option<super::bot_computer::Access> {
+        self.computer.filter(|_| {
+            self.loaded
+                .contains_key(&(Source::Builtin, super::bot_computer::WINDOWS.into()))
+        })
+    }
+
+    pub(super) fn update_computer(&mut self, access: Option<super::bot_computer::Access>) {
+        let name = super::bot_computer::WINDOWS;
+        if self.computer != access {
+            self.reconcile(|tool| tool != name);
+            self.computer = access;
+        }
+        if access.is_none() {
+            self.eligible.retain(|d| d.native.name != name);
+        }
+    }
+
     fn reconcile(&mut self, available: impl Fn(&str) -> bool) {
         let eligible =
             |name: &str| available(name) && self.eligible.iter().any(|d| d.native.name == name);

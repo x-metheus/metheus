@@ -3,6 +3,7 @@ mod approvals;
 mod attachments;
 mod autonomous_tasks;
 mod bot_cards;
+mod bot_computer;
 mod bot_questions;
 mod conversation;
 mod credential_requests;

@@ -27,6 +27,8 @@ use tokio_stream::wrappers::ReceiverStream;
 mod activity_status;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
+#[path = "conversation/bot_computer.rs"]
+mod bot_computer;
 #[path = "conversation/bot_questions.rs"]
 mod bot_questions;
 #[path = "conversation/credential_requests.rs"]
@@ -113,6 +115,8 @@ impl Daemon {
             .env("HOME", profile)
             .env("USERPROFILE", profile)
             .env("CREDENTIALS_DIRECTORY", profile)
+            .env_remove("METHEUS_BOT_COMPUTER")
+            .env_remove("METHEUS_BOT_COMPUTER_SOCKET")
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
             .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")

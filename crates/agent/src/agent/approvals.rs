@@ -101,6 +101,7 @@ async fn review(
         | ReviewArguments::WorkspaceEdit(_)
         | ReviewArguments::WorkspaceWrite(_)
         | ReviewArguments::WorkspaceShell(_)
+        | ReviewArguments::BotComputerWindows
         | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
     };
     let prompt = if let Some(response) = quoted {
@@ -155,6 +156,7 @@ fn arguments_for_request<'args>(
     let value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
+        ReviewArguments::BotComputerWindows => return Cow::Owned(json!({})),
         ReviewArguments::WorkspaceShell(shell) => {
             let args = shell.args();
             return Cow::Owned(

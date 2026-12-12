@@ -218,6 +218,7 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
+    BotComputerWindows,
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
@@ -337,9 +338,11 @@ impl Review<'_> {
 }
 
 fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
-    let verified_read = matches!(&proposal.arguments, ReviewArguments::PublicWeb(_))
-        || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
-            && proposal.tool == WORKSPACE_READ);
+    let verified_read = matches!(
+        &proposal.arguments,
+        ReviewArguments::PublicWeb(_) | ReviewArguments::BotComputerWindows
+    ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
+        && proposal.tool == WORKSPACE_READ);
     match matches {
         Matches {
             always_ask: RuleMatch::Match,
