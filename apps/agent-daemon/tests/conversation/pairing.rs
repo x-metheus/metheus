@@ -37,7 +37,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let instance_id: uuid::Uuid = serde_json::from_value(health["instanceId"].clone()).unwrap();
     assert_eq!(
         health,
-        json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": 9})
+        json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": PROTOCOL_VERSION})
     );
     let pre_negotiation: Health = serde_json::from_value(json!({
         "service": "metheus-agent-daemon",
@@ -226,7 +226,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         (&settings, Some("invalid")),
         (&events, Some("0")),
         (&events, Some("7")),
-        (&desktop, Some("8")),
+        (&desktop, Some("9")),
         (&desktop, None),
     ] {
         let request = unversioned.get(endpoint).bearer_auth(token);
@@ -241,7 +241,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             json!({
                 "code": "protocol_version_mismatch",
                 "message": "the desktop and Agent Daemon protocol versions must match",
-                "protocolVersion": 9,
+                "protocolVersion": PROTOCOL_VERSION,
             }),
             "{endpoint}",
         );

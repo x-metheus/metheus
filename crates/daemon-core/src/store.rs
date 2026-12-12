@@ -193,14 +193,14 @@ impl ReplyParts {
         self.attachments.is_empty() && self.cards.is_empty()
     }
 
-    pub fn has_interactive_card(&self) -> bool {
-        self.cards.iter().any(CardPart::is_interactive)
+    fn has_blocking_card(&self) -> bool {
+        self.cards.iter().any(CardPart::is_blocking)
     }
 
     fn background_summary(&self) -> Option<&str> {
         self.cards
             .iter()
-            .find(|card| card.is_interactive())
+            .find(|card| card.is_blocking())
             .or_else(|| self.cards.first())
             .and_then(|card| card.description_lines().next())
     }
@@ -674,6 +674,7 @@ impl Store {
                             serde_json::to_string(&response)?
                         ],
                     )?;
+                    timeline::answer_card(&transaction, bot, response.card, message_id)?;
                     let message = Message::from_card_response(message_id, response);
                     events::append(
                         &transaction,
@@ -683,9 +684,9 @@ impl Store {
                     )?;
                     message.card_response
                 } else {
+                    timeline::skip_cards(&transaction, bot)?;
                     None
                 };
-                timeline::close_cards(&transaction, bot, None)?;
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
                 if let Some(sender) = desktop {
                     transaction.execute(
@@ -992,7 +993,7 @@ fn settle_reply(
         return Ok(None);
     }
     let id = insert_message(tx, bot, Role::Assistant, &reply.text)?;
-    let position = timeline::insert_message(tx, bot, id, !reply.parts.has_interactive_card())?;
+    let position = timeline::insert_message(tx, bot, id, !reply.parts.has_blocking_card())?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
         attachments::insert(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;
@@ -1002,6 +1003,17 @@ fn settle_reply(
             "INSERT INTO message_cards (message_id, cards) VALUES (?1, ?2)",
             params![id, serde_json::to_string(&reply.parts.cards)?],
         )?;
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO card_requests (message_id, card_id, blocking) VALUES (?1, ?2, ?3)",
+        )?;
+        for card in reply
+            .parts
+            .cards
+            .iter()
+            .filter(|card| card.is_interactive())
+        {
+            insert.execute(params![id, card.id().as_bytes(), card.is_blocking()])?;
+        }
     }
     let mut message = tx
         .prepare_cached(&format!(

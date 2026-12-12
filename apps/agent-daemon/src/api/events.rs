@@ -275,7 +275,7 @@ mod tests {
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let attachment = Uuid::new_v4();
         let question = json!({
-            "kind": "question", "id": Uuid::new_v4(), "question": {
+            "kind": "question", "id": Uuid::new_v4(), "blocking": true, "question": {
                 "id": "draft", "prompt": "Which draft is ready?", "kind": "single", "required": true,
                 "options": [{"id": "first", "label": "First draft"}]
             }

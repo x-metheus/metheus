@@ -266,6 +266,13 @@ fn record_provenance(
     edit: Option<&Value>,
     data: DataScope<'_>,
 ) {
+    // Preserve the displayed Bot default even when the user replaced or removed it.
+    if let Some(value) = initial
+        && value.as_str() != Some("")
+        && !value.as_array().is_some_and(Vec::is_empty)
+    {
+        provenance.prefilled.insert(id.to_owned(), value.clone());
+    }
     let mut option_labels = BTreeMap::new();
     if component.component == "ChoicePicker" {
         let before = initial
@@ -275,16 +282,15 @@ fn record_provenance(
             .or(initial)
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
-        let (kept, removed): (Vec<_>, Vec<_>) =
-            before.iter().partition(|option| after.contains(option));
+        let removed: Vec<_> = before
+            .iter()
+            .filter(|option| !after.contains(option))
+            .collect();
         let added: Vec<_> = after
             .iter()
             .filter(|option| !before.contains(option))
             .collect();
-        if !kept.is_empty() {
-            provenance.prefilled.insert(id.to_owned(), json!(kept));
-        }
-        if !added.is_empty() || !removed.is_empty() || (initial.is_none() && edit.is_some()) {
+        if !added.is_empty() || !removed.is_empty() {
             provenance
                 .entered
                 .insert(id.to_owned(), json!({"added": added, "removed": removed}));
@@ -307,8 +313,6 @@ fn record_provenance(
                 json!({"value": text})
             };
             provenance.entered.insert(id.to_owned(), entered);
-        } else if let Some(value) = initial {
-            provenance.prefilled.insert(id.to_owned(), value.clone());
         }
     } else if let Some(value) = edit.filter(|value| {
         Some(*value) != initial
@@ -317,8 +321,6 @@ fn record_provenance(
         provenance
             .entered
             .insert(id.to_owned(), json!({"value": value}));
-    } else if let Some(value) = initial {
-        provenance.prefilled.insert(id.to_owned(), value.clone());
     }
     provenance.fields.insert(
         id.to_owned(),

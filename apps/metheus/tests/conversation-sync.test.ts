@@ -49,7 +49,7 @@ const user: AgentMessage = { id: 5, role: "user", text: "Check the draft." };
 const reply: AgentMessage = { id: 9, role: "assistant", text: "The draft reads well." };
 
 const card = {
-  kind: "question",
+  kind: "question", blocking: true,
   id: "00000000-0000-4000-8000-000000000001",
   question: {
     id: "tone", prompt: "Which tone should I use?", kind: "single", required: true,
@@ -308,7 +308,8 @@ test("a committed Bot Question can be answered or skipped by the next user input
   applyConversationFrame(feed, messageFrame("22", "3", answer, { messageId: answer.id, status: "queued" }));
   applyConversationFrame(feed, messageFrame("23", "3", answer, { messageId: answer.id, status: "interrupted" }));
   const answered = conversationMarkup(feed);
-  expect(answered).toContain(">Formal<");
+  expect(answered.match(/>Formal</g)).toHaveLength(2);
+  expect(answered.match(/aria-label="User message"/g)).toHaveLength(2);
   expect(answered).not.toContain("Casual");
   expect(answered).not.toContain(answer.text);
   expect(answered).toContain(enProblemControls.retry);
@@ -327,13 +328,64 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
   await submitting;
   if (order === "after") deliver();
 
-  expect(feed.cardSubmission).toBeUndefined();
+  expect(feed.cardSubmissions.size).toBe(0);
   expect(feed.failure).toBe("");
   expect(selectOrderedMessages(feed)).toEqual([question, answer]);
   const rendered = conversationMarkup(feed);
   expect(rendered).toContain(">Formal<");
   expect(rendered).not.toContain("Skipped");
   expect(rendered).not.toContain(answer.text);
+});
+
+test("only unanswered blocking questions appear as outstanding beyond the loaded page", () => {
+  const feed = createConversationFeed();
+  const optional = { ...card, id: "optional", blocking: false, question: { ...card.question, prompt: "Optional follow-up?" } };
+  const grouped = { ...question, cards: [optional, card] };
+  const older = { kind: "message", message: grouped, position: "1", settled: false } as const;
+  const snapshot = messageSnapshot([{ ...reply, id: 11 }]);
+  snapshot.items[0]!.position = "2";
+  reconcileConversationSnapshot(feed, { ...snapshot, hasEarlier: true, unsettled: [older] });
+  expect(conversationMarkup(feed)).toContain(card.question.prompt);
+  expect(conversationMarkup(feed)).not.toContain(optional.question.prompt);
+  applyConversationFrame(feed, itemFrame("22", { ...older, settled: true, cardStates: [
+    { cardId: optional.id, outcome: "pending" }, { cardId: card.id, outcome: answer.cardResponse! },
+  ] }));
+  expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+  reconcileConversationSnapshot(feed, messageSnapshot([grouped, answer]));
+  expect(conversationMarkup(feed)).toContain(optional.question.prompt);
+  expect(conversationMarkup(feed)).not.toContain("Skipped");
+});
+
+test("independent questions keep their own retries, feedback and accepted answers", async () => {
+  const feed = createConversationFeed();
+  const second = { ...card, id: "second", question: { ...card.question, prompt: "How should I sign off?" } };
+  const grouped = { ...question, cards: [card, second] };
+  reconcileConversationSnapshot(feed, messageSnapshot([grouped]));
+  const firstReceipt = Promise.withResolvers<AgentMessage>();
+  const first = submitCardResponse(feed, selection, () => firstReceipt.promise);
+  const other = { ...selection, card: { ...selection.card, cardId: second.id } };
+  const requests: string[] = [];
+  await submitCardResponse(feed, other, async request => {
+    requests.push(request.requestId);
+    throw new TypeError("Lost acknowledgement");
+  });
+  expect(requests).toHaveLength(1);
+  firstReceipt.resolve(answer);
+  await first;
+  applyConversationFrame(feed, messageFrame("22", "2", answer));
+  expect(conversationMarkup(feed)).toContain("Retry Formal");
+  const accepted = { ...answer, id: 12, cardResponse: { ...answer.cardResponse!, card: other.card,
+    botAuthored: { prompt: second.question.prompt, optionLabel: "Formal" } } };
+  await submitCardResponse(feed, other, async request => {
+    requests.push(request.requestId);
+    return accepted;
+  });
+  expect(requests).toEqual([requests[0]!, requests[0]!]);
+  reconcileConversationSnapshot(feed, messageSnapshot([grouped, answer, accepted]));
+  const markup = conversationMarkup(feed);
+  expect(markup).not.toContain("Skipped");
+  expect(markup).not.toContain("Casual");
+  expect(markup).not.toContain("Retry Formal");
 });
 
 test("a rejected Bot Question answer shows the localized problem on that question", async () => {
@@ -373,7 +425,7 @@ test("a rejected Bot Question answer shows the localized problem on that questio
     fetcher.mockResolvedValueOnce(Response.json({ code: "storage_writer_unavailable", message: "Operator diagnostic only" }, { status: 503 }));
     await submitCardResponse(feed, selection, request => agentDaemon.respondToCard(bot.id, request, daemonScope));
     expect(conversationMarkup(feed)).toContain("The Agent Daemon could not confirm the change.");
-    expect(feed.cardSubmission?.request.requestId).toBeDefined();
+    expect(feed.cardSubmissions.get(card.id)?.request.requestId).toBeDefined();
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -388,7 +440,7 @@ test("a Card Response rejected for missing provider settings keeps the answer ed
   await submitCardResponse(feed, selection, async () => {
     throw new DaemonError(503, problem);
   });
-  expect(feed.cardSubmission).toBeUndefined();
+  expect(feed.cardSubmissions.size).toBe(0);
   expect(conversationMarkup(feed)).toContain("Open Provider settings");
   expect(conversationMarkup(feed)).not.toContain(problem.message);
 });
@@ -399,7 +451,7 @@ test("a certificate rejection leaves the Bot Question editable and displays the 
   await submitCardResponse(feed, selection, async () => {
     throw new DaemonError(undefined, { code: "shell_daemon_certificate_untrusted" });
   });
-  expect(feed.cardSubmission).toBeUndefined();
+  expect(feed.cardSubmissions.size).toBe(0);
   expect(conversationMarkup(feed)).toContain("This device does not trust the Agent Daemon’s TLS certificate.");
 });
 
@@ -423,8 +475,8 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
   const root = createRoot(element as unknown as HTMLElement);
   const renderQuestion = () => act(async () => root.render(inEnglish(createElement(BotQuestionCard, {
     question: { card, messageId: question.id, outcome: "pending" },
-    disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
-    feedback: feed.cardResponseFeedback,
+    disabled: Boolean(feed.cardSubmissions.get(card.id)?.submitting), attempt: feed.cardSubmissions.get(card.id)?.request,
+    feedback: feed.cardResponseFeedback.get(card.id),
     respond: input => submitCardResponse(feed, input, request => agentDaemon.respondToCard(bot.id, request, daemonScope)),
   }))));
   const button = (label: string) => [...element.querySelectorAll("button")].find(button => button.textContent === label)!;
@@ -480,7 +532,7 @@ test("a lone single-choice Bot Question shows search above eight options", () =>
 
 test("a Bot Question form validates answers, filters options, and collapses when answered", async () => {
   const form = {
-    kind: "question", id: "question-form", questions: [
+    kind: "question", id: "question-form", blocking: true, questions: [
       { id: "draft", prompt: "Which draft?", kind: "single", required: true, other: true,
         options: [{ id: "first", label: "First draft" }, { id: "second", label: "Second draft" }] },
       { id: "copies", prompt: "Which copies?", kind: "multiple", required: true, other: true,
@@ -550,7 +602,7 @@ test("a Bot Question form validates answers, filters options, and collapses when
     if (formState?.card.kind !== "question" || formState.outcome === undefined) throw new Error("Expected a Bot Question in the Timeline");
     const question = { ...formState, card: formState.card, outcome: formState.outcome };
     await act(async () => root.render(inEnglish(createElement(BotQuestionCard, {
-      question, disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
+      question, disabled: Boolean(feed.cardSubmissions.get(question.card.id)?.submitting), attempt: feed.cardSubmissions.get(question.card.id)?.request,
       respond: input => submitCardResponse(feed, input, async request => {
         requests.push(request);
         if (requests.length === 1) throw new TypeError("Connection lost");
@@ -583,10 +635,13 @@ test("a Bot Question form validates answers, filters options, and collapses when
     await setInput(otherInput, "USB");
     await setInput(titleInput, "  ");
     expect(submit()?.disabled).toBe(true);
+    expect(titleInput.getAttribute("aria-invalid")).toBe("true");
+    expect(container.textContent).toContain("Answer “What title?” to continue.");
     await setInput(titleInput, "📝".repeat(1025));
     expect(submit()?.disabled).toBe(true);
     await setInput(titleInput, `Release notes${" ".repeat(1024)}`);
     expect(titleInput.getAttribute("aria-invalid")).toBeNull();
+    expect(container.textContent).not.toContain("Answer “What title?” to continue.");
     expect(submit()?.disabled).toBe(false);
     for (const field of [titleInput, otherInput]) {
       const enter = new browser.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
@@ -1241,8 +1296,8 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome }) => card.kind === "bot_card" && createElement(BotCard, {
             key: card.id, card, messageId, outcome,
-            disabled: Boolean(feed.cardSubmission?.submitting), attempt: feed.cardSubmission?.request,
-            feedback: feed.cardResponseFeedback,
+            disabled: Boolean(feed.cardSubmissions.get(card.id)?.submitting), attempt: feed.cardSubmissions.get(card.id)?.request,
+            feedback: feed.cardResponseFeedback.get(card.id),
             respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
           })));
       })))));
@@ -1323,7 +1378,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
         enteredValues: { ...enteredValues, recipients: { added: ["ops"], removed: ["eng"] } },
         botAuthored: {
           ...botAuthored,
-          prefilledValues: { folder: "Shared inbox", recipients: ["fin"] },
+          prefilledValues: { folder: "Shared inbox", recipients: ["fin", "eng"] },
           fields: {
             ...botAuthored.fields,
             folder: { label: "Destination" },
@@ -1331,6 +1386,14 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
           },
         },
       };
+      const receiptOnly = createConversationFeed();
+      reconcileConversationSnapshot(receiptOnly, messageSnapshot([{ ...response, cardResponse: storedResponse }]));
+      const history = conversationMarkup(receiptOnly);
+      expect(history.match(/aria-label="User message"/g)).toHaveLength(1);
+      expect(history).toContain(label);
+      expect(history).toContain("Kept Shared inbox");
+      expect(history).toContain("Kept Finance, Added Operations, Removed Engineering");
+      expect(history).not.toContain(answer.text);
       for (const [outcome, state] of [
         ["pending", "Pending"], ["skipped", "Skipped"], [storedResponse, "Answered"],
       ] as const) {
@@ -1347,7 +1410,7 @@ test.each(botCardVectors)("Bot Card catalog classifies $name in the Conversation
           expect(degraded?.textContent).toContain("Save a copy");
           const fields = [...degraded!.querySelectorAll("dl > div")];
           expect(fields.find(field => field.querySelector("dt")?.textContent === "Destination")
-            ?.querySelector("dd")?.textContent).toBe("Shared inbox");
+            ?.querySelector("dd")?.textContent).toBe("Kept Shared inbox");
           expect(fields.find(field => field.querySelector("dt")?.textContent === "Recipients")
             ?.querySelector("dd")?.textContent).toBe("Kept Finance, Added Operations, Removed Engineering");
         }

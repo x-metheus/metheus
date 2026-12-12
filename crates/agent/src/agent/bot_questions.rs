@@ -17,7 +17,7 @@ pub(super) fn register(app: &mut App) {
         .push(ASK_QUESTION);
     app.add_open_tool(
         ASK_QUESTION,
-        "Ask a Bot Question. Keep questions and options few. Each question has id, prompt, kind (single, multiple, text), and optional required (default true). For choices, provide options [{id, label}] and optionally other: true. IDs are unique across the card.",
+        "Ask related questions together. Use separate calls for independent decisions. Set blocking to false if work can continue without an answer (default true). Keep questions and options few. Each question has id, prompt, kind (single, multiple, text), and optional required (default true). For choices, provide options [{id, label}] and optionally other: true. IDs are unique across the card.",
         ToolOptions::default(),
         stage_question,
     )
@@ -27,6 +27,7 @@ pub(super) fn register(app: &mut App) {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct QuestionArgs {
+    blocking: Option<bool>,
     // Keep the common tool schema compact. Decode and validate the full question in Rust.
     #[schemars(with = "Vec<serde_json::Value>")]
     questions: Vec<Question>,
@@ -48,6 +49,7 @@ fn stage_question(
     {
         return;
     }
+    let blocking = called.args.blocking.unwrap_or(true);
     let staged = (|| {
         let turn = calls
             .get(call)
@@ -63,7 +65,12 @@ fn stage_question(
         }
         let result = staged.and_then(|(index, form)| {
             let id = Uuid::new_v4();
-            StagedReply::stage_card(world, agent, index, CardPart::Question { id, form })?;
+            StagedReply::stage_card(
+                world,
+                agent,
+                index,
+                CardPart::Question { id, blocking, form },
+            )?;
             Ok(id)
         });
         let result = match result {
