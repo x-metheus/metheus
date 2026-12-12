@@ -154,6 +154,132 @@ async fn a_workspace_read_does_not_authorize_a_browser_form_transfer() {
 }
 
 #[tokio::test]
+async fn a_text_model_needs_separate_approval_for_public_text_and_signed_in_project_uploads() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("executor.sock");
+    let executor = Executor::start(&socket);
+    *executor.reply.lock().unwrap() = json!({"status":"available", "screen":"active", "revision":Uuid::new_v4(), "browser_actions":true});
+    access(&socket, Some(&executor)).await;
+}
+
+async fn access(socket: &Path, executor: Option<&Executor>) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let daemon = text_browser(&directory, &provider, socket).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "Read the public notice on the Bot Computer, then upload projects/demo/docs/invoice.txt for demo to orders after approval.")
+            .await,
+    );
+    let base = "http://127.0.0.1:8703";
+    let url = format!("{base}/orders");
+    let upload = "bot_computer_browser_upload";
+    let path = "projects/demo/docs/invoice.txt";
+    let mut page = json!(Uuid::new_v4());
+    let mut element = json!(Uuid::new_v4());
+    let mut call = provider.next().await;
+    for (index, name) in [OPEN, READ, OPEN, OPEN, READ, upload, READ, upload]
+        .into_iter()
+        .enumerate()
+    {
+        let mut document =
+            json!({"page":page,"url":url,"account":"demo","identity_path":"/settings"});
+        let (args, output) = match index {
+            0 | 2 | 3 => {
+                let route = match index {
+                    0 => "notice",
+                    2 => "auth/demo",
+                    _ => "orders",
+                };
+                let target = format!("{base}/{route}");
+                (
+                    json!({"url":target}),
+                    json!({"page":Uuid::new_v4(),"url":target}),
+                )
+            }
+            1 => (
+                json!({"page":page,"url":format!("{base}/notice")}),
+                json!({"text":"Public notice", "elements":[]}),
+            ),
+            4 | 6 => (
+                document,
+                json!({"text":if index == 4 {"Contact demo"} else {"Invoice 14"}, "elements":[{"kind":"file","label":"","element":Uuid::new_v4()}]}),
+            ),
+            _ => {
+                document["element"] = element.clone();
+                document["path"] = json!(path);
+                (document, json!({"effect":"verified"}))
+            }
+        };
+        if let Some(executor) = executor {
+            executor.reply.lock().unwrap()["web"] = output;
+        }
+        if matches!(index, 0 | 1 | 5) {
+            call = load_native(&mut provider, call, name).await;
+        }
+        crate::host_tools::tool(call, index, name, args).await;
+        let decision = if index == 7 { "deny" } else { "approve" };
+        let event = tokio::select! {
+            event = decide(&daemon, id, &mut events, name, decision) => event,
+            response = provider.next() => panic!("{name} continued without approval: {}", response.last_message()),
+        };
+        call = provider.next().await;
+        let result = latest_result(&call);
+        let field =
+            || serde_json::from_str::<Value>(result).unwrap_or_else(|_| panic!("{name}: {result}"));
+        let operation = event["operation"].as_str().unwrap();
+        match index {
+            0 | 2 | 3 => page = field()["page"].clone(),
+            1 => {
+                assert!(operation.contains("anonymous"), "{event}");
+                assert!(result.contains("Public notice"), "{result}");
+            }
+            4 | 6 => {
+                if index == 6 {
+                    assert!(result.contains("Invoice 14"), "{result}");
+                }
+                element = field()["elements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["kind"] == "file")
+                    .unwrap()["element"]
+                    .clone()
+            }
+            _ => {
+                assert!(
+                    operation.contains(path) && operation.contains(&url),
+                    "{event}"
+                );
+                if index == 7 {
+                    assert!(result.contains("denied"), "{result}");
+                } else {
+                    assert_eq!(field()["effect"], "verified");
+                }
+            }
+        }
+    }
+    if let Some(executor) = executor {
+        assert_eq!(
+            executor
+                .actions
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|op| op["op"] == "web_upload")
+                .count(),
+            1
+        );
+    }
+    chat_reply(call, &mut stream, "The site received the invoice.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_text_model_returns_an_inspected_download_to_the_paired_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("executor.sock");
@@ -166,23 +292,28 @@ async fn a_text_model_returns_an_inspected_download_to_the_paired_conversation()
 #[ignore = "run test_browser_actions.py CONTAINER --conversation against the offline fixture"]
 async fn linux_browser_download() {
     let socket = std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap();
+    access(Path::new(&socket), None).await;
     download(Path::new(&socket), None).await;
 }
 
-async fn download(socket: &Path, executor: Option<&Executor>) {
-    use crate::host_tools::tool;
-    let directory = tempfile::tempdir().unwrap();
+async fn text_browser(directory: &tempfile::TempDir, provider: &Provider, socket: &Path) -> Daemon {
     let db = directory
         .path()
         .join("conversation/.metheus/metheus.sqlite3");
-    let mut provider = Provider::start().await;
-    let mut command = Daemon::command(&db, &provider);
+    let mut command = Daemon::command(&db, provider);
     command
         .env("METHEUS_AGENT_MODEL", "gpt-4-0125-preview")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_BOT_COMPUTER", "official")
         .env("METHEUS_BOT_COMPUTER_SOCKET", socket);
-    let daemon = Daemon::launch(command).await;
+    Daemon::launch(command).await
+}
+
+async fn download(socket: &Path, executor: Option<&Executor>) {
+    use crate::host_tools::tool;
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let daemon = text_browser(&directory, &provider, socket).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);

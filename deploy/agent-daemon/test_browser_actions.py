@@ -15,6 +15,17 @@ BASE = 'http://127.0.0.1:8703'
 
 BARRIER = '''
 import select
+from pathlib import Path
+project = Path('projects/demo')
+project.mkdir(parents=True)
+(project / 'docs').mkdir()
+(project / 'docs/invoice.txt').write_text('Invoice 14')
+(project / 'link').symlink_to('docs/invoice.txt')
+(project / 'folder').symlink_to('docs')
+(project / 'private').write_text('private')
+(project / 'alias').hardlink_to(project / 'private')
+(project / '.hidden').write_text('private')
+(project / 'oversized').write_bytes(b'x' * (1024 * 1024 + 1))
 entered = threading.Event()
 clicking = threading.Event()
 armed = threading.Event()
@@ -33,8 +44,12 @@ class HeldSite(BrowserSite):
         if self.path == '/wait':
             entered.set()
             self.wait_for_cancel()
+        elif self.path == '/static-name':
+            self.reply('demo')
         elif self.path == '/before-click':
-            if armed.is_set():
+            if not self.signed_in():
+                self.reply('guest')
+            elif armed.is_set():
                 clicking.set()
                 self.wait_for_cancel()
             else:
@@ -52,6 +67,21 @@ class HeldSite(BrowserSite):
         elif self.path.startswith('/download/'):
             downloads.append(self.path)
             super().do_GET()
+        elif self.path in ('/settings', '/orders', '/profile', '/ambiguous', '/mention'):
+            user = 'demo' if self.signed_in() else 'switched' if self.headers.get('Cookie') == 'session=switch' else ''
+            if self.path == '/profile':
+                user = 'demo'
+            marker = f'<meta name="user-login" content="{user}">' if user else ''
+            if self.path == '/ambiguous':
+                marker += '<span id="account-email">another</span>'
+            if self.path == '/mention':
+                marker = ''
+            self.reply(marker + '<p>Contact demo</p><input name="reference"><input type="file" '
+                       'onchange="this.files[0].text().then(s=>document.body.append(s))">', content_type='text/html')
+        elif self.path == '/notice':
+            body = 'private inbox' if self.headers.get('Cookie') else 'Public notice'
+            self.reply('<p>' + body + '</p><button>Send</button><script>document.body.append("session data")</script>',
+                       content_type='text/html')
         elif self.path == '/report':
             self.reply('<a href="/download/A">Report</a>', 'session=fixture', 'text/html')
         elif self.path == '/visual':
@@ -104,6 +134,46 @@ def exercise():
     print('Navigation and page inventory scoped to one Bot')
 
     action(a, 'web_open', url=BASE + '/auth/demo')
+    notice = action(a, 'web_open', url=BASE + '/notice')
+    public = action(a, 'web_read', **notice)
+    assert 'Public notice' in public['text'] and 'private' not in public['text'] and 'session data' not in public['text'], public
+    assert public['elements'] == []
+    assert 'web' not in a.call('web_click', **notice, element=str(uuid.uuid4()))
+    assert 'web' not in a.call('web_read', **notice, account='public')
+    assert 'web' not in b.call('web_read', **notice)
+    assert 'private inbox' in action(a, 'web_read', **notice, account='demo', identity_path='/identity')['text']
+    prompt = action(a, 'web_open', url=BASE + '/verify')
+    assert action(a, 'web_read', **prompt) == {'effect': 'human'}
+    print('Anonymous text without login state or handles, shared login preserved')
+    orders = action(a, 'web_open', url=BASE + '/orders')
+    for path in ('/static-name', '/mention', '/profile', '/ambiguous', '//example.org/settings'):
+        assert action(a, 'web_read', **orders, account='demo', identity_path=path) == {'effect': 'identity_changed'}
+    signed = dict(**orders, account='demo', identity_path='/settings')
+    read = action(a, 'web_read', **signed)
+    assert 'elements' in read, read
+    field = read['elements'][0]
+    assert action(a, 'web_fill', **signed, element=field['element'], text='reference') == {'effect': 'verified'}
+    file = action(a, 'web_read', **signed)['elements'][1]
+    selection = dict(**signed, element=file['element'])
+    for path in ('projects/demo/link', 'projects/demo/folder/invoice.txt', 'projects/demo/alias',
+                 'projects/demo/.hidden', 'projects/demo/oversized', 'projects/demo/../demo/docs/invoice.txt',
+                 'projects//demo/docs/invoice.txt', '/home/desktop/projects/demo/docs/invoice.txt',
+                 '.local/share/metheus/chromium/Local State', f'Downloads/{b.bot}/report.txt'):
+        assert 'web' not in a.call('web_upload', **selection, path=path), path
+    assert action(a, 'web_upload', **selection, path='projects/demo/docs/invoice.txt') == {'effect': 'verified'}
+    read = action(a, 'web_read', **signed)
+    assert 'Invoice 14' in read['text'], read
+    print('Shared project file bytes, rejected links, private, oversized and out-of-scope paths')
+    field = read['elements'][0]
+    unread = action(a, 'web_open', url=BASE + '/orders')
+    action(b, 'web_open', url=BASE + '/auth/switch')
+    assert action(a, 'web_fill', **signed, element=field['element'], text='wrong') == {'effect': 'identity_changed'}
+    assert action(a, 'web_read', **signed) == {'effect': 'identity_changed'}
+    assert action(a, 'web_read', **unread, account='switched', identity_path='/settings') == {'effect': 'identity_changed'}
+    action(b, 'web_open', url=BASE + '/auth/logout')
+    assert action(a, 'web_read', **signed) == {'effect': 'identity_changed'}
+    action(b, 'web_open', url=BASE + '/auth/demo')
+    print('Live HTML account check rejects mentions, static and ambiguous profiles, stale tabs, switch and logout')
     form = action(a, 'web_open', url=BASE + '/A')
     account = dict(account='demo', identity_path='/identity')
     read = action(a, 'web_read', **form, **account)

@@ -18,24 +18,84 @@ OPERATIONS = {'web_open': {'url'}, 'web_pages': set(), 'web_read': PAGE,
 
 # Only these fixed functions run, in a Chromium isolated world. Neither a page
 # nor a caller supplies code, a selector, a session or a debugging target.
-IDENTITY = '''async function(path, account) {
+HUMAN = '''
+    const challenge = (root, text) => root.querySelector('input[type=password],input[autocomplete=one-time-code],iframe[src*=captcha i]') ||
+        /captcha|verify you are human|人机验证|验证码/i.test(text) ||
+        (!text.trim() && root.querySelector('canvas, video, img:not([alt]), iframe'));
+    const body = document.body?.innerText || '';
+    const needsHuman = challenge(document, body);
+'''
+
+# One cancellable deadline for all probes. A controlling service worker could
+# synthesize an old response even for a no-store request.
+NETWORK = '''
     const controller = self.metheusAbort = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3200)]);
+    const fetchText = async (url, credentials, guestCheck = false) => {
+        if (navigator.serviceWorker?.controller) throw Error();
+        const response = await fetch(url, {mode:'same-origin', credentials, referrerPolicy:'no-referrer',
+            cache:'no-store', redirect:guestCheck ? 'manual' : 'error', signal});
+        if (guestCheck && (response.type === 'opaqueredirect' || [401,403].includes(response.status))) return null;
+        const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+        if (!response.ok || response.url !== url || !['text/html','text/plain'].includes(type)) throw Error();
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let source = '', size = 0;
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            if ((size += value.length) > 1048576) { controller.abort(); throw Error(); }
+            source += decoder.decode(value, {stream:true});
+        }
+        source += decoder.decode();
+        if (navigator.serviceWorker?.controller) throw Error();
+        const template = document.createElement('template');
+        if (type === 'text/html') template.innerHTML = source;
+        return {type, source, root:template.content};
+    };
+'''
+
+# Re-request the approved resource without credentials. Never derive anonymous
+# output from a potentially signed-in DOM or give it actionable handles.
+ANONYMOUS = '''async function(url) {''' + HUMAN + NETWORK + '''
+    const stop = {effect:'human'};
     try {
-        const response = await fetch(path, {mode:'same-origin', credentials:'same-origin',
-            cache:'no-store', redirect:'error',
-            signal:AbortSignal.any([controller.signal, AbortSignal.timeout(3200)])});
-        return response.ok && response.headers.get('content-type')?.startsWith('text/plain') &&
-            (await response.text()).trim() === account;
-    } catch { return false; }
+        if (needsHuman || location.href !== url) return stop;
+        let {type, source, root} = await fetchText(url, 'omit');
+        if (location.href !== url || challenge(document, document.body.innerText)) return stop;
+        if (type === 'text/html') {
+            for (const n of root.querySelectorAll('script,style,template,noscript,[hidden],textarea,select')) n.remove();
+            for (const n of root.querySelectorAll('p,div,li,br,h1,h2,h3,tr,button')) n.after('\\n');
+            source = root.textContent;
+        }
+        if (!source.trim() || challenge(root, source)) return stop;
+        return {text:source.trim().slice(0,8000), elements:[]};
+    } catch { return stop; }
     finally { self.metheusAbort = null; }
 }'''
 
-HUMAN = '''
-    const body = document.body?.innerText || '';
-    const needsHuman = document.querySelector('input[type=password],input[autocomplete=one-time-code],iframe[src*=captcha i]') ||
-        /captcha|verify you are human|人机验证|验证码/i.test(body) ||
-        (!body.trim() && document.querySelector('canvas, video, img:not([alt]), iframe'));
-'''
+# HTML must identify the current account both on this document and in a
+# fresh credentialed response. A public profile can show the same name to
+# everyone, so compare a credential-free request to the same path as well.
+IDENTITY = '''async function(path, account) {''' + HUMAN + NETWORK + '''
+    const markers = root => Array.from(root.querySelectorAll(
+        'meta[name="user-login"],meta[name="current-user"],[data-current-user],#account-email,#current-user'
+    ), n => (n.localName === 'meta' ? n.content : n.getAttribute('data-current-user') ?? n.textContent).trim());
+    const matches = root => {
+        const ids = markers(root);
+        return ids.length > 0 && ids.every(id => id === account);
+    };
+    try {
+        const url = new URL(path, location.origin).href;
+        const guest = await fetchText(url, 'omit', true);
+        if (guest && (guest.source.trim() === account || markers(guest.root).some(Boolean))) return false;
+        const live = await fetchText(url, 'same-origin');
+        if (live.type === 'text/plain') return live.source.trim() === account;
+        for (const n of live.root.querySelectorAll('script,style,template')) n.remove();
+        return matches(live.root) && !challenge(live.root, live.root.textContent) && matches(document);
+    } catch { return false; }
+    finally { self.metheusAbort = null; }
+}'''
 
 READ = '''function(snapshot) {''' + HUMAN + '''
     if (needsHuman) return {effect:'human'};
@@ -82,18 +142,23 @@ ACT = '''function(snapshot, index, op, value) {''' + HUMAN + '''
 
 
 def upload(bot, path):
-    # Pin the file under this Bot's Downloads directory. Hand Chromium only
-    # bounded bytes so a later symlink swap cannot change the selected file.
-    name = Path(path).name
-    if not name or name in ('.', '..') or path != f'Downloads/{bot}/{name}':
+    # Pin every directory relative to HOME, then give Chromium bounded bytes
+    # so a later symlink swap cannot change the approved file.
+    parts = path.split('/')
+    project = len(parts) >= 3 and parts[0] == 'projects'
+    download = len(parts) == 3 and parts[:2] == ['Downloads', bot]
+    if (not (project or download) or len(path.encode()) > 1024 or '\\' in path or ':' in path
+            or any(not part or part.startswith('.') for part in parts)
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)):
         raise ValueError('Invalid upload')
     directory = os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(Path.home(), directory)
     try:
-        for part in ('Downloads', bot):
+        for part in parts[:-1]:
             child = os.open(part, directory, dir_fd=fd)
             os.close(fd)
             fd = child
+        name = parts[-1]
         file = os.open(name, os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         with os.fdopen(file, 'rb') as source:
             info = os.fstat(file)
@@ -158,21 +223,24 @@ class Attempt:
         self.check()
         return await self.page.call('Page.navigate', url=self.args['url'])
 
+    async def probe(self, function, *args):
+        # Leave the probe registered on cancellation so the takeover barrier
+        # can stop the renderer's fetch as well as the Python waiter.
+        self.page.identity_probe = self.world
+        result = await self.invoke(function, *args)
+        self.page.identity_probe = None
+        return result
+
     async def identify(self):
         path, account = self.args['identity_path'], self.args['account']
         if (not path.startswith('/') or path.startswith('//') or '\\' in path or len(path) > 512
-                or not account.strip() or len(account) > 256 or account.lower() in ('guest', 'anonymous')):
+                or not account.strip() or len(account) > 256 or account.lower() in ('guest', 'anonymous', 'public')):
             return False
         # A login change elsewhere does not refresh an already-rendered page.
         # Do not let a new expected account relabel that old document.
         if self.page.identity not in (None, (path, account)):
             return False
-        # Leave the probe registered on cancellation so the takeover barrier
-        # can stop the renderer's fetch as well as the Python waiter.
-        self.page.identity_probe = self.world
-        verified = await self.invoke(IDENTITY, path, account)
-        self.page.identity_probe = None
-        if not verified:
+        if not await self.probe(IDENTITY, path, account):
             return False
         self.page.identity = (path, account)
         return True
@@ -199,6 +267,9 @@ class Attempt:
         if not page.action_world or page.action_world['id'] != world['executionContextId']:
             raise OSError('Document replaced')
         self.world = page.action_world['uniqueId']
+        if self.args['op'] == 'web_read' and 'account' not in self.args:
+            page.selection = None
+            return await self.probe(ANONYMOUS, self.args['url'])
         value = self.args.get('text')
         if value is not None and len(value) > 4096:
             raise ValueError('Input too long')
@@ -249,7 +320,8 @@ class Attempt:
 
 async def dispatch(screen, message, reader):
     op = message['op']
-    if set(message) != COMMON | OPERATIONS[op] or not all(isinstance(message[k], str) for k in OPERATIONS[op]):
+    fields = {'page', 'url'} if op == 'web_read' and 'account' not in message else OPERATIONS[op]
+    if set(message) != COMMON | fields or not all(isinstance(message[k], str) for k in fields):
         raise ValueError('Invalid browser operation')
     attempt = Attempt(screen, message, reader)
     async with screen.lock:

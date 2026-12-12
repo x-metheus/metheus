@@ -13,6 +13,14 @@ pub struct Document {
     pub identity_path: String,
 }
 
+/// Only a signed-in read may yield controls for a subsequent action.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Inspection {
+    Anonymous { page: Uuid, url: String },
+    SignedIn(Document),
+}
+
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Action {
@@ -20,7 +28,7 @@ pub enum Action {
     WebOpen {
         url: String,
     },
-    WebRead(Document),
+    WebRead(Inspection),
     WebClick {
         #[serde(flatten)]
         document: Document,
@@ -115,8 +123,10 @@ impl BotComputer {
         match (action, &output) {
             (Action::WebPages, Output::Pages { pages }) if pages.len() <= 64 => Some(output),
             (Action::WebOpen { .. }, Output::Open(_)) => Some(output),
-            (Action::WebRead(_), Output::Read { text, elements })
-                if text.len() <= 32000 && elements.len() <= 64 =>
+            (Action::WebRead(inspection), Output::Read { text, elements })
+                if text.len() <= 32000
+                    && elements.len() <= 64
+                    && (elements.is_empty() || matches!(inspection, Inspection::SignedIn(_))) =>
             {
                 Some(output)
             }
