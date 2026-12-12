@@ -89,6 +89,8 @@ if operation == "terminal":
                 try:
                     if op == 'windows':
                         result = list(titles())
+                    elif op == 'foreground':
+                        result = foreground()
                     elif op == 'drain':
                         result = drain()
                     else:

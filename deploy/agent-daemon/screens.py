@@ -124,7 +124,7 @@ class Desktop:
             raise
 
     async def display(self, op, text=None, event=None):
-        if op in ('windows', 'drain'):
+        if op in ('windows', 'foreground', 'drain'):
             # The screen lock orders these requests. Reuse the shortcut
             # process's X connection, even under load. Never accept a late
             # focus check from a previous stop attempt.
@@ -254,13 +254,14 @@ class Desktop:
         if await self.shortcuts.stdout.readline() != b'ready\n':
             raise OSError('Terminal unavailable')
 
-    async def stop_terminal(self):
+    async def verify_terminal(self, *, reset):
         # A normal shell exit has already reaped its descendants. Closing the
         # terminal does not invalidate other windows on this desktop.
         if self.terminal.returncode == 0:
             return
         # A late acknowledgement after a timeout cannot satisfy a retry.
-        challenge = secrets.token_hex(16).encode() + b'\n'
+        operation = b'R' if reset else b'?'
+        challenge = operation + secrets.token_hex(16).encode() + b'\n'
         self.terminal.stdin.write(challenge)
         await self.terminal.stdin.drain()
         while (reply := await self.terminal.stdout.readline()) != challenge:
@@ -347,16 +348,12 @@ class Screen:
             self.jobs.discard(worker)
 
     async def stop_work(self, *, reset_terminal):
-        # EOF is idempotent if cancellation and takeover race. A second signal
-        # during interpreter shutdown could destroy a valid cleanup receipt.
-        for worker in self.jobs:
-            worker.stdin.close()
         try:
             # Leave time for the focus and input checks within the daemon's
             # stop deadline. The supervisors continue cleanup after timeout.
             async with asyncio.timeout(.65):
-                if self.desktop and reset_terminal:
-                    await self.desktop.stop_terminal()
+                if self.desktop:
+                    await self.desktop.verify_terminal(reset=reset_terminal)
                 for worker in list(self.jobs):
                     if await worker.wait() != 0:
                         self.cleanup_uncertain = True
@@ -471,9 +468,22 @@ class Screen:
                 reset_terminal = stopping or not self.controlled
                 self.paused = True
                 self.pool.cancel(self)
-                await self.revoke_viewers()
                 self.controlled = False
                 self.revision = revision
+                # EOF is idempotent if cancellation and Takeover race. Signal
+                # workers before waiting for the display or capture processes.
+                for worker in self.jobs:
+                    worker.stdin.close()
+                # Closing a program launched from Bash can put the terminal
+                # under the user's cursor. Still stop work if focus is unknown.
+                original_target = None
+                if self.desktop and stopping:
+                    try:
+                        async with asyncio.timeout(.1):
+                            original_target = await self.desktop.display('foreground')
+                    except (OSError, ValueError):
+                        pass
+                await self.revoke_viewers()
                 # A work lease needs independent confirmation from its owner.
                 if not await self.stop_work(reset_terminal=reset_terminal):
                     return dict(UNAVAILABLE, reason='stop_unconfirmed')
@@ -494,6 +504,8 @@ class Screen:
                     return UNAVAILABLE
                 if self.leases:
                     return UNAVAILABLE
+                if stopping and (not original_target or original_target != await self.desktop.display('foreground')):
+                    return dict(UNAVAILABLE, reason='stop_unconfirmed')
                 if browser and not browser.lost:
                     browser.blocked = False
                 if stopping:
@@ -679,7 +691,15 @@ async def serve(listener, *, clock=None):
 
     async with await asyncio.start_unix_server(handle, sock=listener, limit=512 * 1024) as server:
         if '--shutdown-on-eof' not in sys.argv:
-            await server.serve_forever()
+            try:
+                await server.serve_forever()
+            finally:
+                # A paused screen refuses client close requests. The embedded
+                # executor still owns those terminals until server shutdown.
+                for screen in tuple(screens.values()):
+                    async with screen.lock:
+                        if screen.desktop:
+                            await screen.close('lost')
         shutdown = asyncio.Event()
         loop = asyncio.get_running_loop()
         loop.add_reader(0, shutdown.set)

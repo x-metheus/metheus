@@ -97,6 +97,73 @@ PY'''
                     break
         self.assertEqual((await self.request(bot))['screen'], 'active')
 
+    async def wait_for_window(self, env, title):
+        async with asyncio.timeout(5):
+            while True:
+                query = await asyncio.create_subprocess_exec(
+                    'xdotool', 'getactivewindow', 'getwindowname', env=os.environ | env,
+                    stdout=asyncio.subprocess.PIPE)
+                output, _ = await query.communicate()
+                if output.strip() == title.encode():
+                    return
+                await asyncio.sleep(.02)
+
+    async def test_takeover_cannot_redirect_input_when_cleanup_closes_a_window(self):
+        await self.start()
+        before = terminals()
+        bot = identifier()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        command = "/usr/bin/python3 -Ic 'import tkinter as t; root=t.Tk(); root.title(\"Sign in\"); root.mainloop()'\n"
+        process = await asyncio.create_subprocess_exec('xdotool', 'type', '--delay', '1', command,
+                                                       env=os.environ | env)
+        self.assertEqual(await process.wait(), 0)
+        await self.wait_for_window(env, 'Sign in')
+        control = identifier()
+        result = await self.request(bot, 'stop', revision, next_revision=control)
+        await self.wait_for_window(env, 'Terminal')
+        self.assertEqual(result.get('reason'), 'stop_unconfirmed', result)
+        self.assertEqual((await self.request(bot))['status'], 'paused')
+        refused = await self.request(bot, 'input', control, text='wrong window')
+        self.assertEqual(refused['status'], 'temporarily_unavailable')
+        retry = await self.request(bot, 'stop', control, next_revision=identifier())
+        self.assertEqual(retry['status'], 'stopped')
+
+    async def test_handback_requires_a_responsive_terminal_supervisor(self):
+        await self.start()
+        before = terminals()
+        bot = identifier()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        control = identifier()
+        stopped = await self.request(bot, 'stop', revision, next_revision=control)
+        self.assertEqual(stopped['status'], 'stopped')
+        path = Path('supervisor')
+        self.addCleanup(path.unlink, missing_ok=True)
+        result = await self.request(bot, 'input', control, text='echo $PPID > supervisor\n')
+        self.assertEqual(result['status'], 'delivered')
+        async with asyncio.timeout(5):
+            while not path.exists() or not path.read_text():
+                await asyncio.sleep(.01)
+        # A different focused window must not mask a terminal failure.
+        app = await asyncio.create_subprocess_exec(
+            '/usr/bin/python3', '-Ic', 'import tkinter as t; root=t.Tk(); root.title("Other"); root.mainloop()',
+            env=os.environ | env)
+        self.addAsyncCleanup(app.wait)
+        self.addCleanup(app.terminate)
+        await self.wait_for_window(env, 'Other')
+        supervisor = int(path.read_text())
+        os.kill(supervisor, signal.SIGKILL)
+        async with asyncio.timeout(3):
+            while Path(f'/proc/{supervisor}').exists():
+                await asyncio.sleep(.01)
+        after = identifier()
+        result = await self.request(bot, 'resume', control, next_revision=after)
+        self.assertEqual(result.get('reason'), 'stop_unconfirmed', result)
+        self.assertEqual((await self.request(bot))['status'], 'paused')
+        command = await self.request(bot, 'shell', after, command='echo wrong')
+        self.assertEqual(command['status'], 'temporarily_unavailable')
+
     async def test_unresponsive_terminal_keeps_the_screen_paused_until_verified_retry(self):
         await self.start()
         before = terminals()
