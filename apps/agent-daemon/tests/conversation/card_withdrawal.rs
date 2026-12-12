@@ -94,6 +94,159 @@ async fn withdrawal_replaces_the_surface_and_closes_requests_without_a_blank_rep
 }
 
 #[tokio::test]
+async fn withdrawal_checks_scope_revision_and_reason_and_discards_failed_or_interrupted_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("scope/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Show the status.").await);
+    provider.next().await.tools(&[("status", "show_card", json!({
+        "components":[{"id":"root","component":"Text","properties":{"text":{"@path":"/state"}}}],
+        "summary":"Waiting.","data":{"state":"Waiting"}
+    }))]).await;
+    provider.next().await.finish().await;
+    let original = reply.expect("committed").await;
+    let card = &original["cards"][0]["id"];
+    let other = daemon.create(&client).await;
+    let mut foreign = ReplyStream::new(daemon.send(&client, bot_id(&other), "Withdraw.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("foreign", "show_card", withdraw(card))])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "foreign", "unavailable");
+    super::chat_reply(call, &mut foreign, "Unavailable.").await;
+
+    let mut refresh = ReplyStream::new(daemon.send(&client, id, "Refresh.").await);
+    let update = json!({"card_id":card,"base_revision":1,"summary":"Ready.","components":[],"data":{},"updates":[{"path":"/state","value":"Ready"}]});
+    provider
+        .next()
+        .await
+        .tools(&[("update", "show_card", update.clone())])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "update", "staged");
+    call.tools(&[("conflicting", "show_card", withdraw(card))])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "conflicting", "conflict");
+    super::chat_reply(call, &mut refresh, "Ready.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let live = &message_item(&snapshot, &original)["message"]["cards"][0];
+    assert_eq!(live["revision"], 2);
+
+    let mut failed = ReplyStream::new(daemon.send(&client, id, "Withdraw.").await);
+    let mut valid = withdraw(card);
+    valid["base_revision"] = json!(2);
+    let mut mixed = update;
+    mixed["withdraw_reason"] = json!("Cancel.");
+    provider
+        .next()
+        .await
+        .tools(&[
+            (
+                "blank",
+                "show_card",
+                json!({"card_id":card,"base_revision":2,"withdraw_reason":"  "}),
+            ),
+            (
+                "missing",
+                "show_card",
+                json!({"card_id":card,"withdraw_reason":"Cancel."}),
+            ),
+            ("mixed", "show_card", mixed),
+            ("stale", "show_card", withdraw(card)),
+        ])
+        .await;
+    let call = provider.next().await;
+    for (name, expected) in [
+        ("blank", "reason"),
+        ("missing", "base_revision"),
+        ("mixed", "only"),
+        ("stale", "conflict"),
+    ] {
+        expect_tool_result(&call, name, expected);
+    }
+    call.tools(&[("guess", "show_card", valid.clone())]).await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "guess", "recall");
+    call.tools(&[("read", "recall", json!({"card_id":card}))])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(result(&call, "read")["card"], *live);
+    call.tools(&[("failed", "show_card", valid.clone())]).await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "failed", "staged");
+    call.text("Unfinished").await;
+    failed.expect("fragment").await;
+    drop(call);
+    assert_eq!(
+        failed.expect("error").await["code"],
+        "turn_stream_truncated"
+    );
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(
+        message_item(&snapshot, &original)["message"]["cards"][0],
+        *live
+    );
+    let _pending = daemon.send(&client, id, "Try again.").await;
+    provider
+        .next()
+        .await
+        .tools(&[("interrupted", "show_card", valid.clone())])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "interrupted", "staged");
+    daemon.stop().await;
+    drop(call);
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(
+        message_item(&snapshot, &original)["message"]["cards"][0],
+        *live
+    );
+    let mut retry = ReplyStream::new(daemon.send(&client, id, "Withdraw the report now.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("withdraw", "show_card", valid)])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "withdraw", "staged");
+    call.finish().await;
+    retry.expect("settled").await;
+    let mut history = ReplyStream::new(daemon.send(&client, id, "Review every revision.").await);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("first", "recall", json!({"card_id":card,"revision":1})),
+            ("second", "recall", json!({"card_id":card,"revision":2})),
+            ("final", "recall", json!({"card_id":card,"revision":3})),
+            (
+                "again",
+                "show_card",
+                json!({"card_id":card,"base_revision":3,"withdraw_reason":"Replace the reason."}),
+            ),
+        ])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(result(&call, "first")["card"], original["cards"][0]);
+    assert_eq!(result(&call, "second")["card"], *live);
+    assert_eq!(
+        result(&call, "final")["card"]["reason"],
+        "Release canceled."
+    );
+    expect_tool_result(&call, "again", "withdrawn");
+    super::chat_reply(call, &mut history, "Waiting, ready, then canceled.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn answer_during_withdrawal_keeps_its_work_receipt_and_keyed_history_after_reconnect() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("race/.metheus/metheus.sqlite3");
