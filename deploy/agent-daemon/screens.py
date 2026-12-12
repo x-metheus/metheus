@@ -506,12 +506,25 @@ class Screen:
     async def shortcuts(self, desktop):
         while await desktop.shortcuts.stdout.readline():
             revision = self.revision
+            # The controller still has to release Ctrl+Alt+B. Starting the
+            # shared headless process and checking its sandbox can outlast
+            # the input deadline. Neither step needs this desktop's lock.
+            unavailable = False
+            if self.desktop is desktop and self.controlled and not self.fencing:
+                try:
+                    await CHROMIUM.start()
+                except (OSError, ValueError):
+                    unavailable = True
+            # Only the original grant may map a window or an error dialog.
             async with self.lock:
                 if self.desktop is not desktop or self.fencing or revision != self.revision:
                     continue
                 if self.paused and not self.controlled:
                     continue
                 try:
+                    if unavailable:
+                        self.browser_view().unavailable = True
+                        raise OSError('Browser unavailable')
                     await self.open_browser('about:blank')
                 except OSError:
                     if not self.fencing:
@@ -519,14 +532,17 @@ class Screen:
                 finally:
                     self.pool.activity(self)
 
+    def browser_view(self):
+        if not self.desktop.browser:
+            self.desktop.browser = BrowserView(CHROMIUM, self.desktop, self.bot, lambda: self.pool.activity(self))
+        return self.desktop.browser
+
     async def open_browser(self, url):
         desktop = self.desktop
         if desktop.browser and desktop.browser.lost:
             await desktop.browser.close()
             desktop.browser = None
-        if not desktop.browser:
-            desktop.browser = BrowserView(CHROMIUM, desktop, self.bot, lambda: self.pool.activity(self))
-        return await desktop.browser.open(url)
+        return await self.browser_view().open(url)
 
     def status(self, **fields):
         if self.desktop and self.desktop.browser:

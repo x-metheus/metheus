@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 import zipfile
 
@@ -408,6 +409,43 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         self.assertEqual((await self.request(bot))['screen'], 'active')
         self.clock.advance(1)
         await self.wait_screen(bot, 'idle')
+
+    async def test_browser_start_does_not_hold_keys_or_outlive_its_grant(self):
+        await self.start()
+        bot, controlled, resumed = identifier(), identifier(), identifier()
+        stopped = await self.request(bot, 'stop', await self.open(bot), next_revision=controlled)
+        self.assertEqual(stopped['status'], 'stopped')
+        starting, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def cold_start():
+            starting.set()
+            await release.wait()
+            finished.set()
+            raise OSError('Sandbox unavailable')
+
+        async def key(code, pressed):
+            event = dict(kind='key', code=code, pressed=pressed)
+            reply = await self.request(bot, 'input', controlled, event=event)
+            self.assertEqual(reply['status'], 'delivered')
+
+        with patch.object(screens.CHROMIUM, 'start', cold_start):
+            chord = ('ControlLeft', 'AltLeft', 'KeyB')
+            for code in chord:
+                await key(code, True)
+            await asyncio.wait_for(starting.wait(), 2)
+            try:
+                async with asyncio.timeout(2):
+                    for code in reversed(chord):
+                        await key(code, False)
+                    reply = await self.request(bot, 'resume', controlled, next_revision=resumed)
+                    self.assertEqual(reply['status'], 'available')
+            finally:
+                release.set()
+            await asyncio.wait_for(finished.wait(), 2)
+            # Neither a late window nor an error dialog belongs to this grant.
+            reply = await self.request(bot, 'windows', resumed)
+            self.assertNotIn('browser', reply)
+            self.assertEqual(reply['windows'], ['Terminal'])
 
     async def test_takeover_and_pending_handback(self):
         await self.start(idle_seconds=12)
