@@ -1,10 +1,11 @@
 """Drive a disposable Linux executor with real X input and a loopback-only site."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -41,6 +42,8 @@ class BrowserSite(Site):
             side = self.path[-1]
             color = '#bb3311' if side == 'A' else '#1177aa'
             self.reply(f'''<body bgcolor="{color}"><input style="width:240px;height:100px" id="field">
+                <button style="position:absolute;top:150px;left:8px;width:160px;height:80px"
+                    onclick="document.title=prompt('Code')">Dialog</button>
                 <script>let wheel = 0;
                 function report() {{document.title = '{side} ' + field.value + ' ' + wheel}}
                 field.oninput = report;
@@ -186,10 +189,8 @@ class Screen:
         wait_for(self.side + ' static first frame', lambda: run(self.env, 'python3', '-I', '-c', PIXEL) == color)
 
 
-def human_input(screen):
+def human_input(screen, both):
     side = screen.side
-    assert screen.call('browser', url=BASE + '/control/' + side)['browser'] == 'active'
-    screen.frame()
     revision = str(uuid.uuid4())
     assert screen.call('stop', next_revision=revision)['status'] == 'stopped'
     screen.revision = revision
@@ -209,14 +210,31 @@ def human_input(screen):
     text = side + '中文测试English'
     assert screen.call('input', text=text)['status'] == 'delivered'
     event('wheel', dx=0, dy=-1, **point)
-    print('Chromium input result', side, title())
     wait_for('own input and wheel on ' + side, lambda: title().startswith(side + ' ' + text + ' -1'))
-    event('key', code='ShiftLeft', pressed=True)
-    event('button', button=1, pressed=True, **point)
-    fresh = str(uuid.uuid4())
-    assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
-    assert screen.call('input', text='stale')['status'] == 'temporarily_unavailable'
-    assert screen.call('resume', revision=fresh, next_revision=str(uuid.uuid4()))['status'] == 'available'
+    for disconnected in 'AB':
+        both.wait()
+        if side == disconnected:
+            event('key', code='ShiftLeft', pressed=True)
+            event('button', button=1, pressed=True, **point)
+            fresh = str(uuid.uuid4())
+            assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
+            assert screen.call('input', text='stale')['status'] == 'temporarily_unavailable'
+            screen.revision = fresh
+        both.wait()
+        if side != disconnected:
+            for pressed in (True, False):
+                event('button', button=1, pressed=pressed, x=screen.left + 80, y=screen.top + 190)
+            wait_for('own prompt on ' + side, lambda: title() == 'Site dialog')
+            assert screen.call('input', text='verified' + side)['status'] == 'delivered'
+            for pressed in (True, False):
+                event('key', code='Enter', pressed=pressed)
+            wait_for('own result on ' + side, lambda: title().startswith('verified' + side))
+        both.wait()
+        if side == disconnected:
+            fresh = str(uuid.uuid4())
+            assert screen.call('stop', next_revision=fresh)['status'] == 'stopped'
+            screen.revision = fresh
+    assert screen.call('resume', next_revision=str(uuid.uuid4()))['status'] == 'available'
 
 
 def exercise(mode):
@@ -256,8 +274,17 @@ def exercise(mode):
         return
     b = Screen('B')
     if mode == 'input':
+        for screen in (a, b):
+            opened = screen.call('browser', url=BASE + '/control/' + screen.side)
+            assert opened.get('browser') == 'active', opened
+            screen.frame()
+        both = threading.Barrier(2, timeout=30)
         with ThreadPoolExecutor(2) as pool:
-            list(pool.map(human_input, [a, b]))
+            try:
+                for task in as_completed([pool.submit(human_input, screen, both) for screen in (a, b)]):
+                    task.result()
+            finally:
+                both.abort()
         print('Verified independent Chromium input, shortcuts, wheel, held input release and stale grants')
         return
     assert a.call('browser', revision=b.revision)['status'] == 'temporarily_unavailable'
