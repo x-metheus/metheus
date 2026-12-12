@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use metheus_protocol::bot_card::BotCardComponent;
 use serde_json::Value;
 
 use super::actions::is_response_button;
@@ -64,14 +65,16 @@ fn overlaps(left: &str, right: &str) -> bool {
         .all(|(left, right)| left == right)
 }
 
-fn static_children(component: &Value) -> impl Iterator<Item = &str> {
-    component["children"]
+fn static_children(component: &BotCardComponent) -> impl Iterator<Item = &str> {
+    component
+        .property("children")
         .as_array()
         .into_iter()
         .flatten()
-        .chain(component.get("child"))
+        .chain(component.properties.get("child"))
         .chain(
-            component["tabs"]
+            component
+                .property("tabs")
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -80,14 +83,15 @@ fn static_children(component: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
-fn list_template(component: &Value) -> Option<&Value> {
+fn list_template(component: &BotCardComponent) -> Option<&Value> {
     component
+        .properties
         .get("children")
-        .filter(|children| component["component"] == "List" && children.is_object())
+        .filter(|children| component.component == "List" && children.is_object())
 }
 
 /// Checks for a rendered response button in a card validated at creation.
-pub(super) fn has_rendered_response_button(components: &[Value], data: &Value) -> bool {
+pub(super) fn has_rendered_response_button(components: &[BotCardComponent], data: &Value) -> bool {
     if !components.iter().any(is_response_button) {
         return false;
     }
@@ -101,7 +105,7 @@ pub(super) fn has_rendered_response_button(components: &[Value], data: &Value) -
 
     let mut unvisited: HashMap<_, _> = components
         .iter()
-        .filter_map(|component| Some((component["id"].as_str()?, component)))
+        .map(|component| (component.id.as_str(), component))
         .collect();
     let mut pending = vec!["root"];
     while let Some(id) = pending.pop() {
@@ -158,20 +162,20 @@ impl<'a> Placement<'a> {
 }
 
 pub struct Graph<'a> {
-    components: HashMap<&'a str, &'a Value>,
+    components: HashMap<&'a str, &'a BotCardComponent>,
     templates: HashMap<&'a str, Template<'a>>,
     placements: HashMap<&'a str, Placement<'a>>,
 }
 
 impl<'a> Graph<'a> {
-    pub fn build(components: &'a [Value], data: &'a Value) -> Result<Self, String> {
+    pub fn build(components: &'a [BotCardComponent], data: &'a Value) -> Result<Self, String> {
         let mut graph = Self {
             components: HashMap::with_capacity(components.len()),
             templates: HashMap::new(),
             placements: HashMap::new(),
         };
         for component in components {
-            let id = component["id"].as_str().ok_or("Missing component ID.")?;
+            let id = component.id.as_str();
             graph.components.insert(id, component);
             if let Some(children) = list_template(component) {
                 let child = children
@@ -216,7 +220,7 @@ impl<'a> Graph<'a> {
         graph.place("root", None)?;
         if let Some(id) = components
             .iter()
-            .filter_map(|component| component["id"].as_str())
+            .map(|component| component.id.as_str())
             .find(|id| !graph.placements.contains_key(id))
         {
             return Err(format!(
@@ -343,7 +347,7 @@ mod tests {
             json!({"id": "list", "component": "List", "children": {"componentId": "button", "path": "/mail~1items"}}),
             json!({"id": "button", "component": "Button", "child": "label", "action": {"event": {"name": "archive"}}}),
             json!({"id": "label", "component": "Text", "text": "Archive"}),
-        ];
+        ].map(|component| serde_json::from_value(component).unwrap());
         let empty = json!({"mail/items": []});
         let populated = json!({"mail/items": [{}]});
         assert!(
@@ -355,7 +359,7 @@ mod tests {
             "a populated template renders its button"
         );
 
-        components[0]["children"] = json!(["list", "button"]);
+        components[0].properties["children"] = json!(["list", "button"]);
         assert!(
             has_rendered_response_button(&components, &empty),
             "the button also renders outside the empty template"

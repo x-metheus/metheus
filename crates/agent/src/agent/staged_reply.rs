@@ -177,6 +177,7 @@ pub(super) fn report(
 
 #[cfg(test)]
 mod tests {
+    use metheus_protocol::bot_card::BotCardMessages;
     use rig_core::{completion::CompletionResponse, message::Origin};
     use serde_json::json;
     use uuid::Uuid;
@@ -199,7 +200,16 @@ mod tests {
                 id: Uuid::nil(),
                 summary: "Build summary".into(),
                 catalog_version: 1,
-                messages: [json!({}), json!({}), json!({})],
+                messages: Box::new(BotCardMessages::new(
+                    Uuid::nil(),
+                    "1.0",
+                    "https://metheus.app/bot-card/v1",
+                    vec![
+                        serde_json::from_value(json!({"id": "root", "component": "Divider"}))
+                            .unwrap(),
+                    ],
+                    json!({}),
+                )),
             },
         )
         .unwrap();

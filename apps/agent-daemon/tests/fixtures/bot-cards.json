@@ -65,6 +65,22 @@
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Icon", "properties": { "name": "unknown" } }] }
   },
   {
+    "name": "duplicate component ID",
+    "error": "unique A2UI identifier",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Divider", "properties": {} },
+      { "id": "root", "component": "Text", "properties": { "text": "Second root" } }
+    ] }
+  },
+  {
+    "name": "invalid component ID",
+    "error": "unique A2UI identifier",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Card", "properties": { "child": "1child" } },
+      { "id": "1child", "component": "Divider", "properties": {} }
+    ] }
+  },
+  {
     "name": "missing root",
     "error": "root",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "other", "component": "Divider", "properties": {} }] }
