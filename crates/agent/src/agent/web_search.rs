@@ -15,7 +15,7 @@ use metheus_daemon_core::store::Store;
 use metheus_daemon_core::web_search::{Args, Failure, NAME, execute, search_client, send};
 
 use super::approvals::authorize_attempt;
-use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
+use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::spawn_tool_answer;
 
@@ -43,10 +43,9 @@ pub(crate) fn register(app: &mut App, store: &Store) -> Result<()> {
         },
         called,
     );
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(NAME);
+    super::tool_discovery::Native::shared(NAME, "Search the web")
+        .legacy()
+        .register(app);
     Ok(())
 }
 

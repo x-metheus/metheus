@@ -26,6 +26,7 @@ use super::AbortOnDrop;
 use super::conversation::{BotAgent, ContinueWork, reply_entry_id};
 use super::redirect::SupersededEntries;
 use super::subagent_reports::CommittedReport;
+use super::tool_discovery::Visibility;
 use budget::{input_limit, message_tokens, output_reserve};
 use context::{Memory, Preparation, ReportSets, RequestHistory, WorkWait, observation_section};
 use job::{Job, JobState};
@@ -141,7 +142,15 @@ struct SnapshotRead {
 #[derive(SystemParam)]
 struct PrepareMemory<'w, 's> {
     calls: Query<'w, 's, MemoryRequest, RootCalls>,
-    turns: Query<'w, 's, (&'static Turn, Option<&'static ContinueWork>)>,
+    turns: Query<
+        'w,
+        's,
+        (
+            &'static Turn,
+            Option<&'static ContinueWork>,
+            &'static mut Visibility,
+        ),
+    >,
     bots: Query<'w, 's, (&'static BotAgent, &'static mut LiveSources)>,
     pending_reports:
         Query<'w, 's, (&'static ForAgent, &'static CommittedReport), Without<DeliveredAs>>,
@@ -199,8 +208,8 @@ impl PrepareMemory<'_, '_> {
         else {
             return;
         };
-        let (Ok((turn, continuation)), Ok((&BotAgent(bot), mut sources))) =
-            (turns.get(turn_entity), bots.get_mut(agent))
+        let (Ok((turn, continuation, mut visibility)), Ok((&BotAgent(bot), mut sources))) =
+            (turns.get_mut(turn_entity), bots.get_mut(agent))
         else {
             return;
         };
@@ -320,6 +329,7 @@ impl PrepareMemory<'_, '_> {
             projection
         });
         let fixed = fixed_before_tools + live;
+        visibility.budget(input, fixed);
         let deadline = read
             .as_ref()
             .map(|read| read.deadline)
@@ -467,6 +477,10 @@ impl PrepareMemory<'_, '_> {
     }
 }
 
+pub(super) fn definition_tokens(tool: &str) -> u64 {
+    request_tokens((None, Some(tool)), &[] as &[Arc<Message>], None)
+}
+
 fn prompt_tokens(prompt: &rig_core::completion::SystemPrompt, tools: Option<&str>) -> u64 {
     request_tokens((Some(&prompt.text()), tools), &[] as &[Arc<Message>], None)
 }
@@ -494,7 +508,7 @@ type AdmittedModelCall = (RootCalls, Added<Admitted>);
 fn fit_subagent_tool_context(
     mut calls: Query<(Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest), AdmittedModelCall>,
     bots: Query<(), With<BotAgent>>,
-    turns: Query<&Turn>,
+    mut turns: Query<(&Turn, &mut Visibility)>,
     mut commands: Commands,
 ) {
     for (entity, &ForAgent(agent), &CallOf(turn_entity), Adapted(model), mut call) in &mut calls {
@@ -502,34 +516,31 @@ fn fit_subagent_tool_context(
             continue;
         }
         let (
-            Ok(turn),
+            Ok((turn, mut visibility)),
             ModelRequest {
                 request,
                 prompt: Some(prompt),
                 history: Some(history),
                 ..
             },
-        ) = (turns.get(turn_entity), &mut *call)
+        ) = (turns.get_mut(turn_entity), &mut *call)
         else {
             continue;
         };
         let past = history.start_of(turn.start);
-        if !tool_context::has_results(&history.messages()[past..]) {
-            continue;
-        }
         let reserve = output_reserve(&model.spec, request.max_tokens);
-        Arc::make_mut(request).max_tokens = Some(reserve);
+        let limit = input_limit(&model.spec, reserve);
         let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
             serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
         });
-        if !fit_tool_context(
-            history,
-            past,
-            prompt,
-            tools.as_deref(),
-            input_limit(&model.spec, reserve),
-            |_| false,
-        ) {
+        let fixed = prompt_tokens(prompt, tools.as_deref())
+            + history.messages().iter().map(message_tokens).sum::<u64>();
+        visibility.budget(limit, fixed);
+        if !tool_context::has_results(&history.messages()[past..]) {
+            continue;
+        }
+        Arc::make_mut(request).max_tokens = Some(reserve);
+        if !fit_tool_context(history, past, prompt, tools.as_deref(), limit, |_| false) {
             refuse_context(
                 &mut commands,
                 entity,

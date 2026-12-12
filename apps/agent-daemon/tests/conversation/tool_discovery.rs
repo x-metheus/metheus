@@ -9,7 +9,8 @@ use super::*;
 const GREETING: &str = "What is 3 times 4?";
 const CLAUDE: &str = "claude-haiku-4-5";
 
-const INITIAL_TOOLS: &[&str] = &[
+// Frozen #353 fixture. Track changes to the current migration set separately.
+const BASELINE_TOOLS: &[&str] = &[
     "ask_question",
     "card_components",
     "discover_scheduled_tasks",
@@ -109,11 +110,12 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
     eprintln!(
         "{api:?} {connection:?} bytes [tools, system, combined] {current:?}, delta {delta:+?}"
     );
-    let mut expected = INITIAL_TOOLS.to_vec();
+    let mut expected = BASELINE_TOOLS.to_vec();
+    expected.push("tool_search");
     if matches!(connection, Connection::Inventory) {
         expected.extend(["mcp_call", "mcp_list"]);
-        expected.sort_unstable();
     }
+    expected.sort_unstable();
     assert_eq!(native_names(call), expected);
 }
 
@@ -310,6 +312,47 @@ async fn scenario(api: Api, connection: Connection) {
     if let Some(app) = inventory {
         exercise_mcp(&mut script, &daemon, bot_id(&bot), &app, &peer).await;
     }
+    let request = "Schedule a parcel check at noon on 2099-02-03 in Europe/Paris.";
+    let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, request).await;
+    let first = script.next().await;
+    assert_eq!(first.body["tools"].to_string(), initial);
+    let (call, result) = script
+        .invoke(
+            first,
+            "lookup",
+            "tool_search",
+            json!({"query":"scheduled_tasks"}),
+        )
+        .await;
+    assert!(result.contains(TOOL), "{result}");
+    assert_eq!(call.body["tools"].to_string(), loaded);
+    let (call, _) = script
+        .invoke(call, "repeat", DISCOVER_TOOL, json!({}))
+        .await;
+    assert_eq!(call.body["tools"].to_string(), loaded);
+    assert!(
+        scheduled_tasks::plans(&daemon, &client, bot_id(&bot))
+            .await
+            .is_empty()
+    );
+    let (call, result) = script
+        .invoke(
+            call,
+            "save",
+            TOOL,
+            json!({
+                "action":"create", "name":"Parcel check", "localTime":"2099-02-03T12:00:00",
+                "timeZone":"Europe/Paris", "instructions":"Check the parcel.", "evidence":request
+            }),
+        )
+        .await;
+    let saved: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(saved["plan"]["name"], "Parcel check", "{result}");
+    assert_eq!(
+        scheduled_tasks::plans(&daemon, &client, bot_id(&bot)).await,
+        [saved["plan"].clone()]
+    );
+    script.reply(call, &mut stream, "Scheduled.").await;
     eprintln!(
         "{api:?} {connection:?} model requests {}, discovery calls {}, MCP [starts, list pages, call attempts] {:?}",
         script.requests,

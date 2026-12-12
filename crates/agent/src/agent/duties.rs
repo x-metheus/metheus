@@ -5,7 +5,7 @@ use rig_harness::prelude::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::conversation::{ConversationTools, ModelUserInput, UserMessageOrigin};
+use crate::agent::conversation::{ModelUserInput, UserMessageOrigin};
 use metheus_daemon_core::duties::Update;
 
 pub(super) const SET_DUTIES: &str = "set_bot_duties";
@@ -26,10 +26,9 @@ pub(super) fn system_prompt(duties: Option<&str>) -> SystemPrompt {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .root_only
-        .push(SET_DUTIES);
+    super::tool_discovery::Native::root_only(SET_DUTIES, "Set this Bot's duties")
+        .legacy()
+        .register(app);
     app.add_open_tool(
         SET_DUTIES,
         "Set or replace this Bot's ongoing duties at the user's explicit request.",

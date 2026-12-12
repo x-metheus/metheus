@@ -8,17 +8,16 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
+use super::conversation::{BotAgent, ModelUserInput};
 use super::work_control::{Tasks, activity, authored_evidence};
 
 pub(super) const REDIRECT_WORK: &str = "redirect_work";
 const SUPERSEDED: &str = "Result superseded by the user's correction.";
 
 pub(super) fn install(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .root_only
-        .push(REDIRECT_WORK);
+    super::tool_discovery::Native::root_only(REDIRECT_WORK, "Redirect active work")
+        .core()
+        .register(app);
     app.add_open_tool(
         REDIRECT_WORK,
         "Send a correction to one of your Subagents. Use only when the latest user message \

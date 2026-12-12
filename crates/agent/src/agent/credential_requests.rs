@@ -12,7 +12,7 @@ use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ConversationTools, owning_bot};
+use super::conversation::{BotAgent, owning_bot};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
@@ -29,10 +29,9 @@ pub(super) use metheus_daemon_core::credential_requests::TOOL as NAME;
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
 
 pub(super) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(NAME);
+    super::tool_discovery::Native::shared(NAME, "Request a one-time credential")
+        .legacy()
+        .register(app);
     app.add_open_tool(
         NAME,
         "Pause for the user to enter a one-time credential, save one to the Credential Vault or choose a saved one. \

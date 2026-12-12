@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::AbortOnDrop;
 use super::Writer;
-use super::conversation::{BotAgent, ConversationTools, ModelUserInput, UserMessageOrigin};
+use super::conversation::{BotAgent, ModelUserInput, UserMessageOrigin};
 use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::RunScope;
 use super::host_tools::WorkspaceRoot;
@@ -23,6 +23,7 @@ use super::mcp::Connections;
 use super::recovery::{Delegations, Journal};
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
+use super::tool_discovery::{Discovery, Native};
 use super::work_control::authored_evidence;
 use metheus_daemon_core::conversation_writer::WriterError;
 use metheus_daemon_core::execution_scope::ExecutionScope;
@@ -183,10 +184,21 @@ impl ScheduledRun {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .root_only
-        .extend([DISCOVER_TOOL, TOOL]);
+    Native::root_only(DISCOVER_TOOL, "Load the plan management tool")
+        .legacy()
+        .register(app);
+    Native::root_only(
+        TOOL,
+        "List, create, edit or cancel scheduled tasks and reminders",
+    )
+    .aliases(&[
+        "scheduled tasks",
+        "schedule a task",
+        "reminders",
+        "定时任务",
+        "计划任务",
+    ])
+    .register(app);
     app.add_open_tool(
         DISCOVER_TOOL,
         "Load the tool to list, create, edit, enable, disable, cancel or delete this Bot's \
@@ -210,10 +222,6 @@ pub(super) fn install(app: &mut App) {
         ToolOptions::default(),
         manage,
     )
-    .add_systems(
-        AgentPass,
-        hide_until_discovered.in_set(PrepareSystems::Edit),
-    )
     .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
     .add_observer(connect_spawned_run)
     .add_observer(on_spawn_settled)
@@ -224,52 +232,8 @@ pub(super) fn install(app: &mut App) {
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {}
 
-#[derive(Component)]
-struct ScheduledTasksDiscovered;
-
-fn discover(
-    called: On<ToolCalled<DiscoverArgs>>,
-    calls: Query<&CallOf>,
-    bots: Query<(&ActiveTurn, &ToolAccess), With<BotAgent>>,
-    mut decisions: Query<&mut Decision>,
-    mut commands: Commands,
-) {
-    let Ok(mut decision) = decisions.get_mut(called.call) else {
-        return;
-    };
-    if decision.is_decided() {
-        return;
-    }
-    let outcome = if let Ok(&CallOf(turn)) = calls.get(called.call)
-        && bots
-            .get(called.agent)
-            .is_ok_and(|(active, access)| active.turn() == turn && access.allows(TOOL))
-    {
-        commands.entity(turn).try_insert(ScheduledTasksDiscovered);
-        ToolResult::success("scheduled_tasks is available for this Turn.".into()).into()
-    } else {
-        Outcome::refused("Scheduled Task management is unavailable for this Turn.")
-    };
-    decision.decide(Decider::plugin(DISCOVER_TOOL), outcome);
-}
-
-fn hide_until_discovered(
-    mut requests: Query<(Option<&CallOf>, &mut ModelRequest), Added<ModelRequest>>,
-    discovered: Query<(), With<ScheduledTasksDiscovered>>,
-) {
-    for (turn, mut request) in &mut requests {
-        if turn.is_some_and(|turn| discovered.contains(turn.0)) {
-            continue;
-        }
-        if let Some(index) = request
-            .request
-            .tools
-            .iter()
-            .position(|tool| tool.name.as_str() == TOOL)
-        {
-            request.request_mut().tools.remove(index);
-        }
-    }
+fn discover(called: On<ToolCalled<DiscoverArgs>>, mut discovery: Discovery) {
+    discovery.load_native(called.call, called.agent, DISCOVER_TOOL, TOOL);
 }
 
 fn manage(

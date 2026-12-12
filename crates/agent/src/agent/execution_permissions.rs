@@ -24,6 +24,7 @@ fn allows_tool(mode: PermissionMode, name: &str) -> bool {
             name,
             TASK | MESSAGE
                 | WAIT
+                | super::tool_discovery::SEARCH
                 | metheus_daemon_core::host_tools::READ
                 | super::reply_images::NAME
                 | super::web_fetch::NAME
@@ -86,7 +87,7 @@ pub(super) fn install(app: &mut App) {
         AgentPass,
         (
             guard.in_set(Stage::Gate),
-            omit_writes.in_set(PrepareSystems::Edit),
+            omit_writes.in_set(super::tool_discovery::Eligibility),
         ),
     );
 }

@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::Writer;
-use super::conversation::{BotAgent, ConversationTools, ModelUserInput};
+use super::conversation::{BotAgent, ModelUserInput};
 use super::scheduled_tasks::{self, Checking, ScheduledRun};
 
 const WORK_STATUS: &str = "work_status";
@@ -34,10 +34,13 @@ const SUBAGENT_GUIDANCE: &str = "Follow corrections from your parent Agent befor
     and update any conclusions that depend on it before you report.";
 
 pub(super) fn install(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .root_only
-        .extend([WORK_STATUS, STOP_WORK]);
+    use super::tool_discovery::Native;
+    Native::root_only(WORK_STATUS, "Check work and plan status")
+        .core()
+        .register(app);
+    Native::root_only(STOP_WORK, "Stop active work or a Run")
+        .core()
+        .register(app);
     app.add_observer(|added: On<Add<BotAgent>>, mut commands: Commands| {
         commands.spawn((guidance(BOT_GUIDANCE), SectionOf(added.entity)));
     })

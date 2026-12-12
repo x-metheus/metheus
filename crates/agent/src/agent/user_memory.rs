@@ -7,7 +7,7 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::conversation::{ConversationTools, ModelUserInput, UserMessageOrigin};
+use super::conversation::{ModelUserInput, UserMessageOrigin};
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::user_memory::{MemoryWrite, Proposal, RelevantMemory};
 
@@ -19,10 +19,16 @@ const FORGET_TOOL: &str = "forget_user_memory";
 struct MemoryStore(Store);
 
 pub(super) fn install(app: &mut App, store: &Store) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .root_only
-        .extend([REMEMBER_TOOL, INSPECT_TOOL, FORGET_TOOL]);
+    use super::tool_discovery::Native;
+    Native::root_only(REMEMBER_TOOL, "Remember user preferences")
+        .legacy()
+        .register(app);
+    Native::root_only(INSPECT_TOOL, "Inspect user memory")
+        .legacy()
+        .register(app);
+    Native::root_only(FORGET_TOOL, "Forget user memory")
+        .legacy()
+        .register(app);
     app.insert_resource(MemoryStore(store.clone()))
         .add_systems(AgentPass, prepare.in_set(PrepareSystems::Edit))
         .add_open_tool(
