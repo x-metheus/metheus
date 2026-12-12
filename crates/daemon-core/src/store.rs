@@ -605,7 +605,13 @@ impl Store {
                     }
                     MessageInput::Text { request_id: None, .. } => None,
                     MessageInput::Card(submitted) => {
-                        card_responses::receipt(&transaction, bot, submitted.request_id)?
+                        if let Some((receipt, fingerprint)) = card_responses::receipt(&transaction, bot, submitted.request_id)? {
+                            if fingerprint != Some(submitted.fingerprint(&transaction)?) {
+                                return Ok(Admission::CardRejected(CardRejection::RequestConflict));
+                            }
+                            return Ok(Admission::Replay(receipt));
+                        }
+                        None
                     }
                 };
                 if let Some(receipt) = receipt {
@@ -628,12 +634,14 @@ impl Store {
                     MessageInput::Text { request_id, text, submissions } => (request_id, text, submissions, None),
                     MessageInput::Card(submitted) => {
                         let request_id = submitted.request_id;
+                        let revision = submitted.revision();
+                        let fingerprint = submitted.fingerprint(&transaction)?;
                         match card_responses::resolve(&transaction, bot, submitted)? {
                             Ok(response) => (
                                 None,
                                 String::new(),
                                 Vec::new(),
-                                Some((request_id, response)),
+                                Some((request_id, response, revision, fingerprint)),
                             ),
                             Err(reason) => return Ok(Admission::CardRejected(reason)),
                         }
@@ -673,15 +681,17 @@ impl Store {
                         attachment.metadata.id,
                     )?;
                 }
-                let card_response = if let Some((request_id, response)) = card {
+                let card_response = if let Some((request_id, response, revision, fingerprint)) = card {
                     transaction.execute(
-                        "INSERT INTO card_responses (message_id, bot_id, request_id, response)
-                         VALUES (?1, ?2, ?3, ?4)",
+                        "INSERT INTO card_responses (message_id, bot_id, request_id, response, displayed_revision, request_fingerprint)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             message_id,
                             bot.as_bytes(),
                             request_id.as_bytes(),
-                            serde_json::to_string(&response)?
+                            serde_json::to_string(&response)?,
+                            revision,
+                            fingerprint,
                         ],
                     )?;
                     timeline::answer_card(&transaction, bot, &response, message_id)?;

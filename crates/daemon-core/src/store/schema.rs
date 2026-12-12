@@ -122,6 +122,16 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "ALTER TABLE card_responses ADD COLUMN displayed_revision INTEGER;
+                              ALTER TABLE card_responses ADD COLUMN request_fingerprint BLOB;",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

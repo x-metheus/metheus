@@ -10,7 +10,7 @@ use super::{Message, Role, Store};
 use crate::cards::response::ValidationError;
 use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submission {
     pub(super) request_id: Uuid,
@@ -20,7 +20,20 @@ pub struct Submission {
     action: Option<Box<actions::ActionSubmission>>,
 }
 
+impl Submission {
+    pub(super) fn fingerprint(&self, db: &Connection) -> anyhow::Result<[u8; 32]> {
+        super::recovery::card_request_fingerprint(db, serde_json::to_value(self)?)
+    }
+
+    pub(super) fn revision(&self) -> Option<u32> {
+        self.action
+            .as_deref()
+            .map(actions::ActionSubmission::revision)
+    }
+}
+
 pub enum Rejection {
+    RequestConflict,
     NotFound,
     Closed,
     InvalidSelection(ValidationError),
@@ -81,15 +94,15 @@ pub(super) fn receipt(
     db: &Connection,
     bot: Uuid,
     request_id: Uuid,
-) -> rusqlite::Result<Option<Message>> {
+) -> rusqlite::Result<Option<(Message, Option<[u8; 32]>)>> {
     db.prepare_cached(&format!(
-        "SELECT {} FROM card_responses r JOIN messages m ON m.id = r.message_id
+        "SELECT {}, r.request_fingerprint FROM card_responses r JOIN messages m ON m.id = r.message_id
          WHERE r.bot_id = ?1 AND r.request_id = ?2",
         Message::COLUMNS,
     ))?
     .query_row(
         params![bot.as_bytes(), request_id.as_bytes()],
-        Message::read,
+        |row| Ok((Message::read(row)?, row.get("request_fingerprint")?)),
     )
     .optional()
 }
