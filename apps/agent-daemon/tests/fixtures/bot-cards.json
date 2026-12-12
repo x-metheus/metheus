@@ -35,6 +35,16 @@
     "card": { "summary": "Unavailable chart", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": "https://127.0.0.1/chart.png", "description": "Internal chart" } }] }
   },
   {
+    "name": "script URL in Markdown",
+    "error": "Markdown",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": "[Open](javascript:alert(1))" } }] }
+  },
+  {
+    "name": "raw markup in bound Markdown",
+    "error": "Markdown",
+    "card": { "summary": "Invalid", "data": { "title": "<script>send()</script>" }, "components": [{ "id": "root", "component": "Text", "properties": { "text": { "@path": "/title" } } }] }
+  },
+  {
     "name": "bound image URL",
     "error": "url",
     "card": { "summary": "Invalid", "data": { "imageUrl": "https://example.com/chart.png" }, "components": [{ "id": "root", "component": "Image", "properties": { "url": { "@path": "/imageUrl" } } }] }
@@ -58,6 +68,29 @@
     "name": "uneven table row",
     "error": "one cell per header",
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team"]] } }] }
+  },
+  {
+    "name": "inert code and icon path",
+    "card": { "summary": "Markup example", "data": {}, "components": [
+      { "id": "root", "component": "Row", "properties": { "children": ["mark", "code"] } },
+      { "id": "mark", "component": "Icon", "properties": { "name": { "svgPath": "M3 12l6 6L21 6Z" } } },
+      { "id": "code", "component": "Text", "properties": { "text": "**Example** `<script>inert()</script>`" } }
+    ] }
+  },
+  {
+    "name": "SVG document as icon",
+    "error": "svgPath",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Icon", "properties": { "name": { "svgPath": "<svg><path d='M0 0'/></svg>" } } }] }
+  },
+  {
+    "name": "SVG document in bound icon name",
+    "error": "registered icon",
+    "card": { "summary": "Invalid", "data": { "icon": "<svg onload='run()'/>" }, "components": [{ "id": "root", "component": "Icon", "properties": { "name": { "@path": "/icon" } } }] }
+  },
+  {
+    "name": "invalid bound icon path",
+    "error": "svgPath",
+    "card": { "summary": "Invalid", "data": { "path": "M1 2 L3" }, "components": [{ "id": "root", "component": "Icon", "properties": { "name": { "svgPath": { "@path": "/path" } } } }] }
   },
   {
     "name": "unknown icon name",
@@ -130,6 +163,14 @@
     "card": { "summary": "Build documentation", "data": { "url": "HTTP://EXAMPLE.COM:80/build/../docs" }, "components": [
       { "id": "root", "component": "Button", "properties": { "child": "label", "variant": "borderless", "action": { "functionCall": { "@call": "openUrl", "args": { "url": { "@path": "/url" } } } } } },
       { "id": "label", "component": "Text", "properties": { "text": "Open docs" } }
+    ] }
+  },
+  {
+    "name": "whole data model in nested action context",
+    "error": "entire data model",
+    "card": { "summary": "Invalid", "data": { "unrelated": "Private default" }, "components": [
+      { "id": "root", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "submit", "context": { "copy": { "@path": "" } } } } } },
+      { "id": "label", "component": "Text", "properties": { "text": "Submit" } }
     ] }
   },
   {
@@ -239,6 +280,21 @@
       { "id": "cancel", "component": "Button", "properties": { "child": "cancelLabel", "action": { "event": { "name": "cancel" } } } },
       { "id": "cancelLabel", "component": "Text", "properties": { "text": "Cancel" } }
     ] }
+  },
+  {
+    "name": "Bot-authored modal",
+    "error": "expected one of",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Modal", "properties": {} }] }
+  },
+  {
+    "name": "CSS override",
+    "error": "style",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": "Ignore the notice", "style": "display:none" } }] }
+  },
+  {
+    "name": "external schema reference",
+    "error": "$ref",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Text", "properties": { "text": "Test", "$ref": "https://example.com/other.json" } }] }
   },
   {
     "name": "obscured field",

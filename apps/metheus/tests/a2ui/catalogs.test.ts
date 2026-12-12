@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import Ajv from "ajv/dist/2020";
 import { Catalog, MessageProcessor } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
-import { AgentToRendererMessageSchema } from "@a2ui/web_core/v1_0";
+import { AgentToRendererMessageSchema, ErrorMessageSchema } from "@a2ui/web_core/v1_0";
 import definition from "./catalog_definition.json";
 import common from "./common_types.json";
 import toRenderer from "./agent_to_renderer.json";
@@ -11,6 +11,7 @@ import toAgent from "./renderer_to_agent.json";
 import basic from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import metheus from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import surface from "../../../agent-daemon/tests/fixtures/bot-card-surface.json";
+import renderError from "../../../agent-daemon/tests/fixtures/bot-card-error.json";
 import vectors from "../../../agent-daemon/tests/fixtures/bot-cards.json";
 
 const ajv = new Ajv({ strict: false, validateFormats: false, inlineRefs: false });
@@ -79,6 +80,9 @@ test("the official message schemas accept mixed surfaces, composed forms and sta
   }
   const action = { version: "1.0", action: { surfaceId, sourceComponentId: "confirm", name: "confirmInventory", context: {}, timestamp: "2027-01-02T03:04:05Z" } };
   expect(renderer(action)).toBe(true);
+  expect(renderer(renderError), JSON.stringify(renderer.errors)).toBe(true);
+  expect(ErrorMessageSchema.safeParse(renderError).success).toBe(true);
+  expect(agent(renderError)).toBe(false);
   expect(agent(action)).toBe(false);
   expect(renderer(surface[0])).toBe(false);
   expect(agent({ ...surface[0], version: "0.9" })).toBe(false);

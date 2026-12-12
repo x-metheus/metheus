@@ -262,6 +262,66 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
 }
 
 #[tokio::test]
+async fn renderer_errors_are_diagnostics_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("renderer/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .arg("--file-logs")
+        .env("METHEUS_AGENT_MODEL", super::FULL_CONTEXT_MODEL)
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Show a card.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("card", "show_card", text_card("Example"))])
+        .await;
+    provider.next().await.finish().await;
+    let committed = stream.expect("committed").await;
+    let before = daemon.snapshot(&client, id).await;
+    let mut report: Value =
+        serde_json::from_str(include_str!("../fixtures/bot-card-error.json")).unwrap();
+    report["error"]["surfaceId"] = committed["cards"][0]["id"].clone();
+    let send = |body: &Value| {
+        client
+            .post(format!("{}/bots/{id}/card-errors", daemon.url))
+            .json(body)
+            .send()
+    };
+    for key in ["message", "code", "dataModel", "action"] {
+        let mut invalid = report.clone();
+        invalid["error"][key] = json!("a private local draft");
+        let response = send(&invalid).await.unwrap();
+        assert!(response.status().is_client_error());
+        assert!(
+            !response
+                .text()
+                .await
+                .unwrap()
+                .contains("a private local draft")
+        );
+    }
+    assert_eq!(
+        send(&report).await.unwrap().status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
+    let after = daemon.snapshot(&client, id).await;
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["work"], before["work"]);
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+    let logs =
+        std::fs::read_to_string(super::daemon_home(&db).join("logs/agent-daemon.log")).unwrap();
+    assert!(logs.contains("bot_card_render_failed"));
+    assert!(!logs.contains("a private local draft"));
+}
+
+#[tokio::test]
 async fn staged_surface_is_atomic_and_replays_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("surface/.metheus/metheus.sqlite3");

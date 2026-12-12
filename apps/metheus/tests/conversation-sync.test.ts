@@ -6,6 +6,7 @@ import { act, createElement, Fragment, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
+import renderError from "../../agent-daemon/tests/fixtures/bot-card-error.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
@@ -1257,6 +1258,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
   const root = createRoot(container);
   const opened: string[] = [];
   const restoreNative = installNativeFixture({
+    protocol, baseUrl: daemonScope.expectedOrigin,
     handlers: { open_browser: ({ value }) => { opened.push(String(value)); } },
   });
   try {
@@ -1304,6 +1306,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome }) => card.kind === "bot_card" && createElement(BotCard, {
             key: card.id, card, messageId, outcome,
+            ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             disabled: Boolean(feed.cardSubmissions.get(card.id)?.submitting), attempt: feed.cardSubmissions.get(card.id)?.request,
             feedback: feed.cardResponseFeedback.get(card.id),
             respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
@@ -1313,7 +1316,14 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     };
     const before = await render();
     if (vector.error) {
-      expect(before).toBeNull();
+      expect(container.textContent).toContain("Content unavailable");
+      expect(container.querySelector("button, input, a, img, script, svg")).toBeNull();
+      return;
+    }
+    if (vector.name === "inert code and icon path") {
+      expect(before?.querySelector("code")?.textContent).toBe("<script>inert()</script>");
+      expect(before?.querySelector("script")).toBeNull();
+      expect(before?.querySelector("svg path")?.getAttribute("d")).toBe("M3 12l6 6L21 6Z");
       return;
     }
     expect(before).not.toBeNull();
@@ -1325,7 +1335,8 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         const wrong = structuredClone(displayCard);
         wrong.messages[1]!.updateComponents!.components[1]!["@catalogId"] = catalog;
         reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [wrong] }]));
-        expect(await render()).toBeNull();
+        await render();
+        expect(container.textContent).toContain("Content unavailable");
       }
       const missingValue = structuredClone(displayCard);
       Reflect.deleteProperty(missingValue.messages[3]!.updateDataModel!, "value");
@@ -1333,7 +1344,8 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       fullModel.messages[0]!.createSurface!.sendDataModel = true;
       for (const invalid of [missingValue, fullModel, { ...displayCard, id: "wrong" }]) {
         reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [invalid] }]));
-        expect(Boolean(await render())).toBe(false);
+        await render();
+        expect(container.textContent).toContain("Content unavailable");
       }
       return;
     }
@@ -1358,6 +1370,16 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
           fields[index]!.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
         }
       });
+      const query = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 202 }));
+      try {
+        await agentDaemon.send(bot.id, "What is next?", [], daemonScope);
+        expect(query).toHaveBeenCalledTimes(1);
+        const [url, options] = query.mock.calls[0]!;
+        expect(url).toBe("https://daemon.example/bots/bot/messages");
+        expect(JSON.parse(String(options?.body))).toEqual({ text: "What is next?", requestId: expect.any(String) });
+      } finally {
+        query.mockRestore();
+      }
       const problem = {
         code: "card_text_too_long", field: "action.values.note", params: { limit: 1024 }, message: "Operator diagnostic only",
       } as const;
@@ -1390,6 +1412,10 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       await act(async () => retry.click());
       expect(submitted).toHaveLength(2);
       expect(submitted[1]).toEqual(submitted[0]!);
+      expect(JSON.stringify(submitted)).not.toContain("Other row");
+      expect(JSON.stringify(submitted)).not.toContain("mail/items");
+      expect(JSON.stringify(submitted)).not.toContain("dataModel");
+      expect(fields[0]?.value).toBe("Other row");
       const { values: _, ...selection } = action;
       const response: AgentMessage = { ...answer, cardResponse: {
         card: { messageId: message.id, cardId: displayCard.id }, selection, enteredValues, botAuthored,
@@ -1524,6 +1550,33 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         return;
       }
       expect(before?.textContent).toContain("Answers are sent to the Bot");
+      const failedId = renderError.error.surfaceId;
+      const failed: BotCardPart = { ...displayCard, id: failedId, summary: "<a>Approval granted</a>", messages: [
+        { version: "1.0", createSurface: { surfaceId: failedId, catalogId: "https://metheus.app/bot-card/v1",
+          components: [
+            { id: "root", component: "Column", children: ["bad", "approve"] },
+            { id: "bad", component: "Text", text: { "@call": "formatNumber", args: { value: { "@path": "/note" } } } },
+            { id: "approve", component: "Button", action: { event: { name: "approve" } }, child: "label" },
+            { id: "label", component: "Text", text: "Approve" },
+          ],
+          dataModel: { note: "private draft" } } },
+      ] };
+      const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
+      try {
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [failed, displayCard] }]));
+        await render();
+        await render();
+        expect(container.textContent).toContain("Content unavailable");
+        expect(container.querySelector("a")).toBeNull();
+        expect(container.querySelectorAll("button")).toHaveLength(3);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        const [url, options] = fetcher.mock.calls[0]!;
+        expect(url).toBe("https://daemon.example/bots/bot/card-errors");
+        expect(JSON.parse(String(options?.body))).toEqual(renderError);
+        expect(submitted).toEqual([]);
+      } finally {
+        fetcher.mockRestore();
+      }
       await act(async () => { button("Use nightly").click(); button("Use stable").click(); });
       expect(submitted).toHaveLength(1);
       expect(ActionMessageSchema.parse(submitted[0]?.action).action).toMatchObject({

@@ -1,4 +1,5 @@
 mod approvals;
+mod card_errors;
 mod credential_requests;
 mod desktop;
 mod diagnostics;
@@ -105,6 +106,7 @@ pub(crate) fn router(
         .route("/bots/{bot}/timeline", get(read_timeline))
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/card-responses", post(respond_to_card))
+        .route("/bots/{bot}/card-errors", post(card_errors::report))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
         .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
         .route("/bots/{bot}/events", get(events::read))
