@@ -26,6 +26,7 @@ fn allows_tool(mode: PermissionMode, name: &str) -> bool {
                 | WAIT
                 | super::tool_discovery::SEARCH
                 | metheus_daemon_core::host_tools::READ
+                | super::bot_computer::work::READ
                 | super::reply_images::NAME
                 | super::web_fetch::NAME
                 | super::http_request::LIST

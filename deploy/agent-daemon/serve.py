@@ -34,6 +34,7 @@ def start_executor():
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             env={"HOME": desktop, "USER": "desktop", "LOGNAME": "desktop", "LANG": "C.UTF-8",
                  "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash",
+                 "UV_PYTHON_INSTALL_DIR": "/opt/desktop/python",
                  **{key: os.environ[key] for key in settings if key in os.environ}},
         )
     os.setuid(12000)

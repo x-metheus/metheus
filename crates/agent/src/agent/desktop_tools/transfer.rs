@@ -39,7 +39,7 @@ impl Location {
     }
 
     fn of(name: &str, target: Option<&Target>) -> Option<Self> {
-        if name == WINDOWS || is_application(name) {
+        if super::is_computer_tool(name) {
             Some(Self::Computer)
         } else if native_tool(name).is_some() {
             let target = target?;
@@ -84,7 +84,9 @@ fn observed(
     let name = request.call.function.name.as_str();
     if (is_application(name)
         || matches!(
-            native_tool(name).unwrap_or(name),
+            native_tool(name)
+                .or_else(|| super::computer_operation(name))
+                .unwrap_or(name),
             WINDOWS | Read::NAME | Shell::NAME
         ))
         && let Some(source) = Location::of(name, target)
@@ -173,7 +175,9 @@ fn gate(
     {
         let function = &request.call.function;
         let name = function.name.as_str();
-        let operation = native_tool(name).unwrap_or(name);
+        let operation = native_tool(name)
+            .or_else(|| super::computer_operation(name))
+            .unwrap_or(name);
         if decision.is_decided()
             || !matches!(
                 operation,

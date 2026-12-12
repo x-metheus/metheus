@@ -20,6 +20,9 @@ from lifecycle import ScreenPool
 CHROMIUM = Chromium()
 UNAVAILABLE = {"status": "temporarily_unavailable"}
 DISPLAY_HELPER = str(Path(__file__).with_name("display.py"))
+# Only user tasks and terminals search user-writable paths. Screen management
+# continues to use the system interpreter and the launcher's trusted PATH.
+USER_PATH = "/home/desktop/.local/bin:/home/desktop/.local/share/mise/shims:/opt/desktop/bin:" + os.environ["PATH"]
 
 
 def authority(number, cookie):
@@ -203,7 +206,7 @@ class Desktop:
         # Openbox publishes its EWMH support before it is ready to manage
         # windows. Starting xterm from its startup hook avoids an unfocused client.
         self.services.append(await self.launch(
-            "openbox", "--startup", "xterm -title Terminal -geometry 96x32 -e /bin/bash"))
+            "openbox", "--startup", f"xterm -title Terminal -geometry 96x32 -e env PATH={USER_PATH} /bin/bash"))
         self.shortcuts = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'terminal', output=True)
         self.services.append(self.shortcuts)
         if await self.shortcuts.stdout.readline() != b'ready\n':
@@ -239,6 +242,48 @@ class Screen:
         self.paused = False
         self.controlled = False
         self.fencing = False
+        self.jobs = set()
+        self.cleanup_uncertain = False
+
+    async def work(self, message):
+        async with self.lock:
+            if self.fencing or self.paused or message['revision'] != self.revision:
+                return UNAVAILABLE
+            worker = await asyncio.create_subprocess_exec(
+                sys.executable, '-I', str(Path(__file__).with_name('work.py')),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, env=dict(os.environ, PATH=USER_PATH))
+            # A stop can arrive during process creation. No work has been sent.
+            if self.fencing or self.paused or message['revision'] != self.revision:
+                worker.kill()
+                await worker.wait()
+                return UNAVAILABLE
+            self.jobs.add(worker)
+            worker.stdin.write(json.dumps(message).encode())
+            worker.stdin.close()
+        try:
+            output, _ = await worker.communicate()
+            if worker.returncode != 0:
+                self.cleanup_uncertain = True
+                return UNAVAILABLE
+            if self.fencing or self.paused or message['revision'] != self.revision:
+                return UNAVAILABLE
+            result = json.loads(output)
+            return self.status(result=result) if result else UNAVAILABLE
+        finally:
+            self.jobs.discard(worker)
+
+    async def stop_work(self):
+        for worker in list(self.jobs):
+            if worker.returncode is None:
+                try:
+                    worker.terminate()
+                except ProcessLookupError:
+                    pass
+        for worker in list(self.jobs):
+            if await worker.wait() != 0:
+                self.cleanup_uncertain = True
+        return not self.cleanup_uncertain
 
     async def revoke_viewers(self):
         self.leases = {key: kind for key, kind in self.leases.items() if kind == "work"}
@@ -344,7 +389,7 @@ class Screen:
                 self.controlled = False
                 self.revision = revision
                 # A work lease needs independent confirmation from its owner.
-                if not self.desktop or self.desktop.input_unsettled:
+                if not await self.stop_work() or not self.desktop or self.desktop.input_unsettled:
                     return UNAVAILABLE
                 browser = self.desktop.browser
                 if browser and browser.writer:
@@ -380,6 +425,8 @@ class Screen:
             return UNAVAILABLE
         if op in ("stop", "resume"):
             return await self.transition(message)
+        if op in ('shell', 'install', 'read', 'write', 'edit', 'attach'):
+            return await self.work(message)
         async with self.lock:
             if self.desktop and any(s.returncode is not None for s in self.desktop.services):
                 await self.close("lost")
@@ -532,7 +579,7 @@ async def serve(listener, *, clock=None):
         finally:
             writer.close()
 
-    async with await asyncio.start_unix_server(handle, sock=listener) as server:
+    async with await asyncio.start_unix_server(handle, sock=listener, limit=512 * 1024) as server:
         if '--shutdown-on-eof' not in sys.argv:
             await server.serve_forever()
         shutdown = asyncio.Event()

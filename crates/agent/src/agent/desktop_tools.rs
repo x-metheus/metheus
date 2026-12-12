@@ -3,7 +3,9 @@
 mod routing;
 mod transfer;
 
-use super::bot_computer::{Computer, WINDOWS, is_application};
+use super::bot_computer::{
+    Computer, WINDOWS, is_computer_tool, work::operation as computer_operation,
+};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
@@ -144,9 +146,7 @@ impl RoutingInput {
     pub(super) fn delegated_tools(&self) -> impl Fn(&&str) -> bool {
         let destination = Selection::new(&self.normalized, &[]).single_environment();
         move |&name| match name {
-            _ if name == WINDOWS || is_application(name) => {
-                destination == Some(Environment::Computer)
-            }
+            _ if is_computer_tool(name) => destination == Some(Environment::Computer),
             _ if NAMES.contains(&name) || name == ATTACH_IMAGES => {
                 destination == Some(Environment::Workspace)
             }
@@ -302,7 +302,7 @@ fn guide(
         let tools = &mut request.request_mut().tools;
         tools.retain(|tool| {
             let name = tool.name.as_str();
-            if name == WINDOWS || is_application(name) {
+            if is_computer_tool(name) {
                 return selection
                     .as_ref()
                     .is_none_or(|s| s.allows(Environment::Computer));
@@ -561,6 +561,9 @@ fn chinese_workspace_clause(text: &str) -> Option<(&'static str, &str)> {
     let text = text.strip_prefix("然后").unwrap_or(text).trim_start();
     if let Some(qualified) = text.strip_prefix('在') {
         let qualified = qualified.trim_start();
+        if let Some(step) = qualified.strip_prefix("工作区").and_then(chinese_operation) {
+            return Some(step);
+        }
         let end = qualified.find(['上', '里', '中'])?;
         if is_workspace_selector(qualified[..end].trim()) {
             return chinese_operation(&qualified[end + '上'.len_utf8()..]);
@@ -964,8 +967,8 @@ fn route(
         let name = function.name.as_str();
         let desktop_tool = native_tool(name);
         if desktop_tool.is_none()
-            && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES | WINDOWS)
-            && !is_application(name)
+            && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES)
+            && !is_computer_tool(name)
             && !NAMES.contains(&name)
         {
             continue;
@@ -988,7 +991,7 @@ fn route(
             }
             let destination = if desktop_tool.is_some() {
                 Environment::Desktop
-            } else if name == WINDOWS || is_application(name) {
+            } else if is_computer_tool(name) {
                 Environment::Computer
             } else {
                 Environment::Workspace
@@ -1002,7 +1005,7 @@ fn route(
                 continue;
             }
         }
-        if name == WINDOWS || is_application(name) {
+        if is_computer_tool(name) {
             continue;
         }
         if let Some(tool) = desktop_tool {

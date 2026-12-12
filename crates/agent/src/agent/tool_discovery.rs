@@ -188,13 +188,13 @@ impl Visibility {
     }
 
     pub(super) fn update_computer(&mut self, access: Option<super::bot_computer::Access>) {
-        let name = super::bot_computer::WINDOWS;
+        use super::bot_computer::is_computer_tool;
         if self.computer != access {
-            self.reconcile(|tool| tool != name && !super::bot_computer::is_application(tool));
+            self.reconcile(|tool| !is_computer_tool(tool));
             self.computer = access;
         }
         self.eligible.retain(|d| {
-            (access.is_some() || d.native.name != name)
+            (access.is_some() || !is_computer_tool(d.native.name))
                 && (access.is_some_and(|a| a.application)
                     || !super::bot_computer::is_application(d.native.name))
         });

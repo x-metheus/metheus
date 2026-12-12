@@ -219,6 +219,9 @@ pub enum ReviewArguments {
     },
     PublicWeb(Value),
     BotComputerWindows,
+    BotComputerRead(crate::bot_computer::work::File),
+    BotComputerProject(Value),
+    BotComputerExplicit,
     BotComputerControls,
     BotComputerApplication(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
@@ -306,6 +309,12 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     fn decision(self, proposal: &Proposal) -> ReviewDecision {
+        if matches!(proposal.arguments, ReviewArguments::BotComputerExplicit) {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                "Confirm this operation on the shared Bot Computer.",
+            ));
+        }
         if bypasses_review(self.settings, proposal) {
             return ReviewDecision::Automatic(activity_problems::problem(
                 Problem::ApprovalRunAll,
@@ -344,6 +353,7 @@ fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
         &proposal.arguments,
         ReviewArguments::PublicWeb(_)
             | ReviewArguments::BotComputerWindows
+            | ReviewArguments::BotComputerRead(_)
             | ReviewArguments::BotComputerControls
     ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
         && proposal.tool == WORKSPACE_READ);
