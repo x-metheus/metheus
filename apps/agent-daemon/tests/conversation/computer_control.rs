@@ -17,6 +17,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod application;
+
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
 struct Request(Value, UnixStream, Screens);
 
@@ -110,7 +112,9 @@ impl Executor {
                     .or_insert_with(|| json!({"status":"available","revision":Uuid::new_v4(),"screen":"active"}))
                     .clone();
                 if request.0["op"] == "probe" {
-                    request.reply(current).await;
+                    let mut capabilities = current;
+                    capabilities["application"] = json!(true);
+                    request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);
                     tx.send(request).await.unwrap();
@@ -246,11 +250,153 @@ async fn screen_open_requires_a_paired_device_and_only_targets_the_requested_bot
     daemon.stop().await;
 }
 
+#[tokio::test]
+async fn live_view_is_paired_read_only_and_revocation_closes_the_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "viewer").await;
+    let url = format!("{}/bots/{id}/computer/watch", daemon.url);
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut view = ReplyStream::new(client.get(&url).bearer_auth(&token).send().await.unwrap());
+    let Request(retain, socket, _) = executor.expect(id, "retain").await;
+    assert_eq!(retain["kind"], "viewer");
+    assert_eq!(retain["stream"], true);
+    let mut socket = BufReader::new(socket);
+    let mut reply = json!({"version":1,"bot":id,"revision":retain["revision"],"status":"available","screen":"active"});
+    socket
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    socket.read_line(&mut line).await.unwrap();
+    let frame: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(frame["op"], "frame");
+    assert_eq!(frame["lease"], retain["lease"]);
+    assert_eq!(frame["revision"], retain["revision"]);
+    reply["jpeg"] = json!(test_jpeg(1280, 800));
+    socket
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(view.until("frame").await, json!({"jpeg":reply["jpeg"]}));
+    line.clear();
+    socket.read_line(&mut line).await.unwrap();
+    socket
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(view.expect("unchanged").await, json!({}));
+    let control = Control::open(&daemon, id, &token).await;
+    assert_eq!(control.state["status"], "running");
+    assert_eq!(control.change("input").await, StatusCode::CONFLICT);
+    for action in ["keyboard", "pointer", "clipboard"] {
+        let response = client
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&json!({"action":action,"text":"fixture"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+    line.clear();
+    socket.read_line(&mut line).await.unwrap();
+    let devices = format!("{}/api/devices/paired", daemon.url);
+    let paired: Value = client
+        .get(&devices)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device = paired["devices"][0]["id"].as_str().unwrap();
+    client
+        .post(format!("{devices}/{device}/revoke"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(timeout(DEADLINE, view.next()).await.unwrap().is_none());
+    assert_eq!(
+        timeout(DEADLINE, socket.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_view_and_taking_control_close_only_their_own_viewer_sockets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "viewer").await;
+    let url = format!("{}/bots/{id}/computer/watch", daemon.url);
+    let open = || client.get(&url).bearer_auth(&token).send();
+    let cancelled = ReplyStream::new(open().await.unwrap());
+    let Request(first, mut pending, _) = executor.expect(id, "retain").await;
+    let mut active = ReplyStream::new(open().await.unwrap());
+    let Request(second, socket, _) = executor.expect(id, "retain").await;
+    assert_ne!(first["lease"], second["lease"]);
+    drop(cancelled);
+    let mut byte = [0];
+    assert_eq!(
+        timeout(
+            DEADLINE,
+            tokio::io::AsyncReadExt::read(&mut pending, &mut byte)
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        0
+    );
+    let mut socket = BufReader::new(socket);
+    let reply = json!({"version":1,"bot":id,"revision":second["revision"],"status":"available","screen":"active"});
+    socket
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    socket.read_line(&mut line).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "frame");
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    assert!(timeout(DEADLINE, active.next()).await.unwrap().is_none());
+    assert_eq!(
+        timeout(DEADLINE, socket.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    daemon.stop().await;
+}
+
 fn test_thumbnail() -> String {
+    test_jpeg(320, 200)
+}
+
+fn test_jpeg(width: u32, height: u32) -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new(&mut bytes)
-        .encode_image(&image::RgbImage::new(320, 200))
+        .encode_image(&image::RgbImage::new(width, height))
         .unwrap();
     STANDARD.encode(bytes)
 }

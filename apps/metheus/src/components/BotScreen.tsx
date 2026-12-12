@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { agentDaemon, supportsBotCapabilities } from "../lib/agentDaemon.ts";
 import { waitFor } from "../lib/daemonIpc.ts";
@@ -29,6 +30,7 @@ type Props = { botId: string; scope: ConnectionScope };
 export function BotScreen(props: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(() => !document.hidden);
+  const [viewer, setViewer] = useState<{ open: boolean } | null>(null);
   useEffect(() => {
     let inView = true;
     const update = () => setVisible(inView && !document.hidden);
@@ -43,11 +45,102 @@ export function BotScreen(props: Props) {
       document.removeEventListener("visibilitychange", update);
     };
   }, []);
-  return <div ref={panel} className="min-h-16 shrink-0">{visible && <ScreenView {...props} />}</div>;
+  return <div ref={panel} className="min-h-16 shrink-0">
+    {viewer ? <LiveViewer {...props} startDesktop={viewer.open} close={() => setViewer(null)} />
+      : visible && <ScreenView {...props} watch={open => setViewer({ open })} />}
+  </div>;
+}
+
+function LiveViewer({ botId, scope, startDesktop, close }: Props & { startDesktop: boolean; close: () => void }) {
+  const { locale } = useDisplayLanguage();
+  const [actualSize, setActualSize] = useState(false);
+  const [attempt, setAttempt] = useState({ open: startDesktop });
+  const [view, setView] = useState<{ status: Status; jpeg?: string }>({ status: "checking" });
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    function visibility() {
+      setHidden(document.hidden);
+      setAttempt({ open: false });
+      setView({ status: "checking" });
+    }
+    document.addEventListener("visibilitychange", visibility);
+    return () => document.removeEventListener("visibilitychange", visibility);
+  }, []);
+  const stream = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (hidden) return;
+    const controller = new AbortController();
+    stream.current = controller;
+    const { signal } = controller;
+    let deadline: ReturnType<typeof setTimeout>;
+    function disconnected() {
+      if (signal.aborted) return;
+      controller.abort();
+      setView({ status: "temporarily_unavailable" });
+    }
+    function resetDeadline() {
+      clearTimeout(deadline);
+      deadline = setTimeout(disconnected, 10_000);
+    }
+    async function connect() {
+      const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+      // Cold startup can outlive the open RPC. Re-probe without replaying it.
+      let result = attempt.open ? await agentDaemon.openScreen(botId, bounded(), scope).catch(() => null) : null;
+      if (!result || result.botComputer === "temporarily_unavailable") {
+        result = await agentDaemon.capabilities(botId, bounded(), scope);
+      }
+      while (!signal.aborted) {
+        const status = screenStatus(result, scope);
+        if (status === "active") break;
+        setView({ status });
+        if (status !== "queued") return;
+        await waitFor(2000, signal);
+        if (signal.aborted) return;
+        result = await agentDaemon.capabilities(botId, bounded(), scope);
+      }
+      if (signal.aborted) return;
+      setView({ status: "checking" });
+      resetDeadline();
+      await agentDaemon.watchScreen(botId, signal, scope, jpeg => {
+        if (signal.aborted) return;
+        resetDeadline();
+        if (jpeg) setView({ status: "active", jpeg });
+      });
+      disconnected();
+    }
+    void connect().catch(disconnected);
+    return () => { controller.abort(); clearTimeout(deadline); };
+  }, [attempt, botId, scope, hidden]);
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
+      <div className="flex flex-wrap items-center gap-3 pe-12">
+        <DialogTitle>{translate(locale, "botScreen.title")}</DialogTitle>
+        <DialogDescription>{translate(locale, "botScreen.readOnly")}</DialogDescription>
+        <Button className="ms-auto" size="sm" variant="outline" disabled={!view.jpeg} onClick={() => setActualSize(!actualSize)}>
+          {translate(locale, actualSize ? "botScreen.fit" : "botScreen.actualSize")}
+        </Button>
+      </div>
+      <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
+        {view.jpeg && !hidden ? <img alt={translate(locale, "botScreen.title")} draggable={false}
+          className={actualSize ? "m-auto max-w-none shrink-0" : "size-full object-contain"}
+          src={`data:image/jpeg;base64,${view.jpeg}`} onError={() => {
+            stream.current?.abort();
+            setView({ status: "temporarily_unavailable" });
+          }} /> : <div className="m-auto flex flex-col items-center gap-3" role="status">
+          {translate(locale, `botScreen.${view.status}`)}
+          {view.status === "checking" || view.status === "queued" ? <Spinner aria-hidden /> :
+            <Button variant="outline" onClick={() => {
+              setAttempt({ open: view.status === "lost" || view.status === "idle" });
+              setView({ status: "checking" });
+            }}>{translate(locale, "botScreen.reconnect")}</Button>}
+        </div>}
+      </div>
+    </DialogContent>
+  </Dialog>;
 }
 
 // Keyed by Bot and connection in the drawer. Frames never enter the query or timeline caches.
-function ScreenView({ botId, scope }: Props) {
+function ScreenView({ botId, scope, watch }: Props & { watch: (open: boolean) => void }) {
   const { locale } = useDisplayLanguage();
   const [{ status, preview }, setView] = useState<View>({ status: "checking" });
   const [request, setRequest] = useState<{ action: "probe" | "open" } | null>({ action: "probe" });
@@ -92,6 +185,8 @@ function ScreenView({ botId, scope }: Props) {
     {preview && <img className="w-full rounded-md border" width={320} height={200} alt={translate(locale, "botScreen.preview")}
       src={`data:image/jpeg;base64,${preview}`} onError={() => { setRequest(null); setView({ status: "temporarily_unavailable" }); }} />}
     <div className="flex flex-wrap gap-2">
+      {(status === "active" || status === "idle" || status === "lost") &&
+        <Button size="sm" onClick={() => watch(status !== "active")}>{translate(locale, "botScreen.watch")}</Button>}
       {watching ? <Button size="sm" variant="outline" onClick={checkAgain}>{translate(locale, "botScreen.stop")}</Button>
         : <Button size="sm" variant="outline" disabled={status !== "idle" && status !== "active" && status !== "lost"}
           onClick={() => { setView({ status: "checking" }); setRequest({ action: "open" }); }}>

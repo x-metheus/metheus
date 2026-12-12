@@ -3,7 +3,7 @@
 mod routing;
 mod transfer;
 
-use super::bot_computer::{Computer, WINDOWS};
+use super::bot_computer::{Computer, WINDOWS, is_application};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
@@ -144,7 +144,9 @@ impl RoutingInput {
     pub(super) fn delegated_tools(&self) -> impl Fn(&&str) -> bool {
         let destination = Selection::new(&self.normalized, &[]).single_environment();
         move |&name| match name {
-            WINDOWS => destination == Some(Environment::Computer),
+            _ if name == WINDOWS || is_application(name) => {
+                destination == Some(Environment::Computer)
+            }
             _ if NAMES.contains(&name) || name == ATTACH_IMAGES => {
                 destination == Some(Environment::Workspace)
             }
@@ -300,7 +302,7 @@ fn guide(
         let tools = &mut request.request_mut().tools;
         tools.retain(|tool| {
             let name = tool.name.as_str();
-            if name == WINDOWS {
+            if name == WINDOWS || is_application(name) {
                 return selection
                     .as_ref()
                     .is_none_or(|s| s.allows(Environment::Computer));
@@ -963,6 +965,7 @@ fn route(
         let desktop_tool = native_tool(name);
         if desktop_tool.is_none()
             && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES | WINDOWS)
+            && !is_application(name)
             && !NAMES.contains(&name)
         {
             continue;
@@ -985,7 +988,7 @@ fn route(
             }
             let destination = if desktop_tool.is_some() {
                 Environment::Desktop
-            } else if name == WINDOWS {
+            } else if name == WINDOWS || is_application(name) {
                 Environment::Computer
             } else {
                 Environment::Workspace
@@ -999,7 +1002,7 @@ fn route(
                 continue;
             }
         }
-        if name == WINDOWS {
+        if name == WINDOWS || is_application(name) {
             continue;
         }
         if let Some(tool) = desktop_tool {

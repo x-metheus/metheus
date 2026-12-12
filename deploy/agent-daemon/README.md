@@ -91,6 +91,10 @@ An open requested by `open` or `windows` can return `screen: queued` with `reaso
 
 Before watching or running longer graphical work, send `retain` on an active screen with `kind` equal to `viewer` or `work` and a fresh `lease` UUID per user of the screen. Require `status: available` and `screen: active` at the expected revision. A lease protects against closure and grants no observation or input rights. Send `release` with the same lease and current revision when finished, including on disconnect. Releasing it twice is harmless. The final release starts a new idle interval. A stop revokes viewers and cancels queued opens. A retained task must confirm it has stopped and release its lease before a fresh stop can succeed. Takeover and pending handback protect the screen until successful resume.
 
+The drawer's **Watch live** action uses paired `GET /bots/{bot}/computer/watch` over the existing HTTPS and native SSE path. Each `frame` carries an independent 1280 × 800 JPEG in `jpeg` (base64, at most 1 MiB before encoding). Identical samples send an `unchanged` heartbeat. The viewer requests up to four samples per second, with no replay cursor. Closing, hiding or switching away drops the stream. Reconnecting checks the current screen again. Watching never registers a controller or sends keyboard, pointer or clipboard events.
+
+The private streaming exception to the single-request rule is `retain` with `kind: viewer`, `stream: true` and a unique lease. Only after confirmation can the daemon pull `frame` requests with that same Bot, revision and lease on the socket. A disconnect, stalled consumer, failure or control change releases the lease. The capture helper reads only on request and exits after the last viewer leaves.
+
 `thumbnail` samples an existing active screen only while observation is allowed. It returns a base64 JPEG of 320 × 200 pixels, up to 45 KiB before encoding. Preview requests never reserve a slot, acquire a lease or reset the idle deadline. If takeover begins during capture, the executor discards the frame.
 
 For protocol 10 and later, authenticated `GET /bots/{bot}/capabilities` includes `screen` when the graphical executor reports its state. Earlier builds may omit this field. Only paired devices can call `POST /bots/{bot}/computer/open` or `GET /bots/{bot}/computer/thumbnail`. Both use the current Bot and accept no display selector. A thumbnail response includes `jpeg` only on success. Screen revisions stay private to the daemon and executor.
@@ -126,9 +130,27 @@ Never run a second deployment against those volumes. On failure check `docker lo
 
 If Vault access fails, verify the separate key volume and ownership first. Restore the original `vault.key` with directory mode `0700` and file mode `0600`. A new key cannot decrypt existing secrets. Lost keys require replacing the affected secret values. Avoid restoring revoked access from old backups.
 
+## Operating Linux applications
+
+`probe` advertises `application: true` for the native executor. Each application operation can start its Bot's idle screen. The daemon checks the Bot, screen revision and approval for each operation. The deferred `bot_computer_controls` tool uses `controls` to inspect up to 64 accessible fields, labels and buttons. Text-only models can use these controls. `bot_computer_screenshot` requires model image input support and separate approval. It uses `screenshot` for a full PNG on the owning screen. Human previews are independent of model capabilities.
+
+The executor uses the screen's own AT-SPI bus and X11 connection. In Linux GTK tests, direct AT-SPI editing worked for Chinese text without the delayed focus restoration observed when cancelling a driver that changes focus. The image ships no Cua artifacts. `bot_computer_type_text` uses `type_text` with `element` and `text` to append up to 1,024 characters, checking each character against the field. `bot_computer_click` uses `click` with `element` for a single foreground button click. It checks the target under an X server grab, waits for the application's `_NET_WM_PING` response and checks for a changed toggle state. A covered window, ambiguous window identity, modal blocker or missing protocol can prevent input. Applications without accessible controls need human assistance.
+
+Inspect again after input. An `uncertain` result can mean a button already submitted the form. Check the application and ask before repeating the operation. On cancellation the executor stops issuing characters, waits for pending input and checks held keys, buttons and focus. A lost acknowledgement leaves control paused. If the screen cannot confirm cleanup, preserve any work before restarting the container and reopening the desktop.
+
 ## Verify a build
 
-From the repository root, use a local Docker engine with host loopback port forwarding, Python 3.9 or later and OpenSSL with `req -addext` support. The test creates disposable certificates, a loopback model fixture, a randomly published host loopback port and three isolated volumes. It checks paired HTTPS, streaming replies, control transitions, desktop account isolation, Daemon Home locking, restart and container recreation. The included `test_screens.py` drives two real terminals and modal dialogs concurrently, checks clipboard and pixels on each display, and kills one display while typing on the other. Pass a second local image to exercise replacement with a different build. Without it the test recreates from the same image.
+Run the application fixture in a disposable image with no personal data. It checks two real GTK sessions, screenshots, stale and obscured controls, a modal, interrupted typing and a lost input acknowledgement.
+
+```sh
+docker run --rm --init --network none --user desktop -w /home/desktop \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_application.py,dst=/tests/test_application.py,readonly" \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_screens.py,dst=/tests/test_screens.py,readonly" \
+  --entrypoint env "$image" -i HOME=/home/desktop USER=desktop LOGNAME=desktop \
+  SHELL=/bin/bash LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin python3 -B /tests/test_application.py
+```
+
+From the repository root, use a local Docker engine with host loopback port forwarding, Python 3.9 or later and OpenSSL with `req -addext` support. The test creates disposable certificates, a loopback model fixture, a randomly published host loopback port and three isolated volumes. It checks paired HTTPS, streaming replies, control transitions, desktop account isolation, Daemon Home locking, restart and container recreation. The included `test_screens.py` drives two real terminals and modal dialogs concurrently, checks clipboard and pixels on each display, and kills one display while typing on the other. During the paired test each dialog updates a text counter every 100 ms. Two clients sample 12 changed frames concurrently, then one reconnects while the other task continues unattended. The test reports time from request to first JPEG, frame rate and SSE payload bandwidth before TLS overhead. It also decodes every frame and checks the expected color on each screen. Pass a second local image to exercise replacement with a different build. Without it the test recreates from the same image.
 
 ```sh
 python3 deploy/agent-daemon/test.py "$image" "$next"

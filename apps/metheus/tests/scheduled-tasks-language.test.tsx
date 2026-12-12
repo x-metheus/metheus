@@ -122,6 +122,102 @@ test("opening starts a preview on demand and stopping leaves the desktop running
   }
 });
 
+test("watching shows changing read-only frames, scales, reconnects and closes without restarting preview", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  const active = () => Response.json({ botComputer: "available", screen: "active" });
+  let frames!: ReadableStreamDefaultController<Uint8Array>;
+  const live = () => new Response(new ReadableStream<Uint8Array>({ start(controller) { frames = controller; } }), {
+    headers: { "content-type": "text/event-stream" },
+  });
+  const send = (jpeg: string) => act(async () => frames.enqueue(new TextEncoder().encode(`event: frame\ndata: ${JSON.stringify({ jpeg })}\n\n`)));
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async url => String(url).endsWith("/watch") ? live() : active()) as typeof fetch);
+  try {
+    await withPanel([], async browser => {
+      const { document } = browser;
+      const click = (label: string) => act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+      const image = () => document.querySelector('[role="dialog"] img');
+      await waitForText(() => document.body.textContent, "Screen is active");
+      await click("Watch live");
+      await send("/9j/QQ==");
+      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/QQ==");
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Read-only");
+      await click("Actual size");
+      await send("/9j/Qg==");
+      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qg==");
+      await click("Fit to window");
+      await act(async () => frames.enqueue(new TextEncoder().encode("event: unchanged\ndata: {}\n\n")));
+      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qg==");
+      await act(async () => frames.close());
+      expect(image()).toBeNull();
+      await click("Reconnect");
+      await send("/9j/Qw==");
+      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qw==");
+      await act(async () => {
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new browser.Event("visibilitychange"));
+      });
+      expect(image()).toBeNull();
+      expect(fetcher.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
+      await act(async () => {
+        Object.defineProperty(document, "hidden", { value: false });
+        document.dispatchEvent(new browser.Event("visibilitychange"));
+      });
+      expect(image()).toBeNull();
+      await send("/9j/RA==");
+      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/RA==");
+      await click("日本語");
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("読み取り専用");
+      await click("ビューアーを閉じる");
+      expect(document.querySelector("img")).toBeNull();
+      const streams = fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"));
+      expect(streams.map(([url]) => url)).toEqual(Array(3).fill(`${baseUrl}/bots/${botId}/computer/watch`));
+      expect(streams[2]![1]?.signal?.aborted).toBe(true);
+    }, undefined, "en", 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
+test.each(["bot", "connection"])("a %s change ends a queued-then-active viewer and clears the last frame", async change => {
+  const restore = installNativeFixture({ baseUrl });
+  const frame = new TextEncoder().encode('event: frame\ndata: {"jpeg":"/9j/QQ=="}\n\n');
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "temporarily_unavailable" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "queued" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }))
+    .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.enqueue(frame); } }), {
+      headers: { "content-type": "text/event-stream" },
+    }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "unsupported" }));
+  try {
+    jest.useFakeTimers();
+    await withPanel([], async (browser, switchPanel) => {
+      const { document } = browser;
+      await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Watch live")!.click());
+      expect(document.body.textContent).toContain("screen limit");
+      expect(document.querySelector("img")).toBeNull();
+      await act(async () => { jest.advanceTimersByTime(2000); });
+      expect(document.querySelector("img")?.getAttribute("src")).toEndWith("/9j/QQ==");
+      const signal = fetcher.mock.calls.at(-1)?.[1]?.signal;
+      expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+      const next = change === "bot" ? scope : { ...scope, connectionGeneration: "1" };
+      const reset = installNativeFixture({ baseUrl, bootstrap: { connectionGeneration: next.connectionGeneration } });
+      try {
+        await switchPanel(change === "bot" ? "other" : botId, next);
+        expect(signal?.aborted).toBe(true);
+        expect(document.querySelector("img")).toBeNull();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+      } finally { reset(); }
+    }, undefined, "en", 10);
+  } finally {
+    jest.useRealTimers();
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
 test("preview samples changing frames only while visible, without opening for background activity", async () => {
   const restore = installNativeFixture({ baseUrl });
   const active = () => Response.json({ botComputer: "available", screen: "active" });
