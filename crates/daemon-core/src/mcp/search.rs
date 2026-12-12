@@ -275,9 +275,7 @@ impl Registry {
                 id,
                 app.name().to_owned(),
                 Some(app.service_id().to_owned()),
-                self.oauth_settings().app(app).is_some()
-                    && entry.metadata.oauth_grant
-                    && config.endpoint == app.endpoint(),
+                self.official_authorized(app, config, &entry.metadata),
             )
         } else {
             if config.authentication == Authentication::OAuth {

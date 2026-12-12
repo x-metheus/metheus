@@ -605,6 +605,19 @@ impl Registry {
             .collect()
     }
 
+    /// Local prerequisites shared by Settings, account browsing and Tool Discovery.
+    /// Execution still obtains and verifies the live grant under the refresh lock.
+    pub(super) fn official_authorized(
+        &self,
+        app: &CatalogEntry,
+        config: &Configuration,
+        metadata: &ConnectionMetadata,
+    ) -> bool {
+        self.oauth_settings().app(app).is_some()
+            && metadata.oauth_grant
+            && config.endpoint == app.endpoint()
+    }
+
     fn official_summary(
         &self,
         app: &CatalogEntry,
@@ -627,10 +640,11 @@ impl Registry {
             .filter(|entry| entry.belongs_to(app.id))
             .map(|entry| ConnectionDetail {
                 id: entry.binding.connection,
-                status: if configured
-                    && entry.metadata.oauth_grant
-                    && entry.configuration.endpoint == app.endpoint()
-                {
+                status: if self.official_authorized(
+                    app,
+                    &entry.configuration,
+                    &ConnectionMetadata::from(&entry.metadata),
+                ) {
                     entry.metadata.status
                 } else {
                     Status::AuthorizationRequired

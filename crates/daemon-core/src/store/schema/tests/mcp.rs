@@ -107,6 +107,19 @@ async fn existing_accounts_stay_grouped_and_rotation_invalidates_only_one_direct
     let before = store.mcp_directory().await.unwrap();
     assert_eq!(before[0].tools.as_ref().unwrap()[0].name, "work_private");
     assert_eq!(before[1].tools.as_ref().unwrap()[0].name, "home_private");
+    // Retained grants and summaries cannot authorize either browsing path
+    // when the official OAuth client is absent after restart.
+    let directory = migrated.search_directory(Default::default()).await.unwrap();
+    let accounts = directory.current().unwrap();
+    assert_eq!(accounts.len(), 2);
+    for account in accounts {
+        assert!(matches!(
+            account.index,
+            crate::mcp::search::Index::Unavailable
+        ));
+        assert!(account.tools.is_empty());
+        assert!(account.account.is_none());
+    }
     let binding = before[0].connection.binding;
     assert!(
         store
