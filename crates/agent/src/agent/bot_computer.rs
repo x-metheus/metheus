@@ -346,6 +346,8 @@ impl Observations {
     // tool. Rediscovering a tool alone provides no new observation.
     fn needs_inspection(&self, access: Access) -> bool {
         self.interrupted
+            || (self.after_handback.is_none()
+                && access.scope.is_some_and(|scope| scope.after_handback))
             || self
                 .calls
                 .last()
@@ -427,7 +429,7 @@ async fn observe(
     if !current().await {
         return Err(UNAVAILABLE);
     }
-    let check = Check::bot_exists(bot);
+    let check = Check::bot_computer(bot, access.scope);
     let proposal = Proposal {
         bot,
         source,

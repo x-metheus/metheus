@@ -348,13 +348,14 @@ async fn execute(
         DispatchError::OutcomeUnknown => "The Bot Computer operation may have taken effect. Inspect and verify before retrying with fresh approval.",
         _ => REJECTED,
     })?;
+    let check = Check::bot_computer(bot, access.scope);
     let approval = if effect
         .as_ref()
         .is_some_and(EffectPermit::requires_confirmation)
     {
-        authorize_repeat(store, proposal, Check::bot_exists(bot)).await
+        authorize_repeat(store, proposal, check.clone()).await
     } else {
-        authorize_attempt(store, proposal, Check::bot_exists(bot)).await
+        authorize_attempt(store, proposal, check.clone()).await
     }
     .map_err(|_| REJECTED)?
     .ok_or(REJECTED)?;
@@ -363,7 +364,7 @@ async fn execute(
             return Err(UNAVAILABLE);
         }
         if !store
-            .approval_is_current(Some(approval.revision()), Check::bot_exists(bot))
+            .approval_is_current(Some(approval.revision()), check.clone())
             .await
             .unwrap_or(false)
         {
@@ -375,7 +376,7 @@ async fn execute(
     let reservation = if let Some(effect) = effect {
         Some(
             effect
-                .reserve_approved(store, Some(approval.revision()), Check::bot_exists(bot))
+                .reserve_approved(store, Some(approval.revision()), check.clone())
                 .await
                 .map_err(|_| REJECTED)?,
         )

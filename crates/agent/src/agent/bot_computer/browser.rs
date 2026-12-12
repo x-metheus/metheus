@@ -413,20 +413,20 @@ async fn execute(
             _ => ReviewArguments::BotComputerExplicit,
         },
     };
+    let check = Check::bot_computer(bot, access.scope);
     let approval = if effect
         .as_ref()
         .is_some_and(EffectPermit::requires_confirmation)
     {
-        metheus_daemon_core::approvals::authorize_repeat(store, proposal, Check::bot_exists(bot))
-            .await
+        metheus_daemon_core::approvals::authorize_repeat(store, proposal, check.clone()).await
     } else {
-        authorize_attempt(store, proposal, Check::bot_exists(bot)).await
+        authorize_attempt(store, proposal, check.clone()).await
     }
     .map_err(|_| DENIED)?
     .ok_or(DENIED)?;
     let approved = || async {
         store
-            .approval_is_current(Some(approval.revision()), Check::bot_exists(bot))
+            .approval_is_current(Some(approval.revision()), check.clone())
             .await
             .unwrap_or(false)
     };
@@ -440,7 +440,7 @@ async fn execute(
     let reservation = if let Some(effect) = effect {
         Some(
             effect
-                .reserve_approved(store, Some(approval.revision()), Check::bot_exists(bot))
+                .reserve_approved(store, Some(approval.revision()), check.clone())
                 .await
                 .map_err(|_| DENIED)?,
         )

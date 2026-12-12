@@ -785,6 +785,18 @@ pub async fn run(
     loop {
         let command = tokio::select! {
             command = commands.recv() => command,
+            _ = store.scheduled_pauses.released.notified(), if !stopping => {
+                for (bot, revision) in store.scheduled_pauses.ready() {
+                    let runs = match store.resume_scheduled(bot, revision).await {
+                        Ok(runs) => runs,
+                        Err(error) => { log_storage_error(error); continue; }
+                    };
+                    for run in runs {
+                        if ctx.dispatch_scheduled(run).is_err() { return; }
+                    }
+                }
+                continue;
+            },
             _ = shutdown.wait_for_work_cancellation(), if !stopping => {
                 stopping = true;
                 proposals.abort_all();

@@ -4,7 +4,7 @@ use crate::{chat_reply, host_tools::approval, tool_discovery_search::load_native
 const READ: &str = "bot_computer_browser_read";
 const CLICK: &str = "bot_computer_browser_click";
 
-async fn pending(events: &mut ReplyStream) -> Value {
+pub(super) async fn pending(events: &mut ReplyStream) -> Value {
     loop {
         let event = approval(events).await;
         if event["status"] == "pending" {
@@ -13,7 +13,7 @@ async fn pending(events: &mut ReplyStream) -> Value {
     }
 }
 
-async fn decide(daemon: &Daemon, bot: &str, request: &Value, decision: &str) {
+pub(super) async fn decide(daemon: &Daemon, bot: &str, request: &Value, decision: &str) {
     http_client()
         .post(format!(
             "{}/bots/{bot}/approvals/{}",
