@@ -1,4 +1,5 @@
 mod approvals;
+mod computer;
 mod credential_requests;
 mod desktop;
 mod diagnostics;
@@ -134,6 +135,7 @@ pub(crate) fn router(
         .merge(pairing.protect(vault::recovery_routes(), Access::Operator))
         .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
+        .merge(pairing.protect(computer::routes(), Access::Device))
         .merge(pairing.protect(diagnostics::routes(status.diagnostics), Access::Device))
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())

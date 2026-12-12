@@ -345,6 +345,7 @@ async fn revoke(
         let revoked = daemon.store.revoke_device(device, now()).await?;
         daemon.desktops.disconnect_device(device);
         sessions.remove(&device);
+        daemon.computer.disconnect_device(device);
         Ok(revoked)
     })
     .await
