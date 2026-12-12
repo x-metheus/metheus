@@ -17,7 +17,7 @@ pub(super) fn register(app: &mut App) {
         .push(ASK_QUESTION);
     app.add_open_tool(
         ASK_QUESTION,
-        "Ask related questions together. Use separate calls for independent decisions. Set blocking to false if work can continue without an answer (default true). Keep questions and options few. Each question has id, prompt, kind (single, multiple, text), and optional required (default true). For choices, provide options [{id, label}] and optionally other: true. IDs are unique across the card.",
+        "Group related questions. Separate independent decisions. Set blocking=false if optional. Each has id, prompt, kind (single|multiple|text), optional required (default true). Choices use options [{id,label}], optional other. Use unique IDs.",
         ToolOptions::default(),
         stage_question,
     )
