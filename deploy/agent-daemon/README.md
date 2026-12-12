@@ -1,0 +1,99 @@
+# Official Agent Daemon container
+
+Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon and an HTTPS frontend. Closing the desktop app leaves the daemon running. This image reserves a separate account for desktop processes. It does not yet provide a Bot Screen or a local Recall model.
+
+## First start
+
+Use Docker Engine, a private network such as a VPN, and a DNS name with a certificate trusted by the desktop. Keep the host and the Docker socket private. Allow only your clients to reach the chosen address and port. Never publish this service to the public internet. Docker's default port publication listens on all interfaces, so specify the host's private IPv4 address explicitly.
+
+From the repository root, build and tag the image. These commands assume a Linux Docker host and a clean checkout. Record the revision for upgrades and recovery.
+
+```sh
+image="metheus-agent-daemon:$(git rev-parse --short HEAD)"
+docker build -f deploy/agent-daemon/Dockerfile -t "$image" .
+docker volume create metheus-home
+docker volume create metheus-vault
+```
+
+Provision the certificate chain and its unencrypted private key outside the repository. Use PEM files issued for your private DNS name. Replace the example address and paths with your own. A private CA must be trusted by every client. Do not disable certificate verification.
+
+```sh
+address=100.64.10.20
+tls=/srv/metheus/tls
+sudo install -d -o 12000 -g 12000 -m 0700 "$tls"
+sudo sh -c 'umask 077; cat "$1" "$2" > "$3/server.pem"' sh /path/fullchain.pem /path/privkey.pem "$tls"
+sudo chown 12000:12000 "$tls/server.pem"
+sudo chmod 0400 "$tls/server.pem"
+```
+
+The bind mount must be readable by container UID 12000. Adjust host ownership for user namespace mapping if applicable. Mount just this directory. Use the same `start_metheus` function, address, certificate directory and volume names on each replacement.
+
+```sh
+start_metheus() {
+  docker run -d --name metheus --restart unless-stopped \
+    --cap-drop ALL --security-opt no-new-privileges \
+    -p "$address:8443:8443" \
+    --mount type=volume,src=metheus-home,dst=/home/daemon/.metheus \
+    --mount type=volume,src=metheus-vault,dst=/home/daemon/.config/metheus \
+    --mount "type=bind,src=$tls,dst=/home/daemon/tls,readonly" \
+    "$1"
+}
+start_metheus "$image"
+curl --fail https://daemon.example.net:8443/health
+```
+
+Use your certificate's DNS name in place of `daemon.example.net`. Check that `service` is `metheus-agent-daemon` and record `instanceId`. Only `8443/tcp` is published. The daemon binds `127.0.0.1:8765` inside the container. The frontend supplies a fresh private HTTPS proof on each boot, replaces client-supplied proofs and streams HTTP responses including SSE. The existing one-time pairing code, per-device bearer token and protocol version checks apply. Health remains public to the private network. Treat every paired desktop as trusted with daemon settings.
+
+## Pair and reconnect
+
+On the Docker host, choose a recognizable name for each device and run the following command in a private terminal.
+
+```sh
+docker exec metheus pair-device "Work laptop"
+```
+
+Enter `https://daemon.example.net:8443` with your own hostname and the printed code in the desktop app's remote connection flow. The code expires after ten minutes and works once. The helper checks the local instance and uses its operator token on the same connection. Keep that token inside the container. Do not put the code in a URL, shell argument, issue or log.
+
+In desktop Settings, configure a model provider. Open a Bot, send a message and wait for its reply. Quit the app and check the same `/health` URL. Reopen the app to see the existing Conversation. The desktop keeps its device credential in the OS keychain. Issue a fresh code only for a new pairing.
+
+## Storage and process boundaries
+
+| Resource | Contract |
+| --- | --- |
+| `metheus-home` | `/home/daemon/.metheus` contains Daemon Home, including the lock, instance identity, operator token, database, Agent Workspace and `config.toml`. Use a local filesystem with working locks and one writer. |
+| `metheus-vault` | `/home/daemon/.config/metheus` receives `vault.key` on first secret write. Keep this volume and its backups separate from Daemon Home. |
+| `metheus` | The daemon and TLS frontend run as UID 12000. Keep `/home/daemon` private and do not delegate this identity to a desktop process. |
+| `desktop` | UID 12001 owns `/home/desktop`. Use a clean environment with that home and its own temporary directory. This account has no sudo or daemon credentials. |
+
+Start with empty named volumes so Docker copies the image's initial permissions and configuration. Keep `self_update = false`, the default listener port and the default Linux Vault key location. Do not pass secrets in Docker environment variables or command arguments. Keep Agent Workspace host tools off unless you explicitly trust commands with daemon-account access. Loopback is shared within the container. Future control services must authenticate callers or use private Unix sockets. Do not publish management, display or browser debugging ports.
+
+## Restart, replace and recover
+
+`docker restart -t 30 metheus` keeps both volumes. Recheck `/health` and open the same connection in the desktop. The previous `instanceId`, device authorization and Conversations should still be present. Renew the PEM file before expiry and restart to reload it.
+
+Stop before taking an offline backup. Back up each whole volume, including SQLite journal files, with your encrypted volume backup system. Preserve numeric owners and modes. Keep the Vault backup in a separate security domain and record the image revision with both backups. Daemon Home alone still contains the operator token, model provider keys and private Conversations.
+
+Build the new revision before stopping the original. Run the replacement with the same two volumes and certificate as above.
+
+```sh
+next="metheus-agent-daemon:$(git rev-parse --short HEAD)"
+docker build -f deploy/agent-daemon/Dockerfile -t "$next" .
+docker stop -t 30 metheus
+# Complete both offline backups here before removing the stopped container.
+docker rm metheus
+start_metheus "$next"
+```
+
+Never run a second deployment against those volumes. On failure check `docker logs metheus` locally. A lock failure means another writer may still be using the home. Stop it and retry. Do not remove `daemon.lock`. If the identity changes, stop immediately and check the mounted volumes before pairing again. If a migration fails, restore the matching pre-upgrade backups into fresh volumes and start the old image against those copies. Keep the failed volumes offline for diagnosis. Do not point an older binary at a migrated database.
+
+If Vault access fails, verify the separate key volume and ownership first. Restore the original `vault.key` with directory mode `0700` and file mode `0600`. A new key cannot decrypt existing secrets. Lost keys require replacing the affected secret values. Avoid restoring revoked access from old backups.
+
+## Verify a build
+
+From the repository root, use a local Docker engine with host loopback port forwarding, Python 3.9 or later and OpenSSL with `req -addext` support. The test creates disposable certificates, a loopback model fixture, a randomly published host loopback port and two isolated volumes. It checks real paired HTTPS and streaming replies, isolation from the desktop account, Daemon Home locking, restart and container recreation. Pass a second local image to exercise replacement with a different build. Without it the test recreates from the same image.
+
+```sh
+python3 deploy/agent-daemon/test.py "$image" "$next"
+```
+
+This checks the desktop protocol directly. It does not drive a native desktop UI or verify a production VPN, certificate issuer or model provider.
