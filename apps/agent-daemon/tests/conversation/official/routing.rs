@@ -162,7 +162,13 @@ async fn transfer_is_a_separate_decision_even_when_workspace_permissions_allow_e
     let mut desktop = ReplyStream::new(client.get(&url).bearer_auth(&sender).send().await.unwrap());
     let session = desktop.expect("ready").await;
     let mut events = daemon.events(&client, id, 0).await;
-    let mut reply = send(&daemon,id,&sender,"Read Documents/order.txt on this computer, then write copy.txt in the Agent Workspace with those contents.").await;
+    let mut reply = send(
+        &daemon,
+        id,
+        &sender,
+        "Read Documents/order.txt on this computer, then write copy.txt in the Agent Workspace with those contents. Preserve the exact case even if the label is \"LOCAL DATA\".",
+    )
+    .await;
     tool(
         provider.next().await,
         0,

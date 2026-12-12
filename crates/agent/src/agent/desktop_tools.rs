@@ -126,13 +126,23 @@ fn native_tool(name: &str) -> Option<&'static str> {
 pub(super) struct DesktopSource(pub(super) Uuid);
 
 #[derive(Component, Clone)]
-pub(super) struct RoutingInput(pub(super) std::sync::Arc<str>);
+pub(super) struct RoutingInput {
+    original: std::sync::Arc<str>,
+    normalized: std::sync::Arc<str>,
+}
 
 impl RoutingInput {
+    pub(super) fn new(text: &str) -> Self {
+        Self {
+            original: text.into(),
+            normalized: text.to_lowercase().into(),
+        }
+    }
+
     // Subagents do not receive the paired desktop directory. Keep the
     // parent's restriction even if their generated task omits the target.
     pub(super) fn delegated_tools(&self) -> impl Fn(&&str) -> bool {
-        let destination = Selection::new(&self.0, &[]).single_environment();
+        let destination = Selection::new(&self.normalized, &[]).single_environment();
         move |&name| match name {
             WINDOWS => destination == Some(Environment::Computer),
             _ if NAMES.contains(&name) || name == ATTACH_IMAGES => {
@@ -267,7 +277,7 @@ fn guide(
         let devices = source
             .map(|_| desktops.store.desktop_device_snapshot())
             .unwrap_or_default();
-        let text = input.map_or("", |input| input.0.as_ref());
+        let text = input.map_or("", |input| input.normalized.as_ref());
         let desktop_request = (source.is_some()
             && chinese_desktop_selectors(text, &devices).next().is_some())
             || names_desktop(text, &devices);
@@ -369,7 +379,7 @@ impl DeviceAccess<'_, '_> {
         if resolve_device(&devices, "this computer", sender).is_err() {
             return false;
         }
-        let text = input.map_or("", |input| input.0.as_ref());
+        let text = input.map_or("", |input| input.normalized.as_ref());
         let mut selected = english_desktop_selectors(text, &devices)
             .chain(chinese_desktop_selectors(text, &devices))
             .chain(names_sending_desktop(text).then_some("this computer"))
@@ -958,7 +968,7 @@ fn route(
             continue;
         }
         let mut call = commands.entity(entity);
-        let text = input.map(|input| input.0.as_ref());
+        let text = input.map(|input| input.normalized.as_ref());
         let devices = desktops.store.desktop_device_snapshot();
         if computer.is_some()
             && let Some(text) = text
