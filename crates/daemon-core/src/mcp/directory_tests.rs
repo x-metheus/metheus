@@ -84,6 +84,98 @@ async fn local_directory_distinguishes_unindexed_empty_and_last_successful_listi
     assert_eq!(reads.load(Ordering::Relaxed), 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn reviewed_summaries_require_a_current_review_and_fresh_listing_without_schema_reads() {
+    use crate::config::McpReadTool;
+    use crate::store::mcp::ListingTime;
+    use std::time::Duration;
+
+    let file = NamedTempFile::new().unwrap();
+    let (initial, reads) = monitor(&file);
+    let store = initial.store();
+    let endpoint = "https://example.org/mcp";
+    let schema = json!({"type":"object", "description":"x".repeat(2_000_000)});
+    let reviewed = |url: &str, schema: &serde_json::Value| {
+        Registry::new(
+            store.clone(),
+            vec![McpReadTool {
+                endpoint: url.into(),
+                name: "lookup".into(),
+                input_schema: schema.to_string(),
+            }],
+            Default::default(),
+            0,
+        )
+        .unwrap()
+    };
+    let registry = reviewed(endpoint, &schema);
+    let other_endpoint = reviewed("https://example.org/other", &schema);
+    let other_schema = reviewed(endpoint, &json!({"type":"object"}));
+    let draft: SaveInput = serde_json::from_value(json!({
+        "name":"Inventory", "endpoint":endpoint, "authentication":"none"
+    }))
+    .unwrap();
+    let (config, _) = draft.validate().unwrap();
+    let (entry, _) = store.save_mcp(None, config, None).await.unwrap().unwrap();
+    let scope = store.mcp_directory().await.unwrap()[0].authorization;
+    let lookup = Definition {
+        name: "lookup".into(),
+        description: None,
+        input_schema: schema,
+    };
+    // Retain the same definition across an upgrade from an unclassified index.
+    store
+        .refresh_mcp(
+            entry.binding,
+            Status::Connected,
+            Some((scope, vec![lookup.clone()])),
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let ttl = Duration::from_secs(60);
+    store
+        .publish_mcp(
+            entry.binding,
+            scope,
+            Status::Connected,
+            Some((vec![lookup], registry.reviews().clone())),
+            ListingTime {
+                expires: Some(tokio::time::Instant::now() + ttl),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    reads.store(0, Ordering::Relaxed);
+    let pending = registry
+        .search_directory(PermissionMode::ReadOnly)
+        .await
+        .unwrap();
+    assert_eq!(pending.current().unwrap()[0].tools[0].name, "lookup");
+    for changed in [&initial, &other_endpoint, &other_schema] {
+        let restricted = changed
+            .search_directory(PermissionMode::ReadOnly)
+            .await
+            .unwrap();
+        assert!(restricted.current().unwrap()[0].tools.is_empty());
+    }
+    tokio::time::advance(ttl).await;
+    let stale = registry
+        .search_directory(PermissionMode::ReadOnly)
+        .await
+        .unwrap();
+    assert!(stale.current().unwrap()[0].tools.is_empty());
+    assert!(
+        pending.current().is_none(),
+        "expired while waiting for delivery"
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
 #[tokio::test]
 async fn browsing_accounts_and_trigger_candidates_never_reads_definitions_or_credentials() {
     for bytes in [0, 2_000_000] {
