@@ -288,6 +288,21 @@ def control(a, b, mode):
         assert a.call('probe')['screen'] == 'active'
         wait_for('visible loss', lambda: a.x('getactivewindow', 'getwindowname') == 'Chromium unavailable')
         print('Verified browser loss does not redirect keys to the terminal')
+        failed, retry, released = (str(uuid.uuid4()) for _ in range(3))
+        assert a.call('stop', next_revision=failed)['status'] == 'temporarily_unavailable'
+        paused = a.call('probe')
+        assert paused['status'] == 'paused' and paused['revision'] == failed
+        assert a.call('input', revision=failed, text='stale')['status'] == 'temporarily_unavailable'
+        assert a.call('stop', revision=failed, next_revision=retry)['status'] == 'stopped'
+        assert a.call('probe')['status'] == 'paused'
+        assert a.call('input', revision=failed, text='stale')['status'] == 'temporarily_unavailable'
+        assert a.call('resume', revision=retry, next_revision=released)['status'] == 'available'
+        a.revision = released
+        assert a.call('browser', url=BASE + '/A')['browser'] == 'active'
+        a.frame()
+        assert b.call('probe')['browser'] == 'lost'
+        assert a.call('close')['screen'] == 'idle'
+        print('Verified explicit recovery after loss, fresh handback and screen release')
         return
 
 

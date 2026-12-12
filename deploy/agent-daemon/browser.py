@@ -352,6 +352,7 @@ class BrowserView:
         self.activity = activity
         self.bot = bot
         self.chrome = chrome
+        self.browser_process = None
         self.desktop = desktop
         self.pages = {}
         self.jobs = set()
@@ -405,6 +406,7 @@ class BrowserView:
         if self.blocked:
             raise OSError('Browser input stopped')
         if not self.writer:
+            self.browser_process = self.chrome.process
             local, child = socket.socketpair()
             with child:
                 self.process = await asyncio.create_subprocess_exec(
@@ -444,17 +446,23 @@ class BrowserView:
         finally:
             self.lost = True
 
-    async def drain(self, revision, *, release=False):
+    async def drain(self, revision, *, release=False, retry=False):
         # The GTK/X event loop and the ordered DevTools calls must both pass
         # this barrier. Dropping a socket or a timeout cannot establish that.
         if not self.writer:
             return
-        if self.lost:
-            raise OSError('Browser lost')
+        lost = self.lost
+        if lost:
+            # A retry can verify the disabled loss notice once the old browser
+            # has exited. Keep it in front of the terminal until explicit reopen.
+            if not retry or self.pages or self.jobs or self.receiver.done():
+                raise OSError('Browser lost')
+            if self.browser_process is None or self.browser_process.returncode is None:
+                raise OSError('Browser exit unconfirmed')
         async with asyncio.timeout(1.5):
             self.barrier = asyncio.get_running_loop().create_future()
             self.send(None, 'drain', revision=revision, release=release)
-            if await self.barrier != revision or self.lost or self.uncertain:
+            if await self.barrier != revision or self.lost != lost or self.uncertain:
                 raise OSError('Browser input uncertain')
             if self.jobs:
                 await asyncio.wait(tuple(self.jobs))
