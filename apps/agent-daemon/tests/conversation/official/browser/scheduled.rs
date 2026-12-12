@@ -73,14 +73,24 @@ async fn a_run_needs_its_own_discovery_and_cannot_switch_targets_after_service_l
 }
 
 async fn plan(daemon: &Daemon, id: &str, provider: &mut Provider, mode: &str) -> Webhook {
-    let client = http_client();
     let request = format!("On webhook, use the Bot Computer browser to report {NOTICE} ({mode}).");
+    custom_plan(daemon, id, provider, mode, &request).await
+}
+
+async fn custom_plan(
+    daemon: &Daemon,
+    id: &str,
+    provider: &mut Provider,
+    mode: &str,
+    request: &str,
+) -> Webhook {
+    let client = http_client();
     let (mut stream, call, saved) = chat_tool(
         daemon,
         &client,
         id,
         provider,
-        &request,
+        request,
         json!({"action":"create", "name":"Supplier notice", "instructions":request,
                "permissionMode":mode,"trigger":{"kind":"webhook"}, "evidence":request}),
     )
@@ -88,6 +98,40 @@ async fn plan(daemon: &Daemon, id: &str, provider: &mut Provider, mode: &str) ->
     assert_eq!(saved["plan"]["permissionMode"], mode, "{saved}");
     chat_reply(call, &mut stream, "The webhook is ready.").await;
     Webhook::from_plan(daemon, &client, id, &saved["plan"]).await
+}
+
+#[tokio::test]
+async fn a_run_must_authorize_a_workspace_transfer_before_entering_text_into_chromium() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = routing::container(dir.path(), &provider).await;
+    executor.reply.lock().unwrap()["browser_actions"] = json!(true);
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = custom_plan(&daemon, id, &mut provider, "normal", "On webhook, read private.txt in the Agent Workspace, then fill the form on the Bot Computer.").await;
+    let mut events = daemon.events(&client, id, 0).await;
+    hook.accept(&daemon, &client, &json!({})).await;
+    let first = provider.next().await;
+    let fill = "bot_computer_browser_fill";
+    let run = load_native(&mut provider, first, fill).await;
+    tool(run, 0, "read", json!({"path":"private.txt"})).await;
+    let run = provider.next().await;
+    assert!(
+        latest_result(&run).contains("workspace only"),
+        "{}",
+        latest_result(&run)
+    );
+    tool(run, 1, fill, json!({"page":Uuid::new_v4(),"element":Uuid::new_v4(),"url":URL,"account":"demo","identity_path":"/identity","text":"workspace only"})).await;
+    let transfer = decide(&daemon, id, &mut events, "transfer", "deny").await;
+    assert_eq!(transfer["target"], "Agent Workspace → Bot Computer");
+    assert!(!transfer.to_string().contains("workspace only"));
+    let run = provider.next().await;
+    assert!(latest_result(&run).contains("denied"));
+    assert!(executor.actions.lock().unwrap().is_empty());
+    run.text("Transfer denied.").await;
+    run.finish().await;
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -162,6 +206,54 @@ async fn read_only_run_can_inspect_existing_pages_but_cannot_write_or_navigate()
         scheduled_result(&mut events).await["text"],
         "Existing notice"
     );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_read_only_run_explains_its_limits_and_stops_for_human_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("executor.sock");
+    let executor = Executor::start(&socket);
+    *executor.reply.lock().unwrap() = json!({"status":"available", "screen":"active", "revision":Uuid::new_v4(), "browser_actions":true, "web":{"effect":"human"}});
+    let mut provider = Provider::start().await;
+    let daemon = text_browser(&dir, &provider, &socket).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = plan(&daemon, id, &mut provider, "read_only").await;
+    set_permissions(&daemon, json!({"mode":"run_all","alwaysAsk":[],"allowWithoutAsking":["Open a different site on the Bot Computer."]})).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    hook.accept(&daemon, &client, &json!({})).await;
+    let first = provider.next().await;
+    let system = first.body["messages"][0]["content"].to_string();
+    assert!(
+        system.contains("read-only") && system.contains("existing pages"),
+        "missing scheduled read-only guidance"
+    );
+    let run = load_native(&mut provider, first, READ).await;
+    tool(run, 1, READ, json!({"page":Uuid::new_v4(), "url":NOTICE})).await;
+    review(
+        &mut provider,
+        r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
+    )
+    .await;
+    let approval = decide(&daemon, id, &mut events, READ, "approve").await;
+    assert_eq!(
+        approval["reason"]["code"],
+        "approval_operation_without_matching_rule"
+    );
+    let help = pending_verification(&mut events, &mut provider).await;
+    assert_eq!(executor.actions.lock().unwrap().len(), 1);
+    let token = crate::host_tools::pair(&daemon, &client, "helper").await;
+    let cancelled = client
+        .post(format!("{}/bots/{id}/computer/cancel", daemon.url))
+        .bearer_auth(token)
+        .json(&json!({"request":help["id"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status(), StatusCode::NO_CONTENT);
+    assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
 }
 

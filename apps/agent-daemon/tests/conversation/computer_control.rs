@@ -854,6 +854,44 @@ async fn restart_fences_recovered_work_and_forgets_the_controller() {
 }
 
 #[tokio::test]
+async fn scheduled_run_reports_takeover_and_cannot_observe_the_paused_bot() {
+    use super::scheduled_tasks::{discovery::search, scheduled_result, webhooks::Webhook};
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    hook.accept(&daemon, &client, &json!({"build":1})).await;
+    let first = provider.next().await;
+    let (run, result) = search(&mut provider, first, "search", json!({"query":WINDOWS})).await;
+    assert_eq!(result["status"], "paused", "{result}");
+    assert!(super::scheduled_tasks::tool_definition(&run, WINDOWS).is_none());
+    run.tools(&[("read", WINDOWS, json!({}))]).await;
+    let run = provider.next().await;
+    let blocked = super::host_tools::latest_result(&run);
+    assert!(
+        blocked.contains("paused") && blocked.contains("Takeover"),
+        "{blocked}"
+    );
+    run.text("The Bot Computer is paused.").await;
+    run.finish().await;
+    let mut events = daemon.events(&client, id, 0).await;
+    assert_eq!(
+        scheduled_result(&mut events).await["text"],
+        "The Bot Computer is paused."
+    );
+    assert!(executor.incoming.try_recv().is_err());
+    assert_eq!(capability(&daemon, id).await, "paused");
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn takeover_invalidates_a_queued_approval_before_dispatch() {
     use super::host_tools::{approval, set_permissions};
     let dir = tempfile::tempdir().unwrap();

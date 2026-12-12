@@ -133,6 +133,18 @@ impl Candidate<'_> {
 }
 
 impl Search {
+    pub(super) fn requests_computer(&self, name: &str) -> bool {
+        self.source != Some(Source::Mcp)
+            && !self.targeted()
+            && self.target.as_deref().map_or_else(
+                || {
+                    matches!(self.query.trim(), "computer" | "Bot Computer" | "Bot 电脑")
+                        || self.query.trim().eq_ignore_ascii_case(name)
+                },
+                |target| target == name,
+            )
+    }
+
     pub(super) fn targeted(&self) -> bool {
         !self.summaries_only && self.intent.is_some()
     }

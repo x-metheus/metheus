@@ -53,6 +53,7 @@ pub(super) struct Computer(pub(super) BotComputer);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Access {
     pub(super) bot: Uuid,
+    pub(super) scope: Option<metheus_daemon_core::execution_scope::ExecutionScope>,
     pub(super) revision: Uuid,
     pub(super) control: Uuid,
     pub(super) application: bool,
@@ -104,7 +105,8 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
     .register(app);
 }
 
-const UNAVAILABLE: &str =
+pub(super) const PAUSED: &str = "Bot Computer paused for Takeover. Report the blocked step. Do not change targets or assume completion.";
+pub(super) const UNAVAILABLE: &str =
     "Bot Computer unavailable or session changed. Do not retry on another computer.";
 const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. For an uncertain submission, ask before repeating. Do not retry on another computer.";
 const DENIED: &str = "Bot Computer observation refused. Do not retry on another computer.";
@@ -122,7 +124,10 @@ impl Origin<'_, '_> {
         let (&CallOf(turn), origin) = self.calls.get(call).ok()?;
         let (&TurnOf(owner), visibility) = self.turns.get(turn).ok()?;
         let access = visibility.computer_access(name)?;
-        if owner != agent || owning_bot(owner, &self.agents)? != access.bot {
+        if owner != agent
+            || owning_bot(owner, &self.agents)? != access.bot
+            || access.scope != self.scopes.for_call(call, owner)
+        {
             return None;
         }
         Some((

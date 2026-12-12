@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{Candidate, Discovery, SEARCH, Search, Source};
 use crate::agent::{
     AbortOnDrop,
-    bot_computer::{Access, Computer},
+    bot_computer::{Access, Computer, PAUSED, UNAVAILABLE, is_computer_tool},
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     mcp::Connections,
@@ -197,6 +197,7 @@ pub(super) fn search(
         let (revision, application, browser) = computer.probe_tools(bot).await.ok()?;
         (computer.automation_revision(bot) == Some(control)).then_some(Access {
             bot,
+            scope,
             revision,
             control,
             application,
@@ -229,6 +230,8 @@ pub(super) fn searched(
     lookups: Query<(&Done<Lookup>, &ToolRequest), Without<Outcome>>,
     mut commands: Commands,
     scopes: ExecutionScopes,
+    computer: Option<Res<Computer>>,
+    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     mut discovery: Discovery,
 ) {
     let Ok((Done(lookup), request)) = lookups.get(ready.entity) else {
@@ -248,7 +251,25 @@ pub(super) fn searched(
             if lookup.query.targeted() && !eligible {
                 return Outcome::refused("MCP discovery unavailable.");
             }
-            state.update_computer(lookup.computer);
+            let current = computer.as_ref().and_then(|service| {
+                let bot = owning_bot(lookup.agent, &owners)?;
+                service.0.automation_revision(bot).map(|control| (bot, control))
+            });
+            let available = lookup.computer.filter(|a| current == Some((a.bot, a.control)));
+            let blocked = lookup.scope.is_some() && available.is_none()
+                && state.eligible.iter().any(|d| {
+                    let name = d.native.name;
+                    is_computer_tool(name) && access.allows(name) && lookup.query.requests_computer(name)
+                });
+            state.update_computer(available);
+            if blocked {
+                let result = if current.is_none() {
+                    json!({"status":"paused","hint":PAUSED})
+                } else {
+                    json!({"status":"unavailable","hint":UNAVAILABLE})
+                };
+                return ToolResult::success(result.to_string().into()).into();
+            }
             let result = match &lookup.directory {
                 Ok(directory) => state.search(&lookup.query, access, history, directory.as_ref().filter(|_| eligible).map(|d| (d, &request.call.id))),
                 Err(DiscoveryError::Ambiguous) => json!({"status":"ambiguous", "hint":"Ask the user which account or workspace to use."}),
