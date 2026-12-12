@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLElement as BrowserElement, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -83,6 +83,8 @@ async function withDesktop(
   } finally {
     await act(async () => root?.unmount());
     client.clear();
+    // Already queued React Query notifications still read window after unmount.
+    await new Promise<void>(resolve => notifyManager.schedule(resolve));
     Object.assign(globalThis, previous);
     await browser.close();
   }
