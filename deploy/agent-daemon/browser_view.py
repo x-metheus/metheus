@@ -148,6 +148,9 @@ def close(*_):
 
 
 window.connect('delete-event', close)
+# Mapping the first native window and moving focus are asynchronous. Chromium
+# can finish navigation while the terminal is still in the foreground.
+window.connect('focus-in-event', lambda *_: send(current(), 'presented'))
 
 
 def choose(page, data):

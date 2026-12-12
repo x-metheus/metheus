@@ -434,6 +434,7 @@ class BrowserView:
         self.unavailable = False
         self.blocked = False
         self.barrier = None
+        self.presented = asyncio.Event()
         self.uncertain = False
 
     @property
@@ -493,6 +494,10 @@ class BrowserView:
         target = (await self.chrome.call('Target.createTarget', url='about:blank', newWindow=True))['targetId']
         page = Page(self, target)
         await page.attach()
+        # Do not advertise a verification step before the initial native
+        # window has taken focus. A stop must verify the same foreground
+        # before and after draining input, even on a cold desktop.
+        await asyncio.wait_for(self.presented.wait(), 1.5)
         if not self.blocked and url != 'about:blank':
             await page.call('Page.navigate', url=url)
         return page
@@ -505,6 +510,9 @@ class BrowserView:
         try:
             while line := await reader.readline():
                 message = json.loads(line)
+                if message['kind'] == 'presented':
+                    self.presented.set()
+                    continue
                 if message['kind'] == 'drain':
                     if self.barrier and not self.barrier.done():
                         self.barrier.set_result(message if message['verified'] else None)
@@ -535,6 +543,8 @@ class BrowserView:
             if self.browser_process is None or self.browser_process.returncode is None:
                 raise OSError('Browser exit unconfirmed')
         async with asyncio.timeout(1.5):
+            if not lost:
+                await self.presented.wait()
             self.barrier = asyncio.get_running_loop().create_future()
             self.send(None, 'drain', revision=revision, release=release)
             reply = await self.barrier
