@@ -127,6 +127,14 @@ pub fn validate_for_rendering(
                 }
             }
             for scope in scopes {
+                for label in component
+                    .properties
+                    .get("label")
+                    .into_iter()
+                    .chain(choice_options(component).map(|option| &option["label"]))
+                {
+                    field_label(label, scope).ok_or("Use a literal, binding, or formatString with text or scalar substitutions for a verifiable field or option label.")?;
+                }
                 validate_value(component, initial_value(component, data), scope)
                     .map_err(ValidationError::into_message)?;
             }
@@ -167,7 +175,7 @@ pub(super) fn submit(
     graph: &Graph<'_>,
     submitted: &BTreeMap<String, Value>,
 ) -> Result<Provenance, ValidationError> {
-    let fields = scope::fields(components, rule, graph)
+    let fields = scope::fields(components, rule, graph, scope.root)
         .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
     if submitted.keys().any(|id| !fields.contains_key(id.as_str())) {
         return Err(ValidationError::new(
@@ -278,6 +286,34 @@ pub(super) fn submit(
     Ok(provenance)
 }
 
+// Decision evidence must be reproducible from the displayed revision alone.
+// Renderer-only locale formatting and non-scalar substitutions are unverifiable.
+fn field_label(value: &Value, data: DataScope<'_>) -> Option<String> {
+    if value["@call"] != "formatString" {
+        return resolve_text(value, data).map(str::to_owned);
+    }
+    let template = resolve_text(&value["args"]["value"], data)?;
+    let mut label = String::new();
+    for part in super::interpolation::parse(template, 0).ok()? {
+        let value = match part["@path"].as_str() {
+            Some(path) => data.pointer(path)?,
+            None => &part,
+        };
+        match value {
+            Value::String(text) => label.push_str(text),
+            Value::Bool(flag) => label.push_str(if *flag { "true" } else { "false" }),
+            Value::Number(number) if number.as_i64()?.unsigned_abs() < (1 << 53) => {
+                label.push_str(&number.to_string())
+            }
+            _ => return None,
+        }
+        if label.len() > 64 * 1024 {
+            return None;
+        }
+    }
+    Some(label)
+}
+
 fn record_provenance(
     provenance: &mut Provenance,
     id: &str,
@@ -318,9 +354,10 @@ fn record_provenance(
         for option in choice_options(component)
             .filter(|option| before.contains(&option["value"]) || after.contains(&option["value"]))
         {
-            if let Some(value) = option["value"].as_str() {
-                let label = resolve_text(&option["label"], data).unwrap_or(value);
-                option_labels.insert(value.to_owned(), label.to_owned());
+            if let Some(value) = option["value"].as_str()
+                && let Some(label) = field_label(&option["label"], data)
+            {
+                option_labels.insert(value.to_owned(), label);
             }
         }
     } else if component.component == "TextField" {
@@ -345,7 +382,7 @@ fn record_provenance(
     provenance.fields.insert(
         id.to_owned(),
         FieldContext {
-            label: resolve_text(component.property("label"), data).map(str::to_owned),
+            label: field_label(component.property("label"), data),
             path: binding(component).map(str::to_owned),
             option_labels,
         },

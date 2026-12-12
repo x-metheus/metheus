@@ -1438,6 +1438,13 @@ async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_ed
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut form = super::bot_cards::fixture("batch form");
+    form["data"]["destination"] = json!("Atlas");
+    form["data"]["title"] = json!("Atlas");
+    form["data"]["template"] = json!("Washers for ${/destination}");
+    form["components"][3]["properties"]["options"][0]["label"] =
+        json!({"@call":"formatString","args":{"value":{"@path":"/template"}}});
+    form["components"][3]["properties"]["label"] =
+        json!({"@call":"formatString","args":{"value":"Parts for ${/title}"}});
     for rule in form["responses"].as_array_mut().unwrap() {
         rule["blocking"] = json!(false);
     }
@@ -1481,6 +1488,10 @@ async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_ed
         ),
         (3, json!([{"components":[component("items"),changed]}])),
         (4, json!([{"components":[renamed]}])),
+        (
+            5,
+            json!([{"components":[component("confirm")]},{"path":"/destination","value":"Other"}]),
+        ),
     ] {
         refresh_builds(&daemon, &mut provider, id, card, base, updates).await;
         let response = submit().await.unwrap();
@@ -1496,11 +1507,14 @@ async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_ed
         &mut provider,
         id,
         card,
-        5,
-        json!([{"components":[component("confirm")]}]),
+        6,
+        json!([{"path":"/destination","value":"Atlas"},{"path":"/unrelated","value":"Other"}]),
     )
     .await;
     let response = accepted(submit().await.unwrap()).await;
+    let items = &response["cardResponse"]["botAuthored"]["fields"]["items"];
+    assert_eq!(items["label"], "Parts for Atlas");
+    assert_eq!(items["optionLabels"]["washers"], "Washers for Atlas");
     assert_eq!(
         response["cardResponse"]["botAuthored"]["prefilledValues"]["note"],
         "Quarterly review"

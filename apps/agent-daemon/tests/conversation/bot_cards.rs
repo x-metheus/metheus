@@ -620,6 +620,11 @@ async fn response_scopes_reject_cross_form_bindings_and_ambiguous_fields_before_
             json!({"@path":"/project/description"}),
         ),
         (
+            "interpolated",
+            "/components/1/properties/label",
+            json!({"@call":"formatString","args":{"value":"Name ${/project/description}"}}),
+        ),
+        (
             "shared",
             "/responses/0/fieldIds",
             json!(["name", "description"]),

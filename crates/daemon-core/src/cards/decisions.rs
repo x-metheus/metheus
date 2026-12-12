@@ -120,5 +120,5 @@ pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<()
     if let Some(id) = buttons.into_iter().min() {
         return Err(format!("Missing response rule for event Button '{id}'."));
     }
-    super::forms::validate_scopes(messages.components(), rules, &graph)
+    super::forms::validate_scopes(messages.components(), rules, &graph, messages.data())
 }

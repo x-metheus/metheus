@@ -175,36 +175,50 @@ fn portable_pattern(mut rest: &str) -> Option<String> {
     (class_size == 0 && groups.len() == 1).then_some(pattern)
 }
 
-pub(super) fn failed_response_check<'card>(
-    component: &'card BotCardComponent,
+pub(super) fn failed_response_check(
+    component: &BotCardComponent,
     data: DataScope<'_>,
-) -> Option<(usize, Option<&'card str>)> {
+) -> Option<(usize, Option<String>)> {
     let (index, expression) = conditions(component)
         .map(|rule| &rule["condition"])
         .enumerate()
         .find(|(_, expression)| !condition(expression, data))?;
     let mut bindings = BTreeSet::new();
-    collect_bindings(expression, &mut bindings);
-    let binding = if bindings.len() == 1 {
-        bindings.pop_first()
-    } else {
-        None
-    };
+    let binding =
+        if collect_bindings(expression, data, &mut bindings).is_ok() && bindings.len() == 1 {
+            bindings.pop_first()
+        } else {
+            None
+        };
     Some((index + 1, binding))
 }
 
-pub(in crate::cards) fn collect_bindings<'a>(expression: &'a Value, paths: &mut BTreeSet<&'a str>) {
+pub(in crate::cards) fn collect_bindings(
+    expression: &Value,
+    data: DataScope<'_>,
+    paths: &mut BTreeSet<String>,
+) -> Result<(), &'static str> {
     if let Some(path) = expression["@path"].as_str() {
-        paths.insert(path);
+        paths.insert(path.to_owned());
     } else if let Some(fields) = expression.as_object() {
+        if expression["@call"] == "formatString" {
+            // Only a declared formatString template is parsed, never its resolved arguments.
+            let template = resolve(&expression["args"]["value"], data)
+                .as_str()
+                .ok_or("Missing formatString template.")?;
+            for part in crate::cards::interpolation::parse(template, 0)? {
+                collect_bindings(&part, data, paths)?;
+            }
+        }
         for value in fields.values() {
-            collect_bindings(value, paths);
+            collect_bindings(value, data, paths)?;
         }
     } else if let Some(items) = expression.as_array() {
         for value in items {
-            collect_bindings(value, paths);
+            collect_bindings(value, data, paths)?;
         }
     }
+    Ok(())
 }
 
 fn resolve<'a>(value: &'a Value, data: DataScope<'a>) -> &'a Value {

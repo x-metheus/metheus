@@ -1,22 +1,20 @@
 //! Validate expressions without executing client code or interpreting bound data as directives.
 
-mod interpolation;
-
-use super::{CATALOG, ComponentReference, DataScope, check_schema};
+use super::{CATALOG, DataScope, DirectiveValidation, check_schema};
+use metheus_daemon_core::cards::interpolation;
 use serde_json::{Value, json};
 
 pub(super) fn validate(
     call: &Value,
-    relative: bool,
-    data: Option<DataScope<'_>>,
+    validation: &mut DirectiveValidation<'_, '_>,
     depth: usize,
-    references: &mut ComponentReference,
 ) -> Result<(), String> {
+    let data = validation.data;
     check_schema(&CATALOG.definitions["FunctionCall"], call)?;
     let name = call["@call"].as_str().ok_or("Invalid function name.")?;
     let args = &call["args"];
     if name == "@index" {
-        if !relative || call.get("catalogId").is_some() {
+        if !validation.relative || call.get("catalogId").is_some() {
             return Err("@index requires a List template and no catalogId.".into());
         }
         if call.get("args").is_none() {
@@ -58,7 +56,9 @@ pub(super) fn validate(
         let template = template.as_str()
             .or_else(|| data?.pointer(template["@path"].as_str()?)?.as_str())
             .ok_or("formatString requires a literal template or a binding to a string in the initial data model.")?;
-        interpolation::validate(template, relative, data, depth, references)?;
+        for part in interpolation::parse(template, depth)? {
+            validation.check(&part, depth + 1)?;
+        }
     }
     Ok(())
 }

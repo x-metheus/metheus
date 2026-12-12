@@ -2,6 +2,7 @@ pub mod actions;
 pub mod decisions;
 pub mod forms;
 pub mod graph;
+pub mod interpolation;
 pub(crate) mod response;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

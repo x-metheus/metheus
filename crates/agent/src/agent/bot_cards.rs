@@ -676,14 +676,19 @@ impl ComponentInput {
         references: &mut ComponentReference,
     ) -> Result<(), String> {
         content::validate(self, data)?;
+        let mut validation = DirectiveValidation {
+            relative,
+            data,
+            references,
+        };
         for (name, value) in &self.properties {
             if self.component == "Button"
                 && name == "action"
                 && let Some(call) = value.get("functionCall")
             {
-                check_directives(&call["args"], relative, data, 3, references)?;
+                validation.check(&call["args"], 3)?;
             } else {
-                check_directives(value, relative, data, 1, references)?;
+                validation.check(value, 1)?;
                 if name == "@accessibility" {
                     check_accessibility(value)?;
                 } else if name != "@checks" {
@@ -774,57 +779,57 @@ fn check_schema(schema: &Value, value: &Value) -> Result<(), String> {
     })
 }
 
-fn check_directives(
-    value: &Value,
+struct DirectiveValidation<'data, 'refs> {
     relative: bool,
-    data: Option<DataScope<'_>>,
-    depth: usize,
-    references: &mut ComponentReference,
-) -> Result<(), String> {
-    // The pinned renderer also limits the nesting of the component JSON itself.
-    if depth > MAX_COMPONENT_DEPTH - 3 {
-        return Err(format!(
-            "Component properties exceed nesting depth {MAX_COMPONENT_DEPTH}."
-        ));
-    }
-    match value {
-        Value::Object(fields) => {
-            if let Some(path) = fields.get("@path") {
-                check_schema(&CATALOG.definitions["DataBinding"], value)?;
-                let path = path.as_str().expect("validated data binding");
-                if !valid_pointer(path, relative) {
-                    return Err(format!(
-                        "Invalid JSON pointer '{path}'. Use an absolute JSON Pointer or an item-relative path inside a List template. Escape '~' as '~0' and '/' as '~1'."
-                    ));
-                }
-            } else if fields.contains_key("@call") {
-                functions::validate(value, relative, data, depth, references).inspect_err(
-                    |_| {
+    data: Option<DataScope<'data>>,
+    references: &'refs mut ComponentReference,
+}
+
+impl DirectiveValidation<'_, '_> {
+    fn check(&mut self, value: &Value, depth: usize) -> Result<(), String> {
+        // The pinned renderer also limits the nesting of the component JSON itself.
+        if depth > MAX_COMPONENT_DEPTH - 3 {
+            return Err(format!(
+                "Component properties exceed nesting depth {MAX_COMPONENT_DEPTH}."
+            ));
+        }
+        match value {
+            Value::Object(fields) => {
+                if let Some(path) = fields.get("@path") {
+                    check_schema(&CATALOG.definitions["DataBinding"], value)?;
+                    let path = path.as_str().expect("validated data binding");
+                    if !valid_pointer(path, self.relative) {
+                        return Err(format!(
+                            "Invalid JSON pointer '{path}'. Use an absolute JSON Pointer or an item-relative path inside a List template. Escape '~' as '~0' and '/' as '~1'."
+                        ));
+                    }
+                } else if fields.contains_key("@call") {
+                    functions::validate(value, self, depth).inspect_err(|_| {
                         if let Some(name) = value["@call"].as_str()
                             && CATALOG.functions.contains_key(name)
                         {
-                            references.functions.push(name.to_owned());
+                            self.references.functions.push(name.to_owned());
                         }
-                    },
-                )?;
-            } else if let Some(key) = fields
-                .keys()
-                .find(|key| key.starts_with('@') && !key.starts_with("@@"))
-            {
-                return Err(format!("Unsupported directive '{key}'."));
+                    })?;
+                } else if let Some(key) = fields
+                    .keys()
+                    .find(|key| key.starts_with('@') && !key.starts_with("@@"))
+                {
+                    return Err(format!("Unsupported directive '{key}'."));
+                }
+                for value in fields.values() {
+                    self.check(value, depth + 1)?;
+                }
             }
-            for value in fields.values() {
-                check_directives(value, relative, data, depth + 1, references)?;
+            Value::Array(values) => {
+                for value in values {
+                    self.check(value, depth + 1)?;
+                }
             }
+            _ => {}
         }
-        Value::Array(values) => {
-            for value in values {
-                check_directives(value, relative, data, depth + 1, references)?;
-            }
-        }
-        _ => {}
+        Ok(())
     }
-    Ok(())
 }
 
 fn check_data_depth(value: &Value, depth: usize) -> Result<(), String> {
