@@ -16,6 +16,76 @@
     }
   },
   {
+    "name": "chart only",
+    "card": {
+      "summary": "Daily build times",
+      "data": { "times": [{ "label": "Mon", "value": 0 }, { "label": "Tue", "value": 12 }, { "label": "Wed", "value": null }, { "label": "Thu", "value": 8 }] },
+      "components": [
+        { "id": "root", "component": "Chart", "properties": { "label": "Build time", "unit": "min", "period": "1–4 June 2026", "points": { "@path": "/times" } } }
+      ]
+    }
+  },
+  {
+    "name": "chart without period",
+    "error": "period",
+    "schemaError": true,
+    "card": { "summary": "Invalid", "data": { "times": [{ "label": "Mon", "value": 0 }] }, "components": [
+      { "id": "root", "component": "Chart", "properties": { "label": "Build time", "unit": "min", "points": { "@path": "/times" } } }
+    ] }
+  },
+  {
+    "name": "nonnumeric chart observation",
+    "error": "points",
+    "card": { "summary": "Invalid", "data": { "times": [{ "label": "Mon", "value": "0" }] }, "components": [
+      { "id": "root", "component": "Chart", "properties": { "label": "Build time", "unit": "min", "period": "1 June 2026", "points": { "@path": "/times" } } }
+    ] }
+  },
+  {
+    "name": "bounded storage report",
+    "card": {
+      "summary": "Storage allowance",
+      "data": { "used": 35, "backup": null, "storage": [{ "label": "May", "value": 22 }, { "label": "June", "value": 35 }] },
+      "components": [
+        { "id": "root", "component": "Column", "properties": { "children": ["limit", "status", "trend", "quota", "backup"] } },
+        { "id": "limit", "component": "Metric", "properties": { "label": "Included storage", "value": "10 GB" } },
+        { "id": "status", "component": "Badge", "properties": { "label": "Within budget", "variant": "secondary" } },
+        { "id": "trend", "component": "Chart", "properties": { "label": "Storage used", "period": "May–June 2026", "unit": "GB", "points": { "@path": "/storage" } } },
+        { "id": "quota", "component": "Progress", "properties": { "label": "Metered storage", "unit": "GB", "min": 10, "max": 110, "value": { "@path": "/used" } } },
+        { "id": "backup", "component": "Progress", "properties": { "label": "Backup storage", "unit": "GB", "min": 0, "max": 50, "value": { "@path": "/backup" } } }
+      ]
+    }
+  },
+  {
+    "name": "progress without unit",
+    "error": "unit",
+    "schemaError": true,
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Progress", "properties": { "label": "Storage", "min": 0, "max": 100, "value": 35 } }
+    ] }
+  },
+  {
+    "name": "blank progress label",
+    "error": "label",
+    "schemaError": true,
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Progress", "properties": { "label": " ", "unit": "GB", "min": 0, "max": 100, "value": 35 } }
+    ] }
+  },
+  {
+    "name": "reversed progress range",
+    "error": "min",
+    "card": { "summary": "Invalid", "data": {}, "components": [
+      { "id": "root", "component": "Progress", "properties": { "label": "Storage", "unit": "GB", "min": 50, "max": 10, "value": 35 } }
+    ] }
+  },
+  {
+    "name": "out of range progress binding",
+    "error": "within",
+    "card": { "summary": "Invalid", "data": { "used": 120 }, "components": [
+      { "id": "root", "component": "Progress", "properties": { "label": "Storage", "unit": "GB", "min": 10, "max": 110, "value": { "@path": "/used" } } }
+    ] }
+  },
+  {
     "name": "comparison tabs",
     "card": {
       "summary": "Plan comparison",

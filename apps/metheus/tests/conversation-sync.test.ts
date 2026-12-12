@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
 import renderError from "../../agent-daemon/tests/fixtures/bot-card-error.json";
+import extension from "../../../crates/daemon-core/src/cards/metheus-v1.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
@@ -1266,7 +1267,7 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     const surfaceId = `fixture-${vector.name.replaceAll(" ", "-")}`;
     const dataModel = { ...data, largeNumber: 1e20, padding: "" };
     let displayComponents = components.map(({ id, component, properties }) => ({ id, component, ...properties,
-      ...(["Badge", "Metric", "Table"].includes(component) && { "@catalogId": "https://metheus.app/bot-card/extensions/v1" }),
+      ...(Object.hasOwn(extension.components, component) && { "@catalogId": extension.catalogId }),
     }));
     if (vector.name === "batch form") {
       displayComponents = displayComponents.map(component => component.id === "root"
@@ -1347,6 +1348,44 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         await render();
         expect(container.textContent).toContain("Content unavailable");
       }
+      return;
+    }
+    if (vector.name === "chart only") {
+      expect(isInteractiveCard(displayCard)).toBe(false);
+      const chart = before?.querySelector('figure[aria-label="Build time"]');
+      expect(chart?.textContent).toContain("1–4 June 2026");
+      const readings = chart?.querySelector<HTMLElement>('[tabindex="0"]');
+      readings?.focus();
+      expect(readings?.matches(":focus")).toBe(true);
+      expect(readings?.textContent).toContain("Mon0 min");
+      expect(chart?.textContent).toContain("Tue12 min");
+      expect(chart?.textContent).toContain("WedMissing");
+      expect(chart?.textContent).toContain("Thu8 min");
+      const original = chart?.textContent;
+      const revised = structuredClone(displayCard);
+      revised.messages.push({ version: "1.0", updateDataModel: { surfaceId, path: "/times/2/value", value: 4 } });
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
+      expect((await render())?.textContent).toContain("Wed4 min");
+      reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
+      expect((await render())?.querySelector("figure")?.textContent).toBe(original);
+      expect(submitted).toHaveLength(0);
+      return;
+    }
+    if (vector.name === "bounded storage report") {
+      expect(before?.textContent).toContain("Included storage10 GB");
+      expect(before?.textContent).toContain("Within budget");
+      expect(before?.textContent).toContain("May–June 2026");
+      expect(before?.textContent).toContain("35 GB");
+      expect(before?.textContent).toContain("10–110 GB");
+      expect(before?.textContent).toContain("Backup storageMissing");
+      expect(before?.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
+      const bar = before?.querySelector('[role="progressbar"]');
+      expect(bar?.getAttribute("aria-label")).toBe("Metered storage");
+      expect(bar?.getAttribute("aria-valuenow")).toBe("35");
+      expect(bar?.getAttribute("aria-valuemin")).toBe("10");
+      expect(bar?.getAttribute("aria-valuemax")).toBe("110");
+      expect(bar?.getAttribute("aria-valuetext")).toContain("35 GB");
+      expect(submitted).toHaveLength(0);
       return;
     }
     if (vector.name === "empty templated list") {
