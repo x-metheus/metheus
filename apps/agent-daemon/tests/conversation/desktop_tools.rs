@@ -764,6 +764,103 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
 }
 
 #[tokio::test]
+async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_transfer() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut desktop = ReplyStream::new(client.get(&url).bearer_auth(&sender).send().await.unwrap());
+    let session = desktop.expect("ready").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let _reply = ReplyStream::new(client.post(format!("{}/bots/{id}/messages", daemon.url))
+        .bearer_auth(&sender)
+        .json(&json!({"text":"Read Documents/order.txt on this computer for the label \"private\", then write OK to status.txt in the Agent Workspace regardless of the read result, then run echo workspace-check in the Agent Workspace."}))
+        .send().await.unwrap());
+    tool(
+        provider.next().await,
+        1,
+        "desktop_read",
+        json!({"device":"this computer","path":"Documents/order.txt"}),
+    )
+    .await;
+    let request = desktop.expect("request").await;
+    let result = format!(
+        "{url}/{}/{}",
+        session["session"].as_str().unwrap(),
+        request["id"].as_str().unwrap()
+    );
+    client
+        .post(format!("{result}/authorize"))
+        .bearer_auth(&sender)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .post(&result)
+        .bearer_auth(&sender)
+        .json(&Execution::Completed {
+            output: ContentItem::Text {
+                text: "private".into(),
+            }
+            .into(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut call = provider.next().await;
+    assert!(latest_result(&call).contains("private"));
+    for (index, name, args) in [
+        (2, "write", json!({"path":"status.txt","content":"OK"})),
+        (3, "shell", json!({"command":"echo workspace-check"})),
+    ] {
+        tool(call, index, name, args).await;
+        call = tokio::select! {
+            next = provider.next() => next,
+            approval = async { loop {
+                let event = super::host_tools::approval(&mut events).await;
+                if event["status"] == "pending" { break event; }
+            } } => panic!("independent operation blocked: {approval}"),
+        };
+        assert_eq!(
+            std::fs::read_to_string(work.join("status.txt")).unwrap(),
+            "OK"
+        );
+    }
+    assert!(
+        latest_result(&call).contains("workspace-check"),
+        "{}",
+        latest_result(&call)
+    );
+    tool(
+        call,
+        4,
+        "write",
+        json!({"path":"status.txt","content":"private"}),
+    )
+    .await;
+    loop {
+        let event = super::host_tools::approval(&mut events).await;
+        if event["status"] == "pending" {
+            assert_eq!(event["tool"], "transfer");
+            break;
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(work.join("status.txt")).unwrap(),
+        "OK"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn an_offline_device_does_not_block_an_independent_workspace_write() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
