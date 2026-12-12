@@ -61,6 +61,8 @@ Generated IDs and timestamps can shift token counts between runs. For #362 and #
 
 ## Independent live replay
 
+Use the [routing scenarios and scoring labels](routing.md) to assess reply choices separately from scripted runtime outcomes.
+
 Run this manually outside CI under an approved budget. **Finish and freeze the live baseline before comparing any candidate.** Use a disposable isolated environment without personal data, external tools, MCP servers or approval grants. Limit egress to the chosen Provider via a recording gateway. Never store keys, authorization headers, webhook tokens or raw personal prompts in results.
 
 1. Save the scenario file and its SHA-256 separately. Build the unchanged baseline in a disposable directory. The commands below do not start a model or use the scripted test.

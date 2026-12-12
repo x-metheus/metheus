@@ -16,6 +16,83 @@ fn lookup_result(call: &ProviderCall) -> Value {
 }
 
 #[tokio::test]
+async fn requested_examples_commit_through_the_advertised_reply_tools() {
+    use super::scheduled_tasks::tool_definition;
+
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    for (name, prompt) in [
+        ("chart", "Show an example trend with a missing reading."),
+        (
+            "question",
+            "Show an example notification question with a short introduction.",
+        ),
+        ("row", "Prototype a choice beside each build."),
+        ("form", "Prototype a priority and notification form."),
+    ] {
+        let bot = daemon.create(&client).await;
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), prompt).await);
+        let call = provider.next().await;
+        let lookup = tool_definition(&call, "card_components").unwrap();
+        assert!(
+            lookup["parameters"]["properties"]["example"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name))
+        );
+        call.tools(&[("lookup", "card_components", json!({"example": name}))])
+            .await;
+        let call = provider.next().await;
+        let result = lookup_result(&call);
+        assert_eq!(keys(&result), BTreeSet::from(["example"]));
+        let example = &result["example"];
+        let tool = example["tool"].as_str().unwrap();
+        let args = &example["arguments"];
+        assert!(tool_definition(&call, tool).is_some());
+        call.tools(&[("example", tool, args.clone())]).await;
+        let call = provider.next().await;
+        let intro = "Choose where to receive alerts.";
+        if name == "question" {
+            call.text(intro).await;
+        }
+        call.finish().await;
+        let reply = stream.until("committed").await;
+        assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
+        let card = &reply["cards"][0];
+        if name == "question" {
+            assert_eq!(reply["text"], intro);
+            assert_eq!(card["kind"], "question");
+            assert_eq!(card["questions"][0]["kind"], "multiple");
+            continue;
+        }
+        assert_eq!(reply["text"], "");
+        let surface = &card["messages"][0]["createSurface"];
+        let root = &surface["components"][0];
+        assert_eq!(surface["dataModel"], args["data"]);
+        match name {
+            "chart" => {
+                assert_eq!(root["component"], "Chart");
+                let points = surface["dataModel"]["times"].as_array().unwrap();
+                assert_eq!(points[0]["value"], 0);
+                assert_eq!(points[1].get("value"), Some(&Value::Null));
+            }
+            "row" => {
+                assert_eq!(root["rowKey"], "id");
+                assert_eq!(root["rowActions"], json!(["inspect"]));
+            }
+            "form" => assert_eq!(root["children"], json!(["priority", "notify", "save"])),
+            _ => unreachable!(),
+        }
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn small_card_gets_only_the_requested_schemas_and_their_dependencies() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

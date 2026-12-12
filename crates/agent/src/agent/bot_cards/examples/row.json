@@ -1,0 +1,15 @@
+{
+  "summary": "Inspect simulated build failures.",
+  "data": {"builds": [{"id": "a", "name": "Alpha"}, {"id": "b", "name": "Beta"}]},
+  "components": [
+    {"id": "root", "component": "Table", "properties": {
+      "columns": [{"field": "name", "label": "Simulated build"}],
+      "rows": {"@path": "/builds"}, "rowKey": "id", "rowActions": ["inspect"]
+    }},
+    {"id": "inspect", "component": "Button", "properties": {
+      "child": "label", "action": {"event": {"name": "inspect", "context": {"build": {"@path": "id"}}}}
+    }},
+    {"id": "label", "component": "Text", "properties": {"text": "Inspect"}}
+  ],
+  "responses": [{"componentId": "inspect", "groupId": "build", "blocking": false, "lifetime": "single_use_per_item"}]
+}
