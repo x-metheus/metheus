@@ -2,7 +2,7 @@
 //! remote definitions are needed to decide whether to offer an application.
 
 use super::registry::{ListingPolicy, SelectionError};
-use super::{Authentication, DirectoryEntry, Permission, Registry, Status, ToolSummary};
+use super::{Authentication, DirectoryEntry, Entry, Permission, Registry, Status, ToolSummary};
 use crate::approvals::Source;
 use crate::execution_scope::PermissionMode;
 use anyhow::Result;
@@ -49,6 +49,23 @@ pub enum DiscoveryError {
     Unavailable,
     Changed,
     Storage,
+}
+
+// A rejected OAuth access token can still be refreshed under the connection
+// lock. Other failed connections need explicit recovery in Settings.
+fn check_discovery(entry: &Entry) -> Result<(), DiscoveryError> {
+    let available = match entry.metadata.status {
+        Status::Connected | Status::NotConnected => true,
+        Status::AuthorizationRequired => {
+            entry.configuration.authentication == Authentication::OAuth
+                && entry.metadata.oauth_token_rejected
+        }
+        Status::Unavailable => false,
+    };
+    if !available || entry.configuration.permission == Permission::Blocked {
+        return Err(DiscoveryError::Unavailable);
+    }
+    Ok(())
 }
 
 impl From<anyhow::Error> for DiscoveryError {
@@ -177,11 +194,10 @@ impl Registry {
         let connection = (app != target).then(|| target.to_string());
         let resolve = || self.resolve(app, account, connection.as_deref(), source);
         let entry = resolve().await?;
-        if entry.configuration.permission == Permission::Blocked {
-            return Err(DiscoveryError::Unavailable);
-        }
+        check_discovery(&entry)?;
         let refresh = self.refreshes().lock(entry.binding.connection).await;
         let checked = resolve().await?;
+        check_discovery(&checked)?;
         if checked.binding != entry.binding || checked.revision != entry.revision {
             return Err(DiscoveryError::Changed);
         }

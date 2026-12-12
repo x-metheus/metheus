@@ -191,6 +191,10 @@ async fn impossible_later_context_never_dispatches_a_partial_request_or_replays_
         let mut draft = peer.draft();
         draft["permission"] = json!("always_allow");
         let saved = app(&daemon, Method::POST, "", Some(draft)).await;
+        // A lost write response may mark its connection unavailable. Keep the
+        // second load independent of that notification and eligible for admission.
+        let other = Mcp::start("lookup").await;
+        let second = app(&daemon, Method::POST, "", Some(other.draft())).await;
         let client = http_client();
         let bot = daemon.create(&client).await;
         let id = bot_id(&bot);
@@ -217,7 +221,7 @@ async fn impossible_later_context_never_dispatches_a_partial_request_or_replays_
         call.tools(&[(
             "oversized",
             "tool_search",
-            load(&saved, &format!("lookup{}", " ".repeat(80000))),
+            load(&second, &format!("lookup{}", " ".repeat(80000))),
         )])
         .await;
         match agent {
@@ -261,6 +265,7 @@ async fn impossible_later_context_never_dispatches_a_partial_request_or_replays_
         }
         daemon.stop().await;
         assert_eq!(peer.calls(), 1);
+        assert_eq!(traffic(&other), [1, 1, 0]);
         assert!(provider.calls.is_empty());
     }
 }
