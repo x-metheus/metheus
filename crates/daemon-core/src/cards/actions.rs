@@ -194,7 +194,7 @@ pub fn resolve(
 pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
-    group_id: String,
+    rule: &super::decisions::ResponseRule,
     revision: u32,
     messages: &BotCardMessages,
 ) -> Result<CardResponse, ValidationError> {
@@ -266,14 +266,14 @@ pub(crate) fn respond(
     {
         return Err(unavailable());
     }
-    let form = super::forms::submit(components, button, data, &graph, item_index, &values)?;
+    let form = super::forms::submit(components, button, rule, scope, &graph, &values)?;
     context.prefilled_values = form.prefilled;
     context.fields = form.fields;
     Ok(CardResponse {
         card,
         selection: Selection::Action(ActionSelection {
             component_id,
-            group_id,
+            group_id: rule.group_id.clone(),
             item_index,
         }),
         entered_values: form.entered,

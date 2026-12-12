@@ -508,9 +508,11 @@ export type Request = {
 
 export type ResponseRule = {
 	componentId: string,
-	/**  Alternatives for the same decision share a group ID and rules. */
+	/**  Alternatives share this decision. */
 	groupId: string,
-	/**  True only when work needs this answer. Repeatable actions cannot block. */
+	/**  Input component IDs to submit. Omit for none. */
+	fieldIds?: string[],
+	/**  Work needs this answer. Single use only. */
 	blocking: boolean,
 	lifetime: ActionLifetime,
 };

@@ -1335,7 +1335,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
           part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind === "bot_card" && createElement(BotCard, {
             key: card.id, card, messageId, outcome, decisions, disabled: false,
             ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
-            respond: input => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }),
+            respond: (input, onAccepted) => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }, onAccepted),
           })));
       })))));
       return container.querySelector(`[aria-label="${summary}"]`);
@@ -1427,6 +1427,78 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         expect(description(control)).not.toContain("a note");
       }
       expect(submitted).toHaveLength(0);
+      return;
+    }
+    if (vector.name === "independent forms") {
+      const [name, description] = [...before!.querySelectorAll("input")] as [HTMLInputElement, HTMLInputElement];
+      const [saveName, saveDescription] = [...before!.querySelectorAll("button")] as [HTMLButtonElement, HTMLButtonElement];
+      const edit = (input: HTMLInputElement, value: string) => {
+        input.value = value;
+        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      };
+      await act(async () => { edit(name, "Orion"); edit(description, "private draft"); });
+      await act(async () => saveName.click());
+      expect(submitted[0]?.action?.action).toEqual({
+        sourceComponentId: "saveName", surfaceId, name: "rename", timestamp: expect.any(String),
+        context: { id: "p1" }, userMessage: "Save name",
+        metadata: { extensions: { metheus: { revision: 1, values: { name: "Orion" } } } },
+      });
+      expect(JSON.stringify(submitted)).not.toContain("private draft");
+      await render();
+      expect(name.disabled).toBe(true);
+      expect(description.disabled).toBe(false);
+      const reject = async (id: string) => {
+        await act(async () => receipt.reject(new DaemonError(400, {
+          code: "card_check_failed", field: `action.values.${id}`, message: "diagnostic only",
+        })));
+        receipt = Promise.withResolvers<AgentMessage>();
+        await render();
+      };
+      await reject("name");
+      expect(name.value).toBe("Orion");
+      expect(description.value).toBe("private draft");
+      expect(description.hasAttribute("aria-invalid")).toBe(false);
+      await act(async () => saveDescription.click());
+      await reject("description");
+      expect(name.getAttribute("aria-invalid")).toBe("true");
+      expect(description.getAttribute("aria-invalid")).toBe("true");
+      expect(before!.querySelectorAll('[data-slot="alert"]')).toHaveLength(0);
+      await act(async () => saveName.click());
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "saveName", groupId: "title" },
+        enteredValues: { name: { value: "Orion" } }, botAuthored: { actionName: "rename", label: "Save name" },
+      } };
+      applyConversationFrame(feed, messageFrame("22", "2", response));
+      await act(async () => receipt.resolve(response));
+      await render();
+      expect(name.disabled).toBe(true);
+      expect(name.value).toBe("Atlas");
+      expect(description.disabled).toBe(false);
+      expect(description.value).toBe("private draft");
+      expect(description.getAttribute("aria-invalid")).toBe("true");
+      reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message), response]));
+      await render();
+      const remaining = before!.querySelectorAll("input")[1]!;
+      expect(remaining.value).toBe("private draft");
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => edit(remaining, "Finished project description"));
+      await act(async () => before!.querySelectorAll("button")[1]!.click());
+      expect(submitted.at(-1)?.action?.action.metadata.extensions.metheus.values).toEqual({ description: "Finished project description" });
+      await act(async () => receipt.resolve({ ...answer, id: 12, cardResponse: {
+        card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "saveDescription", groupId: "details" },
+        enteredValues: { description: { text: "Finished project description" } }, botAuthored: { actionName: "describe", label: "Save description" },
+      } }));
+      await render();
+      expect(remaining.disabled).toBe(false);
+      expect(remaining.value).toBe("");
+      for (const binding of ["/project/description", "/project", ""]) {
+        const crossed = structuredClone(displayCard);
+        const button = crossed.messages[1]!.updateComponents!.components.find(component => component.id === "saveName")!;
+        button.action = { event: { name: "rename", context: { other: [{ "@path": binding }] } } };
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [crossed] }]));
+        await render();
+        expect(container.querySelector("button, input")).toBeNull();
+      }
       return;
     }
     if (vector.name === "independent actions") {

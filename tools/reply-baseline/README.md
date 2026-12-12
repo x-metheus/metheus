@@ -30,6 +30,35 @@ Inputs are compact, sorted UTF-8 JSON reserialized from the captured Provider bo
 
 `commit_us` runs from sending the message or webhook to observing the committed Conversation event. `quiet_settlement_us` ends when the plan stops running without a failure, polled every 10 ms, with history checked for silence. These local elapsed times include harness work, capture overhead and any retry delay. Native rendering, real network latency, notifications, successful control activation and model quality require separate observation.
 
+## Catalog lookup comparison (#386)
+
+Replay `channels` and `read-only-trend` with the same prompts, data, lookup arguments and expected replies from #369. The replay uses bound records for the final `show_card` call when the shipped Table requires columns (#376). This changes that call’s argument size and the scenario digest. Both commands archive a commit, so commit any local changes you want to measure first.
+
+```sh
+uv run --script tools/reply-baseline/capture.py --lookup-costs 9dcb80b762467bb927aaa493520beda6353cbad3 target/lookup-before
+uv run --script tools/reply-baseline/capture.py --lookup-costs HEAD target/lookup-after
+```
+
+In each `report.json`, `profiles` records the visible tools and total definition cost. `initial_and_round_trips` measures the initial system and developer message array, the three reply tools and the `discover_*` definitions as separate subsets. `calls[1].tool_result` on `read-only-trend` measures the Table lookup. Extra round trips count every request after the first, including continuations after `ask_question` or `show_card`. A discovery call and a schema lookup count separately. The scripted sequence checks the cost of the current visibility policy. A change that hides a required tool needs a separately measured discovery step.
+
+### Measured costs
+
+The pinned #369 run and `5f6d711d` used the same 22 initially visible tools. The candidate includes the 20-component catalogs from #384, response rules from #374, bound tables from #376, the function checks from #372 and accessibility from #385. Each row counts compact UTF-8 bytes and estimated `o200k_base` tokens. Subsets overlap with the totals.
+
+| Request content | #369 bytes | #369 tokens | #386 bytes | #386 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Initial system messages | 2,293 | 466 | 2,293 | 466 |
+| All initial tool definitions | 15,941 | 3,310 | 15,977 | 3,328 |
+| Three reply tools | 1,720 | 370 | 1,756 | 388 |
+| `card_components` definition | 333 | 67 | 299 | 64 |
+| Tool Discovery (`discover_scheduled_tasks`) | 287 | 62 | 287 | 62 |
+| Table lookup result | 6,322 | 1,605 | 2,440 | 605 |
+
+* `channels` took one extra round trip after `ask_question` on both revisions, with zero discovery or catalog calls. Total estimated input was 7,859 and 7,879 tokens, respectively, with 43 output tokens each.
+* `read-only-trend` took two extra round trips on both revisions, one after the Table lookup and one after `show_card`. Neither used discovery. Total estimated input fell from 15,517 to 13,305 tokens. The lookup result appears in both follow-up requests. The bound Table increased estimated output from 75 to 114 tokens.
+
+Generated IDs and timestamps can shift token counts between runs. For #362 and #364, the measured initial cost of exposing `card_components` is 64 tokens before any retrieval. Both replays leave Core Tool policy unchanged. They provide no estimate of how often a model would choose to discover or call the tool.
+
 ## Independent live replay
 
 Run this manually outside CI under an approved budget. **Finish and freeze the live baseline before comparing any candidate.** Use a disposable isolated environment without personal data, external tools, MCP servers or approval grants. Limit egress to the chosen Provider via a recording gateway. Never store keys, authorization headers, webhook tokens or raw personal prompts in results.

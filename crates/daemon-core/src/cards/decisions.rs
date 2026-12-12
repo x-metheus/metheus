@@ -21,9 +21,12 @@ pub enum ActionLifetime {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResponseRule {
     pub component_id: String,
-    /// Alternatives for the same decision share a group ID and rules.
+    /// Alternatives share this decision.
     pub group_id: String,
-    /// True only when work needs this answer. Repeatable actions cannot block.
+    /// Input component IDs to submit. Omit for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_ids: Vec<String>,
+    /// Work needs this answer. Single use only.
     pub blocking: bool,
     pub lifetime: ActionLifetime,
 }
@@ -95,5 +98,6 @@ pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<()
     if let Some(id) = buttons.into_iter().min() {
         return Err(format!("Missing response rule for event Button '{id}'."));
     }
-    Ok(())
+    let graph = super::graph::Graph::build(messages.components(), messages.data())?;
+    super::forms::validate_scopes(messages.components(), rules, &graph)
 }

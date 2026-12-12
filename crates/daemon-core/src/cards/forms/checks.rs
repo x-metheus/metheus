@@ -193,7 +193,7 @@ pub(super) fn failed_response_check<'card>(
     Some((index + 1, binding))
 }
 
-fn collect_bindings<'a>(expression: &'a Value, paths: &mut BTreeSet<&'a str>) {
+pub(super) fn collect_bindings<'a>(expression: &'a Value, paths: &mut BTreeSet<&'a str>) {
     if let Some(path) = expression["@path"].as_str() {
         paths.insert(path);
     } else if let Some(fields) = expression.as_object() {

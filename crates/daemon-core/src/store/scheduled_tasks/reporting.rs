@@ -18,11 +18,12 @@ pub enum Report {
     InvalidFindings,
 }
 
-/// A stable source identity paired with the text the user should see.
+/// A stable source identity. A staged Bot Card can carry the entire finding.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
     key: String,
+    #[serde(default)]
     text: String,
 }
 
@@ -82,10 +83,15 @@ impl Report {
             .and_then(|value| value.strip_suffix("```"))
             .unwrap_or(answer);
         let mut report: Findings = serde_json::from_str(json).ok()?;
+        let has_card = reply
+            .parts
+            .cards
+            .iter()
+            .any(|part| matches!(part, CardPart::BotCard { .. }));
         for finding in &mut report.findings {
             finding.key = finding.key.trim().to_owned();
             finding.text = finding.text.trim().to_owned();
-            if finding.key.is_empty() || finding.text.is_empty() {
+            if finding.key.is_empty() || (finding.text.is_empty() && !has_card) {
                 return None;
             }
         }
@@ -106,7 +112,7 @@ pub(in crate::store) fn findings_reply(
     mut reply: Reply,
 ) -> Result<Option<Reply>> {
     let text = new_finding_text(tx, scope, findings)?;
-    if text.is_none() && reply.parts.cards.is_empty() {
+    if text.is_none() && !reply.parts.has_blocking_card() {
         return Ok(None);
     }
     reply.text = text.unwrap_or_default();
@@ -137,5 +143,10 @@ fn new_finding_text(
             new.push(text);
         }
     }
-    Ok((!new.is_empty()).then(|| new.join("\n\n")))
+    // Some("") publishes a new card-only finding. None means every key was seen.
+    if new.is_empty() {
+        return Ok(None);
+    }
+    new.retain(|text| !text.is_empty());
+    Ok(Some(new.join("\n\n")))
 }

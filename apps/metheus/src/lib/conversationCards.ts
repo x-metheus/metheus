@@ -59,7 +59,12 @@ export function reconcileDecisions(feed: ConversationFeed, states: CardState[]) 
     if (state.outcome === "pending") continue;
     const id = key(state.cardId, state.groupId);
     // A previous refresh, including one from another device, cannot acknowledge this attempt.
-    if (state.repeatRequestId && state.repeatRequestId !== feed.cardSubmissions.get(id)?.request.requestId) continue;
+    const attempt = feed.cardSubmissions.get(id);
+    if (state.repeatRequestId && state.repeatRequestId !== attempt?.request.requestId) continue;
+    if (state.repeatRequestId && attempt) {
+      attempt.onAccepted?.();
+      attempt.onAccepted = undefined;
+    }
     feed.cardSubmissions.delete(id);
     feed.cardResponseFeedback.delete(id);
   }
