@@ -54,7 +54,6 @@ async fn only_get_and_head_retry_transient_http_statuses() {
                     owner: None,
                 },
                 serde_json::from_value::<RequestArgs>(arguments.clone()).unwrap(),
-                arguments.clone(),
             )
         };
         let result = invoke().await.unwrap();

@@ -1,7 +1,8 @@
+use metheus_local_tools::WriteArgs;
 use serde_json::json;
 
 use super::*;
-use crate::store::recovery::EffectScope;
+use crate::host_tools::WorkspaceWrite;
 use crate::store::recovery::dispatch::{DispatchError, Settlement as EffectSettlement};
 use crate::store::{Role, insert_message, timeline};
 
@@ -209,15 +210,13 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
     let first = input(&store, bot, "Update the report and ask a reviewer").await;
     let second = input(&store, bot, "Ask for another review too").await;
     let original = Uuid::new_v4();
-    let prepare = |turn| {
-        store.prepare_effect(
-            bot,
-            Some(ReceiptOwner::Turn(turn)),
-            EffectScope::Daemon,
-            "write".into(),
-            json!({"path": "report"}),
-        )
-    };
+    let report = WorkspaceWrite::new(WriteArgs {
+        path: "report".into(),
+        content: "draft".into(),
+    })
+    .unwrap();
+    let prepare =
+        |turn| store.prepare_workspace_write(bot, Some(ReceiptOwner::Turn(turn)), &report);
     let receipts = |turn| {
         store
             .with_connection(move |db| recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn)))
@@ -363,14 +362,13 @@ async fn only_the_active_run_can_commit_its_result_and_release_shared_receipts()
         store
             .with_connection(move |db| recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn)))
     };
+    let summary = WorkspaceWrite::new(WriteArgs {
+        path: "summary".into(),
+        content: "release notes".into(),
+    })
+    .unwrap();
     store
-        .prepare_effect(
-            bot,
-            Some(ReceiptOwner::Turn(turn)),
-            EffectScope::Daemon,
-            "write".into(),
-            json!({"path":"summary"}),
-        )
+        .prepare_workspace_write(bot, Some(ReceiptOwner::Turn(turn)), &summary)
         .await
         .unwrap()
         .reserve(&store, |_| Ok(true))
@@ -451,14 +449,15 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
     let second = input(&store, bot, "Also update the summary").await;
     let original = Uuid::new_v4();
     let replacement = Uuid::new_v4();
-    let prepare = |turn, path: &'static str| {
-        store.prepare_effect(
-            bot,
-            Some(ReceiptOwner::Turn(turn)),
-            EffectScope::Daemon,
-            "write".into(),
-            json!({"path": path}),
-        )
+    let prepare = async |turn, path: &'static str| {
+        let write = WorkspaceWrite::new(WriteArgs {
+            path: path.into(),
+            content: "draft".into(),
+        })
+        .unwrap();
+        store
+            .prepare_workspace_write(bot, Some(ReceiptOwner::Turn(turn)), &write)
+            .await
     };
 
     store

@@ -126,9 +126,10 @@ fn import_guard(
             let Some(url) = arguments["url"].as_str() else {
                 return Ok(());
             };
-            if !url::Url::parse(url)
-                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
-            {
+            let Ok(url) = url::Url::parse(url) else {
+                return Ok(());
+            };
+            if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
                 return Ok(());
             }
             let Some(credentials) = arguments["credentials"].as_array() else {
@@ -141,7 +142,7 @@ fn import_guard(
             if handles.is_empty() || handles.len() != credentials.len() {
                 return Ok(());
             }
-            recovery::http_scope(tx, url, &handles)?
+            recovery::http_scope(tx, &url, &handles)?
         }
         LegacyToolDestination::Mcp(binding) => {
             let Some(tool) = arguments["tool"].as_str() else {

@@ -1,18 +1,20 @@
 //! Dispatch admission and settlement for mutating external effects.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Mutex;
 
 use chrono::Utc;
+use metheus_protocol::target_device::Operation;
 use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::{EffectKey, EffectReceipt, EffectScope, GuardId, GuardState, ReceiptOwner, Store};
-use crate::approvals::Check;
-use crate::host_tools::{EDIT, WorkspaceEdit};
+use crate::approvals::{Check, credentials::HTTP_REQUEST};
+use crate::credential_attachments::Attachment;
+use crate::host_tools::{EDIT, SHELL, WRITE, WorkspaceEdit, WorkspaceShell, WorkspaceWrite};
 
 pub enum DispatchError {
     AlreadyRunning,
@@ -107,7 +109,74 @@ impl EffectRecovery {
     }
 }
 
+/// Validated HTTP template before expanding any credential fields. The parsed
+/// destination scopes the binding, while the supplied URL stays exact.
+pub struct HttpMutation<'a> {
+    pub method: &'a reqwest::Method,
+    pub destination: &'a url::Url,
+    pub url: &'a str,
+    pub headers: &'a BTreeMap<String, String>,
+    pub query: &'a BTreeMap<String, String>,
+    pub body: Option<&'a str>,
+    pub credentials: &'a [String],
+}
+
 impl Store {
+    pub async fn prepare_http_mutation(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        request: HttpMutation<'_>,
+    ) -> Result<EffectPermit, DispatchError> {
+        let arguments = serde_json::json!({
+            "method": request.method.as_str(), "url": request.url,
+            "headers": request.headers, "query": request.query,
+            "body": request.body, "credentials": request.credentials,
+        });
+        let destination = request.destination.clone();
+        let credentials = request.credentials.to_vec();
+        self.prepare_effect_with(bot, owner, move |db| {
+            let handles = credentials.iter().map(String::as_str).collect::<Vec<_>>();
+            let scope = super::http_scope(db, &destination, &handles)?;
+            super::effect_key(db, scope, HTTP_REQUEST, arguments)
+        })
+        .await
+    }
+
+    /// File numbers follow the supplied order, even when fields share a handle.
+    pub async fn prepare_workspace_shell(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        shell: &WorkspaceShell,
+        credentials: &[Attachment],
+    ) -> Result<EffectPermit, DispatchError> {
+        let shell = shell.args();
+        let arguments = serde_json::json!({
+            "command": shell.command, "cwd": shell.cwd,
+            "timeout_secs": shell.timeout_secs, "credentials": credentials,
+        });
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::Daemon, SHELL, arguments)
+        })
+        .await
+    }
+
+    /// Preserve the exact file contents, including line endings.
+    pub async fn prepare_workspace_write(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        write: &WorkspaceWrite,
+    ) -> Result<EffectPermit, DispatchError> {
+        let write = write.args();
+        let arguments = serde_json::json!({"path": write.path, "content": write.content});
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::Daemon, WRITE, arguments)
+        })
+        .await
+    }
+
     /// Fingerprint the ordered replacements the Agent Workspace will execute.
     pub async fn prepare_workspace_edit(
         &self,
@@ -135,7 +204,40 @@ impl Store {
         .await
     }
 
-    pub async fn prepare_effect(
+    /// Use the resolved device and the decoded native request. Credential files
+    /// are delivered separately but their ordered bindings belong to this call.
+    pub async fn prepare_desktop_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        device: Uuid,
+        operation: &Operation,
+        credentials: &[Attachment],
+    ) -> Result<Option<EffectPermit>, DispatchError> {
+        let (name, arguments) = match operation {
+            Operation::Read(_) => return Ok(None),
+            Operation::Edit(args) => ("desktop_edit", serde_json::json!(args)),
+            Operation::Write(args) => ("desktop_write", serde_json::json!(args)),
+            Operation::Shell(args) => {
+                let mut arguments = serde_json::json!(args);
+                if !credentials.is_empty() {
+                    arguments["credentials"] = serde_json::json!(credentials);
+                }
+                ("desktop_shell", arguments)
+            }
+        };
+        self.prepare_effect(
+            bot,
+            owner,
+            EffectScope::Desktop { device },
+            name.into(),
+            arguments,
+        )
+        .await
+        .map(Some)
+    }
+
+    pub(crate) async fn prepare_effect(
         &self,
         bot: Uuid,
         owner: Option<ReceiptOwner>,
@@ -145,19 +247,15 @@ impl Store {
     ) -> Result<EffectPermit, DispatchError> {
         self.prepare_effect_with(bot, owner, move |db| {
             anyhow::ensure!(
-                scope != EffectScope::Daemon || operation != EDIT,
-                "Agent Workspace edits require prepare_workspace_edit"
+                matches!(scope, EffectScope::Mcp { .. } | EffectScope::Desktop { .. }),
+                "Daemon-host and HTTP operations require typed preparation"
             );
-            if scope == EffectScope::Daemon && operation == "shell" {
-                super::shell_effect_key(db, bot, arguments)
-            } else {
-                super::effect_key(db, scope, &operation, arguments)
-            }
+            super::effect_key(db, scope, &operation, arguments)
         })
         .await
     }
 
-    pub async fn prepare_effect_with(
+    pub(super) async fn prepare_effect_with(
         &self,
         bot: Uuid,
         owner: Option<ReceiptOwner>,

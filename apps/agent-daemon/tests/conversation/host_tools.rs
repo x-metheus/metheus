@@ -680,6 +680,54 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
 }
 
 #[tokio::test]
+async fn invalid_writes_and_shell_calls_never_reach_approval_or_block_a_corrected_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let mut reply = send(&daemon, &client, &bot, "Write the report.").await;
+    let mut call = provider.next().await;
+    for (index, (name, input)) in [
+        ("write", json!({"path":"", "content":"draft"})),
+        ("write", json!({"path":"report\0.txt", "content":"draft"})),
+        ("write", json!({"path":"report.txt", "content":42})),
+        ("shell", json!({"command":APPEND_FIXTURE, "timeout_secs":0})),
+        (
+            "shell",
+            json!({"command":APPEND_FIXTURE, "timeout_secs":1.5}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tool(call, index, name, input).await;
+        call = provider.next().await;
+        assert!(!latest_result(&call).contains("outcome_unknown"));
+    }
+    let snapshot = daemon.snapshot(&client, bot_id(&bot)).await;
+    assert!(
+        timeline_items(&snapshot)
+            .iter()
+            .all(|item| item["kind"] != "approval")
+    );
+    assert!(!work.join("report.txt").exists());
+    tool(
+        call,
+        6,
+        "write",
+        json!({"path":"report.txt", "content":"draft"}),
+    )
+    .await;
+    chat_reply(provider.next().await, &mut reply, "Written.").await;
+    assert_eq!(
+        fs::read_to_string(work.join("report.txt")).unwrap(),
+        "draft"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn invalid_edits_never_reach_approval_or_block_a_corrected_batch() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -993,7 +1041,10 @@ const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Value x -NoNe
 #[tokio::test]
 async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write()
 {
+    let write = json!({"path":"report.txt", "content":"seedx"});
     let shell = json!({"command": APPEND_FIXTURE});
+    let float_timeout = json!({"command": APPEND_FIXTURE, "timeout_secs": 30.0, "cwd":"./"});
+    let integer_timeout = json!({"command": APPEND_FIXTURE, "timeout_secs": 30});
     let explicit_shell =
         json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null});
     let edit = json!({"path":"report.txt", "edits":[
@@ -1005,7 +1056,9 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         {"old_text":"draft", "new_text":"seedx", "replace_all":false}
     ]});
     for (restart, name, original, repeated) in [
-        (false, "shell", &explicit_shell, &shell),
+        (true, "shell", &float_timeout, &integer_timeout),
+        (true, "write", &write, &write),
+        (false, "shell", &shell, &explicit_shell),
         (true, "shell", &explicit_shell, &shell),
         (false, "edit", &edit, &explicit_edit),
         (true, "edit", &explicit_edit, &edit),
@@ -1022,7 +1075,9 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         let text = "Add the marker to the report.";
         let interim = "I’m adding the marker.";
         let report = work.join("report.txt");
-        fs::write(&report, "seed").unwrap();
+        if name != "write" {
+            fs::write(&report, "seed").unwrap();
+        }
         let mut stream = send(&daemon, &client, &bot, text).await;
         let first = provider.next().await;
         first.text(interim).await;
@@ -1097,7 +1152,10 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         let mut events = daemon.events(&client, id, 0).await;
         tool(call, 2, name, repeated.clone()).await;
         let pending = loop {
-            let item = events.until("item").await;
+            let item = tokio::select! {
+                item = events.until("item") => item,
+                _ = provider.next() => panic!("repeated {name} continued without confirmation"),
+            };
             let approval = &item["approval"];
             if approval["tool"] == name && approval["status"] == "pending" {
                 break approval.clone();

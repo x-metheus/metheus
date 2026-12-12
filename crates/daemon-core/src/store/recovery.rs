@@ -10,6 +10,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::Store;
+use crate::host_tools::{SHELL, default_shell_directory};
 use crate::tool_names::tool_name;
 
 pub mod dispatch;
@@ -52,51 +53,42 @@ impl EffectKey {
 
 /// Fingerprint a canonical request. MCP callers pass the inner tool name and arguments.
 /// Desktop callers pass the resolved device as scope and may leave the routing alias in arguments.
-pub fn effect_key(
+pub(super) fn effect_key(
     db: &Connection,
     scope: EffectScope,
     operation: &str,
     mut arguments: Value,
 ) -> Result<EffectKey> {
-    if matches!(scope, EffectScope::Desktop { .. })
-        && let Some(arguments) = arguments.as_object_mut()
-    {
-        arguments.remove("device");
-    }
-    if scope == EffectScope::Daemon && operation == "shell" {
-        normalize_shell_arguments(&mut arguments);
-    }
-    fingerprint_effect(&fingerprint_key(db)?, scope, operation, arguments)
-}
-
-fn normalize_shell_arguments(arguments: &mut Value) {
-    let Some(arguments) = arguments.as_object_mut() else {
-        return;
-    };
-    for (field, defaults) in shell_defaults() {
-        if arguments
-            .get(field)
-            .is_some_and(|value| defaults.contains(value))
-        {
-            arguments.remove(field);
+    // Dispatch and schema imports use the same defaults. Never interpret an
+    // MCP tool's arguments, even if its name matches a built-in operation.
+    if let Some(fields) = arguments.as_object_mut() {
+        match scope {
+            EffectScope::Desktop { .. } => {
+                fields.remove("device");
+            }
+            EffectScope::Daemon if operation == SHELL => {
+                fields.retain(|field, value| match field.as_str() {
+                    "credentials" => !value.as_array().is_some_and(Vec::is_empty),
+                    "cwd" => {
+                        !value.is_null() && !value.as_str().is_some_and(default_shell_directory)
+                    }
+                    "timeout_secs" => !value.is_null(),
+                    _ => true,
+                });
+            }
+            EffectScope::Http { .. } => {
+                fields.retain(|field, value| match field.as_str() {
+                    "headers" | "query" => {
+                        !value.as_object().is_some_and(serde_json::Map::is_empty)
+                    }
+                    "body" => !value.is_null(),
+                    _ => true,
+                });
+            }
+            _ => {}
         }
     }
-}
-
-fn shell_defaults() -> [(&'static str, Vec<Value>); 3] {
-    [
-        ("credentials", vec![Value::Array(Vec::new())]),
-        ("cwd", vec![Value::Null, ".".into(), "".into(), "./".into()]),
-        ("timeout_secs", vec![Value::Null]),
-    ]
-}
-
-fn fingerprint_effect(
-    key: &hmac::Key,
-    scope: EffectScope,
-    operation: &str,
-    mut arguments: Value,
-) -> Result<EffectKey> {
+    let key = &fingerprint_key(db)?;
     arguments.sort_all_objects();
     let label = match scope {
         EffectScope::Mcp { .. } => "mcp_call",
@@ -111,85 +103,13 @@ fn fingerprint_effect(
     })
 }
 
-/// Databases already upgraded from v3 may contain hashes of the old argument forms.
-/// When an equivalent call next arrives, consolidate those hashes before inspecting its guard.
-fn shell_effect_key(db: &Connection, bot: Uuid, mut arguments: Value) -> Result<EffectKey> {
-    let key = fingerprint_key(db)?;
-    normalize_shell_arguments(&mut arguments);
-    let canonical = fingerprint_effect(&key, EffectScope::Daemon, "shell", arguments.clone())?;
-    let Value::Object(arguments) = arguments else {
-        return Ok(canonical);
-    };
-    let mut variants = vec![arguments];
-    for (field, defaults) in shell_defaults() {
-        if variants[0].contains_key(field) {
-            continue;
-        }
-        let explicit = variants
-            .iter()
-            .flat_map(|arguments| {
-                defaults.iter().map(move |value| {
-                    let mut arguments = arguments.clone();
-                    arguments.insert(field.to_owned(), value.clone());
-                    arguments
-                })
-            })
-            .collect::<Vec<_>>();
-        variants.extend(explicit);
-    }
-    let aliases = variants
-        .into_iter()
-        .skip(1)
-        .map(|arguments| {
-            serde_json::to_string(&fingerprint_effect(
-                &key,
-                EffectScope::Daemon,
-                "shell",
-                Value::Object(arguments),
-            )?)
-            .map_err(anyhow::Error::from)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if aliases.is_empty() {
-        return Ok(canonical);
-    }
-    let legacy = serde_json::to_string(&aliases)?;
-    let has_alias: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM external_effect_guards WHERE effect_key IN (SELECT value FROM json_each(?1)))
-             OR EXISTS (SELECT 1 FROM completed_effect_receipts WHERE bot_id = ?2 AND effect_key IN (SELECT value FROM json_each(?1)))",
-        params![legacy, bot.as_bytes()],
-        |row| row.get(0),
-    )?;
-    if !has_alias {
-        return Ok(canonical);
-    }
-    let current = serde_json::to_string(&canonical)?;
-    let tx = db.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE external_effect_guards SET effect_key = ?2
-         WHERE effect_key IN (SELECT value FROM json_each(?1))",
-        params![legacy, current],
-    )?;
-    tx.execute(
-        "INSERT INTO completed_effect_receipts (bot_id, owner_kind, owner_id, effect_key, completed_at, requires_confirmation)
-         SELECT bot_id, owner_kind, owner_id, ?2, completed_at, requires_confirmation
-         FROM completed_effect_receipts WHERE bot_id = ?3 AND effect_key IN (SELECT value FROM json_each(?1))
-         ON CONFLICT (bot_id, owner_kind, owner_id, effect_key) DO UPDATE SET
-             completed_at = min(completed_at, excluded.completed_at),
-             requires_confirmation = max(requires_confirmation, excluded.requires_confirmation)",
-        params![legacy, current, bot.as_bytes()],
-    )?;
-    tx.execute(
-        "DELETE FROM completed_effect_receipts WHERE bot_id = ?2 AND effect_key IN (SELECT value FROM json_each(?1))",
-        params![legacy, bot.as_bytes()],
-    )?;
-    tx.commit()?;
-    Ok(canonical)
-}
-
 /// Bind an HTTP effect to its origin and credential handles without persisting either in plaintext.
-pub fn http_scope(db: &Connection, url: &str, credential_handles: &[&str]) -> Result<EffectScope> {
-    let origin = url::Url::parse(url)?.origin().ascii_serialization();
+pub(super) fn http_scope(
+    db: &Connection,
+    url: &url::Url,
+    credential_handles: &[&str],
+) -> Result<EffectScope> {
+    let origin = url.origin().ascii_serialization();
     let mut handles = credential_handles.to_vec();
     handles.sort_unstable();
     handles.dedup();

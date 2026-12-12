@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use metheus_local_tools::{ShellArgs, ShellError, ShellExit, ShellRun, ShellSpill};
 use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{
@@ -9,8 +7,25 @@ use rig_harness::prelude::{CallPlace, PerCallTool};
 use serde_json::Value;
 
 use super::credentials::{Args, DESCRIPTION};
-use super::resolve;
-use metheus_daemon_core::host_tools::{SHELL, shell};
+use crate::agent::host_approval::authorize_shell;
+use crate::agent::tool_errors::dispatch_error;
+use metheus_daemon_core::credential_attachments::Attachment;
+use metheus_daemon_core::host_tools::{SHELL, WorkspaceShell, shell};
+use metheus_daemon_core::store::recovery::dispatch::Settlement;
+
+impl Args {
+    pub(super) fn into_shell(
+        self,
+    ) -> Result<(WorkspaceShell, Vec<Attachment>), ToolExecutionError> {
+        let shell = WorkspaceShell::new(ShellArgs {
+            command: self.command,
+            cwd: self.cwd.map(Into::into),
+            timeout_secs: self.timeout_secs,
+        })
+        .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
+        Ok((shell, self.credentials))
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct HostShell(Option<CallPlace>);
@@ -59,12 +74,13 @@ impl Tool for HostShell {
         let place = self.0.as_ref().ok_or_else(|| {
             ToolExecutionError::refused("Daemon-host shell requires an Agent Workspace.")
         })?;
-        if place.overlaid || !args.credentials.is_empty() {
+        let (command, credentials) = args.into_shell()?;
+        if place.overlaid || !credentials.is_empty() {
             return Err(ToolExecutionError::refused(
                 "This shell call requires Daemon-host approval.",
             ));
         }
-        let cwd = resolve(place, Path::new(args.cwd.as_deref().unwrap_or(".")))?;
+        let (reservation, cwd) = authorize_shell(context, &command).await?;
         let mut shell = shell();
         if let Some(filter) = place.filter.clone() {
             shell = shell.with_line_filter(move |line| filter.apply(line));
@@ -75,16 +91,43 @@ impl Tool for HostShell {
         if let Some(spill) = &place.spill {
             shell = shell.with_spill_directory(&spill.0);
         }
-        let timeout_secs = args.timeout_secs;
-        let run = shell
-            .run(ShellArgs {
-                command: args.command,
-                cwd: Some(cwd),
-                timeout_secs,
-            })
+        let timeout_secs = command.args().timeout_secs;
+        let result = shell
+            .run(command.into_args(cwd))
             .await
-            .map_err(shell_error)?;
-        publish(context, run, timeout_secs)
+            .map_err(shell_error)
+            .and_then(|run| publish(context, run, timeout_secs));
+        reservation
+            .settle(settlement(context, &result))
+            .await
+            .map_err(|error| dispatch_error(&error))?;
+        result
+    }
+}
+
+pub(super) fn settlement(
+    context: &ToolContext,
+    result: &Result<String, ToolExecutionError>,
+) -> Settlement {
+    match result {
+        Ok(_)
+            if matches!(
+                context.result::<ExitStatus>(),
+                Ok(Some(ExitStatus::Exited(_)))
+            ) =>
+        {
+            Settlement::Completed
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                rig_core::tool::ToolErrorKind::InvalidArgs
+                    | rig_core::tool::ToolErrorKind::PermissionDenied
+            ) =>
+        {
+            Settlement::Rejected
+        }
+        _ => Settlement::Unknown,
     }
 }
 
