@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +17,7 @@ type Column = {
   variant?: "default" | "secondary" | "outline" | "destructive";
 };
 type Row = Record<string, string | number | null>;
-export type TableProps = { columns: Column[]; rows: Row[]; rowKey?: string; pageSize?: number };
+export type TableProps = { columns: Column[]; rows: Row[]; rowKey?: string; pageSize?: number; rowActions?: string[] };
 
 export function validTable(props: Record<string, unknown>, resolve?: ResolveBinding): boolean {
   const { columns, rowKey } = props as Omit<TableProps, "rows">;
@@ -50,7 +50,9 @@ function cell(row: Row, field: string) {
 
 type Sort = { index: number; direction: "ascending" | "descending" };
 
-export function BotCardTable({ columns, rows, rowKey, pageSize = 10 }: TableProps) {
+export function BotCardTable({ columns, rows, rowKey, pageSize = 10, rowActions, renderAction }: TableProps & {
+  renderAction: (id: string, itemKey: string) => ReactNode;
+}) {
   const { locale } = useDisplayLanguage();
   const [sort, setSort] = useState<Sort>();
   const [page, setPage] = useState(1);
@@ -119,6 +121,7 @@ export function BotCardTable({ columns, rows, rowKey, pageSize = 10 }: TableProp
             }}>{column.label}<Icon data-icon="inline-end" aria-hidden="true" /></Button>}
           </TableHead>;
         })}
+        {rowActions && <TableHead scope="col">{translate(locale, "conversation.card.table.actions")}</TableHead>}
       </TableRow></TableHeader>
       <TableBody>
         {visible.map(({ row, key }) => <TableRow key={key}>
@@ -129,6 +132,9 @@ export function BotCardTable({ columns, rows, rowKey, pageSize = 10 }: TableProp
                 ? <Badge variant={column.variant}>{value}</Badge> : format(value, column)}
             </TableCell>;
           })}
+          {rowActions && typeof key === "string" && <TableCell>
+            <div className="flex flex-wrap gap-2">{rowActions.map(id => renderAction(id, key))}</div>
+          </TableCell>}
         </TableRow>)}
       </TableBody>
     </Table>

@@ -276,6 +276,7 @@ export const zhHant = {
   "conversation.card.table.page": "第 {page} 頁，共 {pages} 頁",
   "conversation.card.table.more": "如需更多資料，請向 Bot 詢問。",
   "conversation.card.table.filter": "篩選資料列",
+  "conversation.card.table.actions": "操作",
   "conversation.card.table.reset": "重設表格",
   "conversation.card.table.empty": "目前沒有資料",
   "conversation.card.table.noMatches": "沒有相符的資料列",

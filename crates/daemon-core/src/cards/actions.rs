@@ -18,8 +18,7 @@ pub struct ActionSelection {
     component_id: ComponentId,
     pub(crate) group_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
-    pub(super) item_index: Option<usize>,
+    pub(super) item_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,6 +29,10 @@ pub(crate) struct ActionSubmission {
 }
 
 impl ActionSubmission {
+    pub(crate) fn item_key(&self) -> Option<&str> {
+        self.action.metadata.extensions.metheus.item_key.as_deref()
+    }
+
     pub(crate) fn component_id(&self) -> &str {
         self.action.source_component_id.as_str()
     }
@@ -64,7 +67,7 @@ struct ActionExtensions {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MetheusAction {
     revision: u32,
-    item_index: Option<usize>,
+    item_key: Option<String>,
     #[serde(default)]
     values: BTreeMap<String, Value>,
 }
@@ -191,6 +194,14 @@ pub fn resolve(
     }))
 }
 
+pub(crate) fn unavailable_item() -> ValidationError {
+    ValidationError::new(
+        Problem::CardItemUnavailable,
+        "Select a record offered by this Bot Card button.",
+    )
+    .at("action.itemKey")
+}
+
 pub(crate) fn respond(
     card: CardLink,
     submission: ActionSubmission,
@@ -215,7 +226,7 @@ pub(crate) fn respond(
     {
         return Err(unavailable());
     }
-    let item_index = metadata.item_index;
+    let item_key = metadata.item_key;
     let values = metadata.values;
     let components = messages.components();
     let button = components
@@ -226,27 +237,14 @@ pub(crate) fn respond(
     let graph = Graph::build(components, data)
         .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
     let placement = graph.placement(component_id.as_str());
-    let item = match item_index {
-        Some(index) => Some(
-            placement
-                .items()
-                .and_then(|items| items.get(index))
-                .ok_or_else(|| {
-                    ValidationError::new(
-                        Problem::CardItemUnavailable,
-                        "Select a valid Bot Card item index for this response button.",
-                    )
-                    .at("action.itemIndex")
-                })?,
-        ),
+    let item = match item_key.as_deref() {
         None if placement.outside => None,
-        None => {
-            return Err(ValidationError::new(
-                Problem::CardItemUnavailable,
-                "This response button requires a Bot Card item index.",
-            )
-            .at("action.itemIndex"));
-        }
+        key => Some(
+            placement
+                .keyed_items()
+                .find_map(|(id, item)| (Some(id) == key).then_some(item))
+                .ok_or_else(unavailable_item)?,
+        ),
     };
     let scope = DataScope::new(data, item);
     let mut context = resolve(button, components, scope)
@@ -274,7 +272,7 @@ pub(crate) fn respond(
         selection: Selection::Action(ActionSelection {
             component_id,
             group_id: rule.group_id.clone(),
-            item_index,
+            item_key,
         }),
         entered_values: form.entered,
         bot_authored: BotAuthored::Action(Box::new(context)),

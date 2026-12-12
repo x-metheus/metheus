@@ -456,7 +456,7 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
                 "requestId": uuid::Uuid::new_v4(),
                 "card": {"messageId": message["id"], "cardId": message["cards"][0]["id"]},
                 "action": action_message(&message["cards"][0]["id"], "archive", "archive", fixture["submission"]["botAuthored"]["context"].clone(), json!({
-                    "itemIndex": 1, "values": fixture["submission"]["action"]["values"]
+                    "itemKey": "msg-2", "values": fixture["submission"]["action"]["values"]
                 })),
             }))
     };
@@ -474,7 +474,7 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
     );
     assert_eq!(
         response["selection"],
-        json!({"componentId": "archive", "groupId": "archive", "itemIndex": 1})
+        json!({"componentId": "archive", "groupId": "archive", "itemKey": "msg-2"})
     );
     provider.next().await.tools(&tool_call).await;
     provider.next().await.finish().await;

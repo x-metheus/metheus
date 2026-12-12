@@ -12,6 +12,7 @@ use crate::recall::{ActionEvidence, CardEvidence, Outcome, RecallScope};
 #[derive(Deserialize)]
 struct Request {
     group_id: String,
+    item_key: Option<String>,
     repeatable: i64,
     blocking: i64,
     skipped: i64,
@@ -81,6 +82,7 @@ impl Store {
                          AND message_id > ?2 AND message_id <= ?3
                          AND json_extract(response, '$.card.cardId') = ?4
                          AND json_extract(response, '$.selection.groupId') = ?5
+                         AND json_extract(response, '$.selection.itemKey') IS ?6
                          ORDER BY message_id DESC LIMIT 1",
                         )?
                         .query_row(
@@ -89,7 +91,8 @@ impl Store {
                                 message_id,
                                 scope.through,
                                 card_id.to_string(),
-                                request.group_id
+                                request.group_id,
+                                request.item_key
                             ],
                             |row| row.get(0),
                         )
@@ -105,6 +108,10 @@ impl Store {
                         response.card.message_id == message_id
                             && response.card.card_id == card_id
                             && response.group_id() == request.group_id
+                            && request
+                                .item_key
+                                .as_deref()
+                                .is_none_or(|key| response.item_key() == key)
                     );
                     Outcome::Accepted {
                         message_id: id,
@@ -117,6 +124,7 @@ impl Store {
                 };
                 evidence.push(ActionEvidence {
                     group_id: request.group_id,
+                    item_key: request.item_key,
                     blocking: request.blocking != 0,
                     repeatable,
                     available: request.skipped == 0 && (repeatable || response_id.is_none()),

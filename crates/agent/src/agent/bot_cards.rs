@@ -138,7 +138,7 @@ struct ShowCard {
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// Event Button {componentId,groupId,blocking,lifetime:single_use|repeatable,fieldIds?:string[]}.
+    /// Event Button {componentId,groupId,blocking,lifetime:single_use|single_use_per_item|repeatable,fieldIds?:string[]}.
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
