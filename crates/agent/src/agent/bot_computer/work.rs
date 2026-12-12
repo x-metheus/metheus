@@ -38,11 +38,16 @@ pub(in crate::agent) fn operation(name: &str) -> Option<&'static str> {
 pub(super) fn install(app: &mut App) {
     app.add_open_tool(
         SHELL,
-        "Run a short Bash command on the Bot Computer as the ordinary desktop user. No sudo, display or background tasks. \
+        "Run a short Bash command on the Bot Computer as the ordinary desktop user. No sudo or display. Shell children are cleaned up. \
          Bots share ~/.local/bin, settings, files and CLI sign-ins. Start a fresh session in this task's home-relative cwd. \
          Never resume another Bot's task. Verify the account before sensitive work using a non-secret status check. \
          If it changed, stop and report the change. For logout or expiry, ask for Takeover to sign in again. \
          Never import paired-device logins or expose secrets in commands or output. \
+         In a dedicated public directory under projects/<name>, use `http.server start PORT` for static files or \
+         `http.server wsgi PORT` for a single Python wsgi.py defining application(environ, start_response). \
+         WSGI has in-memory state, preloaded modules only, no file access, outbound connections or child processes. \
+         Verify 127.0.0.1:PORT from a separate command, then `http.server stop PORT` when done. Port 1024-65535. \
+         Other Bots can access the service. Never serve secrets. \
          Python, uv and mise are installed. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` \
          for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). \
          Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
@@ -162,6 +167,46 @@ impl Operation for Shell {
             || (cwd != "." && workspace_path::validate(cwd).is_err())
         {
             return None;
+        }
+        if let Some((action @ ("start" | "wsgi" | "stop"), number)) = self
+            .command
+            .strip_prefix("http.server ")
+            .and_then(|args| args.split_once(' '))
+        {
+            let port = number.parse::<u16>().ok()?;
+            if port < 1024 || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return match action {
+                "start" if project_directory(cwd) => Some((
+                    Work::Serve {
+                        cwd: cwd.to_owned(),
+                        port,
+                    },
+                    format!(
+                        "Serve files in {cwd:?} on 127.0.0.1:{port} to the shared desktop account until stopped ({})",
+                        self.command
+                    ),
+                )),
+                "wsgi" if project_directory(cwd) => Some((
+                    Work::Wsgi {
+                        cwd: cwd.to_owned(),
+                        port,
+                    },
+                    format!(
+                        "Run wsgi.py in {cwd:?} on 127.0.0.1:{port} for the shared desktop account until stopped ({})",
+                        self.command
+                    ),
+                )),
+                "stop" => Some((
+                    Work::Unserve { port },
+                    format!(
+                        "Stop this Bot's HTTP server on 127.0.0.1:{port} ({})",
+                        self.command
+                    ),
+                )),
+                _ => None,
+            };
         }
         if project_directory(cwd)
             && let Some(package) = package_spec(&self.command)

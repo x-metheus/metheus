@@ -180,6 +180,217 @@ class Sessions(SessionTest):
             self.assertEqual((await self.wait_screen(b, 'active'))['revision'], rb)
             self.assertNotIn('jpeg', await self.request(a, 'frame', ra, lease=lease))
 
+    async def test_loopback_survives_viewer_disconnect_and_idle_reclamation(self):
+        await self.exercise_loopback('serve', 'index.html', 'Friday report', 'Friday report', 'Friday report')
+
+    async def test_project_application_keeps_state_across_screen_reclamation(self):
+        source = '''
+visits = 0
+def application(environ, start_response):
+    global visits
+    visits += 1
+    start_response('200 OK', [('Content-Type', 'text/plain')])
+    return [f"{environ['QUERY_STRING']} visit {visits}".encode()]
+'''
+        await self.exercise_loopback('wsgi', 'wsgi.py', source, 'day=Fri visit 1', 'day=Fri visit 2')
+
+    async def exercise_loopback(self, op, filename, source, initial, after_reclaim):
+        await self.start(idle_seconds=12)
+        bot, lease = identifier(), identifier()
+        revision = await self.open(bot)
+        reader, viewer = await asyncio.open_unix_connection(self.path)
+        self.addCleanup(viewer.close)
+        viewer.write(json.dumps(dict(version=1, bot=bot, op='retain', kind='viewer',
+                                     revision=revision, stream=True, lease=lease)).encode() + b'\n')
+        self.assertEqual(json.loads(await reader.readline())['screen'], 'active')
+        root = Path('projects')
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            (Path(directory) / filename).write_text(source)
+            start = await self.request(bot, op, revision, cwd=directory, port=18080)
+            self.assertEqual(start.get('result', {}).get('exit_code'), 0, start)
+            fetch = '''python3 -c 'import socket, urllib.request
+with socket.socket() as other:
+    assert other.connect_ex(("127.0.0.2", 18080)) != 0
+print(urllib.request.urlopen("http://127.0.0.1:18080/?day=Fri", timeout=2).read().decode())' '''
+            first = await self.request(bot, 'shell', revision, command=fetch)
+            self.assertEqual(first['result']['output'], initial + '\n')
+            viewer.close()
+            await viewer.wait_closed()
+            async with asyncio.timeout(10):
+                while (current := await self.request(bot))['screen'] != 'idle':
+                    self.clock.advance(12)
+            fresh = current['revision']
+            self.assertNotEqual(fresh, revision)
+            self.assertNotIn('result', await self.request(bot, 'unserve', revision, port=18080))
+            later = await self.request(bot, 'shell', fresh, command=fetch)
+            self.assertEqual(later['screen'], 'idle')
+            self.assertEqual(later['result']['output'], after_reclaim + '\n')
+            stop = await self.request(bot, 'unserve', fresh, port=18080)
+            self.assertEqual(stop['result']['exit_code'], 0)
+            final = await self.request(bot, 'shell', fresh, command=fetch)
+            self.assertNotEqual(final['result']['exit_code'], 0)
+
+    async def test_project_cannot_reach_desktop_or_start_other_work_even_during_import(self):
+        await self.start()
+        bot, peer = identifier(), identifier()
+        revision = (await self.request(bot))['revision']
+        other = (await self.request(peer))['revision']
+        root = Path('projects')
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            project = Path(directory)
+            (project / 'data').write_text('original')
+            (project / 'wsgi.py').write_text(f'''
+import ctypes, errno, os, socket
+
+def check():
+    def fork():
+        if os.fork() == 0:
+            os._exit(0)
+    for attempt in (
+        lambda: socket.socket(socket.AF_UNIX),
+        lambda: socket.socket(socket.AF_INET),
+        lambda: open('/proc/self/fd/0'),
+        lambda: open('data', 'w'),
+        lambda: open('../../.bashrc', 'a'),
+        lambda: os.kill({os.getpid()}, 0),
+        lambda: os.execv('/unused', ['/unused']),
+        os.setsid, fork,
+    ):
+        try:
+            attempt()
+        except PermissionError:
+            continue
+        return b'unrestricted'
+    # Even on an existing descriptor, attempts to direct traffic to a
+    # destination must be denied before the kernel looks up the descriptor.
+    libc = ctypes.CDLL(None, use_errno=True)
+    for attempt in (lambda: libc.connect(-1, b'x', 1),
+                    lambda: libc.sendto(-1, b'x', 1, 0, b'x', 1)):
+        if attempt() != -1 or ctypes.get_errno() != errno.EPERM:
+            return b'outbound call allowed'
+    return b'confined'
+
+initial = check()
+def application(environ, start_response):
+    start_response('200 OK', [('Content-Type', 'text/plain')])
+    return [initial, b' ', check()]
+''')
+            fields = dict(cwd=directory, port=18083)
+            start = await self.request(bot, 'wsgi', revision, **fields)
+            self.assertEqual(start['result']['exit_code'], 0, start)
+            denied = await self.request(peer, 'unserve', other, port=18083)
+            self.assertNotEqual(denied['result']['exit_code'], 0)
+            fetch = '''python3 -c 'from urllib.request import urlopen
+print(urlopen("http://127.0.0.1:18083/", timeout=2).read().decode())' '''
+            # Chromium can preconnect without sending a request. A speculative
+            # connection must not monopolize the single-process application.
+            _, speculative = await asyncio.open_connection('127.0.0.1', 18083)
+            try:
+                result = await self.request(peer, 'shell', other, command=fetch)
+                self.assertEqual(result['result']['output'], 'confined confined\n')
+            finally:
+                speculative.close()
+                await speculative.wait_closed()
+            self.assertEqual((project / 'data').read_text(), 'original')
+            stop = await self.request(bot, 'unserve', revision, port=18083)
+            self.assertEqual(stop['result']['exit_code'], 0)
+
+    async def test_disconnect_during_wsgi_startup_cancels_the_pending_service(self):
+        await self.interrupt_startup(takeover=False)
+
+    async def test_pending_application_cannot_delay_takeover(self):
+        await self.interrupt_startup(takeover=True)
+
+    async def interrupt_startup(self, *, takeover):
+        await self.start()
+        bot = identifier()
+        revision = await self.open(bot) if takeover else (await self.request(bot))['revision']
+        root = Path('projects')
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            (Path(directory) / 'wsgi.py').write_text('while True: pass')
+            fields = dict(cwd=directory, port=18084)
+            _, client = await asyncio.open_unix_connection(self.path)
+            self.addCleanup(client.close)
+            client.write(json.dumps(dict(version=1, bot=bot, op='wsgi', revision=revision,
+                                         **fields)).encode() + b'\n')
+            async with asyncio.timeout(2):
+                while True:
+                    try:
+                        _, pending = await asyncio.open_connection('127.0.0.1', 18084)
+                        break
+                    except ConnectionRefusedError:
+                        await asyncio.sleep(.01)
+            pending.close()
+            await pending.wait_closed()
+            if takeover:
+                control, fresh = identifier(), identifier()
+                async with asyncio.timeout(1.5):
+                    stopped = await self.request(bot, 'stop', revision, next_revision=control)
+                    self.assertEqual(stopped['status'], 'stopped', stopped)
+                await self.request(bot, 'resume', control, next_revision=fresh)
+                revision = fresh
+            client.close()
+            await client.wait_closed()
+            async with asyncio.timeout(1.5):
+                static = await self.request(bot, 'serve', revision, **fields)
+                self.assertEqual(static['result']['exit_code'], 0, static)
+                await self.request(bot, 'unserve', revision, port=18084)
+
+    async def test_static_files_are_independent_of_graphical_work_and_control(self):
+        await self.start(idle_seconds=12)
+        bot, other, work = identifier(), identifier(), identifier()
+        revision = await self.open(bot)
+        peer = (await self.request(other))['revision']
+        root = Path('projects')
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            public = Path(directory)
+            (public / 'index.html').write_text('shared')
+            (public / 'assets').mkdir()
+            (public / 'secret').symlink_to('/etc/passwd')
+            (public / 'sitecustomize.py').write_text("open('executed', 'w').close()")
+            fields = dict(cwd=directory, port=18082)
+            spoof = await self.request(bot, 'serve', revision, **fields, command='xdotool type unwanted')
+            self.assertNotIn('result', spoof)
+            start = await self.request(bot, 'serve', revision, **fields)
+            self.assertEqual(start['result']['exit_code'], 0)
+            self.assertFalse((public / 'executed').exists())
+            lease = await self.request(bot, 'retain', revision, kind='work', lease=work)
+            self.assertEqual(lease['screen'], 'active')
+            self.clock.advance(60)
+            self.assertIn('Terminal', (await self.request(bot, 'windows', revision))['windows'])
+            failed = identifier()
+            blocked = await self.request(bot, 'stop', revision, next_revision=failed)
+            self.assertEqual(blocked['status'], 'temporarily_unavailable')
+            await self.request(bot, 'release', failed, lease=work)
+            control = identifier()
+            stopped = await self.request(bot, 'stop', failed, next_revision=control)
+            self.assertEqual(stopped['status'], 'stopped')
+            self.assertNotIn('result', await self.request(bot, 'unserve', control, port=18082))
+            foreign = await self.request(other, 'unserve', peer, port=18082)
+            self.assertNotEqual(foreign['result']['exit_code'], 0)
+            command = '''python3 -c 'import http.client
+c = http.client.HTTPConnection("127.0.0.1", 18082, timeout=2)
+for _ in range(64):
+    c.request("GET", "/assets")
+    response = c.getresponse()
+    assert response.status == 404
+    response.read()
+for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
+    c.request("GET", path)
+    response = c.getresponse()
+    print(response.status)
+    response.read()' '''
+            check = await self.request(other, 'shell', peer, command=command)
+            self.assertEqual(check['result']['output'], '200\n404\n404\n200\n')
+            fresh = identifier()
+            await self.request(bot, 'resume', control, next_revision=fresh)
+            stop = await self.request(bot, 'unserve', fresh, port=18082)
+            self.assertEqual(stop['result']['exit_code'], 0)
+
     async def test_retained_activity(self):
         await self.start(idle_seconds=12)
         bot = identifier()

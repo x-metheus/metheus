@@ -91,6 +91,28 @@ Non-graphical commands and project installs inherit a Linux seccomp filter. They
 
 The image pins mise 2026.3.10, uv 0.11.1 and uv-managed CPython 3.13.12 for Linux arm64 and amd64. Image builds require access to the upstream releases. Terminals and commands share the same offline interpreter in `/opt/desktop`. Try `mise exec -- uv run --offline --no-project python -V`. New tools and dependencies may require connectivity. Use `uv venv` in the project, `mise install` for additional runtimes and `~/.local/bin` for persistent user tools. To install additional Python versions, set `UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python"` for the relevant uv commands. The baked inventory is read-only. Account-wide settings such as `mise use -g` affect other Bots and require explicit approval. Leave system packages and administration to the deployer.
 
+### Run project HTTP services on loopback
+
+Put only public files under a dedicated project directory, for example `projects/report/public/index.html`. Ask the Bot to run `http.server start 18080` with `cwd` set to `projects/report/public` on the Bot Computer. Approve the directory and port in Chat. Other work on the same computer can read these files, including later changes. Never serve credentials or private data.
+
+Verify from a separate approved command such as `python -c 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:18080/", timeout=2).status)'`. The listener stays up when viewers disconnect, the screen is reclaimed or the user takes control. During Takeover the paused Bot must wait for handback before issuing commands. Ask the same Bot to run `http.server stop 18080` and confirm the stop in Chat. Start again if needed after a container restart.
+
+For a dynamic service, put a single `wsgi.py` in a dedicated directory such as `projects/counter`. Ask the Bot to run `http.server wsgi 18080` there. Approve the application and port in Chat. For example, this WSGI application returns a different count on each request.
+
+```python
+visits = 0
+
+def application(environ, start_response):
+    global visits
+    visits += 1
+    start_response('200 OK', [('Content-Type', 'text/plain')])
+    return [f"{environ['PATH_INFO']} visit {visits}".encode()]
+```
+
+Open `http://127.0.0.1:18080/demo` in the container browser or use the same verification and stop commands as for static files. Other Bots can make requests too. Use only public data. The application runs one request at a time in system Python with in-memory state. Stop and start again to pick up edits. The worker reads a regular `wsgi.py` of at most 1 MiB (no symlinks or hard links), binds loopback and installs a Linux seccomp allowlist before compiling or running the source. Only preloaded modules such as `json` and `urllib.parse` are available. There is no filesystem access, outbound connection, subprocess or desktop access. The process has a 128 MiB address space limit. If isolation is unavailable, startup fails and static serving remains available.
+
+All three commands are built into `bot_computer_shell` and accept a port from 1024 to 65535. `http.server start` serves regular files under an existing `projects/<name>` tree. It serves `index.html` for a trailing slash, skips hidden paths and links, and runs no project code. Ordinary Bash commands, including programs named `http.server`, remain subject to command cleanup and Takeover.
+
 ### Sharing command-line tools and accounts
 
 Install a trusted executable once in `~/.local/bin` on the Bot Computer. Both the terminal and approved commands search that directory. Use **Takeover** to sign in there with the tool's own interactive flow. Keep secrets out of Chat, command arguments and output. Metheus does not import your paired device's login. Use a status command that shows only the account name before sensitive reads or writes. If the account changed, stop and confirm which account to use. If authorization expired, sign in again on the Bot Computer.
@@ -192,7 +214,7 @@ Inspect again after input. An `uncertain` result can mean a button already submi
 
 ## Verify a build
 
-Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance with networking disabled and checks user privileges, file operations, Python, control revisions and child cleanup. A local CLI fixture generates synthetic credentials in a fresh desktop volume. Two terminals and fresh commands exercise shared sign-in, concurrent refresh, restart, account switching, expiry, logout and project-local dependencies. No third-party service is involved. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies per-Bot context and results, approval, execution after disconnect and download of the generated artifact.
+Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance with networking disabled and checks user privileges, file operations, Python, control revisions and child cleanup. A local CLI fixture generates synthetic credentials in a fresh desktop volume. Two terminals and fresh commands exercise shared sign-in, concurrent refresh, restart, account switching, expiry, logout and project-local dependencies. No third-party service is involved. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies per-Bot context and results, approval, execution after disconnect, download of the generated artifact and separate confirmations for starting, fetching from and stopping static and WSGI services.
 
 Exercise Takeover with two real interactive terminals, a detached coding task, command cancellation, an independent loopback service and a stalled terminal in a disposable container.
 

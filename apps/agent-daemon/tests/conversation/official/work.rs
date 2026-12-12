@@ -30,6 +30,96 @@ async fn linux_executor_artifact() {
 }
 
 #[tokio::test]
+async fn loopback_commands_require_individual_approval_and_never_dispatch_a_shell_to_serve() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("executor.sock");
+    let executor = Executor::start(&socket);
+    loopback_flow(&socket, Some(&executor)).await;
+}
+
+#[tokio::test]
+#[ignore = "run deploy/agent-daemon/test_work.py IMAGE --conversation with an isolated image"]
+async fn linux_executor_loopback() {
+    let socket = std::env::var_os("METHEUS_TEST_WORK_SOCKET").unwrap();
+    loopback_flow(Path::new(&socket), None).await;
+}
+
+async fn loopback_flow(socket: &Path, executor: Option<&Executor>) {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = start(&db, &provider, socket).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let fetch = "python -c 'import urllib.request; print(urllib.request.urlopen(\"http://127.0.0.1:18081/\", timeout=2).read().decode())'";
+    for (command, decision, expected) in [
+        ("http.server --version", "deny", "denied"),
+        ("http.server start 18081", "approve", "127.0.0.1:18081"),
+        ("http.server stop 18081", "deny", "denied"),
+        (fetch, "approve", "Friday report"),
+        ("http.server stop 18081", "approve", "Stopped"),
+        ("http.server wsgi 18081", "deny", "denied"),
+        ("http.server wsgi 18081", "approve", "127.0.0.1:18081"),
+        (fetch, "approve", "visit 1"),
+        (fetch, "approve", "visit 2"),
+        ("http.server stop 18081", "approve", "Stopped"),
+    ] {
+        let request = format!("On the Bot Computer run {command} in projects/public.");
+        let mut stream = ReplyStream::new(daemon.send(&client, id, &request).await);
+        let first = provider.next().await;
+        let call = load_native(&mut provider, first, SHELL).await;
+        if let Some(executor) = executor {
+            executor.reply.lock().unwrap()["result"] =
+                json!({"kind":"shell","exit_code":0,"output":expected});
+        }
+        tool(
+            call,
+            1,
+            SHELL,
+            json!({"command":command,"cwd":"projects/public"}),
+        )
+        .await;
+        let pending = decide(&daemon, id, &mut events, SHELL, decision).await;
+        assert_eq!(pending["target"], "bot_computer");
+        if command.ends_with("18081") {
+            let description = pending["operation"].as_str().unwrap();
+            assert!(description.contains("127.0.0.1:18081"), "{description}");
+            if command.starts_with("http.server wsgi ") {
+                assert!(description.contains("projects/public") && description.contains("wsgi.py"));
+            }
+        }
+        let call = provider.next().await;
+        assert!(
+            latest_result(&call).contains(expected),
+            "{}",
+            latest_result(&call)
+        );
+        chat_reply(call, &mut stream, "Checked the result.").await;
+    }
+    if let Some(executor) = executor {
+        let actions = executor.actions.lock().unwrap();
+        assert_eq!(actions.len(), 7);
+        assert_eq!(actions[0]["op"], "serve");
+        assert_eq!(actions[0]["cwd"], "projects/public");
+        assert_eq!(actions[0]["port"], 18081);
+        assert!(actions[0].get("command").is_none());
+        assert_eq!(actions[1]["command"], fetch);
+        assert_eq!(actions[2]["op"], "unserve");
+        assert_eq!(actions[2]["port"], 18081);
+        assert_eq!(actions[3]["op"], "wsgi");
+        assert_eq!(actions[3]["cwd"], "projects/public");
+        assert_eq!(actions[3]["port"], 18081);
+        assert!(actions[3].get("command").is_none());
+        assert_eq!(actions[6]["op"], "unserve");
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 #[ignore = "run deploy/agent-daemon/test_work.py IMAGE --conversation with an isolated image"]
 async fn linux_shared_login_keeps_project_work_in_its_own_conversation() {
     let directory = tempfile::tempdir().unwrap();
