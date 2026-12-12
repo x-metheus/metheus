@@ -150,7 +150,8 @@ async fn populated_v7_upgrade_retries_and_later_migration_snapshots_contain_only
     fs::write(&path, KEY).unwrap();
     let source = KeySource::select(&home, Some(&path));
     let db = open_with_key(&database, &source).unwrap();
-    assert_eq!(pragma::<i32>(&db, "user_version"), 8);
+    let current = i32::try_from(MIGRATIONS.len()).unwrap();
+    assert_eq!(pragma::<i32>(&db, "user_version"), current);
     assert_secret_free(&fs::read(&database).unwrap());
     let first_envelope = ciphertext(&db);
     let store = Store::recover_on_startup(db, source.clone()).unwrap();
@@ -186,11 +187,11 @@ async fn populated_v7_upgrade_retries_and_later_migration_snapshots_contain_only
     assert!(matches!(
         initialize_with_key(&mut db, Some(&database), MIGRATIONS, &source),
         Err(OpenError::SchemaTooNew {
-            found_version: 9,
-            supported_version: 8,
-        })
+            found_version,
+            supported_version,
+        }) if found_version == current + 1 && supported_version == current
     ));
-    assert_eq!(pragma::<i32>(&db, "user_version"), 9);
+    assert_eq!(pragma::<i32>(&db, "user_version"), current + 1);
     assert_eq!(ciphertext(&db), envelope);
     drop(db);
 
@@ -200,14 +201,14 @@ async fn populated_v7_upgrade_retries_and_later_migration_snapshots_contain_only
             path.file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("metheus.sqlite3.v8-")
+                .starts_with(&format!("metheus.sqlite3.v{current}-"))
         })
         .unwrap();
     assert_secret_free(&fs::read(&snapshot).unwrap());
     let rollback_db = home.join("rollback.sqlite3");
     fs::copy(&snapshot, &rollback_db).unwrap();
     let restored = open_with_key(&rollback_db, &source).unwrap();
-    assert_eq!(pragma::<i32>(&restored, "user_version"), 8);
+    assert_eq!(pragma::<i32>(&restored, "user_version"), current);
     assert_eq!(ciphertext(&restored), envelope);
 
     let store = Store::recover_on_startup(restored, source).unwrap();

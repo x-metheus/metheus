@@ -125,15 +125,30 @@ impl Metadata {
     }
 }
 
-pub struct Entry {
+#[derive(Deserialize, Serialize)]
+pub struct ConnectionMetadata {
+    pub status: Status,
+    pub oauth_grant: bool,
+}
+
+impl From<&Metadata> for ConnectionMetadata {
+    fn from(metadata: &Metadata) -> Self {
+        Self {
+            status: metadata.status,
+            oauth_grant: metadata.oauth_grant,
+        }
+    }
+}
+
+pub struct Entry<M = Metadata> {
     pub(crate) binding: Binding,
     pub(crate) revision: i64,
     pub(crate) configuration: Configuration,
-    pub(crate) metadata: Metadata,
+    pub(crate) metadata: M,
     pub(crate) has_credential: bool,
 }
 
-impl Entry {
+impl<M> Entry<M> {
     pub(super) fn official_app(&self) -> Option<Uuid> {
         self.configuration.official_app
     }
@@ -141,7 +156,9 @@ impl Entry {
     pub(crate) fn belongs_to(&self, app: Uuid) -> bool {
         self.official_app() == Some(app) && self.configuration.identity.is_some()
     }
+}
 
+impl Entry {
     pub(crate) fn retry_scope_start(&self) -> i64 {
         if self.official_app().is_some_and(|app| self.belongs_to(app)) {
             1
@@ -666,6 +683,15 @@ impl Registry {
         } else {
             Ok(stored_credential)
         };
+        // OAuth access may have rotated the grant under the connection lock.
+        // Bind the listing to the resulting scope before contacting the peer.
+        let Some(authorization) = self
+            .store()
+            .mcp_directory_authorization(binding, entry.revision)
+            .await?
+        else {
+            return Ok(None);
+        };
         let (discovered, credential) = match credential {
             Ok(credential) => (
                 self.fetch_tools(&entry, credential.as_ref().map(SecretValue::expose))
@@ -675,7 +701,12 @@ impl Registry {
             Err(error) => (Err(error), None),
         };
         let (status, tools, session, token_rejected) = match discovered {
-            Ok((session, tools)) => (Status::Connected, Some(tools), Some(session), false),
+            Ok((session, tools)) => (
+                Status::Connected,
+                Some((authorization, tools)),
+                Some(session),
+                false,
+            ),
             Err(error) => {
                 let rejected = oauth
                     && (error == HttpError::TokenRejected

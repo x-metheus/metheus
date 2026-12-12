@@ -10,12 +10,17 @@ use crate::approvals::Check;
 use crate::ephemeral_credentials::SecretValue;
 use crate::mcp::resources::Authorization;
 use crate::mcp::{
-    Authentication, Binding, Configuration, Definition, Entry, Identity, Metadata, Permission,
-    Status,
+    Authentication, Binding, Configuration, ConnectionMetadata, Definition, DirectoryEntry, Entry,
+    Identity, Metadata, Permission, Status, ToolSummary,
 };
 
 const COLUMNS: &str =
     "id, revision, connection_revision, configuration, metadata, credential IS NOT NULL";
+
+const SUMMARY_COLUMNS: &str =
+    "c.id, c.revision, c.connection_revision, c.configuration, d.summary, d.has_credential";
+const SUMMARY_ROWS: &str =
+    "FROM mcp_connections c JOIN mcp_directory d USING (id) ORDER BY c.rowid";
 
 fn row(raw: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, i64, i64, String, String, bool)> {
     Ok((
@@ -28,7 +33,7 @@ fn row(raw: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, i64, i64, String, 
     ))
 }
 
-fn entry(
+fn entry<M: serde::de::DeserializeOwned>(
     (id, revision, connection_revision, configuration, metadata, has_credential): (
         Vec<u8>,
         i64,
@@ -37,7 +42,7 @@ fn entry(
         String,
         bool,
     ),
-) -> Result<Entry> {
+) -> Result<Entry<M>> {
     Ok(Entry {
         binding: Binding {
             connection: Uuid::from_slice(&id)?,
@@ -93,6 +98,72 @@ pub(super) fn resource_authorized(db: &Connection, authorization: &Authorization
         .is_some_and(|(entry, credential)| authorization.matches(&entry, credential)))
 }
 
+pub(super) fn migrate_directory(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE mcp_directory (
+        id BLOB PRIMARY KEY NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+        summary TEXT NOT NULL,
+        has_credential INTEGER NOT NULL,
+        authorization BLOB NOT NULL DEFAULT (randomblob(16)),
+        tools TEXT
+    )",
+    )?;
+    let mut query = tx.prepare(&format!("SELECT {COLUMNS} FROM mcp_connections"))?;
+    for raw in query.query_map([], row)? {
+        let entry = entry(raw?)?;
+        reset_summary(tx, &entry)?;
+        // Before v9 a resource subscription could rotate a grant without changing
+        // either revision or the cached App Store details. Only a new discovery
+        // can bind those tools to the current OAuth authorization.
+        if entry.configuration.authentication == Authentication::OAuth {
+            continue;
+        }
+        if entry.metadata.status == Status::Connected
+            || (entry.metadata.status == Status::Unavailable && !entry.metadata.tools.is_empty())
+        {
+            index_tools(tx, &entry)?;
+        }
+    }
+    Ok(())
+}
+
+// Never derive a scope from credentials. A fresh random value also prevents a
+// previously indexed result from reappearing after a permission is restored.
+fn reset_summary(tx: &Transaction<'_>, entry: &Entry) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO mcp_directory (id, summary, has_credential) VALUES (?1, ?2, ?3)",
+        params![
+            entry.binding.connection.as_bytes(),
+            serde_json::to_string(&ConnectionMetadata::from(&entry.metadata))?,
+            entry.has_credential
+        ],
+    )?;
+    Ok(())
+}
+
+fn index_tools(tx: &Transaction<'_>, entry: &Entry) -> Result<()> {
+    if entry.configuration.permission == Permission::Blocked {
+        return Ok(());
+    }
+    let summaries: Vec<_> = entry
+        .metadata
+        .tools
+        .iter()
+        .map(|tool| ToolSummary {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+        })
+        .collect();
+    tx.execute(
+        "UPDATE mcp_directory SET tools = ?2 WHERE id = ?1",
+        params![
+            entry.binding.connection.as_bytes(),
+            serde_json::to_string(&summaries)?
+        ],
+    )?;
+    Ok(())
+}
+
 fn write_entry(tx: &Transaction<'_>, entry: &Entry, credential: Option<&str>) -> Result<()> {
     let binding = entry.binding;
     tx.execute(
@@ -106,7 +177,7 @@ fn write_entry(tx: &Transaction<'_>, entry: &Entry, credential: Option<&str>) ->
             params![binding.connection.as_bytes(), entry.revision, binding.connection_revision,
                 serde_json::to_string(&entry.configuration)?, serde_json::to_string(&entry.metadata)?, credential],
         )?;
-    Ok(())
+    reset_summary(tx, entry)
 }
 
 pub(crate) fn current_scope(
@@ -168,6 +239,39 @@ impl Store {
         })
     }
 
+    pub(crate) async fn mcp_summaries(&self) -> Result<Vec<Entry<ConnectionMetadata>>> {
+        self.run(|db| {
+            let mut query = db
+                .connection
+                .prepare(&format!("SELECT {SUMMARY_COLUMNS} {SUMMARY_ROWS}"))?;
+            query.query_map([], row)?.map(|row| entry(row?)).collect()
+        })
+        .await
+    }
+
+    /// Read local account and tool summaries without fetching credentials or schemas.
+    pub async fn mcp_directory(&self) -> Result<Vec<DirectoryEntry>> {
+        self.run(|db| {
+            let mut query = db.connection.prepare(&format!(
+                "SELECT {SUMMARY_COLUMNS}, d.authorization, d.tools {SUMMARY_ROWS}"
+            ))?;
+            query
+                .query_map([], |raw| {
+                    Ok((row(raw)?, raw.get(6)?, raw.get::<_, Option<String>>(7)?))
+                })?
+                .map(|result| {
+                    let (raw, authorization, tools) = result?;
+                    Ok(DirectoryEntry {
+                        connection: entry(raw)?,
+                        authorization: Uuid::from_bytes(authorization),
+                        tools: tools.as_deref().map(serde_json::from_str).transpose()?,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
     pub(crate) async fn list_mcp(&self) -> Result<Vec<Entry>> {
         self.run(|db| {
             let mut query = db.connection.prepare(&format!(
@@ -222,6 +326,11 @@ impl Store {
                 entry.revision += 1;
                 let commit = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, None)?;
+                    tx.execute(
+                        "UPDATE mcp_directory SET tools = NULL, authorization = randomblob(16)
+                         WHERE id IN (SELECT id FROM mcp_connections WHERE json_extract(configuration, '$.officialApp') = ?1)",
+                        [entry.binding.connection.to_string()],
+                    )?;
                     tx.execute(
                         "UPDATE mcp_connections SET revision = revision + 1,
                         configuration = json_set(configuration, '$.permission', json(?2))
@@ -352,7 +461,8 @@ impl Store {
                     entry.configuration.permission = parent.configuration.permission;
                 }
                 let commit = db.commit_expiring_approvals(|tx| {
-                    write_entry(tx, &entry, Some(credential.expose()))
+                    write_entry(tx, &entry, Some(credential.expose()))?;
+                    index_tools(tx, &entry)
                 })?;
                 Ok((GrantSave::Saved, commit.expired_approvals))
             })
@@ -382,7 +492,8 @@ impl Store {
                 entry.metadata.oauth_token_rejected = false;
                 entry.metadata.status = Status::NotConnected;
             }
-            db.connection.execute(
+            let tx = db.connection.transaction()?;
+            tx.execute(
                 "UPDATE mcp_connections SET credential = ?2, metadata = ?3 WHERE id = ?1",
                 params![
                     binding.connection.as_bytes(),
@@ -390,6 +501,8 @@ impl Store {
                     serde_json::to_string(&entry.metadata)?
                 ],
             )?;
+            reset_summary(&tx, &entry)?;
+            tx.commit()?;
             Ok(true)
         })
         .await
@@ -499,11 +612,34 @@ impl Store {
         Ok(deleted)
     }
 
+    pub(crate) async fn mcp_directory_authorization(
+        &self,
+        binding: Binding,
+        revision: i64,
+    ) -> Result<Option<Uuid>> {
+        self.run(move |db| {
+            Ok(db
+                .connection
+                .query_row(
+                    "SELECT d.authorization FROM mcp_connections c JOIN mcp_directory d USING (id)
+                 WHERE c.id = ?1 AND c.connection_revision = ?2 AND c.revision = ?3",
+                    params![
+                        binding.connection.as_bytes(),
+                        binding.connection_revision,
+                        revision
+                    ],
+                    |row| row.get(0).map(Uuid::from_bytes),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
     pub(crate) async fn refresh_mcp(
         &self,
         binding: Binding,
         status: Status,
-        definitions: Option<Vec<Definition>>,
+        definitions: Option<(Uuid, Vec<Definition>)>,
         token_rejected: bool,
     ) -> Result<Option<Entry>> {
         let (refreshed, notify) = self
@@ -513,17 +649,28 @@ impl Store {
                 else {
                     return Ok((None, false));
                 };
+                let discovered = definitions.is_some();
+                let unchanged = if let Some((authorization, tools)) = &definitions {
+                    let Some(indexed) = db.connection.query_row(
+                        "SELECT tools IS NOT NULL FROM mcp_directory WHERE id = ?1 AND authorization = ?2",
+                        params![binding.connection.as_bytes(), authorization.as_bytes()],
+                        |row| row.get::<_, bool>(0),
+                    ).optional()? else {
+                        return Ok((None, false));
+                    };
+                    (indexed || entry.configuration.permission == Permission::Blocked) && tools == &entry.metadata.tools
+                } else {
+                    true
+                };
                 if entry.metadata.status == status
                     && entry.metadata.oauth_token_rejected == token_rejected
-                    && definitions
-                        .as_ref()
-                        .is_none_or(|tools| tools == &entry.metadata.tools)
+                    && unchanged
                 {
                     return Ok((Some(entry), false));
                 }
                 entry.metadata.status = status;
                 entry.metadata.oauth_token_rejected = token_rejected;
-                if let Some(tools) = definitions {
+                if let Some((_, tools)) = definitions {
                     entry.metadata.tools = tools;
                 }
                 let commit = db.commit_expiring_approvals(|tx| {
@@ -534,6 +681,14 @@ impl Store {
                             serde_json::to_string(&entry.metadata)?
                         ],
                     )?;
+                    if status == Status::AuthorizationRequired {
+                        return reset_summary(tx, &entry);
+                    }
+                    tx.execute("UPDATE mcp_directory SET summary = ?2 WHERE id = ?1",
+                        params![binding.connection.as_bytes(), serde_json::to_string(&ConnectionMetadata::from(&entry.metadata))?])?;
+                    if discovered {
+                        index_tools(tx, &entry)?;
+                    }
                     Ok(())
                 })?;
                 Ok((Some(entry), commit.expired_approvals))

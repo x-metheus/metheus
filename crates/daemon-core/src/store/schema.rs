@@ -93,6 +93,10 @@ const MIGRATIONS: &[Migration] = &[
         apply: encrypt_legacy_values,
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| super::mcp::migrate_directory(tx),
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

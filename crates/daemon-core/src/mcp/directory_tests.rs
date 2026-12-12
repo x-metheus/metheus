@@ -1,0 +1,149 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use serde_json::json;
+use tempfile::NamedTempFile;
+
+use super::*;
+use crate::store::{Store, schema, vault::KeySource};
+
+// Count access to the source columns, even if SQLite extracts just part of their JSON.
+fn monitor(file: &NamedTempFile) -> (Registry, Arc<AtomicUsize>) {
+    let key = KeySource::Fixture;
+    let db = schema::open_with_key(file.path(), &key).unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    db.authorizer(Some(move |context: AuthContext<'_>| {
+        if let AuthAction::Read {
+            table_name: "mcp_connections",
+            column_name: "metadata" | "credential",
+        } = context.action
+        {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        Authorization::Allow
+    }));
+    let store = Store::recover_on_startup(db, key).unwrap();
+    (
+        Registry::new(store, vec![], Default::default(), 0).unwrap(),
+        reads,
+    )
+}
+
+#[tokio::test]
+async fn local_directory_distinguishes_unindexed_empty_and_last_successful_listing() {
+    let file = NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let draft: SaveInput = serde_json::from_value(
+        json!({"name":"Inventory", "endpoint":"https://example.org/mcp", "authentication":"none"}),
+    )
+    .unwrap();
+    let (config, _) = draft.validate().unwrap();
+    let (entry, _) = store.save_mcp(None, config, None).await.unwrap().unwrap();
+    let binding = entry.binding;
+    let directory = store.mcp_directory().await.unwrap();
+    assert!(directory[0].tools.is_none());
+    let scope = directory[0].authorization;
+    store
+        .refresh_mcp(binding, Status::Connected, Some((scope, vec![])), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        store.mcp_directory().await.unwrap()[0]
+            .tools
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+    let tool = Definition {
+        name: "lookup".into(),
+        description: Some("Search records".into()),
+        input_schema: json!({"type":"object", "description":"x".repeat(2_000_000)}),
+    };
+    store
+        .refresh_mcp(binding, Status::Connected, Some((scope, vec![tool])), false)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .refresh_mcp(binding, Status::Unavailable, None, false)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(store);
+    let (registry, reads) = monitor(&file);
+    let directory = registry.store().mcp_directory().await.unwrap();
+    assert_eq!(directory[0].connection.metadata.status, Status::Unavailable);
+    let tools = directory[0].tools.as_ref().unwrap();
+    assert_eq!(tools[0].name, "lookup");
+    assert_eq!(tools[0].description.as_deref(), Some("Search records"));
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn browsing_accounts_and_trigger_candidates_never_reads_definitions_or_credentials() {
+    for bytes in [0, 2_000_000] {
+        let file = NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let registry = Registry::new(store, vec![], Default::default(), 0).unwrap();
+        for (account, permission) in [("Work", "automatic_review"), ("Private", "blocked")] {
+            let draft = json!({"name":"Inventory", "endpoint":"https://example.org/mcp",
+                "authentication":"bearer", "credential":"fixture-token", "account":account,
+                "permission": permission});
+            registry
+                .save(None, serde_json::from_value(draft).unwrap())
+                .await
+                .unwrap();
+        }
+        let directory = registry.store().mcp_directory().await.unwrap();
+        let binding = directory[0].connection.binding;
+        let scope = directory[0].authorization;
+        let tool = Definition {
+            name: "lookup".into(),
+            description: Some("Search records".into()),
+            input_schema: json!({"type":"object", "description":"x".repeat(bytes)}),
+        };
+        let start = Instant::now();
+        registry
+            .store()
+            .refresh_mcp(binding, Status::Connected, Some((scope, vec![tool])), false)
+            .await
+            .unwrap()
+            .unwrap();
+        let update = start.elapsed();
+        drop(registry);
+        let (registry, reads) = monitor(&file);
+        for pass in ["cold", "warm"] {
+            let start = Instant::now();
+            let apps = registry
+                .catalog(serde_json::from_value(json!({})).unwrap(), None)
+                .await
+                .unwrap();
+            let browse = start.elapsed();
+            assert_eq!(apps.as_array().unwrap().len(), 2);
+            assert_eq!(apps[0]["status"], "connected");
+            assert_eq!(apps[1]["account"], "Private");
+            assert!(apps[1].get("tools").is_none());
+            let start = Instant::now();
+            let triggers = registry.list_task_resources(None).await.unwrap();
+            eprintln!(
+                "schema bytes={bytes} {pass} update={update:?} browse={browse:?} triggers={:?}",
+                start.elapsed()
+            );
+            assert_eq!(triggers["connections"].as_array().unwrap().len(), 1);
+            assert_eq!(triggers["connections"][0]["account"], "Work");
+            assert_eq!(reads.load(Ordering::Relaxed), 0);
+        }
+        // Positive control for the probe, including the separate credential lookup.
+        registry
+            .store()
+            .mcp_snapshot(binding.connection)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reads.load(Ordering::Relaxed) >= 2);
+    }
+}
