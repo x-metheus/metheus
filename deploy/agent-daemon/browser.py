@@ -300,6 +300,10 @@ class Page:
         self.view.chrome.targets[target] = self
         self.view.pages[target] = self
 
+    @property
+    def awaiting_response(self):
+        return bool(self.dialog or self.chooser or self.permission)
+
     def detach(self):
         self.view.chrome.targets.pop(self.target, None)
         self.view.pages.pop(self.target, None)
@@ -366,12 +370,14 @@ class Page:
                     return
             except (ValueError, KeyError, TypeError, RecursionError):
                 return
+            self.selection = None
             self.permission = self.context['uniqueId']
             self.view.send(self.target, 'permission', origin=self.context['origin'], token=self.permission,
                            op=request['op'], text=request['text'][:8000])
         elif method == 'Runtime.bindingCalled' and params['name'] == 'reportTitle':
             self.view.send(self.target, 'title', title=params['payload'])
         elif method == 'Page.javascriptDialogOpening':
+            self.selection = None
             self.dialog = uuid.uuid4().hex
             if not self.prompt.done():
                 self.prompt.set_result(None)
@@ -382,6 +388,7 @@ class Page:
             self.prompt = asyncio.get_running_loop().create_future()
             self.view.send(self.target, 'dismiss')
         elif method == 'Page.fileChooserOpened' and 'backendNodeId' in params:
+            self.selection = None
             self.chooser = params['backendNodeId']
             self.view.send(self.target, 'choose', node=self.chooser, multiple=params['mode'] == 'selectMultiple')
         elif method == 'Page.domContentEventFired':
