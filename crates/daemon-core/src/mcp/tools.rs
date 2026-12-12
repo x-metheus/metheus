@@ -662,21 +662,21 @@ pub struct Call {
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CallArgs {
-    /// An app ID from mcp_list.
+    /// App ID from tool_search or mcp_list.
     app: String,
     /// Exact name of the tool on the selected app.
     tool: String,
     arguments: Map<String, Value>,
     /// The account the user explicitly requested, if any.
     account: Option<String>,
-    /// Optional connection ID from mcp_list. It must agree with the resolved account.
+    /// Connection ID from tool_search or mcp_list. Must match the resolved account.
     connection: Option<String>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListArgs {
-    /// Omit for the list of configured apps. Set an app ID to discover that app's current tools.
+    /// Omit for local accounts. Set for the full catalog. Use tool_search for one schema.
     app: Option<String>,
     /// The account or workspace explicitly named by the user.
     account: Option<String>,

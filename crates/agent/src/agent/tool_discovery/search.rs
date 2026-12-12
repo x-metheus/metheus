@@ -22,6 +22,7 @@ pub(super) enum Source {
 #[serde(rename_all = "snake_case")]
 pub(super) enum Intent {
     Discover,
+    Load,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -131,8 +132,8 @@ impl Candidate<'_> {
 }
 
 impl Search {
-    pub(super) fn discover(&self) -> bool {
-        !self.summaries_only && matches!(self.intent, Some(Intent::Discover))
+    pub(super) fn targeted(&self) -> bool {
+        !self.summaries_only && self.intent.is_some()
     }
 
     pub(super) fn select<'a>(
@@ -143,7 +144,7 @@ impl Search {
         let query = self.query.trim().to_lowercase();
         let mut matches: Vec<_> = eligible
             .filter(|c| self.source.is_none_or(|s| s == c.source))
-            .filter(|c| !self.discover() || c.mcp.is_some_and(super::mcp::Entry::is_tool))
+            .filter(|c| !self.targeted() || c.mcp.is_some_and(super::mcp::Entry::is_tool))
             .filter(|c| {
                 self.target
                     .as_deref()
@@ -161,17 +162,21 @@ impl Search {
         }
         if !self.summaries_only
             && let [(kind, candidate)] = matches.as_slice()
-            && candidate.source == Source::Builtin
-            && (matches!(kind, Match::Name | Match::Capability) || self.target.is_some())
+            && (candidate.source == Source::Builtin || matches!(self.intent, Some(Intent::Load)))
+            && (matches!(kind, Match::Name | Match::Capability)
+                || self.target.as_deref() == Some(candidate.target))
         {
             return Selection::Load(*candidate);
         }
-        let status =
-            if self.summaries_only || self.discover() || query.is_empty() || matches.len() == 1 {
-                "summaries"
-            } else {
-                "ambiguous"
-            };
+        let status = if self.summaries_only
+            || matches!(self.intent, Some(Intent::Discover))
+            || query.is_empty()
+            || matches.len() == 1
+        {
+            "summaries"
+        } else {
+            "ambiguous"
+        };
         matches.sort_unstable_by_key(|(kind, c)| {
             (*kind, history.rank(c.source, c.target), c.source, c.target)
         });

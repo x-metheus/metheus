@@ -1059,17 +1059,47 @@ async fn targeted_discovery_requires_authored_account_selection_before_peer_acce
             "summaries",
             1,
         ),
+        (
+            "load_named",
+            "Inspect warehouse-a.",
+            &selected,
+            None,
+            "loaded",
+            1,
+        ),
+        (
+            "load_missing",
+            "Inspect warehouse-b.",
+            &app["id"],
+            None,
+            "unavailable",
+            1,
+        ),
+        (
+            "load_guessed",
+            "Find inventory.",
+            &selected,
+            Some("warehouse-a"),
+            "ambiguous",
+            1,
+        ),
         ("history", "Search again.", &selected, None, "ambiguous", 1),
     ] {
         let requests = fixture.issuer.state().requests;
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), message).await);
         let call = provider.next().await;
-        let mut args = json!({"intent":"discover", "query":TOOL, "target":target});
+        let intent = if label.starts_with("load_") {
+            "load"
+        } else {
+            "discover"
+        };
+        let mut args = json!({"intent":intent, "query":TOOL, "target":target});
         if let Some(account) = account {
             args["account"] = json!(account);
         }
         let (next, result) = search(&mut provider, call, label, args).await;
         assert_eq!(result["status"], status, "{label} {result}");
+        assert_eq!(result.get("inputSchema").is_some(), label == "load_named");
         if label != "named" {
             assert_eq!(fixture.issuer.state().requests, requests, "{label}");
         }

@@ -148,7 +148,7 @@ fn chat_keeps_contiguous_tool_messages_for_every_sibling() {
         results(&calls, &"🫠".repeat(4000)),
     ]);
     let mut projection = original.request_view();
-    assert!(compact(&mut projection, 0, 2000, |_| false));
+    assert!(compact(&mut projection, 0, 2000, &[], |_| false));
     assert!(
         original.messages()[2]
             .results()
@@ -198,6 +198,7 @@ fn dropping_a_tool_exchange_keeps_the_committed_interim_reply_once() {
         &SystemPrompt::default(),
         None,
         512,
+        &[],
         |id| id == committed,
     ));
     assert_eq!(projection.id(1), Some(committed));
@@ -232,7 +233,7 @@ fn anthropic_preserves_client_status_and_the_native_server_tool_pair() {
         ),
         results(&calls, &"x".repeat(12000)),
     ]);
-    assert!(compact(&mut projection, 0, 2000, |_| false));
+    assert!(compact(&mut projection, 0, 2000, &[], |_| false));
     let body = encoded(
         &AnthropicConfig::new("fixture-key").completion(model),
         &projection,
@@ -276,7 +277,7 @@ fn responses_keeps_reasoning_and_native_item_identity_when_results_shrink() {
         reply(origin, content),
         results(&calls, &"x".repeat(12000)),
     ]);
-    assert!(compact(&mut projection, 0, 2000, |_| false));
+    assert!(compact(&mut projection, 0, 2000, &[], |_| false));
     let wire = Responses::new(OpenAIConfig::new("fixture-key"), model).with_store(false);
     let body = encoded(&wire, &projection);
     let input = body["input"].as_array().unwrap();
@@ -340,11 +341,11 @@ fn removes_the_oldest_complete_group_and_its_preceding_reasoning() {
         results(&[recent], "new result"),
     ]);
     let expected = [0, 5, 6].map(|index| projection.id(index).unwrap());
-    assert!(compact(&mut projection, 0, 512, |_| false));
+    assert!(compact(&mut projection, 0, 512, &[], |_| false));
     assert!(projection.entries().map(|entry| entry.id).eq(expected));
 
     // Even removing the last complete group cannot make fixed user input fit.
-    assert!(!compact(&mut projection, 0, 1, |_| false));
+    assert!(!compact(&mut projection, 0, 1, &[], |_| false));
     assert_eq!(projection.messages().len(), 1);
     assert_eq!(projection.id(0), Some(expected[0]));
 }

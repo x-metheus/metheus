@@ -1,6 +1,6 @@
-# Native tool inventory during migration
+# Native tool inventory
 
-[Progressive Tool Discovery](progressive-tool-discovery.md) starts with these registration policies. `Native::shared` and `Native::root_only` default to deferred loading. A legacy registration keeps its previous offer until its migration. Rig access, device, configuration, reply and Run restrictions still apply to every row.
+[Progressive Tool Discovery](progressive-tool-discovery.md) uses these registration policies. `Native::shared` and `Native::root_only` default to deferred loading. Rig access, device, configuration, reply and Run restrictions still apply to every row.
 
 | Policy | Scope | Names |
 | --- | --- | --- |
@@ -8,8 +8,8 @@
 | Core | Root only | `work_status`, `stop_work`, `redirect_work` |
 | Deferred | Root only | `scheduled_tasks`, `discover_scheduled_tasks`, `set_status`, `set_bot_duties`, `recall`, `remember_user_memory`, `inspect_user_memory`, `forget_user_memory` |
 | Deferred | Shared, reply required | `ask_question`, `show_card`, `card_components`, `attach_images` (also requires workspace read access) |
-| Legacy | Root only | `mcp_register` |
-| Legacy | Shared | `mcp_list`, `mcp_call` |
+| Deferred | Root only | `mcp_register` |
+| Core | Shared, configured MCP connections | `mcp_list`, `mcp_call` |
 | Deferred | Shared | `request_credential`, `vault_list`, `http_request`, `web_search`, `web_fetch` |
 | Deferred | Shared, Agent Workspace | `read`, `edit`, `write`, `shell` |
 | Deferred | Root only, Target Device | `desktop_read`, `desktop_edit`, `desktop_write`, `desktop_shell` |
@@ -17,6 +17,23 @@
 File, shell, credential and network operations depend on the requested task and destination. Deferring their schemas keeps ordinary chat small without adding a Core Tool. Search checks the workspace, paired sender and online targets, HTTP configuration and Web Search provider availability. Scheduled Runs omit interactive Credential Requests and Target Device tools. Direct attempts still reach the existing recovery handlers for Credential Requests and shell credential attachments.
 
 The [scripted provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) keep the original names and byte measurements separate from current expectations. Both `tool_search` and direct calls to `discover_scheduled_tasks` can load `scheduled_tasks`.
+
+### MCP browsing and execution
+
+The [scripted MCP flows](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) use `mcp_list` twice and `mcp_call` once per configured provider. Keeping both available costs 1,713 bytes in Chat Completions including array punctuation. This allows local account browsing and direct invocation without an extra model request. Adding a Custom MCP is a separate setup task, so `mcp_register` loads on demand.
+
+For a single schema, use `tool_search` with `intent` set to `load`, a tool name or capability in `query` and the app, connection or tool ID in `target`. Supply the account as named by the user. `discover` returns summaries from one resolved connection. Omitting intent or setting `summaries_only` keeps MCP searches local. A successful load returns the selected `inputSchema` and arguments for the stable `mcp_call` entry. The [50-tool fixture](../../../apps/agent-daemon/tests/conversation/mcp_discovery.rs) exercises one targeted listing, two live execution checks and one call.
+
+Initial serialized bytes from the ordinary-chat scripts after #359 include all native tools and system input. Deltas use the frozen #353 baseline.
+
+| Provider | MCP configured | Tools | System | Combined | Delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Chat Completions | No | 5,997 | 1,981 | 7,978 | −10,254 |
+| Chat Completions | Yes | 7,710 | 1,981 | 9,691 | −10,475 |
+| Responses | No | 6,011 | 1,928 | 7,939 | −10,284 |
+| Responses | Yes | 7,728 | 1,928 | 9,656 | −10,505 |
+| Anthropic Messages | No | 5,997 | 1,953 | 7,950 | −10,254 |
+| Anthropic Messages | Yes | 7,710 | 1,953 | 9,663 | −10,475 |
 
 ### Conversation controls
 
