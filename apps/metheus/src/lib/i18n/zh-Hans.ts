@@ -137,6 +137,7 @@ export const zhHans = {
   "botScreen.control.disconnected": "控制连接已断开。请在侧栏重新检查 Bot 状态。",
   "botScreen.temporarily_unavailable": "屏幕暂时不可用。",
   "botScreen.open": "打开屏幕",
+  "botScreen.cancelOpen": "取消排队",
   "botScreen.retry": "重新检查",
   "scheduledTasks.title": "定时任务",
   "botScreen.stop": "停止预览",

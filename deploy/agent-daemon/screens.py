@@ -760,6 +760,13 @@ class Screen:
                 lease = str(uuid.UUID(message["lease"]))
                 await self.release(lease)
                 return self.status()
+            if op == 'cancel_open':
+                owner = (str(uuid.UUID(message['device'])), str(uuid.UUID(message['request'])))
+                if self.paused or not self.pool.cancel_open(self, owner):
+                    return UNAVAILABLE
+                if self not in self.pool.waiting:
+                    self.revision = str(uuid.uuid4())
+                return self.status(cancelled=True)
             if op == "cancel":
                 if not self.pool.cancel(self):
                     return UNAVAILABLE
@@ -802,8 +809,13 @@ class Screen:
             if op not in ('open', 'windows', 'browser') or (op != 'open' and self.state == 'lost'):
                 return UNAVAILABLE
             if not self.desktop:
-                if not await self.pool.reserve(self):
-                    return UNAVAILABLE if self.fencing else self.status()
+                owner = None
+                if op == 'open' and 'request' in message:
+                    owner = (str(uuid.UUID(message['device'])), str(uuid.UUID(message['request'])))
+                if not await self.pool.reserve(self, owner):
+                    if self.fencing:
+                        return UNAVAILABLE
+                    return self.status(request=owner[1]) if owner else self.status()
                 await self.open()
             try:
                 if op == 'browser' and not self.fencing:

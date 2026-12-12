@@ -137,6 +137,7 @@ export const ja = {
   "botScreen.control.disconnected": "操作用の接続が切れました。サイドバーで Bot の状態を再確認してください。",
   "botScreen.temporarily_unavailable": "画面を一時的に利用できません。",
   "botScreen.open": "画面を開く",
+  "botScreen.cancelOpen": "待機をキャンセル",
   "botScreen.retry": "再確認",
   "scheduledTasks.title": "スケジュールタスク",
   "botScreen.stop": "プレビューを停止",

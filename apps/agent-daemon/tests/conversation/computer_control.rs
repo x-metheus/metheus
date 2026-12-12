@@ -322,6 +322,61 @@ async fn screen_open_requires_a_paired_device_and_only_targets_the_requested_bot
 }
 
 #[tokio::test]
+async fn queued_open_cancellation_is_bound_to_the_paired_device_request_and_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let owner = pair(&daemon, &client, "owner").await;
+    let other = pair(&daemon, &client, "other").await;
+    let url = format!("{}/bots/{id}/computer", daemon.url);
+    let (response, open) = tokio::join!(
+        client
+            .post(format!("{url}/open"))
+            .bearer_auth(&owner)
+            .send(),
+        async {
+            let open = executor.expect(id, "open").await;
+            let args = open.0.clone();
+            open.reply(json!({"status":"available","screen":"queued","revision":args["revision"],"request":args["request"]})).await;
+            args
+        }
+    );
+    let queued = response.unwrap().json::<Value>().await.unwrap();
+    assert!(queued["queue"]["request"].is_string(), "{queued}");
+    let ticket = json!({"request":open["request"],"revision":open["revision"]});
+    assert_eq!(queued["queue"], ticket);
+    assert!(open["device"].is_string());
+    for (token, accepted) in [(&other, false), (&owner, true), (&owner, false)] {
+        let (reply, expected) = tokio::join!(
+            client
+                .post(format!("{url}/cancel"))
+                .bearer_auth(token)
+                .json(&ticket)
+                .send(),
+            async {
+                let cancel = executor.expect(id, "cancel_open").await;
+                assert_eq!(cancel.0["request"], open["request"]);
+                assert_eq!(cancel.0["device"] == open["device"], token == &owner);
+                if accepted {
+                    cancel.reply(json!({"status":"available","screen":"idle","revision":Uuid::new_v4(),"cancelled":true})).await;
+                    StatusCode::NO_CONTENT
+                } else {
+                    cancel
+                        .reply(json!({"status":"temporarily_unavailable"}))
+                        .await;
+                    StatusCode::CONFLICT
+                }
+            }
+        );
+        assert_eq!(reply.unwrap().status(), expected);
+    }
+}
+
+#[tokio::test]
 async fn live_view_is_paired_read_only_and_revocation_closes_the_lease() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));

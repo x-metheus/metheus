@@ -24,6 +24,13 @@ def warm_fonts():
         pass
 
 
+class WaitingScreen:
+    def __init__(self, revision, owner):
+        self.revision = revision
+        # Non-interactive graphical work has no client cancellation ticket.
+        self.owners = {owner}
+
+
 class ScreenPool:
     def __init__(self, clock):
         self.clock = clock
@@ -85,10 +92,23 @@ class ScreenPool:
         self.free(screen)
         return True
 
-    async def reserve(self, screen):
+    def cancel_open(self, screen, owner):
+        pending = self.waiting.get(screen)
+        if not pending or screen in self.slots or owner not in pending.owners:
+            return False
+        pending.owners.remove(owner)
+        if not pending.owners:
+            self.free(screen)
+        return True
+
+    async def reserve(self, screen, owner=None):
         # On one event loop, reserve before startup. Never join a busy Bot's
         # input queue or hold a global lock through teardown or startup.
         if screen in self.waiting:
+            pending = self.waiting[screen]
+            if owner and len(pending.owners) >= 64:
+                raise OSError('Too many pending opens')
+            pending.owners.add(owner)
             return False
         if len(self.slots) < self.limit:
             self.slots.add(screen)
@@ -105,7 +125,7 @@ class ScreenPool:
                         self.free(screen)
                         return False
                     return True
-        self.waiting[screen] = screen.revision
+        self.waiting[screen] = WaitingScreen(screen.revision, owner)
         if victim in self.idle:
             asyncio.create_task(self.reclaim(victim, self.idle[victim], pressure=True))
         return False
@@ -120,13 +140,13 @@ class ScreenPool:
                 self.slots.add(waiter)
                 asyncio.create_task(self.start_waiter(waiter, self.waiting[waiter]))
 
-    async def start_waiter(self, screen, revision):
+    async def start_waiter(self, screen, pending):
         # Keep queued visible until startup finishes. Never replay observation,
         # input or any other payload from the original request.
         async with screen.lock:
-            if self.waiting.get(screen) != revision:
+            if self.waiting.get(screen) is not pending:
                 return  # Cancelled or superseded before dispatch.
-            if screen.revision != revision or screen.fencing:
+            if screen.revision != pending.revision or screen.fencing:
                 self.cancel(screen)
                 return
             try:

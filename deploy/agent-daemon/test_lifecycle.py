@@ -616,6 +616,36 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         paused = await self.request(b)
         self.assertEqual((paused['screen'], paused['status'], paused['revision']), ('idle', 'paused', stopped))
 
+    async def test_cancel_open_only_withdraws_its_own_queued_request(self):
+        await self.start(limit=1)
+        a, b, lease = identifier(), identifier(), identifier()
+        ra = await self.open(a)
+        await self.request(a, 'retain', ra, kind='viewer', lease=lease)
+        rb = (await self.request(b))['revision']
+        first, second = [dict(device=identifier(), request=identifier()) for _ in range(2)]
+        results = await asyncio.gather(*(self.request(b, 'open', rb, **owner) for owner in (first, second)))
+        for result, owner in zip(results, (first, second)):
+            self.assertEqual(result.get('request'), owner['request'])
+        self.assertNotIn('request', await self.request(b))
+        wrong = dict(first, device=second['device'])
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **wrong))
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', identifier(), **first))
+        self.assertTrue((await self.request(b, 'cancel_open', rb, **first))['cancelled'])
+        self.assertEqual((await self.request(b))['screen'], 'queued')
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **first))
+        self.assertTrue((await self.request(b, 'cancel_open', rb, **second))['cancelled'])
+        idle = await self.request(b)
+        self.assertEqual(idle['screen'], 'idle')
+        self.assertNotEqual(idle['revision'], rb)
+        new = dict(second, request=identifier())
+        rb = idle['revision']
+        await self.request(b, 'open', rb, **new)
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **second))
+        await self.request(a, 'release', ra, lease=lease)
+        await self.wait_screen(b, 'active')
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **new))
+        self.assertEqual((await self.request(b))['screen'], 'active')
+
     async def test_simultaneous_release_only_reclaims_one_screen_per_waiter(self):
         await self.start(limit=2)
         a, b, c = identifier(), identifier(), identifier()

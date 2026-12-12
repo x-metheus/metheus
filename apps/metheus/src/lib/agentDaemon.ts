@@ -206,6 +206,14 @@ export function supportsBotCapabilities(scope: ConnectionScope) {
   return daemonSupportsProtocol(scope, 10);
 }
 
+async function cancelComputerRequest(id: string, ticket: { request: string; revision?: string }, signal: AbortSignal, scope: ConnectionScope) {
+  if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+  const { status } = await request(`${botPath(id)}/computer/cancel`, {
+    method: "POST", signal, body: JSON.stringify(ticket),
+  }, scope);
+  if (status !== 204) throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+}
+
 export type ScreenControl = {
   connection: string;
   revision: string;
@@ -254,12 +262,11 @@ export const agentDaemon = {
     json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope),
   screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
+  async cancelScreenOpen(id: string, queue: NonNullable<BotCapabilities["queue"]>, signal: AbortSignal, scope: ConnectionScope) {
+    return cancelComputerRequest(id, queue, signal, scope);
+  },
   async cancelComputerHelp(id: string, helpId: string, signal: AbortSignal, scope: ConnectionScope) {
-    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
-    const { status } = await request(`${botPath(id)}/computer/cancel`, {
-      method: "POST", signal, body: JSON.stringify({ request: helpId }),
-    }, scope);
-    if (status !== 204) throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+    return cancelComputerRequest(id, { request: helpId }, signal, scope);
   },
   async changeScreenControl(id: string, signal: AbortSignal, scope: ConnectionScope, { connection, revision }: ScreenControl,
     change: ScreenCommand) {

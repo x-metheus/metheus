@@ -137,6 +137,7 @@ export const zhHant = {
   "botScreen.control.disconnected": "控制連線已中斷。請在側欄重新檢查 Bot 狀態。",
   "botScreen.temporarily_unavailable": "螢幕暫時無法使用。",
   "botScreen.open": "開啟螢幕",
+  "botScreen.cancelOpen": "取消排隊",
   "botScreen.retry": "重新檢查",
   "scheduledTasks.title": "排程任務",
   "botScreen.stop": "停止預覽",

@@ -555,6 +555,38 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
   }
 });
 
+test.each([
+  ["en", "Open screen", "Cancel request"],
+  ["zh-Hans", "打开屏幕", "取消排队"],
+  ["zh-Hant", "開啟螢幕", "取消排隊"],
+  ["ja", "画面を開く", "待機をキャンセル"],
+])("%s lets the requester withdraw only its queued screen open", async (language, open, cancel) => {
+  const restore = installNativeFixture({ baseUrl });
+  const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
+  const queued = { botComputer: "available", screen: "queued" };
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
+    .mockResolvedValueOnce(Response.json({ ...queued, queue }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(queued));
+  try {
+    await withPanel([], async browser => {
+      const panel = browser.document.querySelector("aside")!;
+      const button = (text: string) => [...panel.querySelectorAll("button")].find(button => button.textContent === text);
+      await act(async () => button(open)!.click());
+      expect(button(cancel)).toBeDefined();
+      await act(async () => button(cancel)!.click());
+      const [url, options] = fetcher.mock.calls[2]!;
+      expect(String(url)).toBe(`${baseUrl}/bots/${botId}/computer/cancel`);
+      expect(JSON.parse(String(options?.body))).toEqual(queue);
+      expect(button(cancel)).toBeUndefined();
+    }, undefined, language, 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
 test("failed and paused screens allow a fresh check, never an automatic retry of open", async () => {
   const restore = installNativeFixture({ baseUrl });
   const fetcher = spyOn(globalThis, "fetch")

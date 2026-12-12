@@ -135,6 +135,7 @@ export const en = {
   "botScreen.control.disconnected": "Control connection lost. Check the Bot’s status again in the drawer.",
   "botScreen.temporarily_unavailable": "Screen temporarily unavailable.",
   "botScreen.open": "Open screen",
+  "botScreen.cancelOpen": "Cancel request",
   "botScreen.retry": "Check again",
   "scheduledTasks.title": "Scheduled Tasks",
   "botScreen.stop": "Stop preview",

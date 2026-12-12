@@ -82,6 +82,7 @@ export type BotAuthored = { prompt: string; optionLabel: string } | QuestionCont
 export type BotCapabilities = {
 	botComputer: BotComputerStatus,
 	screen?: ScreenState,
+	queue?: QueuedOpen,
 };
 
 /**  A catalog component with its catalog-specific properties at the same level. */
@@ -471,6 +472,12 @@ export type QuestionOption = {
 export type QuestionSelection = {
 	questionId: string,
 	optionIds: string[],
+};
+
+/**  A single paired open waiting for capacity on a particular Bot Screen. */
+export type QueuedOpen = {
+	request: string,
+	revision: string,
 };
 
 export type Reason = ProblemBody | string;
