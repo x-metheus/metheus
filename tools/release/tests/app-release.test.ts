@@ -78,10 +78,10 @@ test("release CLI prepares one complete four-platform manifest and refuses incom
     expect(manifest.version).toBe("1.2.3");
     const protocolSource = await Bun.file(new URL("../../../crates/protocol/src/lib.rs", import.meta.url)).text();
     const declaredVersion = protocolSource.split("pub const PROTOCOL_VERSION: u32 = ")[1]?.split(";")[0];
-    expect(manifest.protocolVersion).toBe(9);
+    expect(manifest.protocolVersion).toBe(10);
     expect(manifest.protocolVersion).toBe(Number(declaredVersion));
     const declaredMinimum = protocolSource.split("pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = ")[1]?.split(";")[0];
-    expect(manifest.minDaemonProtocol).toBe(9);
+    expect(manifest.minDaemonProtocol).toBe(10);
     expect(manifest.minDaemonProtocol).toBe(Number(declaredMinimum));
     expect(Object.keys(manifest.platforms).sort()).toEqual(["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"]);
     expect(manifest.platforms["darwin-aarch64"]).toEqual({ url: "https://github.com/example/bot/releases/download/app-v1.2.3/metheus_1.2.3_aarch64.app.tar.gz", signature: signature() });
