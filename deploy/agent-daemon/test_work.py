@@ -11,6 +11,7 @@ import tempfile
 from threading import Thread
 import uuid
 
+import test_cli
 from test_screens import EXCHANGE, TERMINALS
 
 
@@ -127,6 +128,17 @@ PY''')
             assert desktop('cat', 'result.txt') == 'Friday'
             desktop('rm', 'result.txt', 'job.py')
 
+        def restart_with_login():
+            docker('restart', name)
+            ready()
+            if '--conversation' in sys.argv:
+                conversation(name, 'bot_computer::official::work::'
+                                   'linux_shared_login_keeps_project_work_in_its_own_conversation')
+
+        test_cli.exercise(request, desktop, restart_with_login)
+        logs = subprocess.check_output(['docker', 'logs', name], stderr=subprocess.STDOUT)
+        assert b'deskcheck-secret-' not in logs
+        revision = ready()
         assert shell('id -u; pwd') == dict(kind='shell', exit_code=0, output='12001\n/home/desktop\n')
         assert shell('command -v sudo node npm')['output'] == ''
         assert shell('env | grep -E "METHEUS_|DISPLAY|TOKEN|KEY"')['output'] == ''

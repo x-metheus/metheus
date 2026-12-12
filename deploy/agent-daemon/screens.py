@@ -79,7 +79,10 @@ def input_args(event):
 class Desktop:
     def __init__(self):
         self.runtime = tempfile.TemporaryDirectory(prefix="screen-")
+        # Keep Bash recall local to this desktop. A fresh terminal must not
+        # replay another Bot's commands from the shared home on Up/Enter.
         self.env = dict(os.environ, XDG_RUNTIME_DIR=self.runtime.name, TMPDIR=self.runtime.name,
+                        HISTFILE=self.runtime.name + "/bash_history",
                         XAUTHORITY=self.runtime.name + "/Xauthority")
         self.services = []
         self.terminal = None

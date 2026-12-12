@@ -38,7 +38,19 @@ pub(in crate::agent) fn operation(name: &str) -> Option<&'static str> {
 pub(super) fn install(app: &mut App) {
     app.add_open_tool(
         SHELL,
-        "Run a short Bash command on the Bot Computer as the ordinary desktop user. Use a home-relative cwd. Python, uv and mise are installed. No sudo, display or credentials. Shell children are cleaned up. In a dedicated public directory under projects/<name>, use `http.server start PORT` for static files or `http.server wsgi PORT` for a single Python wsgi.py defining application(environ, start_response). WSGI has in-memory state, preloaded modules only, no file access, outbound connections or child processes. Verify 127.0.0.1:PORT from a separate command, then `http.server stop PORT` when done. Port 1024-65535. Other Bots can access the service. Never serve secrets. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
+        "Run a short Bash command on the Bot Computer as the ordinary desktop user. No sudo or display. Shell children are cleaned up. \
+         Bots share ~/.local/bin, settings, files and CLI sign-ins. Start a fresh session in this task's home-relative cwd. \
+         Never resume another Bot's task. Verify the account before sensitive work using a non-secret status check. \
+         If it changed, stop and report the change. For logout or expiry, ask for Takeover to sign in again. \
+         Never import paired-device logins or expose secrets in commands or output. \
+         In a dedicated public directory under projects/<name>, use `http.server start PORT` for static files or \
+         `http.server wsgi PORT` for a single Python wsgi.py defining application(environ, start_response). \
+         WSGI has in-memory state, preloaded modules only, no file access, outbound connections or child processes. \
+         Verify 127.0.0.1:PORT from a separate command, then `http.server stop PORT` when done. Port 1024-65535. \
+         Other Bots can access the service. Never serve secrets. \
+         Python, uv and mise are installed. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` \
+         for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). \
+         Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
         ToolOptions::default(),
         called::<Shell>,
     );

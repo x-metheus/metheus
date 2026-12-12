@@ -91,7 +91,7 @@ Non-graphical commands and project installs inherit a Linux seccomp filter. They
 
 The image pins mise 2026.3.10, uv 0.11.1 and uv-managed CPython 3.13.12 for Linux arm64 and amd64. Image builds require access to the upstream releases. Terminals and commands share the same offline interpreter in `/opt/desktop`. Try `mise exec -- uv run --offline --no-project python -V`. New tools and dependencies may require connectivity. Use `uv venv` in the project, `mise install` for additional runtimes and `~/.local/bin` for persistent user tools. To install additional Python versions, set `UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python"` for the relevant uv commands. The baked inventory is read-only. Account-wide settings such as `mise use -g` affect other Bots and require explicit approval. Leave system packages and administration to the deployer.
 
-### Serve project files on loopback
+### Run project HTTP services on loopback
 
 Put only public files under a dedicated project directory, for example `projects/report/public/index.html`. Ask the Bot to run `http.server start 18080` with `cwd` set to `projects/report/public` on the Bot Computer. Approve the directory and port in Chat. Other work on the same computer can read these files, including later changes. Never serve credentials or private data.
 
@@ -112,6 +112,14 @@ def application(environ, start_response):
 Open `http://127.0.0.1:18080/demo` in the container browser or use the same verification and stop commands as for static files. Other Bots can make requests too. Use only public data. The application runs one request at a time in system Python with in-memory state. Stop and start again to pick up edits. The worker reads a regular `wsgi.py` of at most 1 MiB (no symlinks or hard links), binds loopback and installs a Linux seccomp allowlist before compiling or running the source. Only preloaded modules such as `json` and `urllib.parse` are available. There is no filesystem access, outbound connection, subprocess or desktop access. The process has a 128 MiB address space limit. If isolation is unavailable, startup fails and static serving remains available.
 
 All three commands are built into `bot_computer_shell` and accept a port from 1024 to 65535. `http.server start` serves regular files under an existing `projects/<name>` tree. It serves `index.html` for a trailing slash, skips hidden paths and links, and runs no project code. Ordinary Bash commands, including programs named `http.server`, remain subject to command cleanup and Takeover.
+
+### Sharing command-line tools and accounts
+
+Install a trusted executable once in `~/.local/bin` on the Bot Computer. Both the terminal and approved commands search that directory. Use **Takeover** to sign in there with the tool's own interactive flow. Keep secrets out of Chat, command arguments and output. Metheus does not import your paired device's login. Use a status command that shows only the account name before sensitive reads or writes. If the account changed, stop and confirm which account to use. If authorization expired, sign in again on the Bot Computer.
+
+The desktop volume keeps user-installed tools, files, settings and eligible file-based logins across restarts. Global changes, account switches and logout affect other Bots using the same profile. A running client may cache the previous identity. Concurrent refresh, token rotation, expiry and revocation depend on the tool and provider. A login held only in memory or tied to a session keyring may need to be repeated.
+
+Start each task in its own project directory, for example `projects/invoices` and `projects/orders`. Use a fresh tool session and avoid options that resume the most recent task across projects. Keep dependencies in each project's `.packages` or virtual environment. Each Takeover starts a fresh Bash without reading profiles or startup files. Its default history file lasts for the lifetime of that Bot Screen. Changing `HISTFILE` can override this separation. Each Bot keeps its own Conversation, Observational Memory and Scheduled Tasks. UserMemory still applies across Bots. Separate screens prevent accidental input conflicts, but all these processes can read the same account's files, including saved credentials and tool histories. Run only software you trust with that access.
 
 ## Bot Screens
 
@@ -196,7 +204,7 @@ Inspect again after input. An `uncertain` result can mean a button already submi
 
 ## Verify a build
 
-Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance of the image with networking disabled and checks user privileges, file operations, persistent tools, Python, control revisions and child cleanup. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies approval, execution after disconnect, download of the generated artifact and separate confirmations for starting, fetching from and stopping a loopback service.
+Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance with networking disabled and checks user privileges, file operations, Python, control revisions and child cleanup. A local CLI fixture generates synthetic credentials in a fresh desktop volume. Two terminals and fresh commands exercise shared sign-in, concurrent refresh, restart, account switching, expiry, logout and project-local dependencies. No third-party service is involved. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies per-Bot context and results, approval, execution after disconnect, download of the generated artifact and separate confirmations for starting, fetching from and stopping static and WSGI services.
 
 Exercise Takeover with two real interactive terminals, a detached coding task, command cancellation, an independent loopback service and a stalled terminal in a disposable container.
 

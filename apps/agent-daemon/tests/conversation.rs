@@ -1748,6 +1748,7 @@ fn assert_secret_free(bytes: &[u8]) {
         REJECTED_API_KEY,
         ROLLBACK_KEY,
         INFERENCE_ERROR_BODY,
+        "deskcheck-secret-", // Synthetic CLI credentials from deploy/agent-daemon/test_cli.py.
     ]
     .into_iter()
     .chain(vault_settings::SECRETS.iter().copied())
