@@ -138,7 +138,13 @@ export type CardStatus = "pending" | "skipped";
 /**  Identifier scoped to one Bot Card, also used to select a response button. */
 export type ComponentId = string;
 
-export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest };
+export type ComputerHelp = {
+	id: string,
+	reason: HelpReason,
+	status: HelpStatus,
+};
+
+export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "computer_help"; help: ComputerHelp };
 
 export type ConversationSnapshot = {
 	bot: Bot,
@@ -264,6 +270,10 @@ export type Health = {
 	/**  Zero identifies a health response from before protocol negotiation. */
 	protocolVersion: number,
 };
+
+export type HelpReason = { kind: "request"; text: string } | { kind: "verification" } | { kind: "identity_changed" };
+
+export type HelpStatus = "pending" | "waiting_for_handback" | "handed_back" | "cancelled" | "stale";
 
 export type Input = {
 	/**  A slash-separated path to a regular Agent Workspace file. */

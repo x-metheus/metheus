@@ -31,6 +31,7 @@ import { upsertCredentialRequest, type CredentialRequest } from "./credentialReq
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
+import type { ComputerHelp } from "./generated/daemonApi.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeDaemonProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
@@ -64,6 +65,7 @@ type ConversationTimelinePart =
   | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
   | { kind: "response-work"; work: AgentWork }
   | { kind: "approval"; approval: BotApproval }
+  | { kind: "computer_help"; help: ComputerHelp }
   | { kind: "credential_request"; request: CredentialRequest };
 
 type ItemPlacement = { position: bigint; outsidePage?: true };
@@ -83,6 +85,7 @@ export interface ConversationFeed {
   cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
   approvals: Map<string, BotApproval>;
+  computerHelp: Map<string, ComputerHelp>;
   credentialRequests: Map<string, CredentialRequest>;
   provisional: Map<string, ProvisionalReply>;
   closedSegments: Map<string, number>;
@@ -129,6 +132,7 @@ export function createConversationFeed(): ConversationFeed {
     cardOutcomes: new Map(),
     work: new Map(),
     approvals: new Map(),
+    computerHelp: new Map(),
     credentialRequests: new Map(),
     provisional: new Map(),
     closedSegments: new Map(),
@@ -303,6 +307,7 @@ function decodeTimelineItem(wire: WireTimelineItem): ConversationItem | undefine
       return known && known.length !== cards?.length ? { ...item, message: { ...item.message, cards: known } } : item;
     }
     case "approval":
+    case "computer_help":
     case "credential_request":
       return item;
   }
@@ -312,6 +317,7 @@ function timelineItemId(item: ConversationItem): number | string {
   switch (item.kind) {
     case "message": return item.message.id;
     case "approval": return item.approval.id;
+    case "computer_help": return item.help.id;
     case "credential_request": return item.credentialRequest.id;
   }
 }
@@ -335,6 +341,9 @@ function placeTimelineItem(
     }
     case "approval":
       feed.approvals.set(item.approval.id, item.approval);
+      break;
+    case "computer_help":
+      feed.computerHelp.set(item.help.id, item.help);
       break;
     case "credential_request":
       upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
@@ -362,6 +371,7 @@ export function reconcileConversationSnapshot(
   feed.cardOutcomes.clear();
   feed.work.clear();
   feed.approvals.clear();
+  feed.computerHelp.clear();
   feed.provisional = new Map(snapshot.provisional.map(reply => [replyKey(reply), reply]));
   feed.closedSegments.clear();
   feed.activityStatus = snapshot.activityStatus;
@@ -458,6 +468,9 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
   }
   for (const approval of feed.approvals.values()) {
     add(approval.id, { kind: "approval", approval }, approval.status === "pending");
+  }
+  for (const help of feed.computerHelp.values()) {
+    add(help.id, { kind: "computer_help", help }, help.status === "pending" || help.status === "waiting_for_handback");
   }
   for (const request of feed.credentialRequests.values()) {
     add(request.id, { kind: "credential_request", request }, request.status === "pending");
@@ -727,6 +740,7 @@ export function useConversationSession(
     activityStatus: feed.activityStatus,
     pending,
     waitingForUser: feed.nativeDesktopConsentPending ||
+      [...feed.computerHelp.values()].some(help => help.status === "pending" || help.status === "waiting_for_handback") ||
       [...feed.approvals.values()].some(approval => approval.status === "pending") ||
       [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
     connection,
