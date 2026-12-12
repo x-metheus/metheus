@@ -172,8 +172,14 @@ class Chromium:
                     # A page can synchronously enter a modal JS prompt while
                     # handling this event. Keep the real acknowledgement alive
                     # but let the GTK reader process the user's dialog response.
-                    await asyncio.wait((reply, input_page.prompt), return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.wait((reply, input_page.prompt, input_page.destroyed),
+                                       return_when=asyncio.FIRST_COMPLETED)
                     if not reply.done():
+                        # A popup may close itself in onclick and never reply.
+                        # Only Chromium's destruction of this exact target ends
+                        # the wait. Never deliver the event to its opener.
+                        if input_page.destroyed.done():
+                            raise OSError('Page closed during input')
                         view = input_page.view
                         view.modal_inputs[reply] = input_page.dialog if human_release else None
                         reply.add_done_callback(lambda result: self.finish_modal_input(key, input_page.view, result))
@@ -257,6 +263,7 @@ class Chromium:
                         crashed.view.fail()
                 elif message['method'] == 'Target.targetDestroyed':
                     if closed := self.targets.get(params['targetId']):
+                        closed.destroyed.set_result(None)
                         closed.detach()
                 elif page:
                     page.event(message['method'], params)
@@ -293,6 +300,7 @@ class Page:
         self.chooser = None
         self.dialog = False
         self.prompt = asyncio.get_running_loop().create_future()
+        self.destroyed = asyncio.get_running_loop().create_future()
         self.held = {}
         self.frames = {target}
         self.context = None

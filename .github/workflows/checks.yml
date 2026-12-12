@@ -104,6 +104,9 @@ jobs:
         working-directory: .
       - run: python3 tools/repo-invariants/check.py
         working-directory: .
+      - name: Verify browser input when a popup closes during a click
+        working-directory: .
+        run: python3 -B deploy/agent-daemon/test_browser_input.py -v
       - name: Verify isolated Bot Computer service startup and cancellation
         working-directory: .
         run: |
