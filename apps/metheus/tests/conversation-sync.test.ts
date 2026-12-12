@@ -1238,6 +1238,7 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
 
 test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" },
   { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "per-item list drafts" },
+  { ...botCardVectors.find(vector => vector.name === "independent actions")!, name: "withdrawn actions" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1338,7 +1339,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await act(async () => root.render(inEnglish(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
-          part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind === "bot_card" && createElement(BotCard, {
+          part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind !== "question" && createElement(BotCard, {
             key: card.id, card, messageId, outcome, decisions, disabled: false,
             ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             respond: (input, onAccepted) => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }, onAccepted),
@@ -1505,6 +1506,38 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         await render();
         expect(container.querySelector("button, input")).toBeNull();
       }
+      return;
+    }
+    if (vector.name === "withdrawn actions") {
+      const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
+      await act(async () => button("Ship").click());
+      await act(async () => receipt.reject(new Error("lost acknowledgment")));
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => button("Refresh").click());
+      // A failed Turn never publishes its staged withdrawal.
+      reconcileConversationSnapshot(feed, messageSnapshot([message]));
+      await render();
+      expect(button("Try again")).toBeDefined();
+      const withdrawn: AgentMessage = { ...message, cards: [{ kind: "withdrawn", id: surfaceId, revision: 2,
+        reason: "Release canceled.", messages: [{ version: "1.0", deleteSurface: { surfaceId } }] }] };
+      applyConversationFrame(feed, messageFrame("22", "1", withdrawn));
+      await render();
+      expect(container.textContent).toContain("Release canceled.");
+      expect(container.querySelector("button")).toBeNull();
+      expect(feed.cardSubmissions.size).toBe(0);
+      expect(feed.cardResponseFeedback.size).toBe(0);
+      const response: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: surfaceId }, selection: { componentId: "refresh", groupId: "monitor" },
+        enteredValues: {}, botAuthored: { actionName: "poll", label: "Refresh" },
+      } };
+      await act(async () => receipt.resolve(response));
+      expect(feed.messages.get(response.id)).toEqual(response);
+      reconcileConversationSnapshot(feed, messageSnapshot([withdrawn, response]));
+      await render();
+      expect(container.textContent).toContain("Release canceled.");
+      expect(container.querySelector('[aria-label="Answered Bot Card"]')?.textContent).toContain("Refresh");
+      await submitCardResponse(feed, submitted[0]!, async request => { submitted.push(request); return response; });
+      expect(submitted).toHaveLength(2);
       return;
     }
     if (vector.name === "independent actions") {

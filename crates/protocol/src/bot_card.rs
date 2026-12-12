@@ -52,6 +52,31 @@ enum SurfaceMessage {
     },
 }
 
+/// Terminal A2UI operation. A withdrawn card carries only this message, so replay
+/// never has to instantiate the former surface (or know its catalog).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteSurfaceMessage {
+    version: String,
+    delete_surface: DeleteSurface,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteSurface {
+    surface_id: Uuid,
+}
+
+impl DeleteSurfaceMessage {
+    #[must_use]
+    pub fn new(surface_id: Uuid) -> Self {
+        Self {
+            version: "1.0".into(),
+            delete_surface: DeleteSurface { surface_id },
+        }
+    }
+}
+
 // Optional A2UI properties can be absent but cannot be JSON null. Only an
 // update's required `value` uses null (to delete the named data key).
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(

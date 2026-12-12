@@ -267,6 +267,7 @@ export const zhHans = {
   "conversation.attachment.saveSubmittedContent": "保存已提交的内容",
   "conversation.card.answerNotice": "回答会发送给 Bot 并保存在对话中。请勿分享密码或一次性验证码。",
   "conversation.card.skipped": "已跳过",
+  "conversation.card.withdrawn": "Bot 卡片已撤回",
   "conversation.card.pending": "待处理",
   "conversation.card.answered": "已回答",
   "conversation.card.answeredCard": "已回答的 Bot 卡片",

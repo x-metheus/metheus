@@ -295,7 +295,7 @@ function decodeTimelineItem(wire: WireTimelineItem): ConversationItem | undefine
   switch (item.kind) {
     case "message": {
       const { cards } = item.message;
-      const known = cards?.filter(card => card?.kind === "question" || card?.kind === "bot_card");
+      const known = cards?.filter(card => card?.kind === "question" || card?.kind === "bot_card" || card?.kind === "withdrawn");
       return known && known.length !== cards?.length ? { ...item, message: { ...item.message, cards: known } } : item;
     }
     case "approval":
@@ -322,7 +322,8 @@ function placeTimelineItem(
       const id = item.message.id;
       feed.messages.set(id, item.message);
       if (item.work) feed.work.set(id, item.work);
-      if (item.cardStates) {
+      if (!item.cardStates) feed.cardOutcomes.delete(id);
+      else {
         feed.cardOutcomes.set(id, item.cardStates);
         reconcileDecisions(feed, item.cardStates);
       }

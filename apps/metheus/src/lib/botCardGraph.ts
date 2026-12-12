@@ -206,7 +206,7 @@ export function readCardSurface(card: BotCardPart) {
 
 export function isInteractiveCard(card: ReplyCard): boolean {
   if (card.kind === "question") return true;
-  if (!supportsBotCardCatalog(card)) return false;
+  if (card.kind === "withdrawn" || !supportsBotCardCatalog(card)) return false;
   const state = readCardSurface(card);
   return state ? buildCardGraph(state.components, state.dataModel)?.interactive ?? false : false;
 }

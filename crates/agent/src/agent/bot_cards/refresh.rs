@@ -9,6 +9,11 @@ use uuid::Uuid;
 
 use super::{ComponentInput, ComponentReference, ShowCard, StagedReply, SurfaceUpdate, stage};
 
+pub(super) enum Change {
+    Refresh(Box<Refresh>),
+    Withdraw(CardPart),
+}
+
 pub(super) struct Refresh {
     id: Uuid,
     revision: u32,
@@ -16,12 +21,12 @@ pub(super) struct Refresh {
     current: Box<BotCardMessages>,
 }
 
-async fn read(
+pub(super) async fn read_card(
     recall: &Recall,
     scope: RecallScope,
     id: Uuid,
     revision: Option<u32>,
-) -> Result<(u32, Box<BotCardMessages>), String> {
+) -> Result<CardPart, String> {
     let evidence = recall
         .card(scope, id, revision, CardRead::Refresh)
         .await
@@ -32,7 +37,25 @@ async fn read(
             "Use recall with card_id to reread the current revision before retrying.".into(),
         );
     }
-    match evidence.card {
+    Ok(evidence.card)
+}
+
+pub(super) async fn conflict(recall: &Recall, scope: RecallScope, id: Uuid) -> String {
+    match recall.require_reread(scope, id).await {
+        Ok(()) => {
+            "Revision conflict. Use recall with card_id to reread the current revision.".into()
+        }
+        Err(_) => "Could not record this Bot Card conflict.".into(),
+    }
+}
+
+async fn read(
+    recall: &Recall,
+    scope: RecallScope,
+    id: Uuid,
+    revision: Option<u32>,
+) -> Result<(u32, Box<BotCardMessages>), String> {
+    match read_card(recall, scope, id, revision).await? {
         CardPart::BotCard {
             revision,
             catalog_version: version,
@@ -45,19 +68,16 @@ async fn read(
 }
 
 impl ShowCard {
-    pub(super) async fn refresh(
-        self,
-        recall: Recall,
-        scope: RecallScope,
-    ) -> Result<Refresh, String> {
+    pub(super) async fn change(self, recall: Recall, scope: RecallScope) -> Result<Change, String> {
         let (Some(id), Some(base)) = (self.card_id, self.base_revision) else {
-            return Err("Refresh needs both card_id and base_revision.".into());
+            return Err("Provide both card_id and base_revision.".into());
         };
-        if !self.components.is_empty()
-            || !self.data.is_empty()
-            || self.updates.is_empty()
-            || !self.responses.is_empty()
-        {
+        if self.withdraw_reason.is_some() {
+            return super::withdrawal::load(self, recall, scope, id, base)
+                .await
+                .map(Change::Withdraw);
+        }
+        if self.has_initial_surface() || self.updates.is_empty() || !self.responses.is_empty() {
             return Err(
                 "Provide updates for a display card with components [], data {} and no responses."
                     .into(),
@@ -71,22 +91,15 @@ impl ShowCard {
                 .iter()
                 .any(|change| change.conflicts(&previous, &current))
             {
-                recall
-                    .require_reread(scope, id)
-                    .await
-                    .map_err(|_| "Could not record this Bot Card conflict.")?;
-                return Err(
-                    "Revision conflict. Use recall with card_id to reread the current revision."
-                        .into(),
-                );
+                return Err(conflict(&recall, scope, id).await);
             }
         }
-        Ok(Refresh {
+        Ok(Change::Refresh(Box::new(Refresh {
             id,
             revision,
             input: self,
             current,
-        })
+        })))
     }
 }
 
@@ -139,25 +152,29 @@ impl Refresh {
             }
             surface = messages;
         }
-        self.input.components = surface
-            .components()
-            .iter()
-            .map(|component| {
-                let mut properties = component.properties.clone();
-                properties.remove("@catalogId");
-                properties.values_mut().for_each(remove_function_catalog);
-                ComponentInput {
-                    id: component.id.as_str().into(),
-                    component: component.component.clone(),
-                    properties,
-                }
-            })
-            .collect();
-        self.input.data = surface
-            .data()
-            .as_object()
-            .ok_or("Invalid Bot Card data.")?
-            .clone();
+        self.input.components = Some(
+            surface
+                .components()
+                .iter()
+                .map(|component| {
+                    let mut properties = component.properties.clone();
+                    properties.remove("@catalogId");
+                    properties.values_mut().for_each(remove_function_catalog);
+                    ComponentInput {
+                        id: component.id.as_str().into(),
+                        component: component.component.clone(),
+                        properties,
+                    }
+                })
+                .collect(),
+        );
+        self.input.data = Some(
+            surface
+                .data()
+                .as_object()
+                .ok_or("Invalid Bot Card data.")?
+                .clone(),
+        );
         self.input.build(self.id, revision, references)
     }
 }
@@ -177,7 +194,7 @@ fn remove_function_catalog(value: &mut Value) {
     }
 }
 
-type Loaded = Done<Result<Refresh, String>>;
+type Loaded = Done<Result<Change, String>>;
 
 pub(super) fn stage_refresh(
     ready: On<Add<Loaded>>,
@@ -201,8 +218,16 @@ pub(super) fn stage_refresh(
         }
         let mut references = ComponentReference::default();
         let result = result.and_then(|change| {
-            let staged = StagedReply::update(world, agent, index, change.id);
-            let card = change.apply(staged, &mut references)?;
+            let card = match change {
+                Change::Refresh(change) => {
+                    let staged = StagedReply::update(world, agent, index, change.id);
+                    change.apply(staged, &mut references)?
+                }
+                Change::Withdraw(card) => {
+                    let size = super::serialized_size(&card);
+                    (card, size)
+                }
+            };
             stage(world, turn, agent, index, card)
         });
         world.entity_mut(call).insert(references.outcome(result));
