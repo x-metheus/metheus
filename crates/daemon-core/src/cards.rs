@@ -6,7 +6,7 @@ pub(crate) mod response;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
-use metheus_protocol::Problem;
+use metheus_protocol::{Problem, bot_card::BotCardMessages};
 use response::ValidationError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ pub enum CardPart {
         id: Uuid,
         summary: String,
         catalog_version: u32,
-        messages: [Value; 3],
+        messages: Box<BotCardMessages>,
     },
 }
 
@@ -86,10 +86,9 @@ impl CardPart {
     pub fn is_interactive(&self) -> bool {
         match self {
             Self::Question { .. } => true,
-            Self::BotCard { messages, .. } => graph::has_rendered_response_button(
-                actions::components(messages),
-                &messages[2]["updateDataModel"]["value"],
-            ),
+            Self::BotCard { messages, .. } => {
+                graph::has_rendered_response_button(messages.components(), messages.data())
+            }
         }
     }
 }

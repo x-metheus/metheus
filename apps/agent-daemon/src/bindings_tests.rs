@@ -83,6 +83,7 @@ fn daemon_api_matches_the_checked_in_typescript() {
         .register::<crate::store::vault::Credential>()
         .register::<crate::updates::Status>()
         .register::<Notification>()
+        .register::<metheus_protocol::conversation::AttachmentWarning>()
         .register::<ActivityStatusUpdate>()
         .register::<ReplySegment>();
     let exported = Typescript::default()

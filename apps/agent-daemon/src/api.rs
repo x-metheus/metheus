@@ -38,9 +38,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
-use crate::conversation_writer::{
-    ConversationWriter, MessageOutcome, ReplySink, WriterError, event as stream_event,
-};
+use crate::conversation_writer::{ConversationWriter, MessageOutcome, ReplySink, WriterError};
 use crate::desktop_tools::TargetDevices;
 use crate::recall::{Availability, Recall};
 use crate::settings::providers::Error as ProviderError;
@@ -416,14 +414,17 @@ async fn send_message(
 }
 
 fn message_receipt_response(receipt: Message) -> Response {
-    Sse::new(tokio_stream::once(sse_event(stream_event(
+    Sse::new(tokio_stream::once(Ok::<_, Infallible>(event(
         "message", receipt,
     ))))
     .into_response()
 }
 
 fn event(name: &'static str, value: impl Serialize) -> Event {
-    sse_frame(stream_event(name, value))
+    Event::default()
+        .event(name)
+        .json_data(value)
+        .expect("stream event serializes")
 }
 
 fn sse_frame(event: StreamEvent) -> Event {

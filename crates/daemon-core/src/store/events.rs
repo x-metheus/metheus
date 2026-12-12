@@ -4,6 +4,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use metheus_protocol::conversation::AttachmentWarning;
+pub use metheus_protocol::conversation::{
+    ActivityStatus, ActivityStatusUpdate, ReplyFragment, ReplySegment,
+};
 use metheus_protocol::{Problem, ProblemBody};
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -11,6 +15,7 @@ use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use super::Store;
+use crate::conversation_writer::ReplySink;
 use crate::stream_event::StreamEvent;
 
 pub struct ConversationEvent {
@@ -27,50 +32,6 @@ impl From<ConversationEvent> for StreamEvent {
             data: event.data,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename_all = "camelCase")]
-pub struct ReplyFragment {
-    pub turn_id: Uuid,
-    pub segment: u32,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename_all = "camelCase")]
-pub struct ReplySegment {
-    pub turn_id: Uuid,
-    pub segment: u32,
-}
-
-impl ReplyFragment {
-    fn position(&self) -> ReplySegment {
-        ReplySegment {
-            turn_id: self.turn_id,
-            segment: self.segment,
-        }
-    }
-}
-
-/// The custom phrase currently displayed for an interactive turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityStatus {
-    pub turn_id: Uuid,
-    pub text: String,
-}
-
-/// A live phrase or a clear addressed to the turn that owned it.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityStatusUpdate {
-    turn_id: Uuid,
-    text: Option<String>,
 }
 
 /// The running replies at subscription time and subsequent live replies.
@@ -95,6 +56,22 @@ pub enum LiveReply {
     ActivityStatus(ActivityStatusUpdate),
     NativeDesktopConsent(bool),
     Unsaved(TurnEvent<ProblemBody>),
+}
+
+impl From<LiveReply> for StreamEvent {
+    fn from(reply: LiveReply) -> Self {
+        match reply {
+            LiveReply::Fragment(fragment) => Self::json(ReplyFragment::NAME, fragment),
+            LiveReply::SegmentDiscarded(position) => {
+                Self::json(ReplySegment::DISCARDED_NAME, position)
+            }
+            LiveReply::ActivityStatus(status) => Self::json(ActivityStatusUpdate::NAME, status),
+            LiveReply::NativeDesktopConsent(pending) => {
+                Self::json("native_desktop_consent", pending)
+            }
+            LiveReply::Unsaved(problem) => Self::json("error", problem),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -445,7 +422,7 @@ impl Store {
     }
 
     /// Append provisional text and fan out a fragment with only the in-memory lock.
-    pub fn publish_fragment(&self, bot: Uuid, fragment: ReplyFragment) {
+    pub fn publish_fragment(&self, bot: Uuid, fragment: ReplyFragment, streams: &[ReplySink]) {
         let mut live = self.live.bots.lock().expect("live replies lock poisoned");
         let Some(replies) = live.get_mut(&bot) else {
             return;
@@ -467,11 +444,23 @@ impl Store {
         } else {
             replies.provisional.push(fragment.clone());
         }
-        replies.send(LiveReply::Fragment(fragment));
+        let reply = LiveReply::Fragment(fragment);
+        if streams.is_empty() {
+            replies.send(reply);
+        } else {
+            replies.send(reply.clone());
+            drop(live);
+            ReplySink::send_all(streams, reply.into());
+        }
     }
 
     /// Clear suppressed model text without settling its Turn.
-    pub fn discard_reply_segment(&self, bot: Uuid, position: ReplySegment) -> bool {
+    pub fn discard_reply_segment(
+        &self,
+        bot: Uuid,
+        position: ReplySegment,
+        streams: &[ReplySink],
+    ) -> bool {
         let mut live = self.live.bots.lock().expect("live replies lock poisoned");
         let Some(replies) = live.get_mut(&bot) else {
             return false;
@@ -484,7 +473,12 @@ impl Store {
             return false;
         }
         replies.close_segment(position);
-        replies.send(LiveReply::SegmentDiscarded(position));
+        let reply = LiveReply::SegmentDiscarded(position);
+        replies.send(reply.clone());
+        drop(live);
+        if !streams.is_empty() {
+            ReplySink::send_all(streams, reply.into());
+        }
         true
     }
 
@@ -522,15 +516,14 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn record_event(
+    pub(crate) async fn record_attachment_warning(
         &self,
         bot: Uuid,
-        name: &'static str,
-        data: impl Serialize,
+        warning: AttachmentWarning,
     ) -> Result<ConversationEvent> {
-        let data = serde_json::to_string(&data)?;
+        let data = serde_json::to_string(&warning)?;
         let event = self
-            .run(move |db| append(&db.connection, bot, name, data))
+            .run(move |db| append(&db.connection, bot, AttachmentWarning::NAME, data))
             .await?;
         self.events_changed();
         Ok(event)
@@ -722,15 +715,15 @@ mod tests {
             segment,
             text: text.into(),
         };
-        store.publish_fragment(bot, fragment(0, "Progress"));
-        store.publish_fragment(bot, fragment(1, "Later"));
+        store.publish_fragment(bot, fragment(0, "Progress"), &[]);
+        store.publish_fragment(bot, fragment(1, "Later"), &[]);
         let (event, id) = store
             .commit_interim_reply(bot, position, entry, "Progress".into())
             .await
             .unwrap();
         let receipt: serde_json::Value = serde_json::from_str(&event.data).unwrap();
         assert_eq!(receipt["replyEntryId"], "m4");
-        store.publish_fragment(bot, fragment(0, "Late fragment"));
+        store.publish_fragment(bot, fragment(0, "Late fragment"), &[]);
         let live = store.live.snapshot(bot);
         assert_eq!(live.activity_status.unwrap().text, "Working");
         assert_eq!(live.provisional.len(), 1);
@@ -774,11 +767,11 @@ mod tests {
             segment: 0,
             text: "Partial reply".into(),
         };
-        store.publish_fragment(bot, fragment.clone());
+        store.publish_fragment(bot, fragment.clone(), &[]);
         assert_eq!(store.live.snapshot(bot).provisional[0].text, fragment.text);
         assert!(store.delete_bot(bot).await.unwrap());
 
-        store.publish_fragment(bot, fragment);
+        store.publish_fragment(bot, fragment, &[]);
         assert!(!store.live.bots.lock().unwrap().contains_key(&bot));
     }
 }

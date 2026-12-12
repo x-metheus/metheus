@@ -492,12 +492,17 @@ mod tests {
         let bot = store.create_bot("Test".into()).await?.id;
         let version = crate::cards::catalog_version();
         let card = |version, component| {
+            let id = Uuid::new_v4();
             json!([{
-                "kind": "bot_card", "id": Uuid::new_v4(), "summary": "Fixture",
-                "catalogVersion": version, "messages": [null,
-                    {"updateComponents": {"components": [{
-                        "component": component, "action": {"event": {"name": "confirm"}}
-                    }]}}, null]
+                "kind": "bot_card", "id": id, "summary": "Fixture",
+                "catalogVersion": version, "messages": [
+                    {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
+                    {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
+                        {"id": "root", "component": component, "child": "label", "action": {"event": {"name": "confirm"}}},
+                        {"id": "label", "component": "Text", "text": "Confirm"}
+                    ]}},
+                    {"version": "1.0", "updateDataModel": {"surfaceId": id, "path": "/", "value": {}}}
+                ]
             }])
             .to_string()
         };
