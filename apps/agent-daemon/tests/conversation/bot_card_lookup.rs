@@ -30,15 +30,24 @@ async fn small_card_gets_only_the_requested_schemas_and_their_dependencies() {
             .send(&client, bot_id(&bot), "Show a retry button.")
             .await,
     );
-    provider
-        .next()
-        .await
-        .tools(&[(
-            "small",
-            "card_components",
-            json!({"components":["Text","Row","Button","Text"]}),
-        )])
-        .await;
+    let call = provider.next().await;
+    let show_card = call.body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "show_card")
+        .unwrap();
+    // Updates use the same component shape. Pay for the catalog overview only once.
+    assert_eq!(
+        show_card.to_string().matches("\"DateTimeInput\"").count(),
+        1
+    );
+    call.tools(&[(
+        "small",
+        "card_components",
+        json!({"components":["Text","Row","Button","Text"]}),
+    )])
+    .await;
     let call = provider.next().await;
     let result = lookup_result(&call);
     assert_eq!(

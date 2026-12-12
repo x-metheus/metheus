@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use unicode_ident::{is_xid_continue, is_xid_start};
 use uuid::Uuid;
 
+mod lookup;
 mod measurements;
 
 use super::conversation::ConversationTools;
@@ -20,8 +21,6 @@ use metheus_daemon_core::cards::{
     CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer},
 };
-
-mod lookup;
 
 pub(super) const SHOW_CARD: &str = "show_card";
 pub(super) const CARD_COMPONENTS: &str = "card_components";
@@ -123,8 +122,15 @@ struct ShowCard {
 #[derive(Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 enum SurfaceUpdate {
-    Components { components: Vec<ComponentInput> },
-    Data { path: String, value: Value },
+    Components {
+        /// Same shape as the top-level components.
+        #[schemars(with = "Vec<Map<String, Value>>")]
+        components: Vec<ComponentInput>,
+    },
+    Data {
+        path: String,
+        value: Value,
+    },
 }
 
 #[derive(Deserialize, JsonSchema)]

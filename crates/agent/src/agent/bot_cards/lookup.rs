@@ -1,6 +1,6 @@
 //! Project the local references of each shipped schema once, for validation and lookup.
 
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
 
 use rig_core::{
     conversation::Author,
@@ -87,66 +87,67 @@ impl ComponentReference {
     }
 }
 
+type NewTurnCall = (Added<Admitted>, With<TurnCall>);
+
 // Work on the fitted outbound copy. A truncated or dropped result cannot supply
 // definitions, and the next request can recover them from the original exchange.
 pub(super) fn reuse_visible_definitions(
-    mut calls: Query<(&CallOf, &mut ModelRequest), (With<TurnCall>, Added<Admitted>)>,
+    mut calls: Query<(&CallOf, &mut ModelRequest), NewTurnCall>,
     turns: Query<&Turn>,
 ) {
     for (&CallOf(turn), mut request) in &mut calls {
         let (Ok(turn), Some(history)) = (turns.get(turn), &mut request.history) else {
             continue;
         };
+        let start = history.start_of(turn.start);
         let mut seen = HashSet::new();
-        for index in history.start_of(turn.start)..history.messages().len() {
-            let Message::User { content } = history.messages()[index].as_ref() else {
-                continue;
+        history.edit_each(Author::plugin(CARD_COMPONENTS), |entry| {
+            let Message::User { content } = entry.message else {
+                return None;
             };
-            if !content.iter().any(|part| {
-                part.as_tool_result().is_some_and(|result| {
-                    result.name.as_str() == CARD_COMPONENTS && !result.is_error
-                })
-            }) {
-                continue;
+            if entry.index < start || !content.iter().any(is_lookup) {
+                return None;
             }
-            let mut entry = history.entry(index).expect("current request entry");
-            let Message::User { content } = Arc::make_mut(&mut entry.message) else {
-                unreachable!()
-            };
+            let mut content = content.clone();
             let mut changed = false;
-            for part in content {
-                if let UserContent::ToolResult(result) = part
-                    && result.name.as_str() == CARD_COMPONENTS
-                    && !result.is_error
-                    && let [
-                        ToolResultContent::Json {
-                            value: Value::Object(schema),
-                        },
-                    ] = result.content.as_mut_slice()
-                {
-                    let mut reused = false;
-                    for section in ["components", "functionArguments", "$defs"] {
-                        if let Some(Value::Object(fields)) = schema.get_mut(section) {
-                            let count = fields.len();
-                            fields.retain(|key, _| seen.insert((section, key.clone())));
-                            reused |= fields.len() < count;
-                            if fields.is_empty() {
-                                schema.remove(section);
-                            }
-                        }
-                    }
-                    if reused {
-                        schema.insert(
-                            "reuse".into(),
-                            json!("See earlier card_components results for omitted definitions."),
-                        );
-                        changed = true;
-                    }
+            for part in content.iter_mut().filter(|part| is_lookup(part)) {
+                let UserContent::ToolResult(result) = part else {
+                    continue;
+                };
+                if let [ToolResultContent::Json { value }] = result.content.as_mut_slice() {
+                    changed |= omit_seen(value, &mut seen);
                 }
             }
-            if changed {
-                history.restore(index..index + 1, [entry], Author::plugin(CARD_COMPONENTS));
+            changed.then_some(Message::User { content })
+        });
+    }
+}
+
+fn is_lookup(part: &UserContent) -> bool {
+    part.as_tool_result()
+        .is_some_and(|result| result.name.as_str() == CARD_COMPONENTS && !result.is_error)
+}
+
+fn omit_seen(value: &mut Value, seen: &mut HashSet<(&'static str, String)>) -> bool {
+    let Some(schema) = value.as_object_mut() else {
+        return false;
+    };
+    let mut reused = false;
+    for section in ["components", "functionArguments", "$defs"] {
+        if let Some(Value::Object(fields)) = schema.get_mut(section) {
+            let count = fields.len();
+            fields.retain(|key, _| seen.insert((section, key.clone())));
+            reused |= fields.len() < count;
+            if fields.is_empty() {
+                schema.remove(section);
             }
         }
     }
+    if reused {
+        schema.insert(
+            "reuse".into(),
+            json!("See earlier card_components results for omitted definitions."),
+        );
+    }
+    reused
 }
