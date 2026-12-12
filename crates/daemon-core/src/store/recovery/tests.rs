@@ -559,6 +559,85 @@ async fn filesystem_approval_check_runs_before_locking_the_store_for_dispatch() 
 }
 
 #[tokio::test]
+async fn raw_workspace_edits_cannot_obtain_a_dispatch_permit() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let arguments = json!({"path":"report.txt", "edits":[]});
+    assert!(
+        store
+            .prepare_effect(bot, None, EffectScope::Daemon, "edit".into(), arguments)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn workspace_edit_guards_distinguish_path_text_order_and_replacement_scope() {
+    use super::dispatch::{DispatchError, Settlement};
+    use crate::host_tools::WorkspaceEdit;
+    use metheus_local_tools::{EditArgs, Replacement};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let prepare = async |args| {
+        let edit = WorkspaceEdit::new(args).unwrap();
+        store.prepare_workspace_edit(bot, None, &edit).await
+    };
+    let batch = EditArgs {
+        path: "report.txt".into(),
+        edits: vec![
+            Replacement {
+                old_text: "one".into(),
+                new_text: "first".into(),
+                replace_all: false,
+            },
+            Replacement {
+                old_text: "two".into(),
+                new_text: "second".into(),
+                replace_all: false,
+            },
+        ],
+    };
+    let original = prepare(batch.clone())
+        .await
+        .unwrap()
+        .reserve(&store, |_| Ok(true))
+        .await
+        .unwrap();
+    assert!(matches!(
+        prepare(batch.clone()).await,
+        Err(DispatchError::AlreadyRunning)
+    ));
+    let mut different_path = batch.clone();
+    different_path.path = "other.txt".into();
+    let mut different_match = batch.clone();
+    different_match.edits[1].old_text = "three".into();
+    let mut different_text = batch.clone();
+    different_text.edits[1].new_text = "third".into();
+    let mut reordered = batch.clone();
+    reordered.edits.reverse();
+    let mut every_match = batch.clone();
+    every_match.edits[1].replace_all = true;
+    for distinct in [
+        different_path,
+        different_match,
+        different_text,
+        reordered,
+        every_match,
+    ] {
+        assert!(!prepare(distinct).await.unwrap().requires_confirmation());
+    }
+    original.settle(Settlement::Unknown).await.unwrap();
+    assert!(matches!(
+        prepare(batch.clone()).await,
+        Err(DispatchError::OutcomeUnknown)
+    ));
+    assert!(prepare(batch).await.unwrap().requires_confirmation());
+}
+
+#[tokio::test]
 async fn equivalent_shell_arguments_share_in_flight_and_unknown_guards() {
     use super::dispatch::{DispatchError, Settlement};
 

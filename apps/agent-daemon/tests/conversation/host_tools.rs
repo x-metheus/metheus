@@ -395,10 +395,10 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
                 next,
                 index,
                 "edit",
-                json!({"path": "results.txt", "edits": [{
-                    "old_text": OLD_TEXT, "new_text": "verified",
-                    "replace_all": true
-                }]}),
+                json!({"path": "results.txt", "edits": [
+                    {"old_text": OLD_TEXT, "new_text": "verified", "replace_all": true},
+                    {"old_text": "verified", "new_text": OLD_TEXT}
+                ]}),
             )
             .await;
             let input = review(&mut provider, response).await;
@@ -407,6 +407,9 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             assert_eq!(edit["new_text"], "verified");
             assert_eq!(edit["replace_all"], true);
             assert!(edit.get("old_text").is_none());
+            let second = &input["proposed_call"]["arguments"]["edits"][1];
+            assert_eq!(second["replace_all"], false);
+            assert_eq!(second["new_text_omitted"], true);
             assert!(!input.to_string().contains(OLD_TEXT));
         } else {
             tool(next, index, "read", json!({"path": "results.txt"})).await;
@@ -677,6 +680,56 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
 }
 
 #[tokio::test]
+async fn invalid_edits_never_reach_approval_or_block_a_corrected_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let report = work.join("report.txt");
+    fs::write(&report, "draft\n").unwrap();
+    let mut reply = send(&daemon, &client, &bot, "Publish the report.").await;
+    let first = json!({"old_text": "draft", "new_text": "reviewed"});
+    let invalid = [
+        json!([first, {"old_text":"x\r\n", "new_text":"x\n"}]),
+        json!([{"old_text":"", "new_text":"added"}]),
+        json!([]),
+        json!([{"old_text":"draft", "new_text":"published", "replace_all":"false"}]),
+    ];
+    let mut call = provider.next().await;
+    for (index, edits) in invalid.into_iter().enumerate() {
+        tool(
+            call,
+            index,
+            "edit",
+            json!({"path":"report.txt", "edits":edits}),
+        )
+        .await;
+        call = provider.next().await;
+        assert!(!latest_result(&call).contains("outcome_unknown"));
+        assert_eq!(fs::read_to_string(&report).unwrap(), "draft\n");
+    }
+    let snapshot = daemon.snapshot(&client, bot_id(&bot)).await;
+    assert!(
+        timeline_items(&snapshot)
+            .iter()
+            .all(|item| item["kind"] != "approval")
+    );
+    tool(
+        call,
+        5,
+        "edit",
+        json!({"path":"report.txt", "edits":[
+            first, {"old_text":"reviewed", "new_text":"published"}
+        ]}),
+    )
+    .await;
+    chat_reply(provider.next().await, &mut reply, "Published.").await;
+    assert_eq!(fs::read_to_string(&report).unwrap(), "published\n");
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -703,7 +756,10 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
             (
                 "edit_selected",
                 "edit",
-                json!({"path": "selected.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
+                json!({"path": "selected.txt", "edits": [
+                    {"old_text": "old", "new_text": "draft"},
+                    {"old_text": "draft", "new_text": "new", "replace_all": false}
+                ]}),
             ),
         ])
         .await;
@@ -745,7 +801,10 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
     let restored = daemon.snapshot(&client, id).await;
     assert_eq!(timeline_items(&restored), timeline_items(&before_restart));
     let mut reply = send(&daemon, &client, &bot, "Update selected.txt only.").await;
-    let edit = json!({"path":"selected.txt", "edits":[{"old_text":"old", "new_text":"new"}]});
+    let edit = json!({"path":"selected.txt", "edits":[
+        {"old_text":"old", "new_text":"draft", "replace_all":false},
+        {"old_text":"draft", "new_text":"new"}
+    ]});
     tool(provider.next().await, 4, "edit", edit.clone()).await;
     let refused = provider.next().await;
     assert!(latest_result(&refused).contains("outcome_unknown"));
@@ -934,7 +993,23 @@ const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Value x -NoNe
 #[tokio::test]
 async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write()
 {
-    for restart in [false, true] {
+    let shell = json!({"command": APPEND_FIXTURE});
+    let explicit_shell =
+        json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null});
+    let edit = json!({"path":"report.txt", "edits":[
+        {"old_text":"seed", "new_text":"draft"},
+        {"old_text":"draft", "new_text":"seedx"}
+    ]});
+    let explicit_edit = json!({"path":"report.txt", "edits":[
+        {"old_text":"seed", "new_text":"draft", "replace_all":false},
+        {"old_text":"draft", "new_text":"seedx", "replace_all":false}
+    ]});
+    for (restart, name, original, repeated) in [
+        (false, "shell", &explicit_shell, &shell),
+        (true, "shell", &explicit_shell, &shell),
+        (false, "edit", &edit, &explicit_edit),
+        (true, "edit", &explicit_edit, &edit),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let db = directory
             .path()
@@ -946,22 +1021,17 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         let id = bot_id(&bot);
         let text = "Add the marker to the report.";
         let interim = "I’m adding the marker.";
+        let report = work.join("report.txt");
+        fs::write(&report, "seed").unwrap();
         let mut stream = send(&daemon, &client, &bot, text).await;
         let first = provider.next().await;
         first.text(interim).await;
-        tool(
-            first,
-            1,
-            "shell",
-            json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null}),
-        )
-        .await;
+        tool(first, 1, name, original.clone()).await;
         assert_eq!(stream.expect("fragment").await["text"], interim);
         let published = stream.expect("committed").await;
         assert_eq!(published["interim"], true);
         let held = provider.next().await;
-        let report = work.join("report.txt");
-        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "seedx");
         let message_id = daemon.read(&client, id).await["messages"][0]["id"]
             .as_i64()
             .unwrap();
@@ -1019,19 +1089,22 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         );
         let brief = call.last_message()["content"].as_str().unwrap();
         assert!(brief.contains("Continue the interrupted work"));
-        assert!(brief.contains("Completed external operations: shell (Agent Daemon)"));
+        assert!(brief.contains(&format!(
+            "Completed external operations: {name} (Agent Daemon)"
+        )));
         assert!(!brief.contains(APPEND_FIXTURE));
+        assert!(!brief.contains("seedx"));
         let mut events = daemon.events(&client, id, 0).await;
-        tool(call, 2, "shell", json!({"command": APPEND_FIXTURE})).await;
+        tool(call, 2, name, repeated.clone()).await;
         let pending = loop {
             let item = events.until("item").await;
             let approval = &item["approval"];
-            if approval["tool"] == "shell" && approval["status"] == "pending" {
+            if approval["tool"] == name && approval["status"] == "pending" {
                 break approval.clone();
             }
         };
         assert_eq!(pending["outcomeUnknown"], true);
-        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "seedx");
         let approval = pending["id"].as_str().unwrap();
         let response = client
             .post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
@@ -1049,7 +1122,7 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
                 break;
             }
         }
-        assert_eq!(fs::read_to_string(&report).unwrap(), "x");
+        assert_eq!(fs::read_to_string(&report).unwrap(), "seedx");
         assert_eq!(
             super::transcript(&daemon.read(&client, id).await),
             [
