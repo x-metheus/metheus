@@ -365,7 +365,31 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       expect(document.body.textContent).toContain("desktop was lost");
       await click("Restart screen");
       expect(posts.at(-1)?.action).toBe("reopen");
+      const queued = { connection, revision, status: "stopping", controller: true, reason: "screen_limit" };
+      const waiting = posts.length;
+      const signal = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/controller")).at(-1)?.[1]?.signal;
+      jest.useFakeTimers();
+      try {
+        await send("control", queued);
+        await act(async () => { jest.advanceTimersByTime(12_000); });
+        expect(document.body.textContent).toContain("screen limit");
+        expect(signal?.aborted).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+      await click("Cancel wait");
+      expect(signal?.aborted).toBe(true);
+      expect(posts).toHaveLength(waiting);
+      await click("Re-enter");
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_lost" });
+      await click("Restart screen");
+      const requested = posts.length;
+      await send("control", queued);
+      await send("frame", { jpeg: "/9j/RA==" });
+      expect(document.querySelector("img")).toBeNull();
+      expect(document.querySelector("textarea")).toBeNull();
       await state("controlled", true);
+      expect(posts).toHaveLength(requested);
       await send("frame", { jpeg: "/9j/Qw==" });
       await click("Hand back");
       expect(posts.at(-1)?.action).toBe("handback");
