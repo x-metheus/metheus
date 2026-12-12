@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import tomllib
@@ -12,8 +13,33 @@ import tomllib
 HOME = Path.home() / ".metheus"
 
 
+def start_executor():
+    # Only the daemon can connect. Pass a listening descriptor, never its home,
+    # environment, operator token or HTTPS proof, to the ordinary desktop user.
+    os.setgroups([])
+    os.setgid(12000)
+    with socket.socket(socket.AF_UNIX) as listener:
+        os.seteuid(12000)
+        path = Path("/home/daemon/bot-computer.sock")
+        path.unlink(missing_ok=True)
+        listener.bind(str(path))
+        listener.listen()
+        os.seteuid(0)
+        desktop = "/home/desktop"
+        worker = subprocess.Popen(
+            [sys.executable, "-I", str(Path(__file__).with_name("screens.py")), str(listener.fileno())],
+            user=12001, group=12001, extra_groups=[], pass_fds=(listener.fileno(),),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            env={"HOME": desktop, "USER": "desktop", "LOGNAME": "desktop", "LANG": "C.UTF-8",
+                 "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash"},
+        )
+    os.setuid(12000)
+    return worker
+
+
 def serve():
     os.umask(0o077)
+    worker = start_executor() if os.getuid() == 0 else None
     with (HOME / "config.toml").open("rb") as file:
         config = tomllib.load(file)
     if config.get("self_update") is not False or config.get("listen_port", 8765) != 8765:
@@ -41,6 +67,10 @@ def serve():
         children = {daemon.pid: daemon, proxy.pid: proxy}
         while True:
             pid, status = os.wait()
+            # Losing graphical execution must not take chat or pairing down.
+            if worker and pid == worker.pid:
+                worker.returncode = os.waitstatus_to_exitcode(status)
+                print("Bot Computer unavailable", file=sys.stderr)
             # PID 1 may also reap orphaned descendants.
             if child := children.get(pid):
                 child.returncode = os.waitstatus_to_exitcode(status)

@@ -10,6 +10,8 @@ import tempfile
 import time
 import uuid
 
+import test_screens
+
 
 def docker(*args):
     return subprocess.check_output(["docker", *args], text=True).strip()
@@ -44,8 +46,15 @@ server.handle_request()
 DESKTOP_CHECK = '''
 from http.client import HTTPConnection
 import os
+import socket
 
 assert os.geteuid() == 12001
+with socket.socket(socket.AF_UNIX) as peer:
+    try:
+        peer.connect('/home/daemon/bot-computer.sock')
+        raise AssertionError('Desktop could connect to Bot Computer control')
+    except PermissionError:
+        pass
 for path in ("/home/daemon/.metheus/settings-token", "/home/daemon/.metheus/metheus.sqlite3",
              "/home/daemon/.config/metheus/vault.key", "/home/daemon/tls/server.pem", "/proc/1/environ"):
     try:
@@ -82,14 +91,16 @@ def exercise(image, replacement, directory):
     pem.write_bytes(cert.read_bytes() + key.read_bytes())
     pem.chmod(0o444)
     tls = ssl.create_default_context(cafile=str(cert))
-    volumes = [name + "-home", name + "-vault"]
+    volumes = [name + "-home", name + "-vault", name + "-desktop"]
     args = ["--name", name, "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "-v", volumes[0] + ":/home/daemon/.metheus",
             "-v", volumes[1] + ":/home/daemon/.config/metheus",
             "-p", "127.0.0.1::8443", "-v", f"{mount}:/home/daemon/tls:ro",
             "-e", "OPENAI_BASE_URL=http://127.0.0.1:5800/v1"]
+    graphical = [*args, "--user=0:0", "--cap-add=SETUID", "--cap-add=SETGID",
+                 "-v", volumes[2] + ":/home/desktop"]
 
-    def request(path, status=200, *, method="GET", body=None, token=None, protocol=None):
+    def request(path, status=200, *, method="GET", body=None, token=None, protocol=None, stream=None):
         port = int(docker("port", name, "8443/tcp").split(":")[-1])
         conn = http.client.HTTPSConnection("127.0.0.1", port, context=tls, timeout=10)
         try:
@@ -101,8 +112,8 @@ def exercise(image, replacement, directory):
             response = conn.getresponse()
             assert response.status == status, (path, response.status)
             if response.getheader("Content-Type") == "text/event-stream":
-                return response.read().decode()
-            if status != 404:
+                return stream(response) if stream else response.read().decode()
+            if status not in (202, 204, 404):
                 return json.load(response)
         finally:
             conn.close()
@@ -146,12 +157,57 @@ def exercise(image, replacement, directory):
         })
         bot = request("/bots", 201, method="POST", token=token, body={"name": "Fixture"})
         path = f"/bots/{bot['id']}"
-        provider = subprocess.Popen(["docker", "exec", "-u", "desktop", name, "python3", "-I", "-c", PROVIDER],
-                                    stdout=subprocess.PIPE, text=True)
-        assert provider.stdout.readline().strip() == "ready"
-        events = request(path + "/messages", method="POST", body={"text": "Hello fixture"}, token=token)
-        assert provider.wait(timeout=10) == 0
-        assert "event: fragment" in events and "event: committed" in events
+
+        def chat():
+            provider = subprocess.Popen(["docker", "exec", "-u", "desktop", name, "python3", "-I", "-c", PROVIDER],
+                                        stdout=subprocess.PIPE, text=True)
+            assert provider.stdout.readline().strip() == "ready"
+            events = request(path + "/messages", method="POST", body={"text": "Hello fixture"}, token=token)
+            assert provider.wait(timeout=10) == 0
+            assert "event: fragment" in events and "event: committed" in events
+
+        def control():
+            route = path + "/computer/control"
+
+            def exercise_control(events):
+                def expect(status):
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        line = events.readline()
+                        assert line, "Control stream disconnected"
+                        if line.startswith(b"data:"):
+                            state = json.loads(line[5:])
+                            if state["status"] == status:
+                                return state
+                            assert state["status"] in ("stopping", "handing_back"), state
+                    raise AssertionError("Control transition timed out")
+
+                def change(state, action, **fields):
+                    body = dict(connection=state["connection"], revision=state["revision"], action=action, **fields)
+                    request(route, 204 if action == "input" else 202, method="POST", token=token, body=body)
+
+                change(expect("running"), "takeover")
+                controlled = expect("controlled")
+                assert request(path + "/capabilities", token=token) == {"botComputer": "paused"}
+                change(controlled, "input", text="echo paired > checked")
+                change(controlled, "handback")
+                expect("running")
+
+            request(route, token=token, stream=exercise_control)
+
+        # Preserve the daemon-only launch and an actual missing-executor fixture.
+        if health["protocolVersion"] >= 10:
+            assert request(path + "/capabilities", token=token) == {"botComputer": "temporarily_unavailable"}
+        docker("stop", "-t", "30", name)
+        docker("rm", name)
+        docker("run", "--pull=never", "-d", *graphical, replacement)
+        initial = health
+        health = ready()
+        verify_health(health)
+        assert health["instanceId"] == initial["instanceId"]
+        assert request(path + "/capabilities", token=token) == {"botComputer": "available"}
+        other = request("/bots", 201, method="POST", token=token, body={"name": "Other"})
+        test_screens.exercise(name, bot["id"], other["id"], chat, control)
 
         def verify_conversation():
             items = request(path, token=token)["items"]
@@ -168,13 +224,13 @@ def exercise(image, replacement, directory):
         })
         assert saved["fields"][0]["hasValue"]
         key_path = "/home/daemon/.config/metheus/vault.key"
-        fingerprint = docker("exec", name, "sha256sum", key_path)
-        assert docker("exec", name, "id", "-u") == "12000"
+        fingerprint = docker("exec", "-u", "metheus", name, "sha256sum", key_path)
+        assert docker("exec", name, "awk", "/^Uid:/ {print $2, $3, $4}", "/proc/1/status") == "12000 12000 12000"
         docker("exec", "-u", "desktop", name, "env", "-i", "HOME=/home/desktop", "PATH=/usr/bin:/bin",
                "python3", "-I", "-c", DESKTOP_CHECK)
         print("Verified desktop cannot read daemon secrets or invoke privileged controls")
         duplicate = subprocess.run([
-            "docker", "exec", name, "metheus-agent-daemon",
+            "docker", "exec", "-u", "metheus", name, "metheus-agent-daemon",
         ], timeout=20, capture_output=True, text=True)
         assert duplicate.returncode != 0 and "daemon_already_running" in duplicate.stderr
 
@@ -185,16 +241,18 @@ def exercise(image, replacement, directory):
             verify_conversation()
             if current["protocolVersion"] >= 10:
                 assert request(path + "/capabilities", token=token, protocol=10) == {
-                    "botComputer": "temporarily_unavailable",
+                    "botComputer": "available",
                 }
             assert request(vault, token=token) == [saved]
-            assert docker("exec", name, "sha256sum", key_path) == fingerprint
+            assert docker("exec", "-u", "metheus", name, "sha256sum", key_path) == fingerprint
+            if health["protocolVersion"] >= 10:
+                assert docker("exec", "-u", "desktop", name, "cat", "/home/desktop/readB") == "alpha"
 
         docker("restart", "-t", "30", name)
         verify_restored()
         docker("stop", "-t", "30", name)
         docker("rm", name)
-        docker("run", "--pull=never", "-d", *args, replacement)
+        docker("run", "--pull=never", "-d", *graphical, replacement)
         verify_restored()
         print("Verified single writer, restart and replacement with retained identity, pairing and Vault key")
     finally:

@@ -10,18 +10,22 @@ RUN cargo build --locked --release --no-default-features -p metheus-agent-daemon
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates haproxy python3 \
+        xvfb openbox xterm xfonts-base fonts-dejavu-core dbus-daemon xdotool python3-xlib python3-tk \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
     && useradd -u 12001 -U -d /home/desktop -s /bin/bash desktop \
+    && install -d -m 1777 /tmp/.X11-unix \
     && install -d -m 0700 -o desktop -g desktop /home/desktop \
     && install -d -m 0700 -o metheus -g metheus /home/daemon /home/daemon/tls \
         /home/daemon/.metheus /home/daemon/.config/metheus /home/daemon/tmp \
     && umask 077 && printf 'self_update = false\n' > /home/daemon/.metheus/config.toml \
     && chown metheus:metheus /home/daemon/.metheus/config.toml
 COPY deploy/agent-daemon/haproxy.cfg /etc/metheus/haproxy.cfg
-COPY deploy/agent-daemon/serve.py /usr/local/lib/metheus/serve.py
+COPY deploy/agent-daemon/serve.py deploy/agent-daemon/screens.py deploy/agent-daemon/display.py /usr/local/lib/metheus/
 COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/
 COPY deploy/agent-daemon/pair-device /usr/local/bin/
+# Preserve daemon-only deployments. The documented graphical bootstrap starts
+# as UID 0 with SETUID/SETGID only and drops both before serving requests.
 USER metheus
 ENV HOME=/home/daemon TMPDIR=/home/daemon/tmp \
     METHEUS_BOT_COMPUTER=official \

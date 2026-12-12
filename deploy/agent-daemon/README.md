@@ -1,6 +1,6 @@
 # Official Agent Daemon container
 
-Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon and an HTTPS frontend. Closing the desktop app leaves the daemon running. This image reserves a separate account for desktop processes. It does not yet provide a Bot Screen or a local Recall model.
+Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon and an HTTPS frontend. Closing the desktop app leaves the daemon running. A private executor starts an independent Bot Screen with Openbox and a terminal on demand. The client viewer and local Recall model are not included yet.
 
 ## First start
 
@@ -13,6 +13,7 @@ image="metheus-agent-daemon:$(git rev-parse --short HEAD)"
 docker build -f deploy/agent-daemon/Dockerfile -t "$image" .
 docker volume create metheus-home
 docker volume create metheus-vault
+docker volume create metheus-desktop
 ```
 
 Provision the certificate chain and its unencrypted private key outside the repository. Use PEM files issued for your private DNS name. Replace the example address and paths with your own. A private CA must be trusted by every client. Do not disable certificate verification.
@@ -31,16 +32,19 @@ The bind mount must be readable by container UID 12000. Adjust host ownership fo
 ```sh
 start_metheus() {
   docker run -d --name metheus --restart unless-stopped \
-    --cap-drop ALL --security-opt no-new-privileges \
+    --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
     -p "$address:8443:8443" \
     --mount type=volume,src=metheus-home,dst=/home/daemon/.metheus \
     --mount type=volume,src=metheus-vault,dst=/home/daemon/.config/metheus \
+    --mount type=volume,src=metheus-desktop,dst=/home/desktop \
     --mount "type=bind,src=$tls,dst=/home/daemon/tls,readonly" \
     "$1"
 }
 start_metheus "$image"
 curl --fail https://daemon.example.net:8443/health
 ```
+
+The previous daemon-only invocation still runs as `metheus` with no executor. To enable Bot Screens, create the third volume and use the startup flags above. PID 1 uses only `SETUID` and `SETGID` at startup to launch the executor as `desktop` and permanently switch itself to `metheus` before starting the daemon and frontend. Keep `no-new-privileges`. Never run with `--privileged`. Docker host operators should specify `docker exec -u desktop -w /home/desktop` and a clean environment for ordinary shell work. In this mode Docker exec defaults to the bootstrap identity. `pair-device` drops to `metheus` automatically.
 
 Use your certificate's DNS name in place of `daemon.example.net`. Check that `service` is `metheus-agent-daemon` and record `instanceId`. Only `8443/tcp` is published. The daemon binds `127.0.0.1:8765` inside the container. The frontend supplies a fresh private HTTPS proof on each boot, replaces client-supplied proofs and streams HTTP responses including SSE. The existing one-time pairing code, per-device bearer token and protocol version checks apply. Health remains public to the private network. Treat every paired desktop as trusted with daemon settings.
 
@@ -63,25 +67,33 @@ In desktop Settings, configure a model provider. Open a Bot, send a message and 
 | `metheus-home` | `/home/daemon/.metheus` contains Daemon Home, including the lock, instance identity, operator token, database, Agent Workspace and `config.toml`. Use a local filesystem with working locks and one writer. |
 | `metheus-vault` | `/home/daemon/.config/metheus` receives `vault.key` on first secret write. Keep this volume and its backups separate from Daemon Home. |
 | `metheus` | The daemon and TLS frontend run as UID 12000. Keep `/home/daemon` private and do not delegate this identity to a desktop process. |
-| `desktop` | UID 12001 owns `/home/desktop`. Use a clean environment with that home and its own temporary directory. This account has no sudo or daemon credentials. |
+| `metheus-desktop` | UID 12001 (`desktop`) owns `/home/desktop`. It holds shared working files, user software and settings. This account has no sudo or daemon credentials. Keep this volume separate from the daemon and Vault volumes. |
 
-The image declares `METHEUS_BOT_COMPUTER=official` and reserves `METHEUS_BOT_COMPUTER_SOCKET=/home/daemon/bot-computer.sock` for the [private executor protocol](../../crates/daemon-core/src/bot_computer.rs). The declaration only enables probing. Without a responding executor, paired clients on protocol 10 or newer see `temporarily_unavailable` on `GET /bots/{bot}/capabilities`. Chat remains usable. Keep the socket outside persistent storage and inaccessible to `desktop`.
+The image declares `METHEUS_BOT_COMPUTER=official` and binds `METHEUS_BOT_COMPUTER_SOCKET=/home/daemon/bot-computer.sock` for the [private executor protocol](../../crates/daemon-core/src/bot_computer.rs). The declaration only enables probing. Without a responding executor, paired clients on protocol 10 or newer see `temporarily_unavailable` on `GET /bots/{bot}/capabilities`. Chat remains usable. Keep the socket outside persistent storage and inaccessible to `desktop`.
 
 Start with empty named volumes so Docker copies the image's initial permissions and configuration. Keep `self_update = false`, the default listener port and the default Linux Vault key location. Do not pass secrets in Docker environment variables or command arguments. Keep Agent Workspace host tools off unless you explicitly trust commands with daemon-account access. Loopback is shared within the container. Future control services must authenticate callers or use private Unix sockets. Do not publish management, display or browser debugging ports.
 
+## Bot Screens
+
+Creating a Bot or checking capabilities starts no display. Each screen has a dedicated X server with TCP disabled, a fresh authorization cookie, a window manager, a session bus and a terminal. The terminal starts in the shared home. This separates focus, clipboard, pointer and windows during normal use. Programs running as the same Linux user can still interfere with one another. No browser debugging service, remote display listener or unauthenticated input route is started.
+
+The daemon passes a listening descriptor to the executor. Only the daemon can connect through the private path. Use one newline-delimited JSON request per connection with `version` 1, the daemon-selected `bot` UUID and `op`. `probe` returns `screen` (`idle`, `active` or `lost`) and an opaque `revision`. Every other operation requires that Bot's current revision. `open` starts or reuses the screen. `windows` also starts an idle screen for graphical work. `close` releases one screen. A failed display or window manager invalidates the revision. Observations then fail until explicit reopen. Re-probe after each lifecycle or control change and discard stale work. The paired capability response remains about executor availability. Screen details stay on the private protocol.
+
+The executor implements the daemon's `stop`, `input` and `resume` handshake for its own observations and text input. It rejects a stop without a verifiable active target, preserves the pause and requires a fresh control transition. An explicit open may recreate a missing target without resuming automation. No automated shell, browser, capture stream or general input tool is provided here. Future executors must drain their own work before acknowledging a stop.
+
 ## Restart, replace and recover
 
-`docker restart -t 30 metheus` keeps both volumes. Recheck `/health` and open the same connection in the desktop. The previous `instanceId`, device authorization and Conversations should still be present. Renew the PEM file before expiry and restart to reload it.
+`docker restart -t 30 metheus` keeps all three volumes. Open applications and live screens are lost. Recheck `/health` and open the same connection in the desktop. The previous `instanceId`, device authorization and Conversations should still be present. Renew the PEM file before expiry and restart to reload it.
 
 Stop before taking an offline backup. Back up each whole volume, including SQLite journal files, with your encrypted volume backup system. Preserve numeric owners and modes. Keep the Vault backup in a separate security domain and record the image revision with both backups. Daemon Home alone still contains the operator token, model provider keys and private Conversations.
 
-Build the new revision before stopping the original. Run the replacement with the same two volumes and certificate as above.
+Build the new revision before stopping the original. Run the replacement with the same three volumes and certificate as above.
 
 ```sh
 next="metheus-agent-daemon:$(git rev-parse --short HEAD)"
 docker build -f deploy/agent-daemon/Dockerfile -t "$next" .
 docker stop -t 30 metheus
-# Complete both offline backups here before removing the stopped container.
+# Complete all three offline backups here before removing the stopped container.
 docker rm metheus
 start_metheus "$next"
 ```
@@ -92,7 +104,7 @@ If Vault access fails, verify the separate key volume and ownership first. Resto
 
 ## Verify a build
 
-From the repository root, use a local Docker engine with host loopback port forwarding, Python 3.9 or later and OpenSSL with `req -addext` support. The test creates disposable certificates, a loopback model fixture, a randomly published host loopback port and two isolated volumes. It checks real paired HTTPS and streaming replies, isolation from the desktop account, Daemon Home locking, restart and container recreation. Pass a second local image to exercise replacement with a different build. Without it the test recreates from the same image.
+From the repository root, use a local Docker engine with host loopback port forwarding, Python 3.9 or later and OpenSSL with `req -addext` support. The test creates disposable certificates, a loopback model fixture, a randomly published host loopback port and three isolated volumes. It checks paired HTTPS, streaming replies, control transitions, desktop account isolation, Daemon Home locking, restart and container recreation. The included `test_screens.py` drives two real terminals and modal dialogs concurrently, checks clipboard and pixels on each display, and kills one display while typing on the other. Pass a second local image to exercise replacement with a different build. Without it the test recreates from the same image.
 
 ```sh
 python3 deploy/agent-daemon/test.py "$image" "$next"
