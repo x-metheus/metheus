@@ -1,5 +1,21 @@
+use super::bot_cards::{expect_tool_result, message_item};
 use super::{Daemon, FULL_CONTEXT_MODEL, Provider, ReplyStream, bot_id, chat_reply, http_client};
 use serde_json::{Value, json};
+
+fn report() -> Value {
+    json!({
+        "summary":"Build status", "data":{"build":{"state":"Waiting","job":"Atlas"}},
+        "components":[
+            {"id":"root","component":"Column","properties":{"children":["title","state"]}},
+            {"id":"title","component":"Text","properties":{"text":"Job"}},
+            {"id":"state","component":"Text","properties":{"text":{"@path":"/build/state"}}}
+        ]
+    })
+}
+
+fn update(id: &Value, base: u32, change: Value) -> Value {
+    json!({"card_id":id,"base_revision":base,"summary":"Build updated.","components":[],"data":{},"updates":[change]})
+}
 
 fn result(call: &super::ProviderCall, id: &str) -> Value {
     let message = call.body["messages"]
@@ -10,6 +26,306 @@ fn result(call: &super::ProviderCall, id: &str) -> Value {
         .expect("Recall result");
     serde_json::from_str(message["content"].as_str().unwrap())
         .unwrap_or_else(|_| panic!("{message}"))
+}
+
+#[tokio::test]
+async fn chat_refresh_commits_in_place_and_replays_both_revisions() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Show the build.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("build", "show_card", report())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let original = &committed["cards"][0];
+    let card_id = &original["id"];
+    let mut refresh = ReplyStream::new(daemon.send(&client, id, "Refresh the build.").await);
+    provider.next().await.tools(&[("refresh", "show_card", json!({
+        "card_id":card_id,"base_revision":1,"summary":"Atlas passed.","components":[],"data":{},
+        "updates":[{"path":"/build/state","value":"Passed"},
+            {"components":[{"id":"title","component":"Text","properties":{"text":"Atlas"}}]}]
+    }))]).await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "refresh", "staged");
+    assert_eq!(
+        message_item(&daemon.snapshot(&client, id).await, &committed)["message"]["cards"][0],
+        *original
+    );
+    call.finish().await;
+    let latest = refresh.expect("committed").await;
+    assert_eq!(latest["text"], "Atlas passed.");
+    assert!(latest["cards"].as_array().is_none_or(Vec::is_empty));
+    daemon.stop().await;
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let current = &message_item(&snapshot, &committed)["message"]["cards"][0];
+    assert_eq!(current["id"], *card_id);
+    assert_eq!(current["revision"], 2);
+    let surface = &current["messages"][0]["createSurface"];
+    assert_eq!(
+        surface["dataModel"]["build"],
+        json!({"job":"Atlas","state":"Passed"})
+    );
+    assert_eq!(surface["components"][1]["text"], "Atlas");
+    let mut check = ReplyStream::new(daemon.send(&client, id, "Compare both versions.").await);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("old", "recall", json!({"card_id":card_id,"revision":1})),
+            ("latest", "recall", json!({"card_id":card_id})),
+        ])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(result(&call, "old")["card"], *original);
+    assert_eq!(result(&call, "latest")["card"], *current);
+    chat_reply(call, &mut check, "Waiting, then passed.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn concurrent_display_changes_merge_and_conflicts_require_current_recall() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("merge/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Show the build.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("report", "show_card", report())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let card = &committed["cards"][0]["id"];
+    let state = |base, value| update(card, base, json!({"path":"/build/state","value":value}));
+    let title = |base, value| {
+        update(
+            card,
+            base,
+            json!({"components":[{"id":"title","component":"Text","properties":{"text":value}}]}),
+        )
+    };
+    let mut refresh = ReplyStream::new(daemon.send(&client, id, "Refresh both fields.").await);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("title", "show_card", title(1, "Atlas")),
+            ("state", "show_card", state(1, "Passed")),
+        ])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "title", "staged");
+    expect_tool_result(&call, "state", "staged");
+    chat_reply(call, &mut refresh, "Atlas passed.").await;
+    let mut next = ReplyStream::new(daemon.send(&client, id, "Update the job.").await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "job",
+            "show_card",
+            update(card, 1, json!({"path":"/build/job","value":"Atlas II"})),
+        )])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "job", "staged");
+    chat_reply(call, &mut next, "Job renamed.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let latest = &message_item(&snapshot, &committed)["message"]["cards"][0];
+    assert_eq!(latest["revision"], 3);
+    assert_eq!(
+        latest["messages"][0]["createSurface"]["dataModel"]["build"],
+        json!({"job":"Atlas II","state":"Passed"})
+    );
+    assert_eq!(
+        latest["messages"][0]["createSurface"]["components"][1]["text"],
+        "Atlas"
+    );
+    let mut correction = ReplyStream::new(daemon.send(&client, id, "Correct the state.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("stale", "show_card", state(1, "Failed"))])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "stale", "conflict");
+    call.tools(&[("historical", "recall", json!({"card_id":card,"revision":2}))])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(result(&call, "historical")["card"]["revision"], 2);
+    call.tools(&[("guessed", "show_card", title(3, "Changed"))])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "guessed", "recall");
+    call.tools(&[("current", "recall", json!({"card_id":card}))])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(result(&call, "current")["card"], *latest);
+    call.tools(&[("correct", "show_card", state(3, "Failed"))])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "correct", "staged");
+    chat_reply(call, &mut correction, "Correction, Atlas failed.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    let current = &message_item(&snapshot, &committed)["message"]["cards"][0];
+    assert_eq!(current["revision"], 4);
+    assert_eq!(
+        current["messages"][0]["createSurface"]["dataModel"]["build"]["state"],
+        "Failed"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn in_card_refresh_replays_at_the_original_position_without_a_bot_message() {
+    use super::bot_cards::{action_message, decisions};
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("action/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Monitor the build.").await);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("report", "show_card", report()),
+            ("controls", "show_card", decisions()),
+        ])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let display = &committed["cards"][0]["id"];
+    let controls = &committed["cards"][1]["id"];
+    let before = daemon.snapshot(&client, id).await;
+    let cursor = before["cursor"].as_str().unwrap().parse().unwrap();
+    client.post(format!("{}/bots/{id}/card-responses",daemon.url))
+        .bearer_auth(super::SETTINGS_TOKEN).json(&json!({
+            "requestId":uuid::Uuid::new_v4(), "card":{"messageId":committed["id"],"cardId":controls},
+            "action":action_message(controls,"refresh","poll",json!({}),json!({}))
+        })).send().await.unwrap().error_for_status().unwrap();
+    let change = json!({"path":"/build/state","value":"Passed"});
+    provider
+        .next()
+        .await
+        .tools(&[
+            (
+                "interactive",
+                "show_card",
+                update(controls, 1, change.clone()),
+            ),
+            ("refresh", "show_card", update(display, 1, change)),
+        ])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "interactive", "display");
+    expect_tool_result(&call, "refresh", "staged");
+    call.finish().await;
+    let mut replay = daemon.events(&client, id, cursor).await;
+    loop {
+        let item = replay.until("item").await;
+        if item["message"]["id"] == committed["id"] && item["message"]["cards"][0]["revision"] == 2
+        {
+            assert_eq!(
+                item["position"],
+                message_item(&before, &committed)["position"]
+            );
+            assert_eq!(item["message"]["cards"][1], committed["cards"][1]);
+            break;
+        }
+    }
+    let history = daemon.read(&client, id).await;
+    assert_eq!(
+        history["messages"].as_array().unwrap().len(),
+        3,
+        "Only the request, original reply and Card Response belong in history"
+    );
+    replay.until("settled").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn invalid_foreign_and_interrupted_refreshes_leave_the_committed_surface_intact() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("interruption/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Show status.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("report", "show_card", report())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let card = &committed["cards"][0]["id"];
+    let change = update(card, 1, json!({"path":"/build/state","value":"Changed"}));
+    let other = daemon.create(&client).await;
+    let mut foreign = ReplyStream::new(daemon.send(&client, bot_id(&other), "Refresh.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("foreign", "show_card", change.clone())])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "foreign", "unavailable");
+    chat_reply(call, &mut foreign, "Unavailable.").await;
+    let mut invalid = ReplyStream::new(daemon.send(&client, id, "Check the build.").await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "invalid",
+            "show_card",
+            update(
+                card,
+                1,
+                json!({"path":"/build/state","value":"<b>Unsafe</b>"}),
+            ),
+        )])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "invalid", "raw HTML");
+    chat_reply(call, &mut invalid, "No change.").await;
+    let _pending = ReplyStream::new(daemon.send(&client, id, "Refresh.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("pending", "show_card", change)])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "pending", "staged");
+    daemon.stop().await;
+    drop(call);
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(
+        message_item(&snapshot, &committed)["message"]["cards"],
+        committed["cards"]
+    );
+    daemon.stop().await;
 }
 
 #[tokio::test]

@@ -161,6 +161,13 @@ impl Reply {
         self.parts.is_empty() && self.text.trim().is_empty()
     }
 
+    pub(crate) fn is_update_only(&self) -> bool {
+        self.text.trim().is_empty()
+            && self.parts.cards.is_empty()
+            && self.parts.attachments.is_empty()
+            && !self.parts.updates.is_empty()
+    }
+
     pub fn is_image_only(&self) -> bool {
         !self.parts.attachments.is_empty() && self.text.trim().is_empty()
     }
@@ -187,11 +194,13 @@ impl From<&str> for Reply {
 pub struct ReplyParts {
     pub attachments: Vec<Stored>,
     pub cards: Vec<CardPart>,
+    /// Replacements for committed cards, published at their original positions.
+    pub updates: Vec<CardPart>,
 }
 
 impl ReplyParts {
     pub fn is_empty(&self) -> bool {
-        self.attachments.is_empty() && self.cards.is_empty()
+        self.attachments.is_empty() && self.cards.is_empty() && self.updates.is_empty()
     }
 
     fn has_blocking_card(&self) -> bool {
@@ -780,6 +789,24 @@ impl Store {
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, i64)> {
+        anyhow::ensure!(
+            !reply.is_update_only(),
+            "updates alone have no new message ID"
+        );
+        let (event, id) = self
+            .commit_turn(bot, turn_id, Some(reply), duties, work)
+            .await?;
+        Ok((event, id.context("expected a committed message")?))
+    }
+
+    pub(crate) async fn commit_turn(
+        &self,
+        bot: Uuid,
+        turn_id: Uuid,
+        reply: Option<Reply>,
+        duties: Option<crate::duties::Update>,
+        work: work::Settlement,
+    ) -> Result<(ConversationEvent, Option<i64>)> {
         let committed = self
             .run_turn_settlement(bot, turn_id, move |db| {
                 let transaction = db.connection.transaction()?;
@@ -788,8 +815,20 @@ impl Store {
                 } else {
                     ReplyOrigin::Chat(turn_id)
                 };
-                let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
-                    .context("chat reply has no text or staged parts")?;
+                if let Some(reply) = &reply {
+                    for update in &reply.parts.updates {
+                        card_history::replace(&transaction, bot, update)?;
+                    }
+                }
+                let (event, id) = if let Some(reply) = reply.filter(|reply| !reply.is_update_only())
+                {
+                    let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
+                        .context("chat reply has no text or staged parts")?;
+                    (event, Some(id))
+                } else {
+                    let data = serde_json::json!({ "turnId": turn_id }).to_string();
+                    (events::append(&transaction, bot, "settled", data)?, None)
+                };
                 let finished = finish_chat_work(&transaction, bot, turn_id, duties, work)?;
                 transaction.commit()?;
                 Ok((
@@ -802,6 +841,7 @@ impl Store {
         Ok(committed)
     }
 
+    #[cfg(test)]
     pub(crate) async fn settle_reply_without_message(
         &self,
         bot: Uuid,
@@ -809,18 +849,9 @@ impl Store {
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<ConversationEvent> {
-        let event = self
-            .run_turn_settlement(bot, turn_id, move |db| {
-                let tx = db.connection.transaction()?;
-                let data = serde_json::json!({ "turnId": turn_id }).to_string();
-                let event = events::append(&tx, bot, "settled", data)?;
-                let finished = finish_chat_work(&tx, bot, turn_id, duties, work)?;
-                tx.commit()?;
-                Ok((event, events::ActivitySettlement::WorkFinished(finished)))
-            })
-            .await?;
-        self.events_changed();
-        Ok(event)
+        self.commit_turn(bot, turn_id, None, duties, work)
+            .await
+            .map(|(event, _)| event)
     }
 
     pub fn user_memory(&self) -> &CurrentMemory {

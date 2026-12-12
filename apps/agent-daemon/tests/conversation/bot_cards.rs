@@ -554,7 +554,7 @@ fn cursor(snapshot: &Value) -> i64 {
     snapshot["cursor"].as_str().unwrap().parse().unwrap()
 }
 
-fn message_item<'a>(page: &'a Value, message: &Value) -> &'a Value {
+pub(super) fn message_item<'a>(page: &'a Value, message: &Value) -> &'a Value {
     super::timeline_items(page)
         .iter()
         .find(|item| item["message"]["id"] == message["id"])
