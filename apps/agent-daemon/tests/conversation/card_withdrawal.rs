@@ -158,6 +158,11 @@ async fn withdrawal_checks_scope_revision_and_reason_and_discards_failed_or_inte
                 "show_card",
                 json!({"card_id":card,"withdraw_reason":"Cancel."}),
             ),
+            (
+                "no_target",
+                "show_card",
+                json!({"withdraw_reason":"Cancel."}),
+            ),
             ("mixed", "show_card", mixed),
             ("stale", "show_card", withdraw(card)),
         ])
@@ -166,6 +171,7 @@ async fn withdrawal_checks_scope_revision_and_reason_and_discards_failed_or_inte
     for (name, expected) in [
         ("blank", "reason"),
         ("missing", "base_revision"),
+        ("no_target", "card_id"),
         ("mixed", "only"),
         ("stale", "conflict"),
     ] {

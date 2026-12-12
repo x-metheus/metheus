@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use metheus_protocol::bot_card::BotCardComponent;
 use serde_json::Value;
 
+use super::RenderError;
 use super::actions::{is_response_button, resolve_text};
 
 /// Nesting limit for component references and component JSON in the renderer.
@@ -138,6 +139,14 @@ pub struct Graph<'a> {
 
 impl<'a> Graph<'a> {
     pub fn build(components: &'a [BotCardComponent], data: &'a Value) -> Result<Self, String> {
+        Self::for_rendering(components, data).map_err(|error| error.message)
+    }
+
+    /// Retain catalog information for failures detected before staging.
+    pub fn for_rendering(
+        components: &'a [BotCardComponent],
+        data: &'a Value,
+    ) -> Result<Self, RenderError> {
         let mut graph = Self {
             components: HashMap::with_capacity(components.len()),
             templates: HashMap::new(),
@@ -146,15 +155,17 @@ impl<'a> Graph<'a> {
         for component in components {
             let id = component.id.as_str();
             graph.components.insert(id, component);
+            let invalid =
+                |message: String| RenderError::for_component(&component.component, message);
             let binding = if let Some(children) = list_template(component) {
                 if !children["componentId"].is_string() {
-                    return Err("A List template needs a component ID.".into());
+                    return Err(invalid("A List template needs a component ID.".into()));
                 }
                 Some(&children["path"])
             } else if component.component == "Table" && component.property("rowActions").is_array()
             {
                 if !component.property("rowKey").is_string() {
-                    return Err("Table rowActions require rowKey.".into());
+                    return Err(invalid("Table rowActions require rowKey.".into()));
                 }
                 Some(&component.property("rows")["@path"])
             } else {
@@ -164,20 +175,22 @@ impl<'a> Graph<'a> {
                 let path = binding
                     .as_str()
                     .filter(|path| !matches!(*path, "" | ".") && valid_pointer(path, true))
-                    .ok_or("A template needs a valid JSON pointer to an array.")?;
+                    .ok_or_else(|| {
+                        invalid("A template needs a valid JSON pointer to an array.".into())
+                    })?;
                 let items = a2ui_pointer(data, path)
                     .and_then(Value::as_array)
                     .ok_or_else(|| {
-                        format!(
+                        invalid(format!(
                             "{} '{id}' template path must resolve to an array.",
                             component.component
-                        )
+                        ))
                     })?;
                 if items.len() > MAX_LIST_ITEMS {
-                    return Err(format!(
+                    return Err(invalid(format!(
                         "{} '{id}' may render at most {MAX_LIST_ITEMS} items.",
                         component.component
-                    ));
+                    )));
                 }
                 let row_key = component.property("rowKey").as_str();
                 if let Some(field) = row_key {
@@ -189,9 +202,9 @@ impl<'a> Graph<'a> {
                                 .is_some_and(|key| !key.trim().is_empty() && seen.insert(key))
                         })
                     {
-                        return Err(format!(
+                        return Err(invalid(format!(
                             "'{id}' rowKey values must be unique nonempty strings."
-                        ));
+                        )));
                     }
                 }
                 graph.templates.insert(
@@ -206,13 +219,16 @@ impl<'a> Graph<'a> {
             }
         }
         if !graph.components.contains_key("root") {
-            return Err("A Bot Card must have a component with the ID 'root'.".into());
+            return Err("A Bot Card must have a component with the ID 'root'."
+                .to_owned()
+                .into());
         }
         let root = graph.visit("root", 1, &mut HashSet::new(), &mut HashMap::new())?;
         if root.instances > MAX_RENDERED_COMPONENTS {
             return Err(format!(
                 "A Bot Card may render at most {MAX_RENDERED_COMPONENTS} component instances."
-            ));
+            )
+            .into());
         }
         graph.place("root", None)?;
         for component in components {
@@ -223,7 +239,10 @@ impl<'a> Graph<'a> {
                         .get(id)
                         .is_some_and(|child| child.component == "Button")
                     {
-                        return Err("Table rowActions must reference Buttons.".into());
+                        return Err(RenderError::for_component(
+                            "Table",
+                            "Table rowActions must reference Buttons.",
+                        ));
                     }
                 }
             }
@@ -232,9 +251,12 @@ impl<'a> Graph<'a> {
                 && (component.component == "Button" || super::forms::field_id(component).is_some())
                 && (template.row_key.is_none() || placement.outside)
             {
-                return Err(format!(
-                    "Repeated controls require rowKey and cannot also render outside '{}'.",
-                    template.list
+                return Err(RenderError::for_component(
+                    &graph.components[template.list].component,
+                    format!(
+                        "Repeated controls require rowKey and cannot also render outside '{}'.",
+                        template.list
+                    ),
                 ));
             }
         }
@@ -245,7 +267,8 @@ impl<'a> Graph<'a> {
         {
             return Err(format!(
                 "Component '{id}' is an orphan. Every component must be reachable from root."
-            ));
+            )
+            .into());
         }
         Ok(graph)
     }

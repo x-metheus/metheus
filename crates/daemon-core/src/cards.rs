@@ -26,6 +26,32 @@ const MAX_ANSWER: u32 = 1024;
 pub const CATALOG_JSON: &str = include_str!("cards/bot-card-v1.json");
 pub const METHEUS_CATALOG_JSON: &str = include_str!("cards/metheus-v1.json");
 
+/// Pre-publication failure and the specific catalog entry that can help repair it.
+/// Whole-card limits and topology errors need no component definition.
+#[derive(Debug)]
+pub struct RenderError {
+    pub component: Option<String>,
+    pub message: String,
+}
+
+impl RenderError {
+    fn for_component(component: &str, message: impl Into<String>) -> Self {
+        Self {
+            component: Some(component.to_owned()),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for RenderError {
+    fn from(message: String) -> Self {
+        Self {
+            component: None,
+            message,
+        }
+    }
+}
+
 /// Reads the current catalog version in both debug and release builds.
 pub fn catalog_version() -> u32 {
     static VERSION: LazyLock<u32> = LazyLock::new(|| {
