@@ -93,6 +93,13 @@ const MIGRATIONS: &[Migration] = &[
         apply: encrypt_legacy_values,
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v9_card_requests.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

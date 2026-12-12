@@ -132,7 +132,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
                                 available: true,
                             }],
                             cards: vec![serde_json::from_value(json!({
-                                "kind": "question", "id": card, "question": {
+                                "kind": "question", "id": card, "blocking": true, "question": {
                                     "id": "tone", "prompt": "Which tone?", "kind": "single",
                                     "options": [{ "id": "formal", "label": "Formal" }],
                                 }

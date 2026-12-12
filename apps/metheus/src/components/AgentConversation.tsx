@@ -25,8 +25,8 @@ import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
-import { BotCard } from "./BotCard.tsx";
-import { BotQuestionCard } from "./BotQuestionCard.tsx";
+import { ActionAnswer, BotCard } from "./BotCard.tsx";
+import { AnsweredQuestions, BotQuestionCard } from "./BotQuestionCard.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
@@ -65,7 +65,6 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const { pending, waitingForUser, targetAnchor, turnError } = session;
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
-    if (part.kind === "response-work") return part.work.messageId === retryMessage;
     if (part.kind !== "message" || part.message.id !== retryMessage) return false;
     const work = session.work.get(retryMessage);
     return work !== undefined && getWorkNoticeProblem(work) !== undefined;
@@ -88,12 +87,6 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           <CredentialRequestCard request={request} scope={scope} disabled={connection !== "connected"} />
         </MessageScrollerItem>;
       }
-      case "response-work": {
-        const { work } = part;
-        return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
-          <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(work.messageId)} />
-        </MessageScrollerItem>;
-      }
       case "message": {
         const { message } = part;
         const work = session.work.get(message.id);
@@ -102,12 +95,11 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome }) => {
-              const feedback = session.cardResponseFeedback;
-              const target = feedback?.input.card;
+              const submission = session.cardSubmissions.get(card.id);
               const controls = {
-                disabled: session.composerDisabled || Boolean(session.cardSubmission?.submitting),
-                attempt: session.cardSubmission?.request,
-                feedback: target?.messageId === messageId && target.cardId === card.id ? feedback : undefined,
+                disabled: session.composerDisabled || Boolean(submission?.submitting),
+                attempt: submission?.request,
+                feedback: session.cardResponseFeedback.get(card.id),
                 reload: session.reloadConversation,
                 respond: session.respondToCard,
               };
@@ -263,13 +255,17 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   const { locale } = useDisplayLanguage();
   const { role, text } = message;
   const fromUser = role === "user";
+  const response = "cardResponse" in message ? message.cardResponse : undefined;
   const align = fromUser ? "end" : "start";
   const attachments = attachmentContext && "id" in message && message.attachments?.length
     ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={translate(locale, fromUser ? "conversation.userMessage" : "conversation.botMessage")}>
     <MessageContent>
-      {!fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+      {response ? ("actionName" in response.botAuthored
+        ? <ActionAnswer answer={response} />
+        : <AnsweredQuestions response={response} />)
+        : !fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}

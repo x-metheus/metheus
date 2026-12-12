@@ -391,9 +391,11 @@ function storedFieldValue(
   if (entered && "value" in entered) return Array.isArray(entered.value) ? names(entered.value) : String(entered.value);
   const parts = [];
   if (Array.isArray(prefilled)) {
-    if (prefilled.length) parts.push(translate(locale, "conversation.card.kept", { values: names(prefilled) }));
+    const removed = new Set(Array.isArray(entered?.removed) ? entered.removed : []);
+    const kept = prefilled.filter(value => !removed.has(value));
+    if (kept.length) parts.push(translate(locale, "conversation.card.kept", { values: names(kept) }));
   } else if (prefilled !== undefined) {
-    parts.push(String(prefilled));
+    parts.push(translate(locale, "conversation.card.kept", { values: String(prefilled) }));
   }
   if (Array.isArray(entered?.added) && entered.added.length) {
     parts.push(translate(locale, "conversation.card.added", { values: names(entered.added) }));
@@ -407,9 +409,6 @@ function storedFieldValue(
 function DegradedBotCard({ card, outcome }: ConversationCard<BotCardPart>) {
   const { locale } = useDisplayLanguage();
   const answer = isActionResponse(outcome) ? outcome : undefined;
-  const entered = answer?.enteredValues ?? {};
-  const prefilled = answer?.botAuthored.prefilledValues ?? {};
-  const fieldIds = new Set([...Object.keys(entered), ...Object.keys(prefilled)]);
   const skipped = outcome === "skipped";
   const state = skipped ? "conversation.card.skipped" : outcome === "pending" ? "conversation.card.pending"
     : answer ? "conversation.card.answered" : undefined;
@@ -419,22 +418,39 @@ function DegradedBotCard({ card, outcome }: ConversationCard<BotCardPart>) {
       <CardTitle className="wrap-anywhere">{card.summary}</CardTitle>
       {state && <CardAction><Badge variant="secondary">{translate(locale, state)}</Badge></CardAction>}
     </CardHeader>
-    {answer && <CardContent className="flex min-w-0 flex-col items-start gap-2">
-      <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.botAuthored.label}</Badge>
-      {fieldIds.size > 0 && <dl className="flex min-w-0 flex-col gap-1 wrap-anywhere">
-        {[...fieldIds].map(id => {
-          const fields = answer.botAuthored.fields;
-          const field = fields && Object.hasOwn(fields, id) ? fields[id] : undefined;
-          const value = Object.hasOwn(entered, id) ? entered[id] : undefined;
-          const defaultValue = Object.hasOwn(prefilled, id) ? prefilled[id] : undefined;
-          return <div key={id}>
-            <dt className="text-muted-foreground">{field?.label ?? id}</dt>
-            <dd className="whitespace-pre-wrap">{storedFieldValue(locale, value, defaultValue, field?.optionLabels) || translate(locale, "conversation.card.empty")}</dd>
-          </div>;
-        })}
-      </dl>}
-    </CardContent>}
+    {answer && <ActionDetails answer={answer} />}
   </Card>;
+}
+
+export function ActionAnswer({ answer, summary }: { answer: CardResponse; summary?: string }) {
+  const { locale } = useDisplayLanguage();
+  if (!isActionResponse(answer)) return null;
+  return <Card size="sm" role="group" aria-label={translate(locale, "conversation.card.answeredCard")} className="w-fit max-w-full">
+    {summary && <CardHeader><CardTitle className="wrap-anywhere">{summary}</CardTitle></CardHeader>}
+    <ActionDetails answer={answer} />
+  </Card>;
+}
+
+function ActionDetails({ answer }: { answer: ActionResponse }) {
+  const { locale } = useDisplayLanguage();
+  const entered = answer.enteredValues;
+  const prefilled = answer.botAuthored.prefilledValues ?? {};
+  const fieldIds = new Set([...Object.keys(entered), ...Object.keys(prefilled)]);
+  return <CardContent className="flex min-w-0 flex-col items-start gap-2">
+    <Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.botAuthored.label}</Badge>
+    {fieldIds.size > 0 && <dl className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+      {[...fieldIds].map(id => {
+        const fields = answer.botAuthored.fields;
+        const field = fields && Object.hasOwn(fields, id) ? fields[id] : undefined;
+        const value = Object.hasOwn(entered, id) ? entered[id] : undefined;
+        const defaultValue = Object.hasOwn(prefilled, id) ? prefilled[id] : undefined;
+        return <div key={id}>
+          <dt className="text-muted-foreground">{field?.label ?? id}</dt>
+          <dd className="whitespace-pre-wrap">{storedFieldValue(locale, value, defaultValue, field?.optionLabels) || translate(locale, "conversation.card.empty")}</dd>
+        </div>;
+      })}
+    </dl>}
+  </CardContent>;
 }
 
 export function BotCard(props: BotCardProps) {
@@ -464,11 +480,7 @@ function CurrentBotCard(props: BotCardProps) {
     }
     model.surface.dataModel.set("", filled);
   }, [model, outcome, values]);
-  const answer = isActionResponse(outcome) ? outcome.botAuthored : undefined;
-  if (answer) return <Card size="sm" role="group" aria-label={translate(locale, "conversation.card.answeredCard")} className="w-fit max-w-full">
-    <CardHeader><CardTitle className="wrap-anywhere">{card.summary}</CardTitle></CardHeader>
-    <CardContent><Badge className="h-auto max-w-full whitespace-normal wrap-anywhere">{answer.label}</Badge></CardContent>
-  </Card>;
+  if (isActionResponse(outcome)) return <ActionAnswer answer={outcome} summary={card.summary} />;
   if (!model) return null;
   const skipped = outcome === "skipped";
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;

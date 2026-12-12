@@ -344,7 +344,7 @@ test("Conversation translates attachment, Activity Status, and card controls whi
       { kind: "message", position: "3", settled: false, message: { id: 3, role: "assistant", text: "Looks good to me.", cards: [card] },
         cardStates: [{ cardId: card.id, outcome: "pending" }] },
       { kind: "message", position: "4", settled: false, message: { id: 4, role: "assistant", text: "One last question.", cards: [
-        { kind: "question", id: "question", questions: [{ id: "note", kind: "text", required: false, prompt: "Any notes?" }] },
+        { kind: "question", id: "question", blocking: true, questions: [{ id: "note", kind: "text", required: false, prompt: "Any notes?" }] },
       ] }, cardStates: [{ cardId: "question", outcome: "pending" }] },
     ] });
     await start(["en"], <AgentConversationView bot={bot} scope={remoteScope} feed={feed} target={undefined}
