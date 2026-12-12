@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rig_core::conversation::{Author, Conversation, MessageId};
-use rig_core::message::{Message, ToolResultContent, UserContent};
+use rig_core::message::{CallId, Message, ToolResultContent, UserContent};
 
 use super::budget::message_tokens;
 use crate::agent::conversation::interim_text;
@@ -29,6 +29,7 @@ pub(super) fn compact(
     history: &mut Conversation,
     start: usize,
     budget: u64,
+    protected: &[CallId],
     committed: impl Fn(MessageId) -> bool,
 ) -> bool {
     let cost = |history: &Conversation| {
@@ -41,13 +42,13 @@ pub(super) fn compact(
         return true;
     }
 
-    truncate_results(history, start, RESULT_BYTES);
+    truncate_results(history, start, RESULT_BYTES, protected);
     if cost(history) > budget {
         // Give up excerpts before removing a whole exchange.
-        truncate_results(history, start, OMITTED_ERROR.len());
+        truncate_results(history, start, OMITTED_ERROR.len(), protected);
     }
     while cost(history) > budget {
-        let Some(group) = oldest_group(history.messages(), start) else {
+        let Some(group) = oldest_group(history.messages(), start, protected) else {
             return false;
         };
         // The durable copy is excluded while its live entry is in this request.
@@ -71,7 +72,7 @@ pub(super) fn compact(
     true
 }
 
-fn truncate_results(history: &mut Conversation, start: usize, bytes: usize) {
+fn truncate_results(history: &mut Conversation, start: usize, bytes: usize, protected: &[CallId]) {
     for index in start..history.messages().len() {
         if !has_results(&history.messages()[index..index + 1]) {
             continue;
@@ -83,7 +84,9 @@ fn truncate_results(history: &mut Conversation, start: usize, bytes: usize) {
             unreachable!("tool results are user messages")
         };
         for part in content {
-            if let UserContent::ToolResult(result) = part {
+            if let UserContent::ToolResult(result) = part
+                && !protected.contains(&result.call)
+            {
                 // Chat Completions and Responses have no tool-output error flag.
                 let marker = if result.is_error {
                     OMITTED_ERROR
@@ -140,13 +143,17 @@ fn truncate(content: &mut Vec<ToolResultContent>, bytes: usize, marker: &str) {
     *content = vec![ToolResultContent::text(excerpt)];
 }
 
-fn oldest_group(messages: &[Arc<Message>], start: usize) -> Option<Range<usize>> {
+fn oldest_group(
+    messages: &[Arc<Message>],
+    start: usize,
+    protected: &[CallId],
+) -> Option<Range<usize>> {
     for index in start..messages.len() {
         let Message::Assistant(reply) = &*messages[index] else {
             continue;
         };
         let mut calls: HashSet<_> = reply.tool_calls().map(|call| &call.id).collect();
-        if calls.is_empty() {
+        if calls.is_empty() || protected.iter().any(|id| calls.contains(id)) {
             continue;
         }
         for (result_index, message) in messages.iter().enumerate().skip(index + 1) {

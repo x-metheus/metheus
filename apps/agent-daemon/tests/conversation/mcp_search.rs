@@ -282,6 +282,15 @@ async fn read_only_run_filters_before_ranking_on_refresh_and_offline() {
         assert_eq!(traffic(&peer), [1, 1, 0]);
         call = next;
     }
+    let (call, result) = lookup(
+        &mut provider,
+        call,
+        "unverified",
+        json!({"query":"stock_0", "intent":"load", "target":saved["id"]}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match");
+    assert!(result.get("inputSchema").is_none());
     let (_parent, child) = delegate_inventory(&mut provider, call).await;
     let (child, result) = lookup(
         &mut provider,
@@ -294,6 +303,20 @@ async fn read_only_run_filters_before_ranking_on_refresh_and_offline() {
     .await;
     assert_eq!(result["candidates"][0]["name"], "find_item", "{result}");
     assert_eq!(result["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(traffic(&peer), [1, 1, 0]);
+    let (child, result) = lookup(
+        &mut provider,
+        child,
+        "verified_read",
+        json!({"query":"stock", "intent":"load", "target":saved["id"]}),
+    )
+    .await;
+    assert_eq!(result["status"], "loaded");
+    assert_eq!(result["tool"], "find_item");
+    assert_eq!(
+        result["inputSchema"],
+        serde_json::from_str::<Value>(SCHEMA).unwrap()
+    );
     assert_eq!(traffic(&peer), [1, 1, 0]);
     tool(child, 1, "mcp_call", args(&saved, "stock_0", "bolts")).await;
     let refused = provider.next().await;

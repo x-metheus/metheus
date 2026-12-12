@@ -313,17 +313,22 @@ impl PrepareMemory<'_, '_> {
         let fixed_before_tools = base + historical_reports;
         let live_budget = input.saturating_sub(fixed_before_tools);
         let mut live = live_tokens(history);
+        let mut visibility = visibility.get_mut(turn_entity).ok();
         // Preserve the original request history while an observation or snapshot is pending.
         let compacted = (dispatched_tools && live > live_budget).then(|| {
             let mut projection = history.clone();
-            tool_context::compact(&mut projection, past, live_budget, |id| {
-                sources.committed_message(id).is_some()
-            });
+            tool_context::compact(
+                &mut projection,
+                past,
+                live_budget,
+                protected(visibility.as_deref()),
+                |id| sources.committed_message(id).is_some(),
+            );
             live = live_tokens(&projection);
             projection
         });
         let fixed = fixed_before_tools + live;
-        if let Ok(mut visibility) = visibility.get_mut(turn_entity) {
+        if let Some(visibility) = visibility.as_deref_mut() {
             visibility.budget(input, fixed);
         }
         let deadline = read
@@ -458,6 +463,7 @@ impl PrepareMemory<'_, '_> {
                     prompt,
                     tools.as_deref(),
                     input,
+                    protected(visibility.as_deref()),
                     |id| sources.committed_message(id).is_some(),
                 )
             {
@@ -481,12 +487,17 @@ fn prompt_tokens(prompt: &rig_core::completion::SystemPrompt, tools: Option<&str
     request_tokens((Some(&prompt.text()), tools), &[] as &[Arc<Message>], None)
 }
 
+fn protected(visibility: Option<&Visibility>) -> &[rig_core::message::CallId] {
+    visibility.map_or(&[], |state| &state.schemas)
+}
+
 fn fit_tool_context(
     history: &mut Conversation,
     past: usize,
     prompt: &rig_core::completion::SystemPrompt,
     tools: Option<&str>,
     limit: u64,
+    protected: &[rig_core::message::CallId],
     committed: impl Fn(MessageId) -> bool,
 ) -> bool {
     let fixed = prompt_tokens(prompt, tools)
@@ -496,7 +507,7 @@ fn fit_tool_context(
             .sum::<u64>();
     limit
         .checked_sub(fixed)
-        .is_some_and(|budget| tool_context::compact(history, past, budget, committed))
+        .is_some_and(|budget| tool_context::compact(history, past, budget, protected, committed))
 }
 
 type AdmittedModelCall = (RootCalls, Added<Admitted>);
@@ -512,7 +523,7 @@ fn fit_subagent_tool_context(
             continue;
         }
         let (
-            Ok((turn, visibility)),
+            Ok((turn, mut visibility)),
             ModelRequest {
                 request,
                 prompt: Some(prompt),
@@ -529,7 +540,7 @@ fn fit_subagent_tool_context(
         let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
             serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
         });
-        if let Some(mut visibility) = visibility {
+        if let Some(visibility) = visibility.as_deref_mut() {
             let fixed = prompt_tokens(prompt, tools.as_deref())
                 + history.messages().iter().map(message_tokens).sum::<u64>();
             visibility.budget(limit, fixed);
@@ -538,7 +549,15 @@ fn fit_subagent_tool_context(
             continue;
         }
         Arc::make_mut(request).max_tokens = Some(reserve);
-        if !fit_tool_context(history, past, prompt, tools.as_deref(), limit, |_| false) {
+        if !fit_tool_context(
+            history,
+            past,
+            prompt,
+            tools.as_deref(),
+            limit,
+            protected(visibility.as_deref()),
+            |_| false,
+        ) {
             refuse_context(
                 &mut commands,
                 entity,

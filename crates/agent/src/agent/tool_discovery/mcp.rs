@@ -66,6 +66,17 @@ impl<'a> Entry<'a> {
         uuid::Uuid::try_parse(target).is_ok_and(|id| id == self.app.id || id == self.app.connection)
     }
 
+    pub(super) fn definition(&self, directory: &Directory) -> Option<Value> {
+        let tool = self.tool?;
+        let schema = directory.input_schema(self.app.connection, &tool.name)?;
+        Some(json!({
+            "status":"loaded", "source":"mcp", "target":self.target,
+            "app":self.app.id, "connection":self.app.connection, "tool":tool.name,
+            "inputSchema":schema,
+            "hint":"Use mcp_call with app, connection, tool and arguments matching inputSchema. Pass the account exactly as the user named it."
+        }))
+    }
+
     pub(super) fn describe(&self, result: &mut Value) {
         let app = self.app;
         result["app"] = json!(app.id);
@@ -122,7 +133,7 @@ pub(super) fn search(
     let scope = scopes.for_call(called.call, agent);
     let query = called.args.clone();
     let mode = scope.map(|s| s.mode).unwrap_or_default();
-    let target = query.discover().then(|| {
+    let target = query.targeted().then(|| {
         let source = owning_bot(agent, &owners).and_then(|bot| {
             scopes.approval_source(called.call, agent, bot, sources.get(called.call).ok())
         });
@@ -138,7 +149,16 @@ pub(super) fn search(
         if let Some((target, account, source)) = target {
             let id = target
                 .as_deref()
-                .and_then(|id| uuid::Uuid::try_parse(id).ok())
+                .and_then(|target| {
+                    let id = match target.split_once(':') {
+                        Some((id, tool)) => {
+                            uuid::Uuid::try_parse(tool).ok()?;
+                            id
+                        }
+                        None => target,
+                    };
+                    uuid::Uuid::try_parse(id).ok()
+                })
                 .ok_or(DiscoveryError::Unavailable)?;
             registry
                 .discover_directory(id, account.as_deref(), source, mode)
@@ -168,12 +188,12 @@ pub(super) fn search(
 
 pub(super) fn searched(
     ready: On<Add<Done<Lookup>>>,
-    lookups: Query<&Done<Lookup>, Without<Outcome>>,
+    lookups: Query<(&Done<Lookup>, &ToolRequest), Without<Outcome>>,
     mut commands: Commands,
     scopes: ExecutionScopes,
     mut discovery: Discovery,
 ) {
-    let Ok(Done(lookup)) = lookups.get(ready.entity) else {
+    let Ok((Done(lookup), request)) = lookups.get(ready.entity) else {
         return;
     };
     commands.entity(ready.entity).remove::<Done<Lookup>>();
@@ -187,11 +207,11 @@ pub(super) fn searched(
             }
             let eligible =
                 access.allows(CALL) && state.eligible.iter().any(|d| d.native.name == CALL);
-            if lookup.query.discover() && !eligible {
+            if lookup.query.targeted() && !eligible {
                 return Outcome::refused("MCP discovery unavailable.");
             }
             let result = match &lookup.directory {
-                Ok(directory) => state.search(&lookup.query, access, history, eligible.then_some(directory)),
+                Ok(directory) => state.search(&lookup.query, access, history, eligible.then_some((directory, &request.call.id))),
                 Err(DiscoveryError::Ambiguous) => json!({"status":"ambiguous", "hint":"Ask the user which account or workspace to use."}),
                 Err(DiscoveryError::Unavailable) => json!({"status":"unavailable", "hint":"Check the target ID and reconnect the requested account."}),
                 Err(DiscoveryError::Changed) => json!({"status":"changed", "hint":"MCP connections changed. Search again."}),

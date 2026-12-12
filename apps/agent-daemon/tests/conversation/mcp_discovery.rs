@@ -32,9 +32,252 @@ async fn a_list_change_during_discovery_rejects_the_response_and_clears_the_inde
     daemon.stop().await;
 }
 
+#[tokio::test]
+async fn loads_only_one_of_fifty_schemas_then_calls_with_live_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::with_pages("inventory_27", ToolPages::Catalog(50)).await;
+    let unrelated = Mcp::start("unrelated").await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let mut draft = peer.draft();
+    draft["permission"] = json!("always_allow");
+    let saved = app(&daemon, Method::POST, "", Some(draft)).await;
+    let mut other = unrelated.draft();
+    other["name"] = json!("Unrelated");
+    app(&daemon, Method::POST, "", Some(other)).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send_text(
+        &daemon,
+        bot_id(&bot),
+        SETTINGS_TOKEN,
+        "Find bolts in Warehouse A.",
+    )
+    .await;
+    let first = provider.next().await;
+    let initial = first.body["tools"].clone();
+    let check = |call: &ProviderCall, schemas| {
+        let body = call.body.to_string();
+        assert!(!body.contains(CREDENTIAL));
+        assert!(!body.contains(SESSION_PREFIX));
+        assert_eq!(body.matches("private-schema-").count(), schemas);
+        assert_eq!(body.matches("private-schema-27").count(), schemas);
+        assert_eq!(call.body["tools"], initial);
+        assert!(!initial.to_string().contains("inventory_"));
+        assert_eq!(unrelated.state.requests.load(Ordering::SeqCst), 0);
+    };
+    check(&first, 0);
+    let (next, result) = search(
+        &mut provider,
+        first,
+        "load",
+        json!({"intent":"load", "target":saved["id"], "query":"inventory_27"}),
+    )
+    .await;
+    assert_eq!(result["status"], "loaded", "{result}");
+    assert_eq!(
+        result["inputSchema"],
+        json!({"type":"object", "description":"private-schema-27"})
+    );
+    assert_eq!(result["tool"], "inventory_27");
+    assert_eq!(result["app"], saved["id"]);
+    assert!(result["hint"].as_str().unwrap().contains("mcp_call"));
+    assert_eq!(traffic(&peer), [1, 1, 0]);
+    check(&next, 1);
+    next.tools(&[(
+        "invoke",
+        "mcp_call",
+        json!({"app":result["app"], "connection":result["connection"], "tool":result["tool"],
+            "account":"Warehouse A", "arguments":{"item":"bolts"}}),
+    )])
+    .await;
+    let done = provider.next().await;
+    check(&done, 1);
+    assert!(latest_result(&done).contains("fixture done"));
+    assert_eq!(traffic(&peer), [1, 3, 1]);
+    chat_reply(done, &mut stream, "Found bolts.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_loaded_action_cannot_use_approval_for_an_obsolete_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let mut draft = peer.draft();
+    draft["permission"] = json!("requires_approval");
+    let saved = app(&daemon, Method::POST, "", Some(draft)).await;
+    let client = http_client();
+    let responder = pair(&daemon, &client, "Approver").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut stream = send(&daemon, id, SETTINGS_TOKEN).await;
+    let first = provider.next().await;
+    let (next, result) = search(
+        &mut provider,
+        first,
+        "select",
+        json!({"query":"change_item", "intent":"load", "target":saved["id"]}),
+    )
+    .await;
+    assert_eq!(result["status"], "loaded");
+    tool(next, 1, "mcp_call", args(&saved, "change_item", "bolts")).await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(traffic(&peer), [1, 2, 0]);
+    peer.state.schema_padding.store(100, Ordering::SeqCst);
+    assert_eq!(
+        answer(&daemon, id, &pending, &responder).await,
+        StatusCode::ACCEPTED
+    );
+    let refused = provider.next().await;
+    assert!(latest_result(&refused).contains("changed"));
+    assert_eq!(traffic(&peer), [1, 3, 0]);
+    chat_reply(refused, &mut stream, "Definition changed.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn the_first_schema_survives_pressure_from_a_parallel_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::start("find_item").await;
+    peer.state.schema_padding.store(2400, Ordering::SeqCst);
+    let (daemon, workspace) = host_tools::start_for_model(dir.path(), &provider, "gpt-4-32k").await;
+    let dense = format!("{}\n", "🫠".repeat(500));
+    std::fs::write(workspace.join("dense.txt"), dense.repeat(16)).unwrap();
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+    let load = json!({"query":"find_item", "intent":"load", "target":saved["id"]});
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("schema", "tool_search", load),
+            ("dense", "read", json!({"path":"dense.txt"})),
+        ])
+        .await;
+    let next = provider.next().await;
+    let result = |id: &str| {
+        next.chat_messages()
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(result("dense").contains("Tool result truncated"));
+    let loaded: Value = serde_json::from_str(result("schema")).unwrap();
+    assert_eq!(loaded["inputSchema"]["description"], "x".repeat(2400));
+    chat_reply(next, &mut stream, "Done.").await;
+    daemon.stop().await;
+}
+
 fn page(name: &str) -> Value {
     json!({"resultType":"complete", "ttlMs":60000, "cacheScope":"private",
         "tools":[{"name":name, "inputSchema":{"type":"object", "description":"schema-marker"}}]})
+}
+
+#[tokio::test]
+async fn explicit_load_reuses_a_fresh_selection_and_charges_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let mut catalog = page("find_item");
+    let mut other = page("change_item")["tools"][0].take();
+    other["inputSchema"]["description"] = json!("z".repeat(8000));
+    catalog["tools"].as_array_mut().unwrap().push(other);
+    let peer = Mcp::with_pages(
+        "find_item",
+        ToolPages::Script {
+            modern: true,
+            pages: vec![catalog],
+        },
+    )
+    .await;
+    let (daemon, _) = host_tools::start_for_model(dir.path(), &provider, "gpt-4-32k").await;
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+    let mut call = provider.next().await;
+    let target = &saved["id"];
+    let mut selected = Value::Null;
+    for (id, query, status, schema_count) in [
+        ("browse", "find_item", "summaries", 0),
+        ("oversized", "change_item", "budget_exhausted", 0),
+        ("load", "", "loaded", 1),
+        ("again", "find_item", "already_loaded", 1),
+    ] {
+        let intent = if id == "browse" { "discover" } else { "load" };
+        let target = if id == "load" { &selected } else { target };
+        let (next, result) = search(
+            &mut provider,
+            call,
+            id,
+            json!({"query":query,"intent":intent,"target":target}),
+        )
+        .await;
+        assert_eq!(result["status"], status, "{id} {result}");
+        if id == "browse" {
+            selected = result["candidates"][0]["target"].clone();
+            peer.state.unavailable.store(true, Ordering::SeqCst);
+        }
+        let body = next.body.to_string();
+        assert_eq!(body.matches("schema-marker").count(), schema_count);
+        assert!(!body.contains("zzzzzzzz"));
+        assert_eq!(traffic(&peer), [1, 1, 0]);
+        call = next;
+    }
+    chat_reply(call, &mut stream, "Done.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn load_rechecks_ambiguity_and_refuses_failed_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let mut stale = page("old_stock");
+    stale["ttlMs"] = json!(0);
+    let mut ambiguous = stale.clone();
+    ambiguous["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(page("new_stock")["tools"][0].take());
+    let mut partial = stale.clone();
+    partial["nextCursor"] = json!("more");
+    let peer = Mcp::with_pages(
+        "old_stock",
+        ToolPages::Script {
+            modern: true,
+            pages: vec![stale, ambiguous, partial, Value::Null],
+        },
+    )
+    .await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+    let mut call = provider.next().await;
+    for (id, intent, query, status, pages) in [
+        ("index", "discover", "stock", "summaries", 1),
+        ("collision", "load", "stock", "ambiguous", 2),
+        ("failed", "load", "old_stock", "unavailable", 4),
+    ] {
+        let (next, result) = search(
+            &mut provider,
+            call,
+            id,
+            json!({"query":query, "target":saved["id"], "intent":intent}),
+        )
+        .await;
+        assert_eq!(result["status"], status, "{id} {result}");
+        assert!(!next.body.to_string().contains("schema-marker"));
+        assert_eq!(traffic(&peer), [1, pages, 0]);
+        call = next;
+    }
+    chat_reply(call, &mut stream, "Done.").await;
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -228,6 +471,18 @@ async fn discovers_only_the_selected_connection_and_reuses_its_legacy_session() 
         (
             "missing",
             json!({"query":"", "target":saved["id"], "intent":"discover", "account":"Warehouse B"}),
+            "unavailable",
+            0,
+        ),
+        (
+            "local_load",
+            json!({"query":"find_item", "target":saved["id"], "intent":"load", "summaries_only":true}),
+            "unindexed",
+            0,
+        ),
+        (
+            "unavailable_load",
+            json!({"query":"find_item", "target":saved["id"], "intent":"load", "account":"Warehouse B"}),
             "unavailable",
             0,
         ),

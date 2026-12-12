@@ -115,6 +115,7 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
         !matches!(
             *name,
             DISCOVER_TOOL
+                | "mcp_register"
                 | "web_fetch"
                 | "web_search"
                 | "http_request"
@@ -134,6 +135,19 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
     expected.push("tool_search");
     if matches!(connection, Connection::Inventory) {
         expected.extend(["mcp_call", "mcp_list"]);
+        for name in ["mcp_call", "mcp_list"] {
+            let definition = tool_definition(call, name).unwrap();
+            assert!(
+                definition["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tool_search")
+            );
+            eprintln!(
+                "{api:?} {name} definition bytes {}",
+                definition.to_string().len()
+            );
+        }
     }
     expected.sort_unstable();
     assert_eq!(native_names(call), expected);

@@ -13,7 +13,6 @@ enum Scope {
 enum Loading {
     Core,
     Deferred,
-    Legacy,
 }
 
 #[derive(Clone, Copy)]
@@ -51,12 +50,6 @@ impl Native {
 
     pub(in crate::agent) fn core(mut self) -> Self {
         self.loading = Loading::Core;
-        self
-    }
-
-    /// Keep unmigrated tools available while their request cost is evaluated.
-    pub(in crate::agent) fn legacy(mut self) -> Self {
-        self.loading = Loading::Legacy;
         self
     }
 
