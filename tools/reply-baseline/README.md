@@ -59,6 +59,17 @@ The pinned #369 run and `5f6d711d` used the same 22 initially visible tools. The
 
 Generated IDs and timestamps can shift token counts between runs. For #362 and #364, the measured initial cost of exposing `card_components` is 64 tokens before any retrieval. Both replays leave Core Tool policy unchanged. They provide no estimate of how often a model would choose to discover or call the tool.
 
+### Integration replay after #381
+
+The same `--lookup-costs` command at `26b7662494df806aa1c2653d4d12877fcf59604a` includes the generation guidance, on-demand examples, item actions, revision checks and withdrawals. The following comparison uses the recorded `baseline.json` values at `9dcb80b7` and one scripted replay at `26b76624`. Counts are estimated tokens across all requests for each task.
+
+| Scenario | Baseline input | Candidate input | Baseline output | Candidate output | Requests on each revision |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `channels` | 7,850 | 7,841 | 43 | 43 | 2 |
+| `read-only-trend` | 15,511 | 13,387 | 75 | 114 | 3 |
+
+The initial system messages grew from 466 to 533 tokens while the visible tool definitions fell from 3,310 to 3,241. The small difference on `channels` is within ordinary variation from generated identifiers. The native question required no catalog lookup. The Table response cost 678 tokens including the row action schema, up from the earlier 605 and below the original 1,605. Its contents appear in both continuation requests. The bound Table requires more output tokens. Neither scenario used Tool Discovery. No model chose the route, so the results cannot establish routing quality, latency or billed savings.
+
 ## Offline worksheets for #390
 
 **Live evaluation is pending.** `trials.py` uses the Python standard library. It prepares blank rows and checks manually recorded observations. It makes no calls, reads no account settings and authorizes no spending. The scripted report supplies only the pinned revision and workload digest. #365 is still pending.

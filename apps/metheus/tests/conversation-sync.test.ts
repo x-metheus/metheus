@@ -1784,6 +1784,11 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await render();
       expect(before!.querySelectorAll('[data-slot="alert"]')).toHaveLength(0);
       expect(button("Refresh").disabled).toBe(false);
+      // A later revision can offer a repeatable rule without reopening a settled key.
+      if (latest.kind === "message") delete latest.cardStates![1]!.repeatRequestId;
+      reconcileConversationSnapshot(feed, snapshot);
+      await render();
+      expect(button("Refresh")?.disabled ?? true).toBe(true);
       return;
     }
     if (vector.name === "chart only") {

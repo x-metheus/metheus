@@ -47,12 +47,20 @@ function closes(message: AgentMessage, input: CardResponseInput, rule: Rule | un
     responseKey(response, rule) === submissionId(input, rule);
 }
 
+// A refreshed rule cannot reopen an already settled decision. Only the daemon
+// can mark a stored receipt as repeatable.
+function available(outcome: CardOutcome, rule?: Rule, state?: CardState) {
+  if (outcome === "pending") return true;
+  if (outcome === "skipped" || rule?.lifetime !== "repeatable") return false;
+  return !state || state.outcome === "pending" || Boolean(state.repeatRequestId);
+}
+
 export function submissionKey(feed: ConversationFeed, input: CardResponseInput) {
   const rule = ruleFor(feed, input);
   if (input.action && !rule) return;
   const id = submissionId(input, rule);
   const state = feed.cardOutcomes.get(input.card.messageId)?.find(state => key(state.cardId, state.groupId, state.itemKey) === id);
-  if (state && (state.outcome === "skipped" || (state.outcome !== "pending" && rule?.lifetime !== "repeatable"))) return;
+  if (state && !available(state.outcome, rule, state)) return;
   for (const message of feed.messages.values()) {
     // The originating message predates requests introduced by a later refresh.
     if (state && input.action && !message.cardResponse) continue;
@@ -132,19 +140,19 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
     const surface = !saved ? readCardSurface(card) : undefined;
     const graph = surface && buildCardGraph(surface.components, surface.dataModel);
     for (const rule of card.responses ?? []) {
-      const { groupId, componentId, lifetime, blocking } = rule;
+      const { groupId, componentId, blocking } = rule;
       const placement = graph?.placements.get(componentId);
-      const keys = saved ? saved.filter(state => state.groupId === groupId).map(state => state.itemKey)
-        : placement?.outside ? [undefined] : placement?.template?.keys ?? [];
-      for (const keyValue of keys) {
-        const itemKey = scope(rule, keyValue);
+      const records = saved ? saved.filter(state => state.groupId === groupId)
+        : (placement?.outside ? [undefined] : placement?.template?.keys ?? []).map(itemKey => ({ itemKey }));
+      for (const record of records) {
+        const itemKey = scope(rule, record.itemKey);
         const group = decisionKey(rule, itemKey);
         if (decisions.has(group)) continue;
         const id = key(card.id, groupId, itemKey);
         const submission = feed.cardSubmissions.get(id);
         const result = outcome(groupId, blocking, itemKey);
         decisions.set(group, {
-          outcome: result, available: result === "pending" || (result !== "skipped" && lifetime === "repeatable"), blocking,
+          outcome: result, available: available(result, rule, "outcome" in record ? record : undefined), blocking,
           attempt: submission?.request, submitting: Boolean(submission?.submitting), feedback: feed.cardResponseFeedback.get(id),
         });
       }
