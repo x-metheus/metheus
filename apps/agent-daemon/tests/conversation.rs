@@ -209,7 +209,10 @@ impl Daemon {
     }
 
     async fn read(&self, client: &Client, bot: &str) -> Value {
-        let snapshot = self.snapshot(client, bot).await;
+        Self::conversation_from_snapshot(&self.snapshot(client, bot).await)
+    }
+
+    fn conversation_from_snapshot(snapshot: &Value) -> Value {
         let messages: Vec<_> = snapshot["items"]
             .as_array()
             .expect("Conversation Snapshot items")
