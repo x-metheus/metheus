@@ -1240,6 +1240,18 @@ async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_r
             recall.expect("fragment").await;
             recall.expect("committed").await;
         }
+        if after == "single_use_per_item" {
+            let mut missing = retry_build(&committed, 2);
+            missing["action"]["action"]["metadata"]["extensions"]["metheus"]
+                .as_object_mut()
+                .unwrap()
+                .remove("itemKey");
+            let rejected = submit(&laptop, &missing).await.unwrap();
+            assert_eq!(
+                rejected.json::<Value>().await.unwrap()["code"],
+                "card_item_unavailable"
+            );
+        }
         let new = accepted(submit(&laptop, &retry_build(&committed, 2)).await.unwrap()).await;
         let call = provider.next().await;
         assert_delivered(&call, &new);

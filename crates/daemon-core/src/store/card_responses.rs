@@ -216,41 +216,43 @@ pub(super) fn resolve(
         };
     }
     // The committed button selects the decision. A client cannot nominate another group.
-    let rule = match &mut card {
+    let (rule, request_key) = match &card {
         CardPart::Withdrawn { .. } => return Ok(Err(Rejection::Closed)),
-        CardPart::Question { .. } => None,
-        card @ CardPart::BotCard { .. } if !card.is_interactive() => {
-            return Ok(Err(Rejection::NotFound));
-        }
+        CardPart::Question { .. } => (None, String::new()),
         CardPart::BotCard { responses, .. } => {
-            let component = submitted
-                .action
-                .as_deref()
-                .map(actions::ActionSubmission::component_id);
-            let Some(index) = responses
+            let offered = card.requests();
+            if offered.is_empty() {
+                return Ok(Err(Rejection::NotFound));
+            }
+            let action = submitted.action.as_deref();
+            let component = action.map(actions::ActionSubmission::component_id);
+            let Some(rule) = responses
                 .iter()
-                .position(|rule| Some(rule.component_id.as_str()) == component)
+                .find(|rule| Some(rule.component_id.as_str()) == component)
             else {
                 return Ok(Err(Rejection::InvalidSelection(ValidationError::new(
                     Problem::CardActionUnavailable,
                     "Provide the action offered by the Bot Card.",
                 ))));
             };
-            Some(responses.swap_remove(index))
+            // A single-use alternative may select a row while settling the whole
+            // group. Missing keys on keyed groups must never select an old receipt.
+            let key = match rule.lifetime {
+                ActionLifetime::SingleUse => None,
+                _ => action.and_then(actions::ActionSubmission::item_key),
+            };
+            let Some(request) = offered.iter().find(|request| {
+                request.group_id == rule.group_id
+                    && (!request.item_key.is_empty()).then_some(request.item_key) == key
+            }) else {
+                return Ok(Err(
+                    Rejection::InvalidSelection(actions::unavailable_item()),
+                ));
+            };
+            (Some(rule.clone()), request.item_key.to_owned())
         }
     };
     // Admission serializes this check with settling the selected request and recording work.
-    // Single-use groups share the empty scope even when a keyed button is chosen.
-    let request_key = match &rule {
-        None => "",
-        Some(rule) if rule.lifetime == ActionLifetime::SingleUse => "",
-        Some(_) => submitted
-            .action
-            .as_deref()
-            .and_then(actions::ActionSubmission::item_key)
-            .unwrap_or_default(),
-    }
-    .to_owned();
     let available: Option<bool> = db
         .prepare_cached(
             "SELECT skipped = 0 AND (response_id IS NULL OR repeatable = 1)
