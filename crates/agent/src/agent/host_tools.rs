@@ -21,6 +21,12 @@ pub(super) use files::FileCall;
 #[derive(Debug, Resource)]
 pub(super) struct WorkspaceRoot(pub(super) PathBuf);
 
+impl WorkspaceRoot {
+    pub(super) fn available(&self) -> bool {
+        self.0.is_dir() && self.0.canonicalize().is_ok_and(|root| root == self.0)
+    }
+}
+
 #[derive(Resource)]
 pub(super) struct HostCredentialFiles(pub(super) CredentialFiles);
 
@@ -46,16 +52,16 @@ pub(super) fn register(
         .add_tool_per_call(files::Write(files), ToolOptions::default())
         .add_tool_per_call(shell::HostShell::default(), ToolOptions::default());
     Native::shared(READ, "Read a workspace file")
-        .legacy()
+        .aliases(&["file contents", "读取文件", "查看文件"])
         .register(app);
     Native::shared(EDIT, "Edit a workspace file")
-        .legacy()
+        .aliases(&["replace text", "修改文件", "编辑文件"])
         .register(app);
     Native::shared(WRITE, "Write a workspace file")
-        .legacy()
+        .aliases(&["create file", "写入文件", "创建文件"])
         .register(app);
     Native::shared(SHELL, "Run a workspace shell command")
-        .legacy()
+        .aliases(&["run command", "执行命令", "终端"])
         .register(app);
 }
 

@@ -111,6 +111,12 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
         "{api:?} {connection:?} bytes [tools, system, combined] {current:?}, delta {delta:+?}"
     );
     let mut expected = BASELINE_TOOLS.to_vec();
+    expected.retain(|name| {
+        !matches!(
+            *name,
+            "web_fetch" | "web_search" | "http_request" | "vault_list" | "request_credential"
+        )
+    });
     expected.push("tool_search");
     if matches!(connection, Connection::Inventory) {
         expected.extend(["mcp_call", "mcp_list"]);

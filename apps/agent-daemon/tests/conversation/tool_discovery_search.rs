@@ -1,5 +1,7 @@
 //! Check recall and ordering independently of whether the Agent may load a result.
 
+#[path = "tool_discovery_search/external.rs"]
+pub(crate) mod external;
 #[path = "tool_discovery_search/fixtures.rs"]
 mod fixtures;
 
@@ -15,7 +17,7 @@ async fn labeled_queries_find_the_eligible_builtin_in_the_first_five() {
     let dir = tempfile::tempdir().unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(
+    let daemon = web_search::configured(
         &dir.path().join("search/.metheus/metheus.sqlite3"),
         &provider,
     )
@@ -72,7 +74,7 @@ async fn a_more_specific_mention_outranks_history_but_cannot_settle_a_collision(
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = dir.path().join("collision/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Find a page.").await);
     let call = provider.next().await;
@@ -100,7 +102,7 @@ async fn the_ninth_distinct_load_evicts_the_oldest_preference() {
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = dir.path().join("capacity/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(
         daemon
@@ -136,7 +138,7 @@ async fn only_successful_loads_break_ties_without_selecting_or_restoring_visibil
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = dir.path().join("history/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Find the web tools.").await);
@@ -185,7 +187,7 @@ async fn only_successful_loads_break_ties_without_selecting_or_restoring_visibil
     chat_reply(call, &mut stream, "There are two web tools.").await;
     daemon.stop().await;
 
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = web_search::configured(&db, &provider).await;
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Find them again.").await);
     let call = provider.next().await;
     let call = web_choices(&mut provider, call, "restart", "web_fetch").await;
@@ -199,7 +201,7 @@ async fn cancelling_and_disposing_a_bot_leaves_other_agents_independent() {
     let client = http_client();
     let mut provider = Provider::start().await;
     let db = dir.path().join("disposal/.metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = web_search::configured(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Find tools.").await);

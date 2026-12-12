@@ -280,6 +280,7 @@ impl Drop for ActiveExecution {
 struct Database {
     connection: Connection,
     settings: Settings,
+    web_search_configured: bool,
     active_executions: Arc<AtomicUsize>,
     pending_approvals: HashMap<Uuid, approvals::Pending>,
     pending_credential_requests: HashMap<Uuid, credential_requests::Pending>,
@@ -359,6 +360,7 @@ impl Store {
         let live = events::LiveReplies::load(&connection).context("load Bots for live replies")?;
         Ok(Self {
             db: Arc::new(Mutex::new(Database {
+                web_search_configured: web_search::configured(&connection),
                 connection,
                 settings,
                 active_executions: Arc::default(),

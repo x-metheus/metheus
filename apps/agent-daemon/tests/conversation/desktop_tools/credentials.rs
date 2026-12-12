@@ -163,7 +163,13 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let mut desktop = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
     let session = desktop.expect("ready").await["session"].clone();
     let mut reply = ReplyStream::new(send().await.unwrap());
-    tool(provider.next().await, 2, "desktop_shell", args.clone()).await;
+    let call = provider.next().await;
+    let call = load(&mut provider, call, "desktop_shell").await;
+    assert!(!latest_result(&call).contains(handle));
+    for private in [SAMPLE, ROTATED, NATIVE] {
+        assert!(!call.body.to_string().contains(private));
+    }
+    tool(call, 2, "desktop_shell", args.clone()).await;
     let denied = desktop.expect("request").await;
     assert_proposal(&denied);
     for (token, proof) in [
@@ -352,7 +358,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
 
 #[tokio::test]
 async fn desktop_scheduled_credentials_fail_actionably_without_a_native_request() {
-    use crate::scheduled_tasks::{chat_tool, tool_definition, wait_for_failures};
+    use crate::scheduled_tasks::{chat_tool, wait_for_failures};
 
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -420,10 +426,7 @@ async fn desktop_scheduled_credentials_fail_actionably_without_a_native_request(
             StatusCode::ACCEPTED
         );
         let call = provider.next().await;
-        assert_eq!(
-            tool_definition(&call, "desktop_shell").is_some(),
-            mode == "normal"
-        );
+        let call = unavailable(&mut provider, call, "desktop_shell").await;
         tool(
             call,
             1,

@@ -8,6 +8,7 @@ use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
+use super::tool_discovery_search::external::load;
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, daemon_home,
     http_client, provision_settings, put_settings, settings_command, timeline_items,
@@ -1204,13 +1205,9 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
     let client = http_client();
     let bot = create_bot(&daemon, &client).await;
     let mut reply = send(&daemon, &client, &bot, "Update the calibration samples.").await;
-    let first = provider.next().await;
-    let offered = first.body["tools"].as_array().unwrap();
+    let mut first = provider.next().await;
     for name in TOOLS {
-        assert!(
-            offered.iter().any(|tool| tool["function"]["name"] == name),
-            "missing {name}"
-        );
+        first = load(&mut provider, first, name).await;
     }
 
     tool(first, 1, "read", json!({"path": "sample.txt"})).await;
@@ -1367,13 +1364,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
         "claude-haiku-4-5",
         super::ANTHROPIC_KEY,
     );
-    assert!(
-        call.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "read")
-    );
+    assert!(super::scheduled_tasks::tool_definition(&call, "read").is_none());
     for event in [
         json!({"type": "message_start", "message": {"id": "msg_fixture", "type": "message", "role": "assistant", "model": "claude-haiku-4-5", "content": [], "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 3, "output_tokens": 1}}}),
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_fixture_read", "name": "read", "input": {}}}),

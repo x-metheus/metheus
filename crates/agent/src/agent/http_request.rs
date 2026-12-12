@@ -112,8 +112,8 @@ struct RequestArgs {
 }
 
 pub(super) fn register_list(app: &mut App) {
-    super::tool_discovery::Native::shared(LIST, "List vault credentials")
-        .legacy()
+    super::tool_discovery::Native::shared(LIST, "List saved Credential Vault entries")
+        .aliases(&["saved credentials", "凭据库", "已保存的凭据"])
         .register(app);
     app.add_open_tool(
         LIST,
@@ -124,8 +124,8 @@ pub(super) fn register_list(app: &mut App) {
 }
 
 pub(crate) fn register(app: &mut App) {
-    super::tool_discovery::Native::shared(REQUEST, "Send an HTTP request")
-        .legacy()
+    super::tool_discovery::Native::shared(REQUEST, "Send an authenticated HTTP request")
+        .aliases(&["call API", "调用接口", "发送请求", "HTTP 请求"])
         .register(app);
     app.add_systems(AgentPass, declare_reads.in_set(PrepareSystems::Edit))
         .add_open_tool(

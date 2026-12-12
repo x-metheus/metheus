@@ -8,6 +8,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::host_tools::{latest_result, start, start_for_model, tool};
+use super::tool_discovery_search::{
+    check_recall,
+    external::{load, unavailable},
+};
 use super::{Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client};
 
 async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
@@ -174,13 +178,22 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             .unwrap(),
     );
     let first = provider.next().await;
-    assert!(
-        first.body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["function"]["name"] == "desktop_write")
-    );
+    let first = check_recall(
+        &mut provider,
+        first,
+        &[
+            ("en_desktop_read", "Read desktop file", "desktop_read"),
+            ("zh_desktop_read", "请读取电脑文件", "desktop_read"),
+            ("en_desktop_edit", "Edit desktop file", "desktop_edit"),
+            ("zh_desktop_edit", "帮我修改电脑文件", "desktop_edit"),
+            ("en_desktop_write", "Write desktop file", "desktop_write"),
+            ("zh_desktop_write", "请写入电脑文件", "desktop_write"),
+            ("en_desktop_shell", "Run desktop command", "desktop_shell"),
+            ("zh_desktop_shell", "请在电脑上执行命令", "desktop_shell"),
+        ],
+    )
+    .await;
+    let first = load(&mut provider, first, "desktop_write").await;
     tool(
         first,
         1,
@@ -228,6 +241,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     assert!(!mac_files.join("denied.txt").exists());
     assert!(!windows_files.join("denied.txt").exists());
 
+    let call = load(&mut provider, call, "desktop_read").await;
     tool(
         call,
         2,
@@ -338,7 +352,9 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let text = "Write Documents/sample.txt on Mac mini.";
     let arguments = json!({"device":"Mac mini", "path":"Documents/sample.txt", "content":"must stay on desktop"});
     let mut reply = ReplyStream::new(send(text).await.unwrap());
-    tool(provider.next().await, 4, "desktop_write", arguments.clone()).await;
+    let call = provider.next().await;
+    let call = load(&mut provider, call, "desktop_write").await;
+    tool(call, 4, "desktop_write", arguments.clone()).await;
     let request = desktop.expect("request").await;
     let pending = format!("{url}/{session}/{}", request["id"].as_str().unwrap());
     assert_eq!(
@@ -355,6 +371,9 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     drop(desktop);
     let call = provider.next().await;
     assert!(latest_result(&call).contains("outcome_unknown"));
+    assert!(crate::scheduled_tasks::tool_definition(&call, "desktop_write").is_none());
+    let call = unavailable(&mut provider, call, "desktop_write").await;
+    let call = unavailable(&mut provider, call, "write").await;
     tool(
         call,
         5,
@@ -632,6 +651,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     let first = provider.next().await;
     let model_input = first.body.to_string();
     assert!(model_input.contains("macos") && model_input.contains("windows"));
+    let first = unavailable(&mut provider, first, "desktop_read").await;
     tool(
         first,
         1,
@@ -792,13 +812,8 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
                 .unwrap(),
         );
         let call = provider.next().await;
-        let tools = call.body["tools"].as_array().unwrap();
-        for name in ["read", "desktop_read"] {
-            assert!(
-                tools.iter().any(|tool| tool["function"]["name"] == name),
-                "{text}: {name} is missing"
-            );
-        }
+        let call = unavailable(&mut provider, call, "desktop_read").await;
+        let call = load(&mut provider, call, "read").await;
         tool(
             call,
             20,
@@ -926,14 +941,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
     ] {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
         let call = provider.next().await;
-        assert!(
-            call.body["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["function"]["name"] == "read"),
-            "the scripted model can select the enabled host read"
-        );
+        let call = unavailable(&mut provider, call, "read").await;
         tool(call, 1, "read", json!({"path": CONTRACT})).await;
         let call = provider.next().await;
         let result = latest_result(&call);
@@ -1040,7 +1048,9 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
         let mut selected = arguments.clone();
         selected["device"] = json!(selector);
-        tool(provider.next().await, 2, desktop_tool, selected).await;
+        let call = provider.next().await;
+        let call = load(&mut provider, call, desktop_tool).await;
+        tool(call, 2, desktop_tool, selected).await;
         let request = peer.expect("request").await;
         assert_eq!(request["name"], native_tool, "{text}");
         assert_eq!(&request["arguments"], arguments, "{text}");
