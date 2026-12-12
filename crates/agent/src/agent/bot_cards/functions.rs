@@ -2,7 +2,7 @@
 
 mod interpolation;
 
-use super::{CATALOG, DataScope, check_schema};
+use super::{CATALOG, ComponentReference, DataScope, check_schema};
 use serde_json::{Value, json};
 
 pub(super) fn validate(
@@ -10,6 +10,7 @@ pub(super) fn validate(
     relative: bool,
     data: Option<DataScope<'_>>,
     depth: usize,
+    references: &mut ComponentReference,
 ) -> Result<(), String> {
     check_schema(&CATALOG.definitions["FunctionCall"], call)?;
     let name = call["@call"].as_str().ok_or("Invalid function name.")?;
@@ -57,7 +58,7 @@ pub(super) fn validate(
         let template = template.as_str()
             .or_else(|| data?.pointer(template["@path"].as_str()?)?.as_str())
             .ok_or("formatString requires a literal template or a binding to a string in the initial data model.")?;
-        interpolation::validate(template, relative, data, depth)?;
+        interpolation::validate(template, relative, data, depth, references)?;
     }
     Ok(())
 }

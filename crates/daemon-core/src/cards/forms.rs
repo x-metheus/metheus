@@ -15,6 +15,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::RenderError;
 use super::actions::resolve_text;
 use super::graph::{DataScope, Graph};
 use super::response::ValidationError;
@@ -77,6 +78,15 @@ pub fn validate_card(
     data: &Value,
     graph: &Graph<'_>,
 ) -> Result<(), String> {
+    validate_for_rendering(components, data, graph).map_err(|error| error.message)
+}
+
+/// Validate before staging and retain the failing field's catalog name.
+pub fn validate_for_rendering(
+    components: &[BotCardComponent],
+    data: &Value,
+    graph: &Graph<'_>,
+) -> Result<(), RenderError> {
     let mut paths = BTreeSet::new();
     let mut has_fields = false;
     for component in components {
@@ -121,21 +131,29 @@ pub fn validate_card(
             }
             Ok(())
         })();
-        result.map_err(|reason| format!("{:?}: {reason}", component.id.as_str()))?;
+        result.map_err(|reason| {
+            RenderError::for_component(
+                &component.component,
+                format!("{:?}: {reason}", component.id.as_str()),
+            )
+        })?;
     }
     for path in &paths {
         let mut parent = *path;
         while let Some((next, _)) = parent.rsplit_once('/') {
             if paths.contains(next) {
-                return Err(format!(
-                    "Form value bindings cannot overlap ('{next}' and '{path}')."
-                ));
+                return Err(
+                    format!("Form value bindings cannot overlap ('{next}' and '{path}').").into(),
+                );
             }
             parent = next;
         }
     }
     if has_fields && !graph.is_interactive() {
-        return Err("Add a response button to submit the form fields.".into());
+        return Err(RenderError::for_component(
+            "Button",
+            "Add a response button to submit the form fields.",
+        ));
     }
     Ok(())
 }

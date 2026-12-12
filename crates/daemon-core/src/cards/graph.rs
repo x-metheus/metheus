@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use metheus_protocol::bot_card::BotCardComponent;
 use serde_json::Value;
 
+use super::RenderError;
 use super::actions::{is_response_button, resolve_text};
 
 /// Nesting limit for component references and component JSON in the renderer.
@@ -130,6 +131,14 @@ pub struct Graph<'a> {
 
 impl<'a> Graph<'a> {
     pub fn build(components: &'a [BotCardComponent], data: &'a Value) -> Result<Self, String> {
+        Self::for_rendering(components, data).map_err(|error| error.message)
+    }
+
+    /// Retain catalog information for failures detected before staging.
+    pub fn for_rendering(
+        components: &'a [BotCardComponent],
+        data: &'a Value,
+    ) -> Result<Self, RenderError> {
         let mut graph = Self {
             components: HashMap::with_capacity(components.len()),
             templates: HashMap::new(),
@@ -142,20 +151,31 @@ impl<'a> Graph<'a> {
                 let child = children
                     .get("componentId")
                     .and_then(Value::as_str)
-                    .ok_or("A List template needs a component ID.")?;
+                    .ok_or_else(|| {
+                        RenderError::for_component("List", "A List template needs a component ID.")
+                    })?;
                 let path = children
                     .get("path")
                     .and_then(Value::as_str)
                     .filter(|path| !matches!(*path, "" | ".") && valid_pointer(path, true))
-                    .ok_or("A List template needs a valid JSON pointer to an array.")?;
+                    .ok_or_else(|| {
+                        RenderError::for_component(
+                            "List",
+                            "A List template needs a valid JSON pointer to an array.",
+                        )
+                    })?;
                 let items = a2ui_pointer(data, path)
                     .and_then(Value::as_array)
                     .ok_or_else(|| {
-                        format!("List '{id}' template path must resolve to an array.")
+                        RenderError::for_component(
+                            "List",
+                            format!("List '{id}' template path must resolve to an array."),
+                        )
                     })?;
                 if items.len() > MAX_LIST_ITEMS {
-                    return Err(format!(
-                        "List '{id}' may render at most {MAX_LIST_ITEMS} items."
+                    return Err(RenderError::for_component(
+                        "List",
+                        format!("List '{id}' may render at most {MAX_LIST_ITEMS} items."),
                     ));
                 }
                 graph.templates.insert(
@@ -170,15 +190,20 @@ impl<'a> Graph<'a> {
             }
         }
         if !graph.components.contains_key("root") {
-            return Err("A Bot Card must have a component with the ID 'root'.".into());
+            return Err("A Bot Card must have a component with the ID 'root'."
+                .to_owned()
+                .into());
         }
         let root = graph.visit("root", 1, &mut HashSet::new(), &mut HashMap::new())?;
         if root.instances > MAX_RENDERED_COMPONENTS {
             return Err(format!(
                 "A Bot Card may render at most {MAX_RENDERED_COMPONENTS} component instances."
-            ));
+            )
+            .into());
         }
-        graph.place("root", None)?;
+        graph
+            .place("root", None)
+            .map_err(|message| RenderError::for_component("List", message))?;
         if let Some(id) = components
             .iter()
             .map(|component| component.id.as_str())
@@ -186,7 +211,8 @@ impl<'a> Graph<'a> {
         {
             return Err(format!(
                 "Component '{id}' is an orphan. Every component must be reachable from root."
-            ));
+            )
+            .into());
         }
         Ok(graph)
     }

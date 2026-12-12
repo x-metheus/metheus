@@ -1,0 +1,230 @@
+use super::bot_cards::expect_tool_result;
+use super::{Daemon, FULL_CONTEXT_MODEL, Provider, ReplyStream, bot_id, http_client};
+use serde_json::{Value, json};
+
+fn card(text: Value) -> Value {
+    json!({"summary":"Build status", "data":{}, "components":[
+        {"id":"root", "component":"Text", "properties":{"text":text}}
+    ]})
+}
+
+#[tokio::test]
+async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let (daemon, workspace) =
+        super::host_tools::start_for_model(directory.path(), &provider, FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "Record the build. Ask where to deploy it.")
+            .await,
+    );
+    #[cfg(unix)]
+    let append = json!({"command":"printf x >> builds.txt"});
+    #[cfg(windows)]
+    let append = json!({"command":"Add-Content -LiteralPath builds.txt -Value x -NoNewline"});
+    provider
+        .next()
+        .await
+        .tools(&[("write", "shell", append.clone())])
+        .await;
+    let initial = provider.next().await;
+    let log = workspace.join("builds.txt");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "x");
+    let mut invalid = card(json!({"@path":"/status"}));
+    invalid["data"] = json!({"status":"<b>Passed</b>"});
+    initial
+        .tools(&[
+            ("sibling", "show_card", card(json!("Recorded"))),
+            ("bad", "show_card", invalid.clone()),
+        ])
+        .await;
+    let first = provider.next().await;
+    expect_tool_result(&first, "sibling", "staged");
+    expect_tool_result(&first, "bad", "raw HTML");
+    expect_tool_result(&first, "bad", "DynamicString");
+    expect_tool_result(&first, "bad", "2 corrections");
+    assert!(
+        first.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| matches!(
+                tool["function"]["name"].as_str(),
+                Some("show_card" | "card_components" | "ask_question")
+            ))
+    );
+    first
+        .tools(&[
+            ("repeat", "shell", append.clone()),
+            (
+                "malformed",
+                "show_card",
+                json!({"components":[], "summary":"Missing data"}),
+            ),
+        ])
+        .await;
+    let second = provider.next().await;
+    expect_tool_result(&second, "malformed", "data");
+    expect_tool_result(&second, "malformed", "1 correction");
+    second.tools(&[("last", "show_card", invalid)]).await;
+    let fallback = provider.next().await;
+    expect_tool_result(&fallback, "last", "Markdown");
+    expect_tool_result(&fallback, "last", "question");
+    assert_eq!(fallback.body["tool_choice"], "none");
+    assert!(
+        fallback.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["function"]["name"] == "card_components")
+    );
+    // Ignore the tool list deliberately. No fourth generation or repeated work may run.
+    fallback
+        .tools(&[
+            ("late", "show_card", card(json!("Too late"))),
+            ("repeat_again", "shell", append),
+        ])
+        .await;
+    let done = provider.next().await;
+    expect_tool_result(&done, "late", "Markdown");
+    let text = "Build **passed** and was recorded. Where should I deploy it?";
+    done.text(text).await;
+    done.finish().await;
+    let reply = stream.until("committed").await;
+    assert_eq!(reply["text"], text);
+    assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reply["cards"][0]["messages"][0]["createSurface"]["components"][0]["text"],
+        "Recorded"
+    );
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "x");
+    let history = daemon.read(&client, id).await;
+    assert_eq!(history["messages"].as_array().unwrap().len(), 2);
+    assert!(!history.to_string().contains("DynamicString"));
+    assert!(provider.calls.is_empty());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn independent_cards_can_succeed_initially_and_on_the_first_correction_after_a_retry() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Compare builds.").await);
+    let list = json!({"summary":"Builds", "data":{"items":[{"picked":false}]}, "components":[
+        {"id":"root", "component":"List", "properties":{"children":{"componentId":"choice","path":"/items"}}},
+        {"id":"choice", "component":"CheckBox", "properties":{"label":"Pick", "value":{"@path":"picked"}}}
+    ]});
+    let mut missing = list.clone();
+    missing["data"] = json!({});
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("initial", "show_card", card(json!("Build A"))),
+            ("list", "show_card", missing),
+            ("field", "show_card", list),
+        ])
+        .await;
+    let first = provider.next().await;
+    expect_tool_result(&first, "initial", "staged");
+    expect_tool_result(&first, "list", "template path");
+    expect_tool_result(&first, "list", "\"List\"");
+    expect_tool_result(&first, "field", "frozen List");
+    expect_tool_result(&first, "field", "\"CheckBox\"");
+    let before = first.body.clone();
+    first.server_error().await;
+    let retry = provider.next().await;
+    assert_eq!(retry.body["messages"], before["messages"]);
+    assert_eq!(retry.body["tools"], before["tools"]);
+    retry
+        .tools(&[
+            ("list_fixed", "show_card", card(json!("Build B"))),
+            ("field_fixed", "show_card", card(json!("Build C"))),
+        ])
+        .await;
+    let done = provider.next().await;
+    expect_tool_result(&done, "list_fixed", "staged");
+    expect_tool_result(&done, "field_fixed", "staged");
+    done.finish().await;
+    let reply = stream.expect("committed").await;
+    assert_eq!(reply["cards"].as_array().unwrap().len(), 3);
+    assert!(provider.calls.is_empty());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn correction_gets_only_the_failing_component_and_function_schemas_once() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot_id(&bot), "Show build status.")
+            .await,
+    );
+    let broken = card(json!({"@call":"formatString", "args":{}}));
+    provider
+        .next()
+        .await
+        .tools(&[("broken", "show_card", broken.clone())])
+        .await;
+    let correction = provider.next().await;
+    let feedback = correction.last_message()["content"].as_str().unwrap();
+    for expected in [
+        "Text 'root'",
+        "Invalid arguments for 'formatString'",
+        "\"functionArguments\"",
+        "\"DynamicString\"",
+        "\"AccessibilityAttributes\"",
+    ] {
+        assert!(
+            feedback.contains(expected),
+            "missing {expected} in {feedback}"
+        );
+    }
+    for unrelated in ["\"Action\"", "\"ChildList\"", "\"numeric\"", "\"Button\""] {
+        assert!(!feedback.contains(unrelated), "unexpected {unrelated}");
+    }
+    correction.tools(&[("again", "show_card", broken)]).await;
+    let correction = provider.next().await;
+    expect_tool_result(&correction, "again", "Invalid arguments for 'formatString'");
+    assert_eq!(
+        correction
+            .chat_messages()
+            .iter()
+            .filter(|m| m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("\"functionArguments\"")))
+            .count(),
+        1
+    );
+    correction
+        .tools(&[("fixed", "show_card", card(json!("Passed")))])
+        .await;
+    let done = provider.next().await;
+    expect_tool_result(&done, "fixed", "staged");
+    done.finish().await;
+    let reply = stream.expect("committed").await;
+    assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reply["cards"][0]["messages"][0]["createSurface"]["components"][0]["text"],
+        "Passed"
+    );
+    assert!(provider.calls.is_empty());
+    daemon.stop().await;
+}

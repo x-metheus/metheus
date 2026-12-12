@@ -1,7 +1,7 @@
 //! Normalize the A2UI formatString grammar to the same path and call objects
 //! as structured expressions. No string interpolation runs on the daemon.
 
-use super::super::{DataScope, MAX_COMPONENT_DEPTH, check_directives};
+use super::super::{ComponentReference, DataScope, MAX_COMPONENT_DEPTH, check_directives};
 use serde_json::{Map, Value, json};
 use unicode_ident::is_xid_continue;
 
@@ -10,6 +10,7 @@ pub(super) fn validate(
     relative: bool,
     data: Option<DataScope<'_>>,
     depth: usize,
+    references: &mut ComponentReference,
 ) -> Result<(), String> {
     if template.encode_utf16().take(10_001).count() > 10_000 {
         return Err("formatString templates may contain at most 10000 UTF-16 code units.".into());
@@ -30,7 +31,7 @@ pub(super) fn validate(
         if !parser.consume("}") {
             return Err("formatString interpolation is missing a closing '}'.".into());
         }
-        check_directives(&value, relative, data, depth + 1)?;
+        check_directives(&value, relative, data, depth + 1, references)?;
         rest = parser.0;
     }
     if parts == 1_000 && !rest.is_empty() {
