@@ -2003,6 +2003,21 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Ignore").disabled).toBe(true);
       await search("Alpha");
       expect(button("Ignore").disabled).toBe(false);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => button("Retry").click());
+      const updated: BotCardPart = { ...displayCard, revision: 2, messages: [...displayCard.messages,
+        { version: "1.0", updateDataModel: { surfaceId, path: "/builds", value: [{ id: "c", name: "Gamma", job: "third" }] } },
+      ] };
+      const latest = { ...message, cards: [updated] };
+      snapshot.items[0] = { ...snapshot.items[0]!, kind: "message", message: latest, settled: false,
+        cardStates: [{ cardId: displayCard.id, groupId: "build", itemKey: "c", outcome: "pending" }],
+      };
+      reconcileConversationSnapshot(feed, snapshot);
+      await act(async () => receipt.reject(new DaemonError(400, { code: "card_item_unavailable" })));
+      await render();
+      expect(container.textContent).toContain("This item is no longer available");
+      expect(container.textContent).toContain("Gamma");
+      expect(submitted).toHaveLength(3);
       return;
     }
     if (vector.name === "build table") {

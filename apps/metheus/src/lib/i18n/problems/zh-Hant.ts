@@ -116,8 +116,8 @@ export const zhHantProblems = problemMessages({
   // Card Responses (#176)
   card_not_found: "這張 Bot 卡片或這則 Bot 提問已無法使用。請重新載入對話。",
   card_closed: "這張 Bot 卡片或這則 Bot 提問已關閉。請重新載入對話以查看最新內容。",
-  card_action_unavailable: "請選擇這張 Bot 卡片提供的操作。",
-  card_item_unavailable: "請從可用項目中選擇一項操作。",
+  card_action_unavailable: "此操作已變更或無法使用。請查看最新的 Bot 卡片並重新選擇。",
+  card_item_unavailable: "此項目已無法使用。請查看最新的 Bot 卡片。",
   card_definition_invalid: "這張 Bot 卡片無法接收回覆。請讓 Bot 傳送一張新卡片。",
   card_field_unknown: "這則卡片回覆包含無法使用的欄位。請重新載入對話後再試一次。",
   card_text_invalid: "請在這個欄位輸入文字。",

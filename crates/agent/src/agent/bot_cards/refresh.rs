@@ -1,6 +1,6 @@
 //! Read committed surfaces through the same Conversation boundary as exact Recall.
 
-use metheus_daemon_core::cards::{CardPart, catalog_version};
+use metheus_daemon_core::cards::{CardPart, catalog_version, decisions::ResponseRule};
 use metheus_daemon_core::recall::{Recall, RecallScope};
 use metheus_protocol::bot_card::BotCardMessages;
 use rig_harness::prelude::*;
@@ -17,6 +17,8 @@ pub(super) struct Refresh {
     input: ShowCard,
     base: Option<Box<BotCardMessages>>,
     current: Box<BotCardMessages>,
+    responses: Vec<ResponseRule>,
+    rules_conflict: bool,
 }
 
 async fn read(
@@ -24,7 +26,7 @@ async fn read(
     scope: RecallScope,
     id: Uuid,
     revision: Option<u32>,
-) -> Result<(u32, Box<BotCardMessages>), String> {
+) -> Result<(u32, Box<BotCardMessages>, Vec<ResponseRule>), String> {
     let evidence = recall
         .card(scope, id, revision)
         .await
@@ -37,8 +39,8 @@ async fn read(
             messages,
             responses,
             ..
-        } if responses.is_empty() && version == catalog_version() => Ok((revision, messages)),
-        _ => Err("Only current catalog display cards can be refreshed.".into()),
+        } if version == catalog_version() => Ok((revision, messages, responses)),
+        _ => Err("Only current catalog Bot Cards can be refreshed.".into()),
     }
 }
 
@@ -51,21 +53,18 @@ impl ShowCard {
         let (Some(id), Some(base)) = (self.card_id, self.base_revision) else {
             return Err("Refresh needs both card_id and base_revision.".into());
         };
-        if !self.components.is_empty()
-            || !self.data.is_empty()
-            || self.updates.is_empty()
-            || !self.responses.is_empty()
-        {
-            return Err(
-                "Provide updates for a display card with components [], data {} and no responses."
-                    .into(),
-            );
+        if !self.components.is_empty() || !self.data.is_empty() || self.updates.is_empty() {
+            return Err("Provide updates with components [] and data {}.".into());
         }
-        let (revision, current) = read(&recall, scope, id, None).await?;
-        let base = if base == revision {
-            None
+        let (revision, current, responses) = read(&recall, scope, id, None).await?;
+        let (base, rules_conflict) = if base == revision {
+            (None, false)
         } else {
-            Some(read(&recall, scope, id, Some(base)).await?.1)
+            let (_, messages, rules) = read(&recall, scope, id, Some(base)).await?;
+            (
+                Some(messages),
+                self.responses.is_some() && rules != responses,
+            )
         };
         Ok(Refresh {
             id,
@@ -73,6 +72,8 @@ impl ShowCard {
             input: self,
             base,
             current,
+            responses,
+            rules_conflict,
         })
     }
 }
@@ -108,11 +109,12 @@ impl Refresh {
             );
         }
         if let Some(base) = self.base.as_deref()
-            && self
-                .input
-                .updates
-                .iter()
-                .any(|change| change.conflicts(base, &self.current))
+            && (self.rules_conflict
+                || self
+                    .input
+                    .updates
+                    .iter()
+                    .any(|change| change.conflicts(base, &self.current)))
         {
             recall.require_reread(self.id, self.revision);
             return Err(
@@ -124,13 +126,16 @@ impl Refresh {
             .checked_add(1)
             .ok_or("Bot Card revision limit reached.")?;
         let mut surface = &self.current;
+        let mut rules = &self.responses;
         if let Some(CardPart::BotCard {
             messages,
             revision: pending,
+            responses,
             ..
         }) = staged
         {
             if *pending != revision
+                || (self.input.responses.is_some() && *responses != self.responses)
                 || self
                     .input
                     .updates
@@ -142,7 +147,9 @@ impl Refresh {
                 );
             }
             surface = messages;
+            rules = responses;
         }
+        self.input.responses.get_or_insert_with(|| rules.clone());
         self.input.components = surface
             .components()
             .iter()

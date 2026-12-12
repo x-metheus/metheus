@@ -3,6 +3,7 @@
 mod checks;
 mod scope;
 
+pub(super) use checks::collect_bindings;
 pub(super) use scope::validate_scopes;
 
 use std::borrow::Cow;

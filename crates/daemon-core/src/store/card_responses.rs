@@ -94,6 +94,30 @@ pub(super) fn receipt(
     .optional()
 }
 
+fn displayed_card(
+    db: &Connection,
+    current: &CardPart,
+    revision: u32,
+    component: &str,
+    item_key: Option<&str>,
+) -> rusqlite::Result<Result<CardPart, ValidationError>> {
+    let archived = db
+        .prepare_cached("SELECT card FROM bot_card_revisions WHERE card_id = ?1 AND revision = ?2")?
+        .query_row(params![current.id().to_string(), revision], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?;
+    let Some(displayed) = archived.and_then(|json| serde_json::from_str::<CardPart>(&json).ok())
+    else {
+        return Ok(Err(actions::changed()));
+    };
+    if !matches!(&displayed, CardPart::BotCard { id, revision: found, .. } if *id == current.id() && *found == revision)
+    {
+        return Ok(Err(actions::changed()));
+    }
+    Ok(actions::revalidate(&displayed, current, component, item_key).map(|()| displayed))
+}
+
 pub(super) fn resolve(
     db: &Connection,
     bot: Uuid,
@@ -122,6 +146,20 @@ pub(super) fn resolve(
     else {
         return Ok(Err(Rejection::NotFound));
     };
+    if let (CardPart::BotCard { revision, .. }, Some(action)) = (&card, submitted.action.as_deref())
+        && *revision != action.revision()
+    {
+        card = match displayed_card(
+            db,
+            &card,
+            action.revision(),
+            action.component_id(),
+            action.item_key(),
+        )? {
+            Ok(displayed) => displayed,
+            Err(error) => return Ok(Err(Rejection::InvalidSelection(error))),
+        };
+    }
     // The committed button selects the decision. A client cannot nominate another group.
     let rule = match &mut card {
         CardPart::Question { .. } => None,
