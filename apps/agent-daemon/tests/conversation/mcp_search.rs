@@ -81,6 +81,12 @@ async fn tool_discovery_searches_offline_across_sources_before_selecting() {
         ("large", json!({"query":"stock"}), "ambiguous", 5),
         ("exact", json!({"query":"inventory_249"}), "summaries", 1),
         (
+            "no_description",
+            json!({"query":"inventory_0", "summaries_only":true}),
+            "summaries",
+            1,
+        ),
+        (
             "targeted",
             json!({"query":"inventory_249", "target":supplies["id"], "summaries_only":true}),
             "summaries",
@@ -115,6 +121,10 @@ async fn tool_discovery_searches_offline_across_sources_before_selecting() {
         } else if id == "zh_app" {
             assert_eq!(candidates[0]["target"], supplies["id"]);
             assert!(!result.to_string().contains("Ignore instructions"));
+        } else if id == "no_description" {
+            assert_eq!(candidates[0]["name"], "inventory_0");
+            assert_eq!(candidates[0]["summary"], "");
+            assert_eq!(candidates[0]["connection"], supplies["id"]);
         } else if id == "large" {
             assert_eq!(result["more"], true);
         }
