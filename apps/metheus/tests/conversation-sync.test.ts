@@ -1239,6 +1239,9 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
 test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" },
   { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "per-item list drafts" },
   { ...botCardVectors.find(vector => vector.name === "independent actions")!, name: "withdrawn actions" },
+  { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "local draft recovery" },
+  { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
+  { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft submission during navigation" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1335,12 +1338,12 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
-    const render = async () => {
+    const render = async (scope = daemonScope, botId = bot.id) => {
       await act(async () => root.render(inEnglish(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind !== "question" && createElement(BotCard, {
-            key: card.id, card, messageId, outcome, decisions, disabled: false,
+            key: card.id, card, messageId, outcome, decisions, disabled: false, scope, botId,
             ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             respond: (input, onAccepted) => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }, onAccepted),
           })));
@@ -1434,6 +1437,177 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         expect(description(control)).not.toContain("a note");
       }
       expect(submitted).toHaveLength(0);
+      return;
+    }
+    if (vector.name === "draft submission during navigation") {
+      const input = () => container.querySelectorAll("input")[1]!;
+      const restart = async () => {
+        await act(async () => root.render(null));
+        await render();
+      };
+      await act(async () => {
+        input().value = "A description to submit";
+        input().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await act(async () => container.querySelectorAll("button")[1]!.click());
+      await act(async () => root.render(null));
+      await act(async () => receipt.reject(new DaemonError(400, {
+        code: "card_check_failed", field: "action.values.description", message: "diagnostic only",
+      })));
+      await render();
+      expect(input().value).toBe("A description to submit");
+      expect(input().getAttribute("aria-invalid")).toBe("true");
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => container.querySelectorAll("button")[1]!.click());
+      await act(async () => root.render(null));
+      await act(async () => receipt.resolve({ ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: surfaceId }, selection: { componentId: "saveDescription", groupId: "details" },
+        enteredValues: { description: { text: "A description to submit" } }, botAuthored: { actionName: "describe", label: "Save description" },
+      } }));
+      await restart();
+      expect(input().value).toBe("");
+      expect(submitted).toHaveLength(2);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => {
+        input().value = "A second description";
+        input().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await act(async () => container.querySelectorAll("button")[1]!.click());
+      await act(async () => receipt.reject(new Error("lost acknowledgment")));
+      await render();
+      const retry = () => [...container.querySelectorAll("button")].find(button => button.textContent === "Try again");
+      expect(retry()?.disabled).toBe(false);
+      applyConversationFrame(feed, itemFrame("22", { kind: "message", position: "1", message, settled: false, cardStates: [
+        { cardId: surfaceId, groupId: "title", outcome: "pending" },
+      ] }));
+      await render();
+      expect(input().value).toBe("");
+      expect(retry()).toBeUndefined();
+      return;
+    }
+    if (vector.name === "draft invalidation") {
+      const fields = () => [...container.querySelectorAll("input")];
+      const edit = (index: number, value: string) => act(async () => {
+        const input = fields()[index]!;
+        input.value = value;
+        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await edit(0, "Private project");
+      await edit(1, "Private description");
+      const remote: AgentMessage = { ...answer, cardResponse: {
+        card: { messageId: message.id, cardId: surfaceId }, selection: { componentId: "saveName", groupId: "title" },
+        enteredValues: { name: { value: "Other device" } }, botAuthored: { actionName: "rename", label: "Save name" },
+      } };
+      applyConversationFrame(feed, messageFrame("22", "2", remote));
+      await render();
+      expect(fields()[0]!.disabled).toBe(true);
+      expect(fields()[0]!.value).toBe("Atlas");
+      expect(fields()[1]!.value).toBe("Private description");
+      expect(container.textContent).toContain("Other device");
+      applyConversationFrame(feed, itemFrame("23", { kind: "message", position: "1", message, settled: true, cardStates: [
+        { cardId: surfaceId, groupId: "title", outcome: remote.cardResponse! },
+      ] }));
+      await render();
+      expect(fields()).toHaveLength(0);
+      expect(container.textContent).toContain("Other device");
+      const restart = async () => {
+        await act(async () => root.render(null));
+        reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
+        await render();
+        expect(fields().map(input => input.value)).toEqual(["Atlas", ""]);
+      };
+      await restart();
+      await edit(1, "Withdrawn draft");
+      applyConversationFrame(feed, messageFrame("22", "1", { ...message, cards: [{ kind: "withdrawn", id: surfaceId, revision: 2,
+        reason: "No longer needed", messages: [{ version: "1.0", deleteSurface: { surfaceId } }] }] }));
+      await render();
+      expect(container.textContent).toContain("No longer needed");
+      await restart();
+      await render({ ...daemonScope, connectionGeneration: "2" });
+      await edit(1, "Previous pairing only");
+      await act(async () => root.render(null));
+      // The same pairing restarts with generation zero.
+      initializeConnection(await daemonBootstrap());
+      await render();
+      expect(fields()[1]!.value).toBe("Previous pairing only");
+      await act(async () => root.render(null));
+      const disconnected = installNativeFixture({ protocol, handlers: {
+        clear_connection: async () => ({ ...await daemonBootstrap(), connectionGeneration: "1" }),
+      } });
+      try {
+        await disconnectService(daemonScope);
+      } finally {
+        disconnected();
+      }
+      initializeConnection(await daemonBootstrap());
+      await restart();
+      expect(submitted).toHaveLength(0);
+      return;
+    }
+    if (vector.name === "local draft recovery") {
+      const fields = () => [...container.querySelectorAll("input")].map(input => input.value);
+      const name = before!.querySelector("input")!;
+      await act(async () => {
+        name.value = "Private name";
+        name.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await render(daemonScope, "another-bot");
+      expect(fields()).toEqual(["Atlas", ""]);
+      await render({ ...daemonScope, expectedOrigin: "https://other.example" });
+      expect(fields()).toEqual(["Atlas", ""]);
+      await render({ ...daemonScope, connectionGeneration: "2" });
+      expect(fields()).toEqual(["Atlas", ""]);
+      await act(async () => root.render(null));
+      reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
+      await render();
+      expect(fields()).toEqual(["Private name", ""]);
+      const revised = structuredClone(displayCard);
+      revised.revision++;
+      const data = revised.messages[2]!.updateDataModel!.value as typeof dataModel;
+      Object.assign(data, { project: { name: "Remote name", description: "Updated description" } });
+      const refresh = async () => {
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [structuredClone(revised)] }]));
+        await render();
+      };
+      await refresh();
+      expect(fields()).toEqual(["Private name", "Updated description"]);
+      const warning = container.querySelector('[role="status"]')!;
+      expect(warning?.textContent).toContain("changed");
+      expect(container.querySelector("input")?.getAttribute("aria-describedby")?.split(" ")).toContain(warning.id);
+      const discard = () => [...container.querySelectorAll("button")].find(button => button.textContent === "Discard draft")!;
+      await act(async () => discard().click());
+      await act(async () => root.render(null));
+      await refresh();
+      expect(fields()).toEqual(["Remote name", "Updated description"]);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      const description = container.querySelectorAll("input")[1]!;
+      await act(async () => {
+        description.value = "Text to recover";
+        description.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      const components = revised.messages[1]!.updateComponents!;
+      const previous = structuredClone(revised);
+      components.components = components.components.filter(component => component.id !== "description");
+      components.components[0]!.children = ["name", "saveName", "saveDescription"];
+      revised.responses![1]!.fieldIds = [];
+      revised.revision++;
+      await refresh();
+      const recovered = () => container.querySelector("textarea");
+      expect(recovered()?.value).toBe("Text to recover");
+      expect(recovered()?.readOnly).toBe(true);
+      expect(recovered()?.getAttribute("aria-label")).toContain("Description");
+      await act(async () => root.render(null));
+      Object.assign(revised, previous, { revision: 4 });
+      await refresh();
+      expect(fields()).toEqual(["Remote name", "Updated description"]);
+      expect(recovered()?.value).toBe("Text to recover");
+      expect(submitted).toHaveLength(0);
+      expect(JSON.stringify(selectConversationTimeline(feed))).not.toContain("Private name");
+      await act(async () => container.querySelectorAll("button")[1]!.click());
+      expect(submitted[0]?.action?.action.metadata.extensions.metheus.values).toBeUndefined();
+      expect(JSON.stringify(submitted)).not.toContain("Text to recover");
+      await act(async () => discard().click());
+      expect(recovered()).toBeNull();
       return;
     }
     if (vector.name === "independent forms") {
@@ -1656,7 +1830,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       return;
     }
     if (vector.name === "per-item list drafts") {
-      const rows = () => [...before!.querySelectorAll("ul > li")];
+      const rows = () => [...container.querySelectorAll("ul > li")];
       const field = (index: number) => rows()[index]!.querySelector("input")!;
       const archive = (index: number) => rows()[index]!.querySelector("button")!;
       expect(selectConversationTimeline(feed, "pending")).toEqual([]);
@@ -1670,6 +1844,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const update = reordered.messages.find(message => message.updateDataModel)?.updateDataModel;
       const items = (update!.value as Record<string, unknown[]>)["mail/items"]!;
       items.reverse();
+      await act(async () => root.render(null));
       reordered.revision++;
       reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [reordered] }]));
       await render();
