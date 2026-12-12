@@ -424,22 +424,33 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
         .iter()
         .find(|v| v["name"] == "templated item action")
         .unwrap();
+    let mut list = inbox["card"].clone();
+    list["responses"][0]["lifetime"] = json!("single_use_per_item");
+    list["responses"][0]["blocking"] = json!(false);
+    list["responses"][1]["groupId"] = json!("finish");
+    list["responses"][1]["blocking"] = json!(false);
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Show inbox.").await);
     provider
         .next()
         .await
-        .tools(&[("inbox", "show_card", inbox["card"].clone())])
+        .tools(&[("inbox", "show_card", list)])
         .await;
     provider.next().await.finish().await;
     let committed = reply.expect("committed").await;
     let original = &committed["cards"][0];
     let card_id = &original["id"];
+    let snapshot = daemon.snapshot(&client, id).await;
+    let source = super::timeline_items(&snapshot)
+        .iter()
+        .find(|item| item["message"]["id"] == committed["id"])
+        .unwrap();
+    assert_eq!(source["settled"], true, "optional records never block");
     let action = super::bot_cards::action_message(
         card_id,
         "archive",
         "archive",
         inbox["submission"]["botAuthored"]["context"].clone(),
-        json!({"itemIndex": 1, "values": inbox["submission"]["action"]["values"]}),
+        json!({"itemKey": "msg-2", "values": inbox["submission"]["action"]["values"]}),
     );
     let accepted: Value = client
         .post(format!("{}/bots/{id}/card-responses", daemon.url))
@@ -525,10 +536,13 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     assert_eq!(old["message_id"], committed["id"]);
     assert_eq!(old["card"], *original);
     assert_eq!(old["actions"][0]["group_id"], "archive");
-    assert_eq!(old["actions"][0]["repeatable"], false);
-    assert_eq!(old["actions"][0]["status"], "accepted");
-    assert_eq!(old["actions"][0]["response"], accepted["cardResponse"]);
-    assert_eq!(old["actions"][0]["message_id"], accepted["id"]);
+    assert_eq!(old["actions"][0]["item_key"], "msg-1");
+    assert_eq!(old["actions"][0]["status"], "pending");
+    assert_eq!(old["actions"][1]["item_key"], "msg-2");
+    assert_eq!(old["actions"][1]["repeatable"], false);
+    assert_eq!(old["actions"][1]["status"], "accepted");
+    assert_eq!(old["actions"][1]["response"], accepted["cardResponse"]);
+    assert_eq!(old["actions"][1]["message_id"], accepted["id"]);
     assert_eq!(result(&call, "missing")["status"], "unavailable");
     chat_reply(call, &mut reply, "Release notes.").await;
 

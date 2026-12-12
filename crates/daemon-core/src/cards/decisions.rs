@@ -13,6 +13,7 @@ use super::actions::is_response_button;
 #[serde(rename_all = "snake_case")]
 pub enum ActionLifetime {
     SingleUse,
+    SingleUsePerItem,
     Repeatable,
 }
 
@@ -33,13 +34,14 @@ pub struct ResponseRule {
 
 pub(crate) struct Request<'a> {
     pub group_id: &'a str,
+    pub item_key: &'a str,
     pub blocking: bool,
     pub repeatable: bool,
 }
 
 /// An empty list template cannot create a request. Alternatives share one row.
 pub(super) fn available<'a>(
-    messages: &BotCardMessages,
+    messages: &'a BotCardMessages,
     rules: &'a [ResponseRule],
 ) -> Vec<Request<'a>> {
     if rules.is_empty() {
@@ -49,15 +51,25 @@ pub(super) fn available<'a>(
         return Vec::new();
     };
     let mut seen = HashSet::new();
-    rules
-        .iter()
-        .filter(|rule| graph.renders_button(&rule.component_id) && seen.insert(&rule.group_id))
-        .map(|rule| Request {
+    let mut requests = Vec::new();
+    for rule in rules {
+        if !graph.renders_button(&rule.component_id) || !seen.insert(&rule.group_id) {
+            continue;
+        }
+        let placement = graph.placement(&rule.component_id);
+        let request = |item_key| Request {
             group_id: &rule.group_id,
+            item_key,
             blocking: rule.blocking,
             repeatable: rule.lifetime == ActionLifetime::Repeatable,
-        })
-        .collect()
+        };
+        if rule.lifetime == ActionLifetime::SingleUse || placement.outside {
+            requests.push(request(""));
+        } else {
+            requests.extend(placement.keyed_items().map(|(key, _)| request(key)));
+        }
+    }
+    requests
 }
 
 pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<(), String> {
@@ -67,6 +79,7 @@ pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<()
         .filter(|c| is_response_button(c))
         .map(|c| c.id.as_str())
         .collect();
+    let graph = super::graph::Graph::build(messages.components(), messages.data())?;
     let mut groups = HashMap::new();
     for rule in rules {
         if !buttons.remove(rule.component_id.as_str()) {
@@ -84,13 +97,22 @@ pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<()
                 rule.component_id
             ));
         }
-        let policy = (rule.blocking, rule.lifetime);
+        let template = graph.placement(&rule.component_id).list();
+        if rule.lifetime == ActionLifetime::SingleUsePerItem && template.is_none() {
+            return Err("single_use_per_item requires a repeated Button with rowKey.".into());
+        }
+        let scope = if rule.lifetime == ActionLifetime::SingleUse {
+            None
+        } else {
+            template
+        };
+        let policy = (rule.blocking, rule.lifetime, scope);
         if groups
             .insert(&rule.group_id, policy)
             .is_some_and(|previous| previous != policy)
         {
             return Err(format!(
-                "Alternatives in group '{}' must agree on blocking and lifetime.",
+                "Alternatives in group '{}' must agree on blocking and lifetime and target the same records.",
                 rule.group_id
             ));
         }
@@ -98,6 +120,5 @@ pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<()
     if let Some(id) = buttons.into_iter().min() {
         return Err(format!("Missing response rule for event Button '{id}'."));
     }
-    let graph = super::graph::Graph::build(messages.components(), messages.data())?;
     super::forms::validate_scopes(messages.components(), rules, &graph)
 }

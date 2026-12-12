@@ -1036,7 +1036,7 @@ fn settle_reply(
             params![id, serde_json::to_string(&reply.parts.cards)?],
         )?;
         let mut insert = tx.prepare_cached(
-            "INSERT INTO card_requests (message_id, card_id, group_id, blocking, repeatable) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
         for card in &reply.parts.cards {
             for request in card.requests() {
@@ -1044,6 +1044,7 @@ fn settle_reply(
                     id,
                     card.id().as_bytes(),
                     request.group_id,
+                    request.item_key,
                     request.blocking,
                     request.repeatable
                 ])?;

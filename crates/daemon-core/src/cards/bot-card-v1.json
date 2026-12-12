@@ -189,10 +189,11 @@
     "List": {
       "type": "object",
       "required": ["component", "children"],
-      "description": "Use fixed child IDs or repeat one child per array item. Templates cannot nest or share components between lists. Input bindings cannot change template collections. The card may render at most 2000 components. The first response click locks the card.",
+      "description": "Use fixed child IDs or repeat one child per array item. Templates cannot nest or share components between lists. Input bindings cannot change template collections. The card may render at most 2000 components. For repeated controls set rowKey and use single_use_per_item for independent decisions.",
       "properties": {
         "component": {"const": "List"},
         "children": {"$ref": "#/$defs/TemplateChildList"},
+        "rowKey": {"type": "string", "minLength": 1, "description": "Field containing a unique stable nonempty string per record. Required for repeated controls."},
         "direction": {"enum": ["vertical", "horizontal"], "default": "vertical"},
         "align": {"$ref": "#/$defs/Align"},
         "weight": {"$ref": "#/$defs/Weight"}

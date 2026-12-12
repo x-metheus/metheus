@@ -7,6 +7,7 @@
   "metadata": {"extensions": {"metheus": {"catalogVersion": 1}}},
   "$defs": {
     "Weight": {"type": "number"},
+    "ComponentId": {"type": "string", "minLength": 1},
     "DataBinding": {
       "type": "object",
       "required": ["@path"],
@@ -91,6 +92,7 @@
         "component": {"const": "Table"},
         "rows": {"$ref": "#/$defs/DataBinding", "description": "Bind an array of records. Sorting, filtering and paging only explore these records."},
         "rowKey": {"type": "string", "minLength": 1, "description": "Field containing a unique stable nonempty string per record. Omit for unkeyed display rows."},
+        "rowActions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/ComponentId"}, "description": "Button IDs repeated beside each record. Requires rowKey. Bind event context with item-relative paths and use single_use_per_item for independent decisions."},
         "pageSize": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
         "columns": {
           "type": "array", "minItems": 1,

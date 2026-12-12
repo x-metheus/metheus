@@ -274,6 +274,7 @@ export const en = {
   "conversation.card.table.page": "Page {page} of {pages}",
   "conversation.card.table.more": "Ask the Bot for more data.",
   "conversation.card.table.filter": "Filter rows",
+  "conversation.card.table.actions": "Actions",
   "conversation.card.table.reset": "Reset table",
   "conversation.card.table.empty": "No rows available",
   "conversation.card.table.noMatches": "No matching rows",
