@@ -252,6 +252,8 @@ class Desktop:
             translation = '*VT100.translations: #override ' + r'\n'.join(actions)
             self.emulator = await asyncio.create_subprocess_exec(
                 'xterm', '-title', 'Terminal', '-geometry', '96x32', f'-S{os.ttyname(slave)}/{master}',
+                # The default bitmap font renders some CJK characters as identical boxes.
+                '-fa', 'DejaVu Sans Mono', '-fd', 'WenQuanYi Zen Hei Mono', '-fs', '11',
                 '-xrm', translation,
                 env=self.env, start_new_session=True, pass_fds=(master,), stderr=asyncio.subprocess.DEVNULL)
             self.terminal = await asyncio.create_subprocess_exec(
