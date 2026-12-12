@@ -128,13 +128,17 @@ async fn concurrent_display_changes_merge_and_conflicts_require_current_recall()
             json!({"components":[{"id":"title","component":"Text","properties":{"text":value}}]}),
         )
     };
+    let unchanged = |mut patch: Value| {
+        patch["summary"] = report()["summary"].clone();
+        patch
+    };
     let mut refresh = ReplyStream::new(daemon.send(&client, id, "Refresh both fields.").await);
     provider
         .next()
         .await
         .tools(&[
             ("title", "show_card", title(1, "Atlas")),
-            ("state", "show_card", state(1, "Passed")),
+            ("state", "show_card", unchanged(state(1, "Passed"))),
         ])
         .await;
     let call = provider.next().await;
@@ -148,7 +152,11 @@ async fn concurrent_display_changes_merge_and_conflicts_require_current_recall()
         .tools(&[(
             "job",
             "show_card",
-            update(card, 1, json!({"path":"/build/job","value":"Atlas II"})),
+            unchanged(update(
+                card,
+                1,
+                json!({"path":"/build/job","value":"Atlas II"}),
+            )),
         )])
         .await;
     let call = provider.next().await;
@@ -157,6 +165,7 @@ async fn concurrent_display_changes_merge_and_conflicts_require_current_recall()
     let snapshot = daemon.snapshot(&client, id).await;
     let latest = &message_item(&snapshot, &committed)["message"]["cards"][0];
     assert_eq!(latest["revision"], 3);
+    assert_eq!(latest["summary"], "Build updated.");
     assert_eq!(
         latest["messages"][0]["createSurface"]["dataModel"]["build"],
         json!({"job":"Atlas II","state":"Passed"})
@@ -213,6 +222,22 @@ async fn concurrent_display_changes_merge_and_conflicts_require_current_recall()
         current["messages"][0]["createSurface"]["dataModel"]["build"]["state"],
         "Failed"
     );
+    // The data path is new, but the summary diverged from revision one.
+    let mut conflict = ReplyStream::new(daemon.send(&client, id, "Add the branch.").await);
+    let mut branch = update(card, 1, json!({"path":"/build/branch","value":"main"}));
+    branch["summary"] = json!("All builds passed.");
+    provider
+        .next()
+        .await
+        .tools(&[("branch", "show_card", branch)])
+        .await;
+    let call = provider.next().await;
+    expect_tool_result(&call, "branch", "conflict");
+    call.tools(&[("reread", "recall", json!({"card_id":card}))])
+        .await;
+    let call = provider.next().await;
+    assert_eq!(result(&call, "reread")["card"], *current);
+    chat_reply(call, &mut conflict, "The build failed.").await;
     daemon.stop().await;
 }
 

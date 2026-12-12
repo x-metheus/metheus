@@ -29,9 +29,14 @@ pub(super) enum Change {
 
 pub(super) struct Refresh {
     id: Uuid,
-    revision: u32,
     input: ShowCard,
-    current: Box<BotCardMessages>,
+    current: Revision,
+}
+
+struct Revision {
+    revision: u32,
+    summary: String,
+    messages: Box<BotCardMessages>,
     responses: Vec<ResponseRule>,
 }
 
@@ -68,22 +73,38 @@ async fn read(
     scope: RecallScope,
     id: Uuid,
     revision: Option<u32>,
-) -> Result<(u32, Box<BotCardMessages>, Vec<ResponseRule>), ChangeError> {
+) -> Result<Revision, ChangeError> {
     match read_card(recall, scope, id, revision).await? {
         CardPart::BotCard {
             revision,
             catalog_version: version,
+            summary,
             messages,
             responses,
             ..
-        } if version == catalog_version() => Ok((revision, messages, responses)),
+        } if version == catalog_version() => Ok(Revision {
+            revision,
+            summary,
+            messages,
+            responses,
+        }),
         _ => Err("Only current catalog Bot Cards can be refreshed.".into()),
     }
 }
 
 impl ShowCard {
+    // A patch carries the entire summary even when only a data path changed.
+    // Keep the newer summary unless the writer independently changed it too.
+    fn merge_summary(&mut self, base: &str, current: &str) -> bool {
+        if self.summary.trim() == base {
+            current.clone_into(&mut self.summary);
+            return true;
+        }
+        current == base || self.summary.trim() == current
+    }
+
     pub(super) async fn change(
-        self,
+        mut self,
         recall: Recall,
         scope: RecallScope,
     ) -> Result<Change, ChangeError> {
@@ -98,24 +119,23 @@ impl ShowCard {
         if self.has_initial_surface() || self.updates.is_empty() {
             return Err("Provide updates without initial components or data.".into());
         }
-        let (revision, current, responses) = read(&recall, scope, id, None).await?;
-        if base != revision {
-            let (_, previous, rules) = read(&recall, scope, id, Some(base)).await?;
-            if (self.responses.is_some() && rules != responses)
+        let current = read(&recall, scope, id, None).await?;
+        if base != current.revision {
+            let previous = read(&recall, scope, id, Some(base)).await?;
+            if !self.merge_summary(&previous.summary, &current.summary)
+                || (self.responses.is_some() && previous.responses != current.responses)
                 || self
                     .updates
                     .iter()
-                    .any(|change| change.conflicts(&previous, &current))
+                    .any(|change| change.conflicts(&previous.messages, &current.messages))
             {
                 return Err(conflict(&recall, scope, id).await);
             }
         }
         Ok(Change::Refresh(Box::new(Refresh {
             id,
-            revision,
             input: self,
             current,
-            responses,
         })))
     }
 }
@@ -198,25 +218,28 @@ impl Refresh {
         references: &mut ComponentReference,
     ) -> Result<(CardPart, usize), String> {
         let revision = self
+            .current
             .revision
             .checked_add(1)
             .ok_or("Bot Card revision limit reached.")?;
-        let mut surface = &self.current;
-        let mut rules = &self.responses;
+        let mut surface = &self.current.messages;
+        let mut rules = &self.current.responses;
         if let Some(CardPart::BotCard {
             messages,
+            summary,
             revision: pending,
             responses,
             ..
         }) = staged
         {
             if *pending != revision
-                || (self.input.responses.is_some() && *responses != self.responses)
+                || !self.input.merge_summary(&self.current.summary, summary)
+                || (self.input.responses.is_some() && *responses != self.current.responses)
                 || self
                     .input
                     .updates
                     .iter()
-                    .any(|change| change.conflicts(&self.current, messages))
+                    .any(|change| change.conflicts(surface, messages))
             {
                 return Err(
                     "This change conflicts with another staged change in this reply.".into(),
