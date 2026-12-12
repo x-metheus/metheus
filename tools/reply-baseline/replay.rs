@@ -1,4 +1,4 @@
-//! Loaded only into the pinned Conversation harness by capture.py.
+//! Loaded into the selected revision's Conversation harness by capture.py.
 use std::{fs, path::PathBuf, time::Instant};
 
 use serde_json::{Value, json};
@@ -49,7 +49,8 @@ async fn prepare(
     Some(Webhook::from_plan(daemon, client, bot, &saved["plan"]).await)
 }
 
-async fn respond(provider: &mut Provider, case: &Value) {
+async fn respond(provider: &mut Provider, case: &Value) -> Vec<usize> {
+    let mut deferred = Vec::new();
     let mut call = provider.next().await;
     if case["inject_server_error"] == true {
         call.server_error().await;
@@ -66,6 +67,19 @@ async fn respond(provider: &mut Provider, case: &Value) {
     }
     for (i, step) in case["steps"].as_array().unwrap().iter().enumerate() {
         let tool = step["tool"].as_str().unwrap();
+        if tool_definition(&call, tool).is_none() {
+            assert!(tool_definition(&call, "tool_search").is_some());
+            let id = format!("load_{tool}");
+            call.tools(&[(&id, "tool_search", json!({"query":tool,"source":"builtin"}))])
+                .await;
+            call = provider.next().await;
+            let result = call.last_message();
+            assert_eq!(result["tool_call_id"], id);
+            let loaded: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+            assert_eq!(loaded["status"], "loaded", "{loaded}");
+            assert_eq!(loaded["target"], tool);
+            deferred.push(i);
+        }
         assert!(tool_definition(&call, tool).is_some());
         let id = format!("step_{i}");
         call.tools(&[(&id, tool, step["args"].clone())]).await;
@@ -87,6 +101,7 @@ async fn respond(provider: &mut Provider, case: &Value) {
         call.text(text).await;
     }
     call.finish().await;
+    deferred
 }
 
 #[tokio::test]
@@ -123,7 +138,7 @@ async fn replay() {
                     .await,
             );
         }
-        respond(&mut provider, &case).await;
+        let deferred = respond(&mut provider, &case).await;
         let committed = if webhook.is_none() {
             stream.until("committed").await
         } else if case["cards"] != json!([]) {
@@ -163,7 +178,8 @@ async fn replay() {
         assert_eq!(json!(cards), case["cards"], "{}", case["id"]);
         daemon.stop().await;
         results.push(json!({"id": case["id"], "start": start, "end": offset(),
-            "elapsed_us": elapsed_us, "published": !committed.is_null(), "cards": cards}));
+            "elapsed_us": elapsed_us, "published": !committed.is_null(), "cards": cards,
+            "deferred": deferred}));
     }
     fs::write(
         dir.join("observations.json"),

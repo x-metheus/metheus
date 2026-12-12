@@ -39,7 +39,9 @@ uv run --script tools/reply-baseline/capture.py --lookup-costs 9dcb80b762467bb92
 uv run --script tools/reply-baseline/capture.py --lookup-costs HEAD target/lookup-after
 ```
 
-In each `report.json`, `profiles` records the visible tools and total definition cost. `initial_and_round_trips` measures the initial system and developer message array, the three reply tools and the `discover_*` definitions as separate subsets. `calls[1].tool_result` on `read-only-trend` measures the Table lookup. Extra round trips count every request after the first, including continuations after `ask_question` or `show_card`. A discovery call and a schema lookup count separately. The scripted sequence checks the cost of the current visibility policy. A change that hides a required tool needs a separately measured discovery step.
+In each `report.json`, `profiles` records visible tools and definition cost for each request profile. `initial_and_round_trips` measures the initial system and developer messages, visible reply tools and discovery tools (`tool_search` or `discover_*`) as separate subsets. Every continuation counts as an extra round trip. The Table schema is the `tool_result` on the request immediately after `card_components`, identified by `schemas: ["Table"]`.
+
+On revisions with deferred reply tools, the script first calls `tool_search` by exact built-in name for each missing tool. It checks that the requested definition was loaded before calling it. These discovery calls count toward input, output and round trips separately from the catalog lookup. This measures the direct successful discovery path. It excludes a model's choice of search terms, ambiguous matches and refinements. To isolate the A2UI changes from the new discovery policy, also run `--lookup-costs 3eade6b4ef5ad7f42bddc659c76dcf91dc8f9759` with a fresh output directory.
 
 ### Measured costs
 

@@ -95,7 +95,11 @@ def measure(call, definitions, profiles):
 
 
 def summarize(case, observation, calls, definitions, profiles):
-    steps = case["steps"]
+    steps = []
+    for index, step in enumerate(case["steps"]):
+        if index in observation["deferred"]:
+            steps.append({"tool": "tool_search", "args": {"query": step["tool"], "source": "builtin"}})
+        steps.append(step)
     retries = len(calls) - len(steps) - 1
     if retries != int(case.get("inject_server_error", False)) or case["id"] != observation["id"]:
         raise ValueError(f"Unexpected request sequence for {case['id']}")
@@ -137,14 +141,17 @@ def lookup_costs_for(initial, requests):
     system = [message for message in initial["messages"] if message["role"] in ("system", "developer")]
     if not system:
         raise ValueError("Initial request has no system guidance")
-    discovery = [tool for tool in tools if tool["function"]["name"].startswith("discover_")]
+    def is_discovery(name):
+        return name == "tool_search" or name.startswith("discover_")
+
+    discovery = [tool for tool in tools if is_discovery(tool["function"]["name"])]
     reply = [tool for tool in tools if tool["function"]["name"] in ("ask_question", "show_card", "card_components")]
     functions = [request["tool"] for request in requests if "tool" in request]
     return {
         "system_messages": size(compact(system)),
-        "reply_tools": size(compact(reply)),
+        "reply_tools": size(compact(reply)) if reply else size(""),
         "discovery_tools": size(compact(discovery)) if discovery else size(""),
-        "discovery_round_trips": sum(name.startswith("discover_") for name in functions),
+        "discovery_round_trips": sum(map(is_discovery, functions)),
         "catalog_round_trips": functions.count("card_components"),
         "extra_round_trips": len(requests) - 1,
     }
