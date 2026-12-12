@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLElement as BrowserElement, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -530,7 +530,11 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
 
     responses["/settings"] = new Response(null, { status: 503 });
-    await act(async () => { await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey });
+      // The cache updates before React subscribers receive the failed refresh.
+      await new Promise<void>(resolve => notifyManager.schedule(resolve));
+    });
     expect(client.getQueryState(daemonQueries.settings(scope).queryKey)?.status).toBe("error");
     expect(newBot.disabled).toBe(true);
     expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
