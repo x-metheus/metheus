@@ -8,6 +8,7 @@ mod directory_tests;
 pub mod registration;
 mod registry;
 pub mod resources;
+pub mod search;
 pub mod tools;
 
 pub use authorization::{AuthorizationStart, AuthorizationStatus};

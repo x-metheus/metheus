@@ -683,6 +683,21 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
     fixture
         .issuer
         .assert_redacted(call.body.to_string().as_bytes());
+    let listings = fixture.issuer.state().discoveries;
+    let (call, choices) = super::scheduled_tasks::discovery::search(
+        &mut provider,
+        call,
+        "alias",
+        json!({"query":SERVICE, "source":"mcp", "summaries_only":true}),
+    )
+    .await;
+    assert_eq!(choices["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(choices["candidates"][0]["app"], app);
+    assert_eq!(choices["candidates"][0]["target"], saved);
+    assert_eq!(fixture.issuer.state().discoveries, listings);
+    fixture
+        .issuer
+        .assert_redacted(call.body.to_string().as_bytes());
     tool(call, 1, "mcp_list", json!({"app":app})).await;
     let discovered = provider.next().await;
     assert!(latest_result(&discovered).contains(TOOL));

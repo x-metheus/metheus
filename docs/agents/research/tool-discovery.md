@@ -1,7 +1,7 @@
 # 研究笔记：渐进式工具发现（Tool Discovery）与按需 MCP 加载
 
 - 日期：2026-12-12
-- 本文记录调研时的实现和方案比较。已采纳的决策见 [ADR 0032](../adr/0032-progressive-tool-discovery.md)，实施顺序与验收条件见[实施计划](../plans/progressive-tool-discovery.md)。
+- 本文记录调研时的实现和方案比较。已采纳的决策见 [ADR 0033](../adr/0033-progressive-tool-discovery.md)，实施顺序与验收条件见[实施计划](../plans/progressive-tool-discovery.md)。
 - **Tool Discovery** 和 **Core Tool** 的定义见 [GLOSSARY.md](../../../GLOSSARY.md)。
 - 标记约定：**[API]** 表示模型提供方 API 的能力，**[Harness]** 表示某个 agent harness 的实际行为，**[Metheus]** 表示本仓库现状，**[推断]** 表示由证据推出、未经实测的结论，**[建议/待测]** 表示可以验证的提议。
 

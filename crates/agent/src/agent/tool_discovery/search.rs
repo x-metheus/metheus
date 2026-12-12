@@ -18,12 +18,12 @@ pub(super) enum Source {
     Mcp,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Search {
     query: String,
-    source: Option<Source>,
-    target: Option<String>,
+    pub(super) source: Option<Source>,
+    pub(super) target: Option<String>,
     #[serde(default)]
     summaries_only: bool,
 }
@@ -36,9 +36,11 @@ pub(super) struct Candidate<'a> {
     pub name: &'a str,
     pub summary: &'a str,
     pub aliases: &'a [&'a str],
+    pub mcp: Option<&'a super::mcp::Entry<'a>>,
 }
 
 pub(super) enum Selection<'a> {
+    NoMatch,
     Load(Candidate<'a>),
     Reply(Value),
 }
@@ -110,7 +112,13 @@ impl Candidate<'_> {
 
     fn summary(self) -> Value {
         let summary = &self.summary[..self.summary.floor_char_boundary(SUMMARY_BYTES)];
-        json!({"source":self.source, "target":self.target, "name":self.name, "summary":summary})
+        let name = &self.name[..self.name.floor_char_boundary(128)];
+        let mut result =
+            json!({"source":self.source, "target":self.target, "name":name, "summary":summary});
+        if let Some(entry) = self.mcp {
+            entry.describe(&mut result);
+        }
+        result
     }
 }
 
@@ -123,13 +131,15 @@ impl Search {
         let query = self.query.trim().to_lowercase();
         let mut matches: Vec<_> = eligible
             .filter(|c| self.source.is_none_or(|s| s == c.source))
-            .filter(|c| self.target.as_deref().is_none_or(|t| t == c.target))
+            .filter(|c| {
+                self.target
+                    .as_deref()
+                    .is_none_or(|t| t == c.target || c.mcp.is_some_and(|entry| entry.in_app(t)))
+            })
             .filter_map(|c| Some((c.matches(&query)?, c)))
             .collect();
         if matches.is_empty() {
-            return Selection::Reply(
-                json!({"status":"no_match", "hint":"Try another name or remove a selector."}),
-            );
+            return Selection::NoMatch;
         }
         // An exact name is an explicit selector. Keep every collision, even when
         // different accounts or sources would have ranked outside the shortlist.
@@ -138,6 +148,7 @@ impl Search {
         }
         if !self.summaries_only
             && let [(kind, candidate)] = matches.as_slice()
+            && candidate.source == Source::Builtin
             && (matches!(kind, Match::Name | Match::Capability) || self.target.is_some())
         {
             return Selection::Load(*candidate);

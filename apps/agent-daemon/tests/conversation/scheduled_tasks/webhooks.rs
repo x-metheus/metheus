@@ -2,7 +2,7 @@ use reqwest::{Response, header};
 
 use super::*;
 
-pub(super) struct Webhook {
+pub(crate) struct Webhook {
     pub(super) task: String,
     path: String,
     token: String,
@@ -30,7 +30,7 @@ impl Webhook {
         Self::from_plan(daemon, client, bot, &saved["plan"]).await
     }
 
-    pub(super) async fn from_plan(
+    pub(crate) async fn from_plan(
         daemon: &Daemon,
         client: &Client,
         bot: &str,
@@ -67,7 +67,7 @@ impl Webhook {
             .expect("deliver a webhook")
     }
 
-    pub(super) async fn accept(&self, daemon: &Daemon, client: &Client, payload: &Value) {
+    pub(crate) async fn accept(&self, daemon: &Daemon, client: &Client, payload: &Value) {
         let response = self.deliver(daemon, client, payload).await;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }

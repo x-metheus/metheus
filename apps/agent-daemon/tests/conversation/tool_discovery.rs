@@ -422,7 +422,7 @@ async fn scenario(api: Api, connection: Connection) {
 }
 
 /// Cumulative initialize requests, tools/list pages and tools/call attempts.
-fn traffic(peer: &Mcp) -> [usize; 3] {
+pub(super) fn traffic(peer: &Mcp) -> [usize; 3] {
     [
         peer.state.starts.load(Ordering::SeqCst),
         peer.discoveries(),
