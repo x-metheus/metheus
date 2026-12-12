@@ -326,7 +326,7 @@ test("Conversation translates attachment, Activity Status, and card controls whi
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
     const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, revision: 1,
-      responses: [{ componentId: "confirm", groupId: "schedule", blocking: true, lifetime: "single_use" }], messages: [
+      responses: [{ componentId: "confirm", groupId: "schedule", fieldIds: ["when", "deadline"], blocking: true, lifetime: "single_use" }], messages: [
       { version: "1.0", createSurface: { surfaceId: "date_card", catalogId: "https://metheus.app/bot-card/v1" } },
       { version: "1.0", updateComponents: { surfaceId: "date_card", components: [
         { id: "root", component: "Column", children: ["when", "deadline", "confirm", "label"] },

@@ -777,7 +777,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         .find(|vector| vector["name"] == "batch form")
         .unwrap()["card"];
     let typed = json!({"summary": "Describe the inventory change", "data": {},
-        "responses":[{"componentId":"confirm","groupId":"inventory","blocking":false,"lifetime":"single_use"}], "components": [
+        "responses":[{"componentId":"confirm","groupId":"inventory","fieldIds":["request"],"blocking":false,"lifetime":"single_use"}], "components": [
         {"id":"root", "component":"Column", "properties":{"children":["request", "confirm"]}},
         {"id":"request", "component":"TextField", "properties":{"label":"Request", "value":{"@path":"/request"}}},
         {"id":"confirm", "component":"Button", "properties":{"child":"label", "action":{"event":{"name":"respond"}}, "@checks":[{
@@ -795,6 +795,7 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
     defaults.remove("notify");
     defaults.remove("priority");
     let mut mixed = typed.clone();
+    mixed["responses"][0]["fieldIds"] = json!(["request", "notify"]);
     mixed["components"][0]["properties"]["children"] = json!(["request", "notify", "confirm"]);
     mixed["components"].as_array_mut().unwrap().push(json!({
         "id":"notify", "component":"CheckBox", "properties":{"label":"Notify team", "value":false}

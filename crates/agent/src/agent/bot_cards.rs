@@ -80,6 +80,9 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         fields["additionalProperties"] = json!(false);
         schema["$defs"] = lookup::references(schema, &catalog.definitions);
     }
+    catalog.components["Button"]["description"] = json!(
+        "For each event Button, list input component IDs in its show_card responses entry's fieldIds (omit for none). Each field belongs to one decision and must be in the same record as its Button. Keep bindings and checks within that scope."
+    );
     // Only the trusted Button gesture path can invoke openUrl.
     let open_url = catalog
         .functions
@@ -131,11 +134,11 @@ struct ShowCard {
     data: Map<String, Value>,
     // Avoid repeating the component schema and enum in every model request.
     // Serde still checks each update against SurfaceUpdate before staging.
-    /// Ordered {components} or {path, value} changes.
+    /// Ordered {components} or {path,value}.
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// Per event Button: {componentId, groupId, blocking, lifetime: single_use|repeatable}.
+    /// Event Button {componentId,groupId,blocking,lifetime:single_use|repeatable,fieldIds?:string[]}.
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
@@ -187,7 +190,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Compose UI with unique IDs, starting at root. Pair Icons with Text.",
+        "Compose UI from root. Unique IDs. Pair Icons with Text.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
