@@ -170,6 +170,8 @@ class Fixture(BaseHTTPRequestHandler):
             elif action != 'done':
                 wait(side, action, 'continue')
             return self.reply('completed-' + side)
+        if self.path == '/identity':
+            record('identity', 'request')
         if (self.path == '/identity' and self.headers.get('Cookie') == 'login=demo'
                 and ('identity', 'hold') in records and ('identity', 'closed') not in records):
             record('identity', 'started')
@@ -490,7 +492,11 @@ def interrupt(human, bot):
         wait(side, 'typing', 'closed')
         human.frame(human.controls, side)
         assert human.request(human.bot + '/computer/thumbnail') == dict(botComputer='paused')
+        checks = records.count(('identity', 'request'))
         simultaneous(human, bot)
+        # The new popup checks its account. No other account reads or old
+        # page retries may slip through while the person is typing.
+        assert records.count(('identity', 'request')) == checks + 1
         # Only the other Bot's discovery, tool and result requests were sent.
         assert len(received) == before + 3, 'Unexpected model request during Takeover'
         for request in received[before:]:
