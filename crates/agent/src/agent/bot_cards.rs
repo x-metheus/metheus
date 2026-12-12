@@ -111,6 +111,7 @@ struct Catalog {
 #[serde(deny_unknown_fields)]
 struct ShowCard {
     components: Vec<ComponentInput>,
+    #[schemars(schema_with = "open_object")]
     data: Map<String, Value>,
     // Avoid repeating the component schema and enum in every model request.
     // Serde still checks each update against SurfaceUpdate before staging.
@@ -138,7 +139,14 @@ struct ComponentInput {
     id: String,
     #[schemars(schema_with = "component_names")]
     component: String,
+    #[schemars(schema_with = "open_object")]
     properties: Map<String, Value>,
+}
+
+// JSON Schema permits additional properties by default. Avoid paying to repeat
+// that default on the two free-form objects in every initial tool list.
+fn open_object(_: &mut schemars::SchemaGenerator) -> Schema {
+    json!({"type": "object"}).try_into().expect("object schema")
 }
 
 fn component_names(_: &mut schemars::SchemaGenerator) -> Schema {
@@ -172,7 +180,7 @@ pub(super) fn register(app: &mut App) {
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Look up missing show_card schemas by name. Skip for ask_question.",
+        "Look up missing show_card schemas only.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
