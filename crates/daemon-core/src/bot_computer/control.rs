@@ -450,10 +450,16 @@ impl BotComputer {
                         [bot.as_bytes()],
                     )?;
                 } else {
-                    db.execute(
+                    // A continuing Turn or Run keeps its owner across Takeover.
+                    // Protect its completed work just like a recovered attempt,
+                    // before making the handback visible to any waiting caller.
+                    let tx = db.transaction()?;
+                    crate::store::recovery::protect_computer_receipts(&tx, bot)?;
+                    tx.execute(
                         "DELETE FROM bot_computer_pauses WHERE bot_id = ?",
                         [bot.as_bytes()],
                     )?;
+                    tx.commit()?;
                 }
                 Ok(())
             })
