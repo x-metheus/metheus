@@ -118,7 +118,7 @@ struct ShowCard {
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// Per event Button: {componentId, groupId (shared by alternatives), blocking, lifetime (single_use|repeatable)}. Repeats cannot block.
+    /// Per event Button: {componentId, groupId, blocking, lifetime: single_use|repeatable}.
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
