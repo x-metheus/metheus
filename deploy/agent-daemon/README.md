@@ -1,6 +1,8 @@
 # Official Agent Daemon container
 
-Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon and an HTTPS frontend. Closing the desktop app leaves the daemon running. A private executor starts an independent Bot Screen with Openbox and a terminal on demand. The client viewer and local Recall model are not included yet.
+Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon and an HTTPS frontend. Closing the desktop app leaves the daemon running. A private executor starts an independent Bot Screen with Openbox and a terminal on demand. The viewer runs in the paired desktop app. The image omits the local Recall model.
+
+See [release checks and platform evidence](acceptance.md), [measured defaults](screen-capacity.md) and [third-party notices and source retrieval](notices/SOURCES.md). The built image keeps the notices under `/usr/share/doc/metheus`.
 
 ## First start
 
@@ -34,13 +36,14 @@ The bind mount must be readable by container UID 12000. Adjust host ownership fo
 
 ```sh
 start_metheus() {
+  docker volume inspect "${2:-metheus-home}" "${3:-metheus-vault}" "${4:-metheus-desktop}" >/dev/null || return 1
   docker run -d --name metheus --restart unless-stopped \
     --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
     --security-opt "seccomp=$PWD/metheus-browser.json" --shm-size 256m \
     -p "$address:8443:8443" \
-    --mount type=volume,src=metheus-home,dst=/home/daemon/.metheus \
-    --mount type=volume,src=metheus-vault,dst=/home/daemon/.config/metheus \
-    --mount type=volume,src=metheus-desktop,dst=/home/desktop \
+    --mount "type=volume,src=${2:-metheus-home},dst=/home/daemon/.metheus" \
+    --mount "type=volume,src=${3:-metheus-vault},dst=/home/daemon/.config/metheus" \
+    --mount "type=volume,src=${4:-metheus-desktop},dst=/home/desktop" \
     --mount "type=bind,src=$tls,dst=/home/daemon/tls,readonly" \
     "$1"
 }
@@ -193,18 +196,37 @@ Read-only Runs can list and inspect existing pages with approval. They cannot na
 
 Stop before taking an offline backup. Back up each whole volume, including SQLite journal files, with your encrypted volume backup system. Preserve numeric owners and modes. Keep the Vault backup in a separate security domain and record the image revision with both backups. Daemon Home alone still contains the operator token, model provider keys and private Conversations.
 
-Build the new revision before stopping the original. Run the replacement with the same three volumes and certificate as above.
+Record the previous image ID, the three actual volume names, TLS location, image architecture and screen settings. Keep the previous image locally or save a verified copy. Pause inbound triggers and finish or cancel outstanding work before stopping. Build the new revision before stopping the original. Run the replacement with the same three volumes and certificate as above.
 
 ```sh
+previous=$(docker inspect --format '{{.Image}}' metheus)
+docker inspect --format '{{range .Mounts}}{{println .Name .Destination}}{{end}}' metheus
 next="metheus-agent-daemon:$(git rev-parse --short HEAD)"
 docker build -f deploy/agent-daemon/Dockerfile -t "$next" .
 docker stop -t 30 metheus
-# Complete all three offline backups here before removing the stopped container.
+docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' metheus
+```
+
+Confirm shutdown and investigate a forced termination. With the service stopped, take and verify all three encrypted backups as one recovery point. Include hidden files, extended attributes, symlinks and journal sidecars. Test restoration to isolated storage with no network access. Retain the certificate and key separately. Continue only after recording the backup identifiers and verifying access to the old image.
+
+```sh
 docker rm metheus
 start_metheus "$next"
+curl --fail https://daemon.example.net:8443/health
 ```
 
 Never run a second deployment against those volumes. On failure check `docker logs metheus` locally. A lock failure means another writer may still be using the home. Stop it and retry. Do not remove `daemon.lock`. If the identity changes, stop immediately and check the mounted volumes before pairing again. If a migration fails, restore the matching pre-upgrade backups into fresh volumes and start the old image against those copies. Keep the failed volumes offline for diagnosis. Do not point an older binary at a migrated database.
+
+For rollback, stop the replacement, keep its offline volumes and restore the matching pre-upgrade set to **new** volume names using your backup system. For example, after restoring to `restore-home`, `restore-vault` and `restore-desktop`, use the following commands with the original image ID. Keep ingress and outbound access restricted during recovery. An older backup can resurrect deleted secrets, revoked pairings, pending work and old website sessions. Reconcile those changes before reconnecting clients or allowing scheduled work. Account for any external actions since the backup before resuming a Run.
+
+```sh
+docker stop -t 30 metheus
+docker rm metheus
+start_metheus "$previous" restore-home restore-vault restore-desktop
+curl --fail https://daemon.example.net:8443/health
+```
+
+For either path, check the original identity, existing device pairing, provider settings, an approved use of a known test Vault credential, files, bookmarks and current browser and CLI identities. Verify a Conversation reply, a newly opened terminal and any pending handback. Keep using the restored names for future starts and backups. Deleted credentials must stay absent on current storage. A backup made before deletion requires explicit cleanup. Browser expiry, tab-only state, keyring-bound sessions and active windows or processes cannot be recovered reliably. User-installed software under the desktop home survives restart, but a changed ABI, interpreter, external dependency or image layout can require reinstalling it after replacement. Changes outside mounted storage are lost.
 
 If Vault access fails, verify the separate key volume and ownership first. Restore the original `vault.key` with directory mode `0700` and file mode `0600`. A new key cannot decrypt existing secrets. Lost keys require replacing the affected secret values. Avoid restoring revoked access from old backups.
 
@@ -217,6 +239,8 @@ The executor uses the screen's own AT-SPI bus and X11 connection. In Linux GTK t
 Inspect again after input. An `uncertain` result can mean a button already submitted the form. Check the application and ask before repeating the operation. On cancellation the executor stops issuing characters, waits for pending input and checks held keys, buttons and focus. A lost acknowledgement leaves control paused. If the screen cannot confirm cleanup, preserve any work before restarting the container and reopening the desktop.
 
 ## Verify a build
+
+For the serial release suite, an isolated desktop rehearsal and known gaps, see [acceptance.md](acceptance.md). The individual checks below can also be run independently.
 
 Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance with networking disabled and checks user privileges, file operations, Python, control revisions and child cleanup. A local CLI fixture generates synthetic credentials in a fresh desktop volume. Two terminals and fresh commands exercise shared sign-in, concurrent refresh, restart, account switching, expiry, logout and project-local dependencies. No third-party service is involved. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies per-Bot context and results, approval, execution after disconnect, download of the generated artifact and separate confirmations for starting, fetching from and stopping static and WSGI services.
 
@@ -268,11 +292,11 @@ docker run --rm --init --network none --user desktop -w /home/desktop \
 
 ### Paired Takeover under load
 
-From the repository root, run `python3 deploy/agent-daemon/test_takeover.py IMAGE metheus-browser.json` with a local image, Docker, Python 3.9 or later, OpenSSL and the browser seccomp profile generated above. The test starts three disposable containers with external networking disabled, no published ports and fresh synthetic credentials. All clients pair through the image's HTTPS listener. A loopback Chat Completions server supplies tool calls and checks the actual model requests. The test uses real approvals, the image's sandboxed browser and a desktop script started from each paired terminal. It needs no local display or model subscription.
+From the repository root, run `python3 deploy/agent-daemon/test_takeover.py IMAGE metheus-browser.json` with a local image, Docker, Python 3.9 or later, OpenSSL and the browser seccomp profile generated above. The test starts six disposable containers with external networking disabled, no published ports and fresh synthetic credentials. All clients pair through the image's HTTPS listener. A loopback Chat Completions server supplies tool calls and checks the actual model requests. The test uses real approvals, the image's sandboxed browser and a desktop script started from each paired terminal. It needs no local display or model subscription.
 
-The first run requests assistance on a cold verification page as soon as the Conversation offers it. The next two exchange the roles of the person and the automated Bot. A counted form submission, a pending account check, a Subagent command and a partially typed field establish the interruption points. While one screen is controlled, the other pastes, completes a popup and chooses a real file. The test checks the resulting page values, paired JPEGs, clipboard contents, model input, stale approvals and continued HTTP service. Both controllers then type at once and one disconnects. The script prints each confirmed Takeover and checked outcome. A timeout or unconfirmed stop fails the run.
+The first run opens cold Chromium with Ctrl+Alt+B during Takeover and checks navigation and handback. The second requests assistance on a cold verification page as soon as the Conversation offers it. The next two exchange the roles of the person and the automated Bot. A counted form submission, a pending account check, a Subagent command and a partially typed field establish the interruption points. While one screen is controlled, the other pastes, completes a popup and chooses a real file. The test checks the resulting page values, paired JPEGs, clipboard contents, model input, stale approvals and continued HTTP service. Both controllers then type at once and one disconnects. The script prints each confirmed Takeover and checked outcome. A timeout or unconfirmed stop fails the run.
 
-The image test races Takeover against screenshot delivery after the approval event. The paired protocol exposes no intermediate capture event. Run `cargo test --locked -p metheus-agent-daemon --no-default-features --test conversation only_current_screenshots_reach_an_image_model` for the complementary test that holds the executor reply until control has changed.
+The last two runs check a real webhook-triggered Scheduled Task interrupted by Takeover and a downloaded report returned as an attachment alongside an approved loopback service. The image test races Takeover against screenshot delivery after the approval event. The paired protocol exposes no intermediate capture event. Run `cargo test --locked -p metheus-agent-daemon --no-default-features --test conversation only_current_screenshots_reach_an_image_model` for the complementary test that holds the executor reply until control has changed.
 
 ### Browser and handback checks
 
