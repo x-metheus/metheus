@@ -98,6 +98,7 @@ export const ja = {
   "botScreen.idle": "画面は待機中です。開くとデスクトップが起動します。",
   "botScreen.active": "画面は稼働中です。",
   "botScreen.lost": "デスクトップが停止しました。画面を開くと再起動します。",
+  "botScreen.cancelWait": "待機をキャンセル",
   "botScreen.queued": "画面数が上限に達したため、空きが出るまで待っています。",
   "botScreen.watch": "ライブ表示",
   "botScreen.readOnly": "読み取り専用 · 表示中も Bot は作業を続けます。",

@@ -215,6 +215,37 @@ impl Control {
         self.expect("controlled").await;
     }
 
+    async fn reopen_lost(&mut self, executor: &mut Executor, bot: &str) -> Request {
+        assert_eq!(self.change("takeover").await, StatusCode::ACCEPTED);
+        self.expect("stopping").await;
+        executor
+            .expect(bot, "stop")
+            .await
+            .reply(json!({"status":"temporarily_unavailable","screen":"lost"}))
+            .await;
+        self.expect("failed_to_stop").await;
+        assert_eq!(self.state["reason"], "screen_lost");
+        assert_eq!(self.change("input").await, StatusCode::CONFLICT);
+        assert_eq!(self.change("reopen").await, StatusCode::ACCEPTED);
+        self.expect("stopping").await;
+        executor.expect(bot, "open").await
+    }
+
+    async fn queue_reopen(&mut self, executor: &mut Executor, bot: &str) -> Value {
+        let open = self.reopen_lost(executor, bot).await;
+        let revision = open.0["revision"].clone();
+        let queued = json!({"status":"paused","revision":revision,"screen":"queued","reason":"screen_limit"});
+        executor
+            .screens
+            .lock()
+            .unwrap()
+            .insert(bot.into(), queued.clone());
+        open.reply(queued).await;
+        self.expect("stopping").await;
+        assert_eq!(self.state["reason"], "screen_limit");
+        revision
+    }
+
     async fn handback(&mut self, executor: &mut Executor, bot: &str) {
         assert_eq!(self.change("handback").await, StatusCode::ACCEPTED);
         self.expect("handing_back").await;
@@ -741,19 +772,7 @@ async fn lost_desktop_requires_explicit_reopen_and_a_new_stop_before_input() {
     let id = bot_id(&bot);
     let token = pair(&daemon, &client, "controller").await;
     let mut session = Control::open(&daemon, id, &token).await;
-    assert_eq!(session.change("takeover").await, StatusCode::ACCEPTED);
-    session.expect("stopping").await;
-    executor
-        .expect(id, "stop")
-        .await
-        .reply(json!({"status":"temporarily_unavailable","screen":"lost"}))
-        .await;
-    session.expect("failed_to_stop").await;
-    assert_eq!(session.state["reason"], "screen_lost");
-    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
-    assert_eq!(session.change("reopen").await, StatusCode::ACCEPTED);
-    session.expect("stopping").await;
-    let open = executor.expect(id, "open").await;
+    let open = session.reopen_lost(&mut executor, id).await;
     let revision = open.0["revision"].clone();
     open.reply(json!({"status":"paused", "revision":revision, "screen":"active"}))
         .await;
@@ -762,6 +781,101 @@ async fn lost_desktop_requires_explicit_reopen_and_a_new_stop_before_input() {
     stop.stopped().await;
     session.expect("controlled").await;
     session.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn queued_reopen_waits_for_admission_and_a_fresh_stop_without_replaying_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    let revision = session.queue_reopen(&mut executor, id).await;
+    assert_eq!(capability(&daemon, id).await, "paused");
+    for action in ["input", "takeover", "reopen", "handback"] {
+        assert_eq!(session.change(action).await, StatusCode::CONFLICT);
+    }
+    let other = Control::open(&daemon, id, &token).await;
+    assert_eq!(other.state["reason"], "screen_limit");
+    executor.screens.lock().unwrap().insert(
+        id.into(),
+        json!({"status":"paused","revision":revision,"screen":"active"}),
+    );
+    let stop = executor.expect(id, "stop").await;
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+    stop.stopped().await;
+    session.expect("controlled").await;
+    assert!(session.state["reason"].is_null());
+    assert_eq!(session.state["controller"], true);
+    assert_eq!(other.change("input").await, StatusCode::CONFLICT);
+    session.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn disconnect_cancels_only_the_pending_reopen_even_with_another_subscriber() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut owner = Control::open(&daemon, id, &token).await;
+    let revision = owner.queue_reopen(&mut executor, id).await;
+    let mut observer = Control::open(&daemon, id, &token).await;
+    assert_eq!(observer.state["controller"], false);
+    drop(owner);
+    let cancel = executor.expect(id, "cancel").await;
+    assert_eq!(cancel.0["revision"], revision);
+    let lost = json!({"status":"paused","revision":Uuid::new_v4(),"screen":"lost"});
+    executor
+        .screens
+        .lock()
+        .unwrap()
+        .insert(id.into(), lost.clone());
+    observer.expect("stopping").await;
+    cancel.reply(lost).await;
+    observer.expect("failed_to_stop").await;
+    assert_eq!(observer.state["reason"], "screen_lost");
+    assert_eq!(observer.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(capability(&daemon, id).await, "paused");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn admission_racing_disconnect_cannot_transfer_control_to_a_new_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut owner = Control::open(&daemon, id, &token).await;
+    let revision = owner.queue_reopen(&mut executor, id).await;
+    drop(owner);
+    let cancel = executor.expect(id, "cancel").await;
+    let mut next = Control::open(&daemon, id, &token).await;
+    executor.screens.lock().unwrap().insert(
+        id.into(),
+        json!({"status":"paused","revision":revision,"screen":"active"}),
+    );
+    cancel
+        .reply(json!({"status":"temporarily_unavailable"}))
+        .await;
+    executor.expect(id, "stop").await.stopped().await;
+    next.expect("paused").await;
+    assert_eq!(next.state["controller"], false);
+    assert_eq!(next.change("input").await, StatusCode::CONFLICT);
+    next.handback(&mut executor, id).await;
     daemon.stop().await;
 }
 

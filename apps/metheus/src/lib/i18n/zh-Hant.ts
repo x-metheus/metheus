@@ -98,6 +98,7 @@ export const zhHant = {
   "botScreen.idle": "螢幕閒置中，開啟後會啟動桌面。",
   "botScreen.active": "螢幕使用中。",
   "botScreen.lost": "桌面已停止。開啟螢幕即可重新啟動桌面。",
+  "botScreen.cancelWait": "取消等候",
   "botScreen.queued": "已達螢幕數量上限，正在等候可用的螢幕。",
   "botScreen.watch": "即時檢視",
   "botScreen.readOnly": "唯讀 · 檢視時 Bot 會繼續工作。",

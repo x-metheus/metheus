@@ -91,6 +91,7 @@ enum Failure {
     Storage,
     ExecutorUnavailable,
     ScreenLost,
+    ScreenLimit,
     StopUnconfirmed,
     HandbackUnconfirmed,
 }
@@ -446,10 +447,14 @@ impl BotComputer {
                     return Err(ControlError::Unavailable);
                 }
                 tokio::spawn(async move {
-                    if matches!(action, Action::Reopen) && !computer.reopen_paused(bot).await {
-                        failed(&state, Failure::ScreenLost);
-                        return;
-                    }
+                    let target = if matches!(action, Action::Reopen) {
+                        match computer.reopen_paused(bot, &state).await {
+                            Ok(revision) => Some(revision),
+                            Err(reason) => return failed(&state, reason),
+                        }
+                    } else {
+                        target
+                    };
                     computer.stop_target(bot, state, target).await;
                 });
                 Ok(())
@@ -516,19 +521,67 @@ impl BotComputer {
 
     // Replacing a lost desktop is explicit. An open is never proof that the
     // new desktop has stopped, even when its reply still reports a pause.
-    async fn reopen_paused(&self, bot: Uuid) -> bool {
+    async fn reopen_paused(
+        &self,
+        bot: Uuid,
+        state: &watch::Sender<Snapshot>,
+    ) -> Result<Uuid, Failure> {
         let probe = json!({"version":VERSION,"op":"probe","bot":bot});
         let Some(State::Paused {
             revision: Some(revision),
             ..
-        }) = self.exchange(bot, probe).await
+        }) = self.exchange(bot, probe.clone()).await
         else {
-            return false;
+            return Err(Failure::ExecutorUnavailable);
         };
+        if state.borrow().owner.is_none() {
+            return Err(Failure::ScreenLost);
+        }
         let open = json!({"version":VERSION,"op":"open","bot":bot,"revision":revision});
-        matches!(self.exchange(bot, open).await, Some(State::Paused {
-            revision: Some(active), screen: Some(ScreenState::Active)
-        }) if active == revision)
+        let mut reply = self.exchange(bot, open).await;
+        let mut changes = state.subscribe();
+        // Bound even a half-open controller's place in the queue. Only the
+        // executor admits the waiter. Never repeat the open or follow a new target.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while let Some(State::Paused {
+            revision: Some(current),
+            screen: Some(screen),
+        }) = reply
+        {
+            if current != revision {
+                return Err(Failure::ExecutorUnavailable);
+            }
+            match screen {
+                ScreenState::Active => return Ok(revision),
+                ScreenState::Lost | ScreenState::Idle => return Err(Failure::ScreenLost),
+                ScreenState::Queued => {}
+            }
+            if state.borrow().reason.is_none() {
+                state.send_modify(|s| s.reason = Some(Failure::ScreenLimit));
+            }
+            reply = tokio::select! {
+                biased;
+                _ = changes.wait_for(|s| s.owner.is_none()) => break,
+                _ = sleep_until(deadline) => break,
+                result = async {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    self.exchange(bot, probe.clone()).await
+                } => result,
+            };
+        }
+
+        // A disconnect, timeout or lost reply must not leave a queued open.
+        // If admission won the race, finish the stop without granting input.
+        state.send_if_modified(|s| s.owner.take().is_some());
+        let cancel = json!({"version":VERSION,"op":"cancel","bot":bot,"revision":revision});
+        match self.exchange(bot, cancel).await {
+            Some(State::Paused {
+                screen: Some(ScreenState::Idle | ScreenState::Lost),
+                ..
+            }) => Err(Failure::ScreenLost),
+            Some(State::TemporarilyUnavailable { .. }) => Ok(revision),
+            _ => Err(Failure::ExecutorUnavailable),
+        }
     }
 
     async fn drain(&self, bot: Uuid) -> Result<Uuid, Failure> {
@@ -577,6 +630,7 @@ impl BotComputer {
         match drained {
             Ok(next) => state.send_modify(|current| {
                 current.revision = next;
+                current.reason = None;
                 current.status = if current.owner.is_some() {
                     Status::Controlled
                 } else {

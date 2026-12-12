@@ -211,7 +211,7 @@ export type ScreenControl = {
   revision: string;
   controller: boolean;
   status: "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
-  reason?: "storage" | "executor_unavailable" | "stop_unconfirmed" | "handback_unconfirmed" | "screen_lost";
+  reason?: "storage" | "executor_unavailable" | "stop_unconfirmed" | "handback_unconfirmed" | "screen_lost" | "screen_limit";
 };
 
 export type ScreenTransition = "takeover" | "reopen" | "handback";

@@ -96,6 +96,7 @@ export const en = {
   "botScreen.idle": "Screen is idle. Opening it starts the desktop.",
   "botScreen.active": "Screen is active.",
   "botScreen.lost": "The desktop stopped. Open the screen to restart it.",
+  "botScreen.cancelWait": "Cancel wait",
   "botScreen.queued": "Waiting for a screen to become available. The screen limit has been reached.",
   "botScreen.watch": "Watch live",
   "botScreen.readOnly": "Read-only · Watching leaves the Bot running.",
