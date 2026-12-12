@@ -94,6 +94,15 @@ test("resolved arguments must be data of the declared type, even when they resem
   expect(() => catalog.invoker("formatNumber", { value: { "@path": "/amount" } }, context)).toThrow();
 });
 
+test("length validates resolved ChoicePicker arrays against both limits", () => {
+  const catalog = cardSchema.withEntries([], localFunctions);
+  const context = new DataContext(new DataModel(), "");
+  const check = (value: string[]) => catalog.invoker("length", { value, min: 1, max: 1 }, context);
+  expect(check([])).toMatchObject({ valid: false });
+  expect(check(["bolts"])).toMatchObject({ valid: true });
+  expect(check(["bolts", "washers"])).toMatchObject({ valid: false });
+});
+
 test("the registered renderer functions refuse an agent caller", async () => {
   const catalog = cardSchema.withEntries([...cardSchema.components.values()], localFunctions);
   const processor = new MessageProcessor([catalog]);
