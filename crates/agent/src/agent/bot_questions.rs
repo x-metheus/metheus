@@ -12,7 +12,7 @@ pub(crate) const ASK_QUESTION: &str = "ask_question";
 
 pub(super) fn register(app: &mut App) {
     Native::shared(ASK_QUESTION, "Ask the user a question")
-        .legacy()
+        .aliases(&["ask a question", "clarify", "提问", "询问用户"])
         .register(app);
     app.add_open_tool(
         ASK_QUESTION,

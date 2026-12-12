@@ -39,7 +39,7 @@ struct Arguments {
 
 pub(crate) fn install(app: &mut App) {
     super::tool_discovery::Native::shared(NAME, "Attach images to the reply")
-        .legacy()
+        .aliases(&["send a picture", "attach an image", "附上图片", "发送图片"])
         .register(app);
     app.add_open_tool(
         NAME,

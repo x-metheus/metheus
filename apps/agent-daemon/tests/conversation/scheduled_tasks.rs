@@ -10,7 +10,7 @@ mod questions;
 #[path = "scheduled_tasks/settlement.rs"]
 mod settlement;
 #[path = "scheduled_tasks/webhooks.rs"]
-mod webhooks;
+pub(super) mod webhooks;
 
 use chrono::{DateTime, Datelike, Duration as Span, Utc};
 use reqwest::{Client, StatusCode};
@@ -35,7 +35,8 @@ pub(super) fn tool_definition<'a>(call: &'a ProviderCall, name: &str) -> Option<
 }
 
 fn assert_discovery_offer(call: &ProviderCall) {
-    assert!(tool_definition(call, DISCOVER_TOOL).is_some());
+    assert!(tool_definition(call, "tool_search").is_some());
+    assert!(tool_definition(call, DISCOVER_TOOL).is_none());
     assert!(tool_definition(call, TOOL).is_none());
 }
 
@@ -434,7 +435,7 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
         assert_eq!(next.body["tools"], initial);
         run = next;
     }
-    let run = crate::tool_discovery_search::external::load(&mut provider, run, "read").await;
+    let run = super::tool_discovery_search::load_native(&mut provider, run, "read").await;
     run.tools(&[(
         "write",
         "write",
@@ -837,7 +838,8 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     )])
     .await;
     let call = provider.next().await;
-    assert!(super::host_tools::latest_result(&call).contains(DISCOVER_TOOL));
+    let guidance = super::host_tools::latest_result(&call);
+    assert!(guidance.contains("tool_search") && guidance.contains(DISCOVER_TOOL));
     chat_reply(
         call,
         &mut stream,
@@ -2028,7 +2030,7 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
 
 async fn stage_chart(provider: &mut Provider) -> ProviderCall {
     let run = provider.next().await;
-    assert!(tool_definition(&run, "attach_images").is_some());
+    let run = super::tool_discovery_search::load_native(provider, run, "attach_images").await;
     assert!(tool_definition(&run, "write").is_none());
     run.text("I am collecting the chart for findings validation.")
         .await;

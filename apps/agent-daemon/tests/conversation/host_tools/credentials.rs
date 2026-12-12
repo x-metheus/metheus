@@ -59,7 +59,7 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
     )
     .await;
     let call = provider.next().await;
-    let mut call = load(&mut provider, call, "shell").await;
+    let mut call = load_native(&mut provider, call, "shell").await;
     let mut previous = Value::Null;
     let command = require_filtered_environment(READ_FILE);
     for (attempt, decision) in ["deny", "rotate", "approve"].into_iter().enumerate() {

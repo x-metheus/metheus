@@ -8,10 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::host_tools::{latest_result, start, start_for_model, tool};
-use super::tool_discovery_search::{
-    check_recall,
-    external::{load, unavailable},
-};
+use super::tool_discovery_search::{check_recall, external::unavailable, load_native};
 use super::{Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client};
 
 async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
@@ -193,7 +190,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         ],
     )
     .await;
-    let first = load(&mut provider, first, "desktop_write").await;
+    let first = load_native(&mut provider, first, "desktop_write").await;
     tool(
         first,
         1,
@@ -241,7 +238,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     assert!(!mac_files.join("denied.txt").exists());
     assert!(!windows_files.join("denied.txt").exists());
 
-    let call = load(&mut provider, call, "desktop_read").await;
+    let call = load_native(&mut provider, call, "desktop_read").await;
     tool(
         call,
         2,
@@ -353,7 +350,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let arguments = json!({"device":"Mac mini", "path":"Documents/sample.txt", "content":"must stay on desktop"});
     let mut reply = ReplyStream::new(send(text).await.unwrap());
     let call = provider.next().await;
-    let call = load(&mut provider, call, "desktop_write").await;
+    let call = load_native(&mut provider, call, "desktop_write").await;
     tool(call, 4, "desktop_write", arguments.clone()).await;
     let request = desktop.expect("request").await;
     let pending = format!("{url}/{session}/{}", request["id"].as_str().unwrap());
@@ -813,7 +810,7 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
         );
         let call = provider.next().await;
         let call = unavailable(&mut provider, call, "desktop_read").await;
-        let call = load(&mut provider, call, "read").await;
+        let call = load_native(&mut provider, call, "read").await;
         tool(
             call,
             20,
@@ -1049,7 +1046,7 @@ async fn chinese_desktop_requests_do_not_fall_back_to_the_workspace() {
         let mut selected = arguments.clone();
         selected["device"] = json!(selector);
         let call = provider.next().await;
-        let call = load(&mut provider, call, desktop_tool).await;
+        let call = load_native(&mut provider, call, desktop_tool).await;
         tool(call, 2, desktop_tool, selected).await;
         let request = peer.expect("request").await;
         assert_eq!(request["name"], native_tool, "{text}");

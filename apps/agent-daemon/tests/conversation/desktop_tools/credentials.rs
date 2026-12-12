@@ -164,7 +164,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     let session = desktop.expect("ready").await["session"].clone();
     let mut reply = ReplyStream::new(send().await.unwrap());
     let call = provider.next().await;
-    let call = load(&mut provider, call, "desktop_shell").await;
+    let call = load_native(&mut provider, call, "desktop_shell").await;
     assert!(!latest_result(&call).contains(handle));
     for private in [SAMPLE, ROTATED, NATIVE] {
         assert!(!call.body.to_string().contains(private));

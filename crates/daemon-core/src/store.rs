@@ -317,6 +317,7 @@ pub struct Store {
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
     changes: watch::Sender<u64>,
+    pub(crate) mcp_directory_changes: watch::Sender<()>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
     effect_recovery: Arc<recovery::dispatch::EffectRecovery>,
@@ -358,7 +359,18 @@ impl Store {
             .context("skip unsupported Bot Cards")?;
         let user_memory = CurrentMemory::load(&connection)?;
         let live = events::LiveReplies::load(&connection).context("load Bots for live replies")?;
+        // Invalidate queued search results on any directory write, including
+        // cascading removals and same-revision grant rotations. A rollback
+        // conservatively requires a new search. No second SQLite read on Rig.
+        let mcp_directory_changes = watch::Sender::new(());
+        let changed = mcp_directory_changes.clone();
+        connection.update_hook(Some(move |_, _: &str, table: &str, _| {
+            if table == "mcp_directory" {
+                changed.send_replace(());
+            }
+        }));
         Ok(Self {
+            mcp_directory_changes,
             db: Arc::new(Mutex::new(Database {
                 web_search_configured: web_search::configured(&connection),
                 connection,

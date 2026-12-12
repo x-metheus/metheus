@@ -1,4 +1,4 @@
-//! Check recall and ordering independently of whether the Agent may load a result.
+//! Check recall, ordering and native visibility through the scripted Chat Completions provider.
 
 #[path = "tool_discovery_search/external.rs"]
 pub(crate) mod external;
@@ -11,6 +11,38 @@ use super::scheduled_tasks::{
     tool_definition,
 };
 use super::*;
+
+pub(super) async fn load_native(
+    provider: &mut Provider,
+    call: ProviderCall,
+    name: &str,
+) -> ProviderCall {
+    assert!(
+        tool_definition(&call, name).is_none(),
+        "already visible: {name}"
+    );
+    let initial = call.body["tools"].clone();
+    let (next, result) = search(
+        provider,
+        call,
+        &format!("load_{name}"),
+        json!({"query":name, "source":"builtin"}),
+    )
+    .await;
+    assert_eq!(result["status"], "loaded", "{result}");
+    assert_eq!(result["target"], name);
+    assert!(tool_definition(&next, name).unwrap()["parameters"].is_object());
+    let mut remaining = next.body["tools"].clone();
+    remaining
+        .as_array_mut()
+        .unwrap()
+        .retain(|tool| tool["function"]["name"] != name);
+    assert_eq!(
+        remaining, initial,
+        "unexpected changes while loading {name}"
+    );
+    next
+}
 
 #[tokio::test]
 async fn labeled_queries_find_the_eligible_builtin_in_the_first_five() {
@@ -26,6 +58,7 @@ async fn labeled_queries_find_the_eligible_builtin_in_the_first_five() {
     for cases in [
         fixtures::SCHEDULED_TASKS,
         fixtures::CONVERSATION,
+        fixtures::WORK,
         fixtures::WEB,
     ] {
         let mut stream =
@@ -34,6 +67,20 @@ async fn labeled_queries_find_the_eligible_builtin_in_the_first_five() {
         let call = check_recall(&mut provider, call, cases).await;
         chat_reply(call, &mut stream, "I can help.").await;
     }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn labeled_image_queries_require_an_eligible_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = host_tools::start(dir.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Send a chart.").await);
+    let call = provider.next().await;
+    let call = check_recall(&mut provider, call, fixtures::IMAGES).await;
+    chat_reply(call, &mut stream, "Which chart?").await;
     daemon.stop().await;
 }
 

@@ -14,7 +14,7 @@ async fn web_fetch_keeps_its_public_destination_check_before_and_after_discovery
     let mut call = provider.next().await;
     for id in ["direct", "discovered"] {
         if id == "discovered" {
-            call = load(&mut provider, call, "web_fetch").await;
+            call = load_native(&mut provider, call, "web_fetch").await;
         }
         let tools = call.body["tools"].to_string();
         call.tools(&[(
@@ -59,32 +59,12 @@ async fn a_workspace_that_moves_mid_turn_loses_candidates_and_loaded_definitions
         ],
     )
     .await;
-    let call = load(&mut provider, call, "read").await;
+    let call = load_native(&mut provider, call, "read").await;
     std::fs::rename(workspace, dir.path().join("moved")).unwrap();
     let call = unavailable(&mut provider, call, "read").await;
     let call = unavailable(&mut provider, call, "write").await;
     chat_reply(call, &mut stream, "Workspace unavailable.").await;
     daemon.stop().await;
-}
-
-pub(crate) async fn load(provider: &mut Provider, call: ProviderCall, name: &str) -> ProviderCall {
-    assert!(
-        tool_definition(&call, name).is_none(),
-        "initially offered {name}"
-    );
-    let (next, result) = search(
-        provider,
-        call,
-        &format!("load_{name}"),
-        json!({"query":name, "source":"builtin"}),
-    )
-    .await;
-    assert_eq!(
-        result,
-        json!({"status":"loaded", "source":"builtin", "target":name})
-    );
-    assert!(tool_definition(&next, name).is_some(), "missing {name}");
-    next
 }
 
 pub(crate) async fn unavailable(

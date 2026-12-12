@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::host_tools::pair;
 use super::scheduled_tasks::chat_tool;
-use super::tool_discovery_search::external::{load, unavailable};
+use super::tool_discovery_search::{external::unavailable, load_native};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, Provider, ReplyStream, SETTINGS_TOKEN, assert_secret_free,
     bot_id, chat_reply, http_client, settings_command, settings_json, timeline_items, transcript,
@@ -194,7 +194,7 @@ async fn credential_requests_sync_across_paired_clients() {
     input["allowed_hosts"] = json!(["https://API.example.test:443"]);
     input["fields"] = json!([{"name":"username", "label":"Username", "secret":true}]);
     let call = provider.next().await;
-    let call = load(&mut provider, call, TOOL).await;
+    let call = load_native(&mut provider, call, TOOL).await;
     call.tools(&[("capture", TOOL, input)]).await;
     let pending = request(&mut owner_events, "pending").await;
     let id = &pending["id"];
@@ -814,7 +814,7 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
     };
     let agent = root.started_agent().to_owned();
     let child = unavailable(&mut provider, child, "desktop_shell").await;
-    let child = load(&mut provider, child, TOOL).await;
+    let child = load_native(&mut provider, child, TOOL).await;
     child.tools(&[("capture", TOOL, login())]).await;
     let pending = request(&mut events, "pending").await;
     assert_eq!(request(&mut other_sync, "pending").await, pending);

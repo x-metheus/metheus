@@ -220,12 +220,15 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
     }
     app.init_resource::<ConversationTools>();
     Native::shared(TASK, "Delegate work to a Subagent")
+        .aliases(&["delegate work", "委派任务", "分派任务"])
         .core()
         .register(app);
     Native::shared(MESSAGE, "Message another Agent")
+        .aliases(&["send a message", "发消息"])
         .core()
         .register(app);
     Native::shared(WAIT, "Wait for delegated work")
+        .aliases(&["wait for results", "等待子代理", "等待结果"])
         .core()
         .register(app);
     app.insert_resource(Conversations {

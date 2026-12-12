@@ -1,6 +1,6 @@
 # Progressive Tool Discovery implementation plan
 
-[ADR 0032](../adr/0032-progressive-tool-discovery.md) records the decisions behind [specification #352](https://github.com/x-metheus/metheus/issues/352). These steps describe planned work. Keep Rig types inside `metheus-agent` and MCP connection state inside `metheus-daemon-core`. Check the locked Rig and rmcp sources before changing their integration.
+[ADR 0033](../adr/0033-progressive-tool-discovery.md) records the decisions behind [specification #352](https://github.com/x-metheus/metheus/issues/352). These steps describe planned work. Keep Rig types inside `metheus-agent` and MCP connection state inside `metheus-daemon-core`. Check the locked Rig and rmcp sources before changing their integration.
 
 ## Module interface
 

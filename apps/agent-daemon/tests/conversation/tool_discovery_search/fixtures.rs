@@ -19,8 +19,66 @@ pub(super) const SCHEDULED_TASKS: &[Case] = &[
 ];
 
 pub(super) const CONVERSATION: &[Case] = &[
+    ("en_card", "Please display a card", "show_card"),
+    ("zh_card", "请展示卡片", "show_card"),
+    (
+        "en_components",
+        "Show the card reference",
+        "card_components",
+    ),
+    ("zh_components", "有哪些卡片组件？", "card_components"),
     ("en_description", "earlier conversation messages", "recall"),
+    ("zh_recall", "搜索聊天记录", "recall"),
+    (
+        "en_question",
+        "Ask a question about my preferences",
+        "ask_question",
+    ),
+    ("zh_question", "向用户提问", "ask_question"),
+    ("en_save", "Save a preference", "remember_user_memory"),
+    ("zh_save", "请记住偏好", "remember_user_memory"),
+    (
+        "en_inspect",
+        "View saved preferences",
+        "inspect_user_memory",
+    ),
+    ("zh_inspect", "查看记忆里的偏好", "inspect_user_memory"),
+    ("en_forget", "Remove a preference", "forget_user_memory"),
+    ("zh_forget", "帮我删除记忆", "forget_user_memory"),
+    ("en_duties", "Change ongoing duties", "set_bot_duties"),
+    ("zh_duties", "修改你的职责", "set_bot_duties"),
+    ("en_activity", "Update progress", "set_status"),
+    ("zh_activity", "请更新进度", "set_status"),
+    (
+        "en_legacy",
+        "Load plan management",
+        "discover_scheduled_tasks",
+    ),
+    ("zh_legacy", "加载计划管理工具", "discover_scheduled_tasks"),
+];
+
+pub(super) const WORK: &[Case] = &[
+    ("en_delegate", "Delegate work to a specialist", "task"),
+    ("zh_delegate", "委派任务给子代理", "task"),
+    ("en_message", "Send a message to another agent", "message"),
+    ("zh_message", "给子代理发消息", "message"),
     ("en_near_match", "delegated work", "wait"),
+    ("zh_wait", "等待子代理的结果", "wait"),
+    ("en_status", "Check active work", "work_status"),
+    ("zh_status", "查看工作进度", "work_status"),
+    ("en_stop", "Please cancel work now", "stop_work"),
+    ("zh_stop", "立即停止工作", "stop_work"),
+    (
+        "en_redirect",
+        "Change direction on this task",
+        "redirect_work",
+    ),
+    ("zh_redirect", "调整工作方向", "redirect_work"),
+];
+
+pub(super) const IMAGES: &[Case] = &[
+    ("en_images", "Send a picture in the reply", "attach_images"),
+    ("zh_images", "在回复中附上图片", "attach_images"),
 ];
 
 pub(super) const WEB: &[Case] = &[

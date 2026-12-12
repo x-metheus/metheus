@@ -8,7 +8,7 @@ use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
-use super::tool_discovery_search::external::load;
+use super::tool_discovery_search::load_native;
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, daemon_home,
     http_client, provision_settings, put_settings, settings_command, timeline_items,
@@ -1207,7 +1207,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
     let mut reply = send(&daemon, &client, &bot, "Update the calibration samples.").await;
     let mut first = provider.next().await;
     for name in TOOLS {
-        first = load(&mut provider, first, name).await;
+        first = load_native(&mut provider, first, name).await;
     }
 
     tool(first, 1, "read", json!({"path": "sample.txt"})).await;
@@ -1427,7 +1427,7 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     let id = bot_id(&bot);
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Attach both charts.").await);
     let call = provider.next().await;
-    assert!(super::scheduled_tasks::tool_definition(&call, "attach_images").is_some());
+    let call = load_native(&mut provider, call, "attach_images").await;
     tool(
         call,
         1,
@@ -1506,6 +1506,14 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     );
     let call = provider.next().await;
     assert!(tool_definition(&call, "read").is_none());
+    let (call, result) = super::scheduled_tasks::discovery::search(
+        &mut provider,
+        call,
+        "images",
+        json!({"query":"attach_images"}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match");
     assert!(tool_definition(&call, "attach_images").is_none());
     tool(call, 1, "attach_images", json!({"paths":["first.png"]})).await;
     let call = provider.next().await;

@@ -185,7 +185,7 @@ impl ScheduledRun {
 
 pub(super) fn install(app: &mut App) {
     Native::root_only(DISCOVER_TOOL, "Load the plan management tool")
-        .legacy()
+        .aliases(&["load plan management", "加载计划管理"])
         .register(app);
     Native::root_only(
         TOOL,

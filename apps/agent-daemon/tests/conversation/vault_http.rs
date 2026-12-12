@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 
 use super::host_tools::{approval, latest_result, pair, set_permissions, tool};
 use super::scheduled_tasks::{chat_tool, discovery::search, tool_definition};
-use super::tool_discovery_search::external::{load, unavailable};
+use super::tool_discovery_search::{external::unavailable, load_native};
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, ObserverReplies, Provider, ProviderCall, ReplyStream,
     StatusCode, assert_secret_free, bot_id, chat_reply, daemon_home, http_client,
@@ -572,7 +572,7 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     assert_eq!(unrelated["status"], "no_match");
     assert!(!unrelated.to_string().contains(private_query));
     assert_secret_free(unrelated.to_string().as_bytes());
-    let call = load(&mut provider, call, LIST).await;
+    let call = load_native(&mut provider, call, LIST).await;
     assert!(tool_definition(&call, HTTP).is_none());
     let (call, listed) = call_tool(
         &mut provider,
@@ -608,7 +608,7 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     args["headers"]["Proxy-Authorization"] = json!("fixture-request-proxy");
     args["body"] = json!(format!("payload {}", field(handle, "literal")));
     args["query"] = json!({"token": placeholder});
-    let call = load(&mut provider, call, HTTP).await;
+    let call = load_native(&mut provider, call, HTTP).await;
     let loaded = call.body["tools"].to_string();
     let (call, output) = call_tool(&mut provider, call, 2, HTTP, args.clone()).await;
     let (mut call, recent) = search(
@@ -1380,7 +1380,7 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
         assert!(server.take().is_empty() && other.take().is_empty());
         call = next;
     }
-    let call = load(&mut provider, call, HTTP).await;
+    let call = load_native(&mut provider, call, HTTP).await;
     tool(call, 3, HTTP, request.clone()).await;
     let denied = approval(&mut events).await;
     assert_eq!(denied["status"], "pending");
@@ -1641,8 +1641,8 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
         StatusCode::ACCEPTED
     );
     let call = provider.next().await;
-    let call = load(&mut provider, call, LIST).await;
-    let call = load(&mut provider, call, HTTP).await;
+    let call = load_native(&mut provider, call, LIST).await;
+    let call = load_native(&mut provider, call, HTTP).await;
     let (mut call, output) =
         call_tool(&mut provider, call, 1, LIST, json!({"filter":"Ready"})).await;
     assert_eq!(output["credentials"][0]["handle"], normal);
@@ -1782,8 +1782,8 @@ async fn disabled_http_keeps_metadata_and_host_tools_available() {
     );
     let call = provider.next().await;
     let call = unavailable(&mut provider, call, HTTP).await;
-    let call = load(&mut provider, call, LIST).await;
-    let call = load(&mut provider, call, "read").await;
+    let call = load_native(&mut provider, call, LIST).await;
+    let call = load_native(&mut provider, call, "read").await;
     chat_reply(call, &mut reply, "Local tools are available.").await;
     daemon.stop().await;
 }
