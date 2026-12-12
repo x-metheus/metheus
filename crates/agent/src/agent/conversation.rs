@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::activity_status::SET_STATUS;
 use super::attachments::inbox_part;
-use super::desktop_tools::{DESKTOP_SHELL, DesktopSource};
+use super::desktop_tools::{DESKTOP_SHELL, DesktopSource, RoutingInput};
 use super::duties::{self, DutyTurn};
 use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
@@ -127,6 +127,7 @@ struct DeliveredUser {
     authored: bool,
     continuation: bool,
     had_attachments: bool,
+    routing: Option<RoutingInput>,
     desktop: Option<DesktopSource>,
 }
 
@@ -145,6 +146,15 @@ pub(crate) struct TurnDelivery {
 }
 
 impl TurnDelivery {
+    fn routing(&self, input: ModelUserInput) -> Option<RoutingInput> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|message| message.id == input.entry)?
+            .routing
+            .clone()
+    }
+
     pub(crate) fn first_user(&self) -> Option<UserMessageSource> {
         self.messages.first().map(|user| user.source)
     }
@@ -465,6 +475,9 @@ fn deliver(world: &mut World) {
             };
             let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
+            // Recovery prompts are internal. Retain the original request for destination
+            // checks without treating it as newly authored approval evidence.
+            let routing = (!response_input).then(|| RoutingInput(text.to_lowercase().into()));
             let mut incoming = if let Some(continuation) = &continuation {
                 let mut text = String::from(
                     "Continue the interrupted work identified by [Input to resume] in the committed Conversation history. \
@@ -504,6 +517,9 @@ fn deliver(world: &mut World) {
                 UserMessageOrigin(UserMessageSource { bot, message_id }),
                 ExecutionLease(execution),
             ));
+            if let Some(routing) = routing {
+                delivery.insert(routing);
+            }
             if response_input {
                 delivery.insert(CardResponseInput);
             }
@@ -761,21 +777,28 @@ impl Conversations {
 
 fn limit_subagent_tools(
     added: On<Add<SpawnedAgent>>,
-    spawned: Query<&SpawnedAgent>,
+    spawned: Query<(&SpawnedAgent, Option<&RoutingInput>)>,
     access: Query<&ToolAccess>,
-    tools: Res<ConversationTools>,
+    (tools, computer): (
+        Res<ConversationTools>,
+        Option<Res<super::bot_computer::Computer>>,
+    ),
     scopes: ExecutionScopes,
     parents: Query<&ForAgent>,
     mut commands: Commands,
 ) {
-    let Ok(&SpawnedAgent(child)) = spawned.get(added.entity) else {
+    let Ok((&SpawnedAgent(child), input)) = spawned.get(added.entity) else {
         return;
     };
     if let Ok(access) = access.get(child) {
         let scheduled = parents
             .get(added.entity)
             .is_ok_and(|parent| scopes.for_call(added.entity, parent.0).is_some());
-        let allowed = tools.shared().chain(scheduled.then_some(DESKTOP_SHELL));
+        let routing = computer.and(input).map(RoutingInput::delegated_tools);
+        let allowed = tools
+            .shared()
+            .filter(|name| routing.as_ref().is_none_or(|permits| permits(name)))
+            .chain(scheduled.then_some(DESKTOP_SHELL));
         commands.entity(child).insert(access.narrow(allowed));
     }
 }
@@ -795,6 +818,7 @@ fn on_delivery(
         let stream = world.entity_mut(entity).take::<ReplySubscriber>();
         let execution = world.entity_mut(entity).take::<ExecutionLease>();
         let desktop = world.get::<DesktopSource>(entity).copied();
+        let routing = world.entity_mut(entity).take::<RoutingInput>();
         let continuation = world.entity_mut(entity).take::<ContinueWork>();
         let authored = continuation.is_none() && world.get::<CardResponseInput>(entity).is_none();
         if continuation.is_none()
@@ -832,6 +856,7 @@ fn on_delivery(
             authored,
             continuation: continuation.is_some(),
             had_attachments,
+            routing,
             desktop,
         });
         delivery.streams.extend(stream.map(|stream| stream.0));
@@ -950,6 +975,9 @@ fn on_model_request(
     delivery.source = source;
     if let Some((_, source, input, desktop)) = delivery.source {
         call.insert((UserMessageOrigin(source), input));
+        if let Some(routing) = delivery.routing(input) {
+            call.insert(routing);
+        }
         if let Some(desktop) = desktop {
             call.insert(desktop);
         }
@@ -976,6 +1004,9 @@ fn on_tool_request(
     let mut call = commands.entity(added.entity);
     if let Some((_, source, input, desktop)) = input {
         call.insert((UserMessageOrigin(source), input));
+        if let Some(routing) = delivery.and_then(|delivery| delivery.routing(input)) {
+            call.insert(routing);
+        }
         if let Some(desktop) = desktop {
             call.insert(desktop);
         }

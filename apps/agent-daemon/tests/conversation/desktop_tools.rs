@@ -11,7 +11,7 @@ use super::host_tools::{latest_result, start, start_for_model, tool};
 use super::tool_discovery_search::{check_recall, external::unavailable, load_native};
 use super::{Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client};
 
-async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
+pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
     let device = pair_exchange(daemon, client, name, None).await;
     assert!(device.get("nativeCredentialEnrolled").is_none());
     device["token"].as_str().unwrap().to_owned()
