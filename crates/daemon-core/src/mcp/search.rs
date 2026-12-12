@@ -1,7 +1,9 @@
 //! Project local directory rows into Bot-visible data. Neither credentials nor
 //! remote definitions are needed to decide whether to offer an application.
 
+use super::registry::{ListingPolicy, SelectionError};
 use super::{Authentication, DirectoryEntry, Permission, Registry, Status, ToolSummary};
+use crate::approvals::Source;
 use crate::execution_scope::PermissionMode;
 use anyhow::Result;
 use ring::digest::{SHA256, digest};
@@ -15,6 +17,7 @@ pub enum Index {
     Unavailable,
     Empty,
     Stale,
+    Current,
 }
 
 pub struct Application {
@@ -38,16 +41,56 @@ impl Application {
     }
 }
 
-/// An offline snapshot that expires when the underlying directory changes.
+#[derive(Debug)]
+pub enum DiscoveryError {
+    Ambiguous,
+    Unavailable,
+    Changed,
+    Storage,
+}
+
+impl From<anyhow::Error> for DiscoveryError {
+    fn from(_: anyhow::Error) -> Self {
+        Self::Storage
+    }
+}
+
+impl From<SelectionError> for DiscoveryError {
+    fn from(error: SelectionError) -> Self {
+        match error {
+            SelectionError::Ambiguous => Self::Ambiguous,
+            SelectionError::Storage => Self::Storage,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// A snapshot that expires when the underlying directory changes.
 pub struct Directory {
     changes: tokio::sync::watch::Receiver<()>,
     applications: Vec<Application>,
+    // Only a targeted traversal can supply definitions. Offline searches
+    // neither decode them nor treat a cached summary as authority to load.
+    definitions: Vec<super::Definition>,
 }
 
 impl Directory {
     /// Check again when accepting the result in the originating Agent's turn.
     pub fn current(&self) -> Option<&[Application]> {
         (!self.changes.has_changed().ok()?).then_some(&self.applications)
+    }
+
+    /// The complete input schema of an eligible selection in this snapshot.
+    /// Check `current` again before committing an asynchronous selection.
+    pub fn input_schema(&self, connection: Uuid, name: &str) -> Option<&serde_json::Value> {
+        let [app] = self.current()? else { return None };
+        if app.connection != connection || !app.tools.iter().any(|tool| tool.name == name) {
+            return None;
+        }
+        self.definitions
+            .iter()
+            .find(|tool| tool.name == name)
+            .map(|tool| &tool.input_schema)
     }
 }
 
@@ -68,6 +111,71 @@ impl Registry {
         Ok(Directory {
             changes,
             applications,
+            definitions: Vec::new(),
+        })
+    }
+
+    /// Inspect a single application or connection. A connection selector must
+    /// agree with the account independently resolved from authored material.
+    ///
+    /// # Errors
+    /// Refuses ambiguous, unavailable or changed targets and failed refreshes.
+    pub async fn discover_directory(
+        &self,
+        target: Uuid,
+        account: Option<&str>,
+        source: Option<Source>,
+        mode: PermissionMode,
+    ) -> Result<Directory, DiscoveryError> {
+        let app = self
+            .store()
+            .mcp_entry(target)
+            .await?
+            .and_then(|entry| entry.official_app())
+            .unwrap_or(target);
+        let connection = (app != target).then(|| target.to_string());
+        let resolve = || self.resolve(app, account, connection.as_deref(), source);
+        let entry = resolve().await?;
+        if entry.configuration.permission == Permission::Blocked {
+            return Err(DiscoveryError::Unavailable);
+        }
+        let refresh = self.refreshes().lock(entry.binding.connection).await;
+        let checked = resolve().await?;
+        if checked.binding != entry.binding || checked.revision != entry.revision {
+            return Err(DiscoveryError::Changed);
+        }
+        let listed = self
+            .discover_current(&entry, ListingPolicy::ReuseFresh, refresh)
+            .await?
+            .ok_or(DiscoveryError::Changed)?;
+        if listed.entry.metadata.status != Status::Connected || listed.authorization.is_none() {
+            return Err(DiscoveryError::Unavailable);
+        }
+        let changes = self.store().mcp_directory_changes.subscribe();
+        let current = resolve().await?;
+        let mut row = self
+            .store()
+            .mcp_directory_for(Some(entry.binding.connection))
+            .await?
+            .pop()
+            .ok_or(DiscoveryError::Changed)?;
+        if current.binding != entry.binding
+            || current.revision != entry.revision
+            || row.tools.is_none()
+            || Some(row.authorization) != listed.authorization
+            || current.metadata.status != Status::Connected
+            || current.metadata.tools != listed.entry.metadata.tools
+        {
+            return Err(DiscoveryError::Changed);
+        }
+        // A successful traversal is current for this request even if it can't
+        // be reused by a later search. Keep eligibility identical to local reads.
+        row.fresh = true;
+        let application = self.application(row, mode).ok_or(DiscoveryError::Changed)?;
+        Ok(Directory {
+            changes,
+            applications: vec![application],
+            definitions: listed.entry.metadata.tools,
         })
     }
 
@@ -112,17 +220,18 @@ impl Registry {
             match &row.tools {
                 None => Index::Unindexed,
                 Some(tools) if tools.is_empty() => Index::Empty,
-                // Legacy listings have no freshness hint. They are search data only.
+                Some(_) if row.fresh => Index::Current,
                 Some(_) => Index::Stale,
             }
         };
         // No current review evidence is available on legacy summaries. Do not
         // infer eligibility from the remote description or readOnlyHint.
-        let tools = if mode == PermissionMode::Normal && matches!(index, Index::Stale) {
-            row.tools.unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let tools =
+            if mode == PermissionMode::Normal && matches!(index, Index::Stale | Index::Current) {
+                row.tools.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         let account = if matches!(index, Index::Unavailable) {
             None
         } else {

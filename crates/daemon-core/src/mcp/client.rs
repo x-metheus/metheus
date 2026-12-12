@@ -1,5 +1,6 @@
 //! On-demand MCP clients scoped to one connection revision.
 
+mod changes;
 mod http;
 mod resources;
 mod sse;
@@ -28,6 +29,8 @@ use url::Url;
 use uuid::Uuid;
 
 use super::Definition;
+use crate::store::Store;
+use changes::ToolChanges;
 use http::Http;
 
 pub(super) use resources::{Resource, ResourceSession, valid_resource_uri};
@@ -94,7 +97,7 @@ fn transport_error(error: &rmcp::transport::DynamicTransportError) -> Option<Err
     }
 }
 
-type Key = (Uuid, i64);
+type Key = (Uuid, i64, Uuid);
 type Entry = OnceCell<Result<Arc<Session>, Error>>;
 type Entries = Mutex<HashMap<Key, Arc<Entry>>>;
 
@@ -115,6 +118,7 @@ impl Default for Sessions {
 }
 
 impl Sessions {
+    #[cfg(test)]
     pub(super) async fn session(
         &self,
         id: Uuid,
@@ -122,7 +126,17 @@ impl Sessions {
         endpoint: &str,
         credential: Option<&str>,
     ) -> Result<Arc<Session>, Error> {
-        let key = (id, revision);
+        self.authorized((id, revision, Uuid::nil()), None, endpoint, credential)
+            .await
+    }
+
+    pub(super) async fn authorized(
+        &self,
+        key: Key,
+        store: Option<&Store>,
+        endpoint: &str,
+        credential: Option<&str>,
+    ) -> Result<Arc<Session>, Error> {
         let entry = {
             let mut entries = self.entries.lock().expect("MCP session cache poisoned");
             if let Some(entry) = entries.get(&key)
@@ -147,7 +161,12 @@ impl Sessions {
             .get_or_init(|| async {
                 timeout(
                     self.request_timeout,
-                    Session::connect(endpoint, credential, self.request_timeout),
+                    Session::connect(
+                        endpoint,
+                        credential,
+                        self.request_timeout,
+                        store.map(|store| ToolChanges::new(store, key.0, key.2)),
+                    ),
                 )
                 .await
                 .unwrap_or(Err(Error::Unavailable))
@@ -168,7 +187,7 @@ impl Sessions {
     ) -> Result<Vec<Definition>, Error> {
         let session = timeout(
             self.request_timeout,
-            Session::connect(endpoint, Some(token), self.request_timeout),
+            Session::connect(endpoint, Some(token), self.request_timeout, None),
         )
         .await
         .unwrap_or(Err(Error::Unavailable))?;
@@ -176,25 +195,31 @@ impl Sessions {
     }
 
     pub(super) fn discard(&self, id: Uuid, revision: i64) {
-        let removed = self
-            .entries
+        self.entries
             .lock()
             .expect("MCP session cache poisoned")
-            .remove(&(id, revision));
-        drop(removed);
+            .retain(|&(connection, rev, _), _| connection != id || rev != revision);
     }
 
-    pub(super) fn discard_current(&self, id: Uuid, revision: i64, session: &Arc<Session>) -> bool {
+    pub(super) fn discard_current(
+        &self,
+        id: Uuid,
+        revision: i64,
+        session: &Arc<Session>,
+    ) -> Option<Uuid> {
         let mut entries = self.entries.lock().expect("MCP session cache poisoned");
-        let key = (id, revision);
-        if matches!(entries.get(&key).and_then(|entry| entry.get()), Some(Ok(current)) if Arc::ptr_eq(current, session))
-        {
+        if let Some(key) = entries.iter().find_map(|(&key, entry)| {
+            (key.0 == id
+                && key.1 == revision
+                && matches!(entry.get(), Some(Ok(current)) if Arc::ptr_eq(current, session)))
+            .then_some(key)
+        }) {
             let removed = entries.remove(&key);
             drop(entries);
             drop(removed);
-            return true;
+            return Some(key.2);
         }
-        false
+        None
     }
 }
 
@@ -240,7 +265,8 @@ async fn expire_idle(entries: Weak<Entries>, key: Key, expected: Weak<Entry>, id
 }
 
 pub(super) struct Session {
-    service: RunningService<RoleClient, ClientConfig>,
+    service: RunningService<RoleClient, changes::Client>,
+    _listener: Option<changes::Listener>,
     http: Http,
     has_tools: bool,
     request_timeout: Duration,
@@ -260,15 +286,18 @@ impl Session {
         url: &str,
         credential: Option<&str>,
         request_timeout: Duration,
+        changes: Option<ToolChanges>,
     ) -> Result<Self, Error> {
         let url = endpoint(url).ok_or(Error::Unavailable)?;
-        let http = Http::new(credential, request_timeout)?;
-        let service = connect_client(client_info(), &http, &url).await?;
+        let http = Http::new(credential, request_timeout, changes.clone())?;
+        let service = connect_client(changes::Client(changes), &http, &url).await?;
+        let listener = changes::listen(&service).await;
         let has_tools = service
             .peer_info()
             .is_some_and(|info| info.capabilities.tools.is_some());
         Ok(Self {
             service,
+            _listener: listener,
             http,
             has_tools,
             request_timeout,
@@ -281,29 +310,44 @@ impl Session {
     }
 
     pub(super) async fn tools(&self) -> Result<Vec<Definition>, Error> {
+        self.listing().await.map(|listing| listing.0)
+    }
+
+    pub(super) async fn listing(&self) -> Result<(Vec<Definition>, Option<Instant>), Error> {
         let _activity = Activity(self);
         self.list_tools().await.map_err(Error::during_discovery)
     }
 
-    async fn list_tools(&self) -> Result<Vec<Definition>, Error> {
+    async fn list_tools(&self) -> Result<(Vec<Definition>, Option<Instant>), Error> {
         if self.is_closed() {
             return Err(Error::Unavailable);
         }
         if !self.has_tools {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
+        let mut expires = None;
         let mut tools = Vec::new();
         let mut names = HashSet::new();
         let mut cursors = HashSet::new();
         let mut request = ListToolsRequest::default();
         let deadline = Instant::now() + self.request_timeout;
-        for _ in 0..MAX_TOOL_PAGES {
-            // Use the registry's cache as the source for browsing. Discovery always reads the peer.
+        for index in 0..MAX_TOOL_PAGES {
             let result = self
                 .request(ClientRequest::ListToolsRequest(request), deadline)
                 .await?;
             let ServerResult::ListToolsResult(page) = result else {
                 return Err(Error::Unavailable);
+            };
+            // Never share even public pages across accounts. Missing hints on
+            // any page disable reuse, and later pages cannot extend earlier TTLs.
+            let expiry = page
+                .ttl_ms
+                .zip(page.cache_scope)
+                .and_then(|(ttl, _)| Instant::now().checked_add(Duration::from_millis(ttl)));
+            expires = if index == 0 {
+                expiry
+            } else {
+                expires.zip(expiry).map(|(a, b)| std::cmp::min(a, b))
             };
             for tool in page.tools {
                 if tool.name.is_empty() || !names.insert(tool.name.clone()) {
@@ -316,9 +360,12 @@ impl Session {
                 });
             }
             let Some(cursor) = page.next_cursor else {
-                return Ok(tools);
+                return Ok((tools, expires));
             };
-            if !cursors.insert(cursor.clone()) {
+            if cursor.trim().is_empty()
+                || cursor.chars().any(char::is_control)
+                || !cursors.insert(cursor.clone())
+            {
                 return Err(Error::Unavailable);
             }
             request = ListToolsRequest::with_param(

@@ -253,6 +253,18 @@ async fn tool_discovery_read_only_run_never_offers_an_unverified_tool() {
         call = next;
     }
     assert_eq!(before, traffic(&peer));
+    let (next, result) = lookup(
+        &mut provider,
+        call,
+        "refresh",
+        json!({"query":"", "target":saved["id"], "intent":"discover"}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match", "{result}");
+    assert!(!result.to_string().contains("change_item"));
+    assert!(!result.to_string().contains("unverified_read"));
+    assert!(next.body["tools"] == initial);
+    assert_eq!(traffic(&peer), [before[0], before[1] + 1, 0]);
     daemon.stop().await;
 }
 

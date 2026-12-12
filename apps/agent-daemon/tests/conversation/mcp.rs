@@ -12,6 +12,8 @@ use super::host_tools::{approval, latest_result, pair, review, set_permissions, 
 use super::scheduled_tasks::{chat_tool, plans};
 use super::*;
 
+#[path = "mcp_discovery.rs"]
+mod discovery;
 #[path = "mcp_search.rs"]
 mod local_search;
 #[path = "mcp_registration.rs"]
@@ -37,6 +39,10 @@ enum ToolPages {
     Single,
     Split,
     Catalog(usize),
+    Script { modern: bool, pages: Vec<Value> },
+    Changing,
+    Slow,
+    Listening,
 }
 
 struct McpState {
@@ -50,6 +56,8 @@ struct McpState {
     unavailable: AtomicBool,
     requests: AtomicUsize,
     schema_padding: AtomicUsize,
+    listed: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 impl Mcp {
@@ -69,6 +77,8 @@ impl Mcp {
             unavailable: false.into(),
             requests: 0.into(),
             schema_padding: 0.into(),
+            listed: Default::default(),
+            release: Default::default(),
         });
         let app = Router::new()
             .route("/mcp", post(mcp_request))
@@ -118,6 +128,38 @@ async fn mcp_request(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let result = match body["method"].as_str().unwrap() {
+        "server/discover"
+            if matches!(
+                state.pages,
+                ToolPages::Script { modern: true, .. } | ToolPages::Slow | ToolPages::Listening
+            ) =>
+        {
+            state.starts.fetch_add(1, Ordering::SeqCst);
+            json!({"resultType":"complete", "supportedVersions":["2026-07-28"],
+                "capabilities":{"tools":{"listChanged":matches!(state.pages, ToolPages::Listening)}}, "ttlMs":0, "cacheScope":"private"})
+        }
+        "subscriptions/listen" => {
+            use futures::StreamExt;
+            let meta = json!({"io.modelcontextprotocol/subscriptionId":body["id"]});
+            let ack = json!({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged",
+                "params":{"_meta":meta,"notifications":{"toolsListChanged":true}}});
+            let changed = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":meta}});
+            let events =
+                futures::stream::once(
+                    async move { Ok::<_, io::Error>(format!("data: {ack}\n\n")) },
+                )
+                .chain(futures::stream::once(async move {
+                    state.release.notified().await;
+                    state.listed.notify_one();
+                    Ok(format!("data: {changed}\n\n"))
+                }))
+                .chain(futures::stream::pending());
+            return (
+                [("content-type", "text/event-stream")],
+                Body::from_stream(events),
+            )
+                .into_response();
+        }
         "server/discover" => return StatusCode::BAD_REQUEST.into_response(),
         "initialize" => {
             let session = state.starts.fetch_add(1, Ordering::SeqCst) + 1;
@@ -135,7 +177,7 @@ async fn mcp_request(
             "uri":"inventory://warehouse/status", "name":"Warehouse status"
         }]}),
         "tools/list" => {
-            state.discoveries.fetch_add(1, Ordering::SeqCst);
+            let page = state.discoveries.fetch_add(1, Ordering::SeqCst);
             if state.unavailable.load(Ordering::SeqCst) {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
@@ -149,6 +191,33 @@ async fn mcp_request(
             let change = json!({"name":"change_item", "description":"Update the named inventory item.",
                 "inputSchema":schema, "annotations":{"readOnlyHint":true}});
             match (&state.pages, body["params"]["cursor"].as_str()) {
+                (ToolPages::Script { pages, .. }, _) => {
+                    let result = &pages[page % pages.len()];
+                    if result.is_null() {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    result.clone()
+                }
+                (ToolPages::Slow | ToolPages::Listening, None) => {
+                    if page == 0 && matches!(state.pages, ToolPages::Slow) {
+                        state.listed.notify_one();
+                        state.release.notified().await;
+                    }
+                    let selected = if page == 0 { find } else { change };
+                    json!({"resultType":"complete","tools":[selected], "ttlMs":60000, "cacheScope":"private"})
+                }
+                (ToolPages::Changing, None) if page == 0 => {
+                    let notification =
+                        json!({"jsonrpc":"2.0", "method":"notifications/tools/list_changed"});
+                    let response =
+                        json!({"jsonrpc":"2.0", "id":body["id"], "result":{"tools":[find]}});
+                    return (
+                        [("content-type", "text/event-stream")],
+                        format!("data: {notification}\n\ndata: {response}\n\n"),
+                    )
+                        .into_response();
+                }
+                (ToolPages::Changing, None) => json!({"tools":[change]}),
                 (ToolPages::Single, None) => json!({"tools":[find, change]}),
                 (ToolPages::Catalog(count), None) => {
                     let tools: Vec<_> = (0..*count).map(|i| json!({

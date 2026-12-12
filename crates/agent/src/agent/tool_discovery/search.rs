@@ -18,12 +18,20 @@ pub(super) enum Source {
     Mcp,
 }
 
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Intent {
+    Discover,
+}
+
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Search {
     query: String,
     pub(super) source: Option<Source>,
     pub(super) target: Option<String>,
+    pub(super) intent: Option<Intent>,
+    pub(super) account: Option<String>,
     #[serde(default)]
     summaries_only: bool,
 }
@@ -123,6 +131,10 @@ impl Candidate<'_> {
 }
 
 impl Search {
+    pub(super) fn discover(&self) -> bool {
+        !self.summaries_only && matches!(self.intent, Some(Intent::Discover))
+    }
+
     pub(super) fn select<'a>(
         &self,
         eligible: impl Iterator<Item = Candidate<'a>>,
@@ -131,6 +143,7 @@ impl Search {
         let query = self.query.trim().to_lowercase();
         let mut matches: Vec<_> = eligible
             .filter(|c| self.source.is_none_or(|s| s == c.source))
+            .filter(|c| !self.discover() || c.mcp.is_some_and(super::mcp::Entry::is_tool))
             .filter(|c| {
                 self.target
                     .as_deref()
@@ -153,11 +166,12 @@ impl Search {
         {
             return Selection::Load(*candidate);
         }
-        let status = if self.summaries_only || query.is_empty() || matches.len() == 1 {
-            "summaries"
-        } else {
-            "ambiguous"
-        };
+        let status =
+            if self.summaries_only || self.discover() || query.is_empty() || matches.len() == 1 {
+                "summaries"
+            } else {
+                "ambiguous"
+            };
         matches.sort_unstable_by_key(|(kind, c)| {
             (*kind, history.rank(c.source, c.target), c.source, c.target)
         });

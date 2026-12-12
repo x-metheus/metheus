@@ -65,6 +65,7 @@ struct IssuerState {
     lifetime: Duration,
     exchanges: usize,
     refreshes: usize,
+    requests: usize,
     discoveries: usize,
     last_discovery_identity: Option<Identity>,
     calls: usize,
@@ -123,6 +124,7 @@ impl OAuthFixture {
                 lifetime: Duration::from_secs(3600),
                 exchanges: 0,
                 refreshes: 0,
+                requests: 0,
                 discoveries: 0,
                 last_discovery_identity: None,
                 calls: 0,
@@ -331,6 +333,7 @@ fn invalid_grant() -> FixtureResponse {
 
 async fn mcp(State(issuer): State<Issuer>, headers: HeaderMap, body: Bytes) -> FixtureResponse {
     let mut state = issuer.state();
+    state.requests += 1;
     let bearer = headers
         .get("authorization")
         .and_then(|header| header.to_str().ok())
@@ -367,7 +370,7 @@ async fn mcp(State(issuer): State<Issuer>, headers: HeaderMap, body: Bytes) -> F
                 )
                     .into_response();
             }
-            json!({"resultType":"complete", "ttlMs":0, "cacheScope":"private", "tools":[{
+            json!({"resultType":"complete", "ttlMs":60000, "cacheScope":"private", "tools":[{
                 "name":TOOL, "description":format!("Read inventory {access}"),
                 "inputSchema":{"type":"object"}, "annotations":{"readOnlyHint":true}
             }]})
@@ -970,6 +973,147 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
         assert_eq!(fixture.issuer.state().last_discovery_identity, Some(OWNER));
     }
     assert_eq!(fixture.issuer.state().exchanges, 4);
+    fixture.stop_daemon(daemon).await;
+}
+
+#[tokio::test]
+async fn targeted_discovery_requires_authored_account_selection_before_peer_access() {
+    use super::scheduled_tasks::discovery::search;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let fixture = OAuthFixture::start(Protocol::Modern).await;
+    fixture.config(&db, None);
+    let mut provider = Provider::start().await;
+    let daemon = launch(&db, &provider).await;
+    let client = unauthenticated_client();
+    let desktop = pair(&daemon, &client, "Selecting desktop").await;
+    let settings = Settings {
+        daemon: &daemon,
+        token: &desktop,
+        client: &client,
+        issuer: &fixture.issuer,
+    };
+    let app = settings.app().await;
+    let id = app["id"].as_str().unwrap();
+    let attempt = settings.authorize(id, json!({})).await;
+    let redirect = fixture.browser_redirect(&attempt).await;
+    assert!(callback(&fixture.issuer, redirect).await.is_success());
+    settings.outcome(&attempt, "connected").await;
+    let selected = connection(&settings.app().await)["id"].clone();
+    fixture.stop_daemon(daemon).await;
+    // The current enrollment flow reconnects one account. Seed the second,
+    // disconnected account of an existing multi-account installation offline.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let other = Uuid::new_v4();
+        let saved: Uuid = serde_json::from_value(selected.clone()).unwrap();
+        conn.execute("INSERT INTO mcp_connections (id, revision, connection_revision, configuration, metadata)
+            SELECT ?1, 1, 1, json_set(configuration, '$.account', 'warehouse-b',
+            '$.identity.workspaceId', 'warehouse-b', '$.identity.workspaceName', 'warehouse-b',
+            '$.identity.accountId', 'second-user', '$.identity.accountName', 'second-user'),
+            '{\"status\":\"authorization_required\",\"tools\":[]}' FROM mcp_connections WHERE id = ?2",
+            rusqlite::params![other.as_bytes(), saved.as_bytes()]).unwrap();
+        conn.execute(
+            "INSERT INTO mcp_directory (id,summary,has_credential)
+            VALUES (?1,'{\"status\":\"authorization_required\",\"oauth_grant\":false}',0)",
+            [other.as_bytes()],
+        )
+        .unwrap();
+    }
+    let daemon = launch(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let before = fixture.issuer.state().discoveries;
+    for (label, message, target, account, status, calls) in [
+        (
+            "id_alone",
+            "Find inventory tools.",
+            &selected,
+            None,
+            "ambiguous",
+            0,
+        ),
+        (
+            "guessed",
+            "Check inventory.",
+            &selected,
+            Some("warehouse-a"),
+            "ambiguous",
+            0,
+        ),
+        (
+            "missing",
+            "Inspect warehouse-b.",
+            &app["id"],
+            None,
+            "unavailable",
+            0,
+        ),
+        (
+            "named",
+            "Inspect warehouse-a.",
+            &selected,
+            None,
+            "summaries",
+            1,
+        ),
+        ("history", "Search again.", &selected, None, "ambiguous", 1),
+    ] {
+        let requests = fixture.issuer.state().requests;
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), message).await);
+        let call = provider.next().await;
+        let mut args = json!({"intent":"discover", "query":TOOL, "target":target});
+        if let Some(account) = account {
+            args["account"] = json!(account);
+        }
+        let (next, result) = search(&mut provider, call, label, args).await;
+        assert_eq!(result["status"], status, "{label} {result}");
+        if label != "named" {
+            assert_eq!(fixture.issuer.state().requests, requests, "{label}");
+        }
+        assert_eq!(
+            fixture.issuer.state().discoveries,
+            before + calls,
+            "{label}"
+        );
+        fixture
+            .issuer
+            .assert_redacted(next.body.to_string().as_bytes());
+        chat_reply(next, &mut stream, "Checked.").await;
+    }
+
+    // Legacy detail must still check the live definition. A rejected token
+    // invalidates the fresh listing, even when rotation retains the revision.
+    fixture.issuer.state().grants[0].rejected = true;
+    let settings = Settings {
+        daemon: &daemon,
+        token: &desktop,
+        client: &client,
+        issuer: &fixture.issuer,
+    };
+    settings.json(Method::GET, &format!("/{id}"), None).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot_id(&bot), "Inspect warehouse-a again.")
+            .await,
+    );
+    let call = provider.next().await;
+    let (next, result) = search(
+        &mut provider,
+        call,
+        "rotate",
+        json!({"query":TOOL, "intent":"discover", "target":selected}),
+    )
+    .await;
+    assert_eq!(result["status"], "summaries", "{result}");
+    assert_eq!(fixture.issuer.state().refreshes, 1);
+    assert_eq!(fixture.issuer.state().discoveries, before + 2);
+    fixture
+        .issuer
+        .assert_redacted(next.body.to_string().as_bytes());
+    chat_reply(next, &mut stream, "Checked again.").await;
     fixture.stop_daemon(daemon).await;
 }
 

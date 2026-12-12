@@ -19,8 +19,7 @@ const COLUMNS: &str =
 
 const SUMMARY_COLUMNS: &str =
     "c.id, c.revision, c.connection_revision, c.configuration, d.summary, d.has_credential";
-const SUMMARY_ROWS: &str =
-    "FROM mcp_connections c JOIN mcp_directory d USING (id) ORDER BY c.rowid";
+const SUMMARY_ROWS: &str = "FROM mcp_connections c JOIN mcp_directory d USING (id)";
 
 fn row(raw: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, i64, i64, String, String, bool)> {
     Ok((
@@ -205,6 +204,33 @@ pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Resu
         }))
 }
 
+#[derive(Default)]
+pub(super) struct IndexState {
+    generation: u64,
+    fresh: Option<(Uuid, tokio::time::Instant)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DirectoryScope {
+    pub(crate) generation: u64,
+    pub(crate) authorization: Uuid,
+    pub(crate) fresh: bool,
+}
+
+impl IndexState {
+    fn fresh(&self, authorization: Uuid) -> bool {
+        self.fresh.is_some_and(|(scope, expiry)| {
+            scope == authorization && expiry > tokio::time::Instant::now()
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ListingTime {
+    pub(crate) generation: Option<u64>,
+    pub(crate) expires: Option<tokio::time::Instant>,
+}
+
 pub(crate) enum Dispatch {
     Started(ActiveExecution, Option<Box<Reservation>>),
     Refused(DispatchError),
@@ -241,9 +267,9 @@ impl Store {
 
     pub(crate) async fn mcp_summaries(&self) -> Result<Vec<Entry<ConnectionMetadata>>> {
         self.run(|db| {
-            let mut query = db
-                .connection
-                .prepare(&format!("SELECT {SUMMARY_COLUMNS} {SUMMARY_ROWS}"))?;
+            let mut query = db.connection.prepare(&format!(
+                "SELECT {SUMMARY_COLUMNS} {SUMMARY_ROWS} ORDER BY c.rowid"
+            ))?;
             query.query_map([], row)?.map(|row| entry(row?)).collect()
         })
         .await
@@ -251,19 +277,37 @@ impl Store {
 
     /// Read local account and tool summaries without fetching credentials or schemas.
     pub async fn mcp_directory(&self) -> Result<Vec<DirectoryEntry>> {
-        self.run(|db| {
+        self.mcp_directory_for(None).await
+    }
+
+    pub(crate) async fn mcp_directory_for(&self, id: Option<Uuid>) -> Result<Vec<DirectoryEntry>> {
+        self.run(move |db| {
+            let filter = if id.is_some() {
+                "WHERE c.id = ?1"
+            } else {
+                "ORDER BY c.rowid"
+            };
             let mut query = db.connection.prepare(&format!(
-                "SELECT {SUMMARY_COLUMNS}, d.authorization, d.tools {SUMMARY_ROWS}"
+                "SELECT {SUMMARY_COLUMNS}, d.authorization, d.tools {SUMMARY_ROWS} {filter}"
             ))?;
             query
-                .query_map([], |raw| {
-                    Ok((row(raw)?, raw.get(6)?, raw.get::<_, Option<String>>(7)?))
-                })?
+                .query_map(
+                    rusqlite::params_from_iter(id.as_ref().map(Uuid::as_bytes)),
+                    |raw| Ok((row(raw)?, raw.get(6)?, raw.get::<_, Option<String>>(7)?)),
+                )?
                 .map(|result| {
                     let (raw, authorization, tools) = result?;
+                    let connection: Entry<ConnectionMetadata> = entry(raw)?;
+                    let authorization = Uuid::from_bytes(authorization);
+                    let fresh = tools.is_some()
+                        && db
+                            .mcp_indexes
+                            .get(&connection.binding.connection)
+                            .is_some_and(|state| state.fresh(authorization));
                     Ok(DirectoryEntry {
-                        connection: entry(raw)?,
-                        authorization: Uuid::from_bytes(authorization),
+                        connection,
+                        authorization,
+                        fresh,
                         tools: tools.as_deref().map(serde_json::from_str).transpose()?,
                     })
                 })
@@ -603,6 +647,7 @@ impl Store {
                     tx.execute("DELETE FROM mcp_connections WHERE id = ?1", [id.as_bytes()])?;
                     Ok(())
                 })?;
+                db.mcp_indexes.remove(&id);
                 Ok((Some(previous.binding), commit.expired_approvals))
             })
             .await?;
@@ -612,34 +657,87 @@ impl Store {
         Ok(deleted)
     }
 
-    pub(crate) async fn mcp_directory_authorization(
+    pub(crate) async fn invalidate_mcp_tools(&self, id: Uuid, authorization: Uuid) -> Result<()> {
+        self.run(move |db| {
+            if db.connection.execute(
+                "UPDATE mcp_directory SET tools = NULL WHERE id = ?1 AND authorization = ?2",
+                params![id.as_bytes(), authorization.as_bytes()],
+            )? != 0
+            {
+                let state = db.mcp_indexes.entry(id).or_default();
+                state.generation += 1;
+                state.fresh = None;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn mcp_directory_scope(
         &self,
         binding: Binding,
         revision: i64,
-    ) -> Result<Option<Uuid>> {
+    ) -> Result<Option<DirectoryScope>> {
         self.run(move |db| {
-            Ok(db
-                .connection
-                .query_row(
-                    "SELECT d.authorization FROM mcp_connections c JOIN mcp_directory d USING (id)
+            Ok(db.connection.query_row(
+                    "SELECT d.authorization, d.tools IS NOT NULL FROM mcp_connections c JOIN mcp_directory d USING (id)
                  WHERE c.id = ?1 AND c.connection_revision = ?2 AND c.revision = ?3",
                     params![
                         binding.connection.as_bytes(),
                         binding.connection_revision,
                         revision
                     ],
-                    |row| row.get(0).map(Uuid::from_bytes),
-                )
-                .optional()?)
+                    |row| {
+                        let authorization = Uuid::from_bytes(row.get(0)?);
+                        let indexed = row.get::<_, bool>(1)?;
+                        let state = db.mcp_indexes.get(&binding.connection);
+                        let generation = state.map_or(0, |state| state.generation);
+                        let fresh = indexed && state.is_some_and(|state| state.fresh(authorization));
+                        Ok(DirectoryScope { authorization, generation, fresh })
+                    },
+                ).optional()?)
         })
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn refresh_mcp(
         &self,
         binding: Binding,
         status: Status,
         definitions: Option<(Uuid, Vec<Definition>)>,
+        token_rejected: bool,
+    ) -> Result<Option<Entry>> {
+        let (authorization, tools) = match definitions {
+            Some((scope, tools)) => (scope, Some(tools)),
+            None => {
+                let Some(entry) = self.mcp_entry(binding.connection).await? else {
+                    return Ok(None);
+                };
+                let Some(scope) = self.mcp_directory_scope(binding, entry.revision).await? else {
+                    return Ok(None);
+                };
+                (scope.authorization, None)
+            }
+        };
+        self.publish_mcp(
+            binding,
+            authorization,
+            status,
+            tools,
+            ListingTime::default(),
+            token_rejected,
+        )
+        .await
+    }
+
+    pub(crate) async fn publish_mcp(
+        &self,
+        binding: Binding,
+        authorization: Uuid,
+        status: Status,
+        definitions: Option<Vec<Definition>>,
+        timing: ListingTime,
         token_rejected: bool,
     ) -> Result<Option<Entry>> {
         let (refreshed, notify) = self
@@ -650,27 +748,34 @@ impl Store {
                     return Ok((None, false));
                 };
                 let discovered = definitions.is_some();
-                let unchanged = if let Some((authorization, tools)) = &definitions {
-                    let Some(indexed) = db.connection.query_row(
+                // Failures are scoped too. A late rejection must not mark a new
+                // credential unavailable or clear its directory.
+                let Some(indexed) = db.connection.query_row(
                         "SELECT tools IS NOT NULL FROM mcp_directory WHERE id = ?1 AND authorization = ?2",
                         params![binding.connection.as_bytes(), authorization.as_bytes()],
                         |row| row.get::<_, bool>(0),
                     ).optional()? else {
                         return Ok((None, false));
                     };
+                let state = db.mcp_indexes.entry(binding.connection).or_default();
+                if timing.generation.is_some_and(|expected| expected != state.generation) {
+                    return Ok((None, false));
+                }
+                state.fresh = None;
+                let fresh = timing.expires.map(|expires| (authorization, expires));
+                let unchanged = definitions.as_ref().is_none_or(|tools| {
                     (indexed || entry.configuration.permission == Permission::Blocked) && tools == &entry.metadata.tools
-                } else {
-                    true
-                };
+                });
                 if entry.metadata.status == status
                     && entry.metadata.oauth_token_rejected == token_rejected
                     && unchanged
                 {
+                    state.fresh = fresh;
                     return Ok((Some(entry), false));
                 }
                 entry.metadata.status = status;
                 entry.metadata.oauth_token_rejected = token_rejected;
-                if let Some((_, tools)) = definitions {
+                if let Some(tools) = definitions {
                     entry.metadata.tools = tools;
                 }
                 let commit = db.commit_expiring_approvals(|tx| {
@@ -691,6 +796,7 @@ impl Store {
                     }
                     Ok(())
                 })?;
+                db.mcp_indexes.entry(binding.connection).or_default().fresh = fresh;
                 Ok((Some(entry), commit.expired_approvals))
             })
             .await?;
