@@ -29,6 +29,148 @@ async fn decide(daemon: &Daemon, bot: &str, request: &Value, decision: &str) {
 }
 
 #[tokio::test]
+#[ignore = "run test_browser_actions.py CONTAINER --handback on the offline Chromium fixture"]
+async fn linux_counted_handback() {
+    use crate::host_tools::latest_result;
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap(),
+        dir.path().join("executor.sock"),
+    )
+    .unwrap();
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let open = "bot_computer_browser_open";
+    let pages = "bot_computer_browser_pages";
+    for outcome in ["accepted", "rejected", "unknown"] {
+        let url = format!("http://127.0.0.1:8703/order/{outcome}");
+        let mut stream = ReplyStream::new(
+            daemon
+                .send(
+                    &client,
+                    id,
+                    &format!(
+                        "Submit {url} once in my Bot Computer browser for demo. Verify the receipt."
+                    ),
+                )
+                .await,
+        );
+        let mut call = provider.next().await;
+        let mut document = json!({"url":url,"account":"demo","identity_path":"/identity"});
+        for name in [open, READ, CLICK] {
+            if name == CLICK && outcome == "accepted" {
+                break;
+            }
+            let args = if name == open {
+                json!({"url":url})
+            } else {
+                document.clone()
+            };
+            load_native(&mut provider, call, name)
+                .await
+                .tools(&[(name, name, args)])
+                .await;
+            let event = pending(&mut events).await;
+            assert_eq!(event["tool"], name);
+            decide(&daemon, id, &event, "approve").await;
+            call = provider.next().await;
+            let result = latest_result(&call);
+            if name == CLICK {
+                assert!(result.contains("uncertain"), "{result}");
+            } else {
+                let output: Value =
+                    serde_json::from_str(result).unwrap_or_else(|_| panic!("{result}"));
+                if name == open {
+                    document["page"] = output["page"].clone();
+                } else {
+                    document["element"] = output["elements"][0]["element"].clone();
+                }
+            }
+        }
+        let mut control = Control::open(&daemon, id, &token).await;
+        assert_eq!(control.change("takeover").await, StatusCode::ACCEPTED);
+        control.expect("stopping").await;
+        control.expect("controlled").await;
+        if outcome == "accepted" {
+            // The person completes the step before the Bot ever clicks.
+            for pressed in [true, false] {
+                let response = client.post(&control.url).bearer_auth(&token).json(&json!({
+                    "connection":control.state["connection"],"revision":control.state["revision"],
+                    "action":"event","event":{"kind":"button","button":1,"x":640,"y":400,"pressed":pressed}
+                })).send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            }
+        }
+        assert_eq!(control.change("handback").await, StatusCode::ACCEPTED);
+        control.expect("handing_back").await;
+        control.expect("running").await;
+        let old = document["page"].clone();
+        document.as_object_mut().unwrap().remove("element");
+        if outcome == "accepted" {
+            call.tools(&[("old", READ, document.clone())]).await;
+            call = provider.next().await;
+            assert!(latest_result(&call).contains("interrupted"));
+        }
+        load_native(&mut provider, call, pages)
+            .await
+            .tools(&[("inventory", pages, json!({}))])
+            .await;
+        decide(&daemon, id, &pending(&mut events).await, "approve").await;
+        call = provider.next().await;
+        let inventory: Value = serde_json::from_str(latest_result(&call)).unwrap();
+        let current = inventory["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|page| page["url"] == url)
+            .unwrap();
+        assert_ne!(current["page"], old);
+        document["page"] = current["page"].clone();
+        load_native(&mut provider, call, READ)
+            .await
+            .tools(&[("receipt", READ, document.clone())])
+            .await;
+        let check = pending(&mut events).await;
+        assert_eq!(check["tool"], READ);
+        decide(&daemon, id, &check, "approve").await;
+        call = provider.next().await;
+        let result = latest_result(&call);
+        assert!(result.contains(outcome), "{outcome}: {result}");
+        if outcome == "unknown" {
+            let receipt: Value = serde_json::from_str(result).unwrap();
+            document["element"] = receipt["elements"][0]["element"].clone();
+            load_native(&mut provider, call, CLICK)
+                .await
+                .tools(&[("retry", CLICK, document.clone())])
+                .await;
+            call = provider.next().await;
+            assert!(latest_result(&call).contains("may have taken effect"));
+            load_native(&mut provider, call, CLICK)
+                .await
+                .tools(&[("confirm", CLICK, document)])
+                .await;
+            let repeat = pending(&mut events).await;
+            assert_eq!(repeat["outcomeUnknown"], true);
+            decide(&daemon, id, &repeat, "deny").await;
+            call = provider.next().await;
+            assert!(latest_result(&call).contains("denied"));
+        }
+        chat_reply(
+            call,
+            &mut stream,
+            &format!("Receipt: {outcome}. No repeat."),
+        )
+        .await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn handback_protects_completed_uploads_even_with_new_handles_in_the_same_turn() {
     const UPLOAD: &str = "bot_computer_browser_upload";
     let dir = tempfile::tempdir().unwrap();

@@ -33,6 +33,19 @@ release = threading.Event()
 cancelled = threading.Event()
 downloads = []
 class HeldSite(BrowserSite):
+    def do_POST(self):
+        if not self.path.startswith('/order/') or not self.signed_in():
+            return super().do_POST()
+        outcome = self.path.split('/')[-1]
+        self.server.effects.append(outcome)
+        if outcome == 'unknown':
+            # The submission arrived, but its acknowledgement never did.
+            self.close_connection = True
+        elif outcome == 'rejected':
+            self.send_error(409)
+        else:
+            self.reply('accepted')
+
     def wait_for_cancel(self):
         release.wait(8)
         if select.select([self.connection], [], [], 0.5)[0] and not self.connection.recv(1):
@@ -41,7 +54,16 @@ class HeldSite(BrowserSite):
             self.reply('demo')
 
     def do_GET(self):
-        if self.path == '/wait':
+        if self.path.startswith('/order/'):
+            self.reply("""<meta name="current-user" content="demo"><body>
+                <button style="width:100%;height:95%" onclick="submitOnce()">Submit</button><output id="receipt"></output>
+                <script>function submitOnce() {
+                    const request = new XMLHttpRequest();
+                    request.open('POST', location.pathname, false);
+                    try { request.send(); receipt.textContent = request.status === 409 ? 'rejected' : request.responseText; }
+                    catch { receipt.textContent = 'unknown'; }
+                }</script>""", 'session=fixture', 'text/html')
+        elif self.path == '/wait':
             entered.set()
             self.wait_for_cancel()
         elif self.path == '/static-name':
@@ -273,7 +295,15 @@ elif __name__ == '__main__':
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
         try:
             assert server.stdout.readline().strip() == 'ready'
-            if '--conversation' in sys.argv:
+            if '--handback' in sys.argv:
+                from test_work import conversation
+                conversation(fixture.container, 'computer_control::browser_control::linux_counted_handback',
+                             'METHEUS_TEST_BROWSER_SOCKET')
+                recorded = fixture.run({}, 'python3', '-I', '-c',
+                                       f'import urllib.request; print(urllib.request.urlopen("{BASE}/recorded").read().decode())')
+                assert json.loads(recorded) == ['accepted', 'rejected', 'unknown'], recorded
+                print('Exactly one human submission, one rejection and one submission with lost acknowledgement')
+            elif '--conversation' in sys.argv:
                 from test_work import conversation
                 conversation(fixture.container, 'bot_computer::official::browser::linux_browser_download',
                              'METHEUS_TEST_BROWSER_SOCKET')
