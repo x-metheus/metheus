@@ -29,6 +29,9 @@ async fn second_choice_is_in_compact_conversation_history() {
         .into_iter()
         .find(|v| v["name"] == "batch form")
         .unwrap();
+    inventory["card"]["responses"][1] = json!({
+        "componentId":"cancel", "groupId":"dismiss", "blocking":false, "lifetime":"repeatable"
+    });
     // Component definitions need not be in presentation order.
     inventory["card"]["components"]
         .as_array_mut()
@@ -73,7 +76,17 @@ async fn second_choice_is_in_compact_conversation_history() {
     let answer = provider.next().await;
     let evidence = result(&answer, "inventory");
     assert_eq!(evidence["card"], *card);
-    assert_eq!(evidence["actions"][0]["status"], "skipped");
+    let action = |group| {
+        evidence["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["group_id"] == group)
+            .unwrap()
+    };
+    assert_eq!(action("inventory")["status"], "skipped");
+    assert_eq!(action("dismiss")["repeatable"], true);
+    assert_eq!(action("dismiss")["available"], true);
     chat_reply(answer, &mut followup, "Bolts.").await;
     daemon.stop().await;
 }
@@ -147,6 +160,7 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
 
     // Stand in for a later committed display revision, before show_card supports updates.
     let mut current = original.clone();
+    current.as_object_mut().unwrap().remove("responses");
     current["revision"] = json!(2);
     current["summary"] = json!("Inbox cleared");
     current["messages"][0]["createSurface"]["components"] =
@@ -194,6 +208,8 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     assert_eq!(old["bot_id"], id);
     assert_eq!(old["message_id"], committed["id"]);
     assert_eq!(old["card"], *original);
+    assert_eq!(old["actions"][0]["group_id"], "archive");
+    assert_eq!(old["actions"][0]["repeatable"], false);
     assert_eq!(old["actions"][0]["status"], "accepted");
     assert_eq!(old["actions"][0]["response"], accepted["cardResponse"]);
     assert_eq!(old["actions"][0]["message_id"], accepted["id"]);

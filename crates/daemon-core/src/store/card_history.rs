@@ -11,6 +11,8 @@ use crate::recall::{ActionEvidence, CardEvidence, Outcome, RecallScope};
 
 #[derive(Deserialize)]
 struct Request {
+    group_id: String,
+    repeatable: i64,
     blocking: i64,
     skipped: i64,
     response_id: Option<i64>,
@@ -69,15 +71,40 @@ impl Store {
             );
             let mut evidence = Vec::new();
             for request in serde_json::from_str::<Vec<Request>>(&actions)? {
-                let outcome = if let Some(id) =
-                    request.response_id.filter(|id| *id <= scope.through)
-                {
+                let repeatable = request.repeatable != 0;
+                let response_id = match request.response_id {
+                    Some(id) if id <= scope.through => Some(id),
+                    // A new repeat may have replaced the last feedback in this very turn.
+                    Some(_) if repeatable => db
+                        .prepare_cached(
+                            "SELECT message_id FROM card_responses WHERE bot_id = ?1
+                         AND message_id > ?2 AND message_id <= ?3
+                         AND json_extract(response, '$.card.cardId') = ?4
+                         AND json_extract(response, '$.selection.groupId') = ?5
+                         ORDER BY message_id DESC LIMIT 1",
+                        )?
+                        .query_row(
+                            params![
+                                bot,
+                                message_id,
+                                scope.through,
+                                card_id.to_string(),
+                                request.group_id
+                            ],
+                            |row| row.get(0),
+                        )
+                        .optional()?,
+                    _ => None,
+                };
+                let outcome = if let Some(id) = response_id {
                     let json: String = db.prepare_cached(
                         "SELECT response FROM card_responses WHERE message_id = ?1 AND bot_id = ?2",
                     )?.query_row(params![id, bot], |row| row.get(0))?;
                     let response: CardResponse = serde_json::from_str(&json)?;
                     ensure!(
-                        response.card.message_id == message_id && response.card.card_id == card_id
+                        response.card.message_id == message_id
+                            && response.card.card_id == card_id
+                            && response.group_id() == request.group_id
                     );
                     Outcome::Accepted {
                         message_id: id,
@@ -89,7 +116,10 @@ impl Store {
                     Outcome::Pending
                 };
                 evidence.push(ActionEvidence {
+                    group_id: request.group_id,
                     blocking: request.blocking != 0,
+                    repeatable,
+                    available: request.skipped == 0 && (repeatable || response_id.is_none()),
                     outcome,
                 });
             }

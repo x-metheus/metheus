@@ -18,7 +18,10 @@ END;
 -- Keep references to accepted answers. Only card_responses owns their contents.
 CREATE VIEW bot_card_actions AS
 SELECT message_id, lower(hex(card_id)) AS card_key,
-       json_group_array(json_object('blocking', blocking, 'skipped', skipped, 'response_id', response_id)) AS actions
+       json_group_array(json_object(
+           'group_id', group_id, 'blocking', blocking, 'repeatable', repeatable,
+           'skipped', skipped, 'response_id', response_id
+       ) ORDER BY rowid) AS actions
 FROM card_requests GROUP BY message_id, card_id;
 
 CREATE TABLE bot_card_revisions (
