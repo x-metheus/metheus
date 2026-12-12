@@ -38,7 +38,14 @@ pub(in crate::agent) fn operation(name: &str) -> Option<&'static str> {
 pub(super) fn install(app: &mut App) {
     app.add_open_tool(
         SHELL,
-        "Run a short Bash command on the Bot Computer as the ordinary desktop user. Use a home-relative cwd. Python, uv and mise are installed. No sudo, display, credentials or background tasks. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
+        "Run a short Bash command on the Bot Computer as the ordinary desktop user. No sudo, display or background tasks. \
+         Bots share ~/.local/bin, settings, files and CLI sign-ins. Start a fresh session in this task's home-relative cwd. \
+         Never resume another Bot's task. Verify the account before sensitive work using a non-secret status check. \
+         If it changed, stop and report the change. For logout or expiry, ask for Takeover to sign in again. \
+         Never import paired-device logins or expose secrets in commands or output. \
+         Python, uv and mise are installed. In an existing projects/<name> directory, use `uv pip install --target .packages NAME` \
+         for a new project dependency directory (one package, NAME==VERSION or local .whl, wheels only). \
+         Other commands, including scripts and runtime changes, require explicit approval. Check exit_code and verify effects before retrying.",
         ToolOptions::default(),
         called::<Shell>,
     );
