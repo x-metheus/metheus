@@ -1,15 +1,13 @@
 //! Read committed surfaces through the same Conversation boundary as exact Recall.
 
 use metheus_daemon_core::cards::{CardPart, catalog_version};
-use metheus_daemon_core::recall::{Recall, RecallScope};
+use metheus_daemon_core::recall::{CardRead, Recall, RecallScope};
 use metheus_protocol::bot_card::BotCardMessages;
 use rig_harness::prelude::*;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{
-    ComponentInput, RecallResource, ShowCard, StagedReply, SurfaceUpdate, stage, tool_outcome,
-};
+use super::{ComponentInput, ShowCard, StagedReply, SurfaceUpdate, stage, tool_outcome};
 
 pub(super) enum Change {
     Refresh(Box<Refresh>),
@@ -20,8 +18,35 @@ pub(super) struct Refresh {
     id: Uuid,
     revision: u32,
     input: ShowCard,
-    base: Option<Box<BotCardMessages>>,
     current: Box<BotCardMessages>,
+}
+
+pub(super) async fn read_card(
+    recall: &Recall,
+    scope: RecallScope,
+    id: Uuid,
+    revision: Option<u32>,
+) -> Result<CardPart, String> {
+    let evidence = recall
+        .card(scope, id, revision, CardRead::Refresh)
+        .await
+        .map_err(|_| "Could not read this Bot Card.")?
+        .ok_or("Bot Card revision unavailable in this Conversation.")?;
+    if evidence.reread_required {
+        return Err(
+            "Use recall with card_id to reread the current revision before retrying.".into(),
+        );
+    }
+    Ok(evidence.card)
+}
+
+pub(super) async fn conflict(recall: &Recall, scope: RecallScope, id: Uuid) -> String {
+    match recall.require_reread(scope, id).await {
+        Ok(()) => {
+            "Revision conflict. Use recall with card_id to reread the current revision.".into()
+        }
+        Err(_) => "Could not record this Bot Card conflict.".into(),
+    }
 }
 
 async fn read(
@@ -30,12 +55,7 @@ async fn read(
     id: Uuid,
     revision: Option<u32>,
 ) -> Result<(u32, Box<BotCardMessages>), String> {
-    let evidence = recall
-        .card(scope, id, revision)
-        .await
-        .map_err(|_| "Could not read this Bot Card.")?
-        .ok_or("Bot Card revision unavailable in this Conversation.")?;
-    match evidence.card {
+    match read_card(recall, scope, id, revision).await? {
         CardPart::BotCard {
             revision,
             catalog_version: version,
@@ -68,16 +88,20 @@ impl ShowCard {
             );
         }
         let (revision, current) = read(&recall, scope, id, None).await?;
-        let base = if base == revision {
-            None
-        } else {
-            Some(read(&recall, scope, id, Some(base)).await?.1)
-        };
+        if base != revision {
+            let (_, previous) = read(&recall, scope, id, Some(base)).await?;
+            if self
+                .updates
+                .iter()
+                .any(|change| change.conflicts(&previous, &current))
+            {
+                return Err(conflict(&recall, scope, id).await);
+            }
+        }
         Ok(Change::Refresh(Box::new(Refresh {
             id,
             revision,
             input: self,
-            base,
             current,
         })))
     }
@@ -103,28 +127,7 @@ impl SurfaceUpdate {
 }
 
 impl Refresh {
-    fn apply(
-        mut self,
-        recall: &RecallResource,
-        staged: Option<&CardPart>,
-    ) -> Result<(CardPart, usize), String> {
-        if recall.needs_reread(self.id) {
-            return Err(
-                "Use recall with card_id to reread the current revision before retrying.".into(),
-            );
-        }
-        if let Some(base) = self.base.as_deref()
-            && self
-                .input
-                .updates
-                .iter()
-                .any(|change| change.conflicts(base, &self.current))
-        {
-            recall.require_reread(self.id, self.revision);
-            return Err(
-                "Revision conflict. Use recall with card_id to reread the current revision.".into(),
-            );
-        }
+    fn apply(mut self, staged: Option<&CardPart>) -> Result<(CardPart, usize), String> {
         let revision = self
             .revision
             .checked_add(1)
@@ -213,7 +216,7 @@ pub(super) fn stage_refresh(
             let card = match change {
                 Change::Refresh(change) => {
                     let staged = StagedReply::update(world, agent, index, change.id);
-                    change.apply(world.resource::<RecallResource>(), staged)?
+                    change.apply(staged)?
                 }
                 Change::Withdraw(card) => {
                     let size = super::serialized_size(&card);

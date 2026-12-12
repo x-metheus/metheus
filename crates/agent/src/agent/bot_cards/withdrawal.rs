@@ -5,7 +5,7 @@ use metheus_daemon_core::recall::{Recall, RecallScope};
 use metheus_protocol::bot_card::DeleteSurfaceMessage;
 use uuid::Uuid;
 
-use super::ShowCard;
+use super::{ShowCard, refresh};
 
 pub(super) async fn load(
     input: ShowCard,
@@ -26,18 +26,12 @@ pub(super) async fn load(
     {
         return Err("Withdraw with only card_id, base_revision and withdraw_reason.".into());
     }
-    let evidence = recall
-        .card(scope, id, None)
-        .await
-        .map_err(|_| "Could not read this Bot Card.")?
-        .ok_or("Bot Card unavailable in this Conversation.")?;
-    let CardPart::BotCard { revision, .. } = evidence.card else {
+    let card = refresh::read_card(&recall, scope, id, None).await?;
+    let CardPart::BotCard { revision, .. } = card else {
         return Err("This Bot Card is already withdrawn.".into());
     };
     if revision != base {
-        return Err(
-            "Revision conflict. Use recall with card_id to reread the current revision.".into(),
-        );
+        return Err(refresh::conflict(&recall, scope, id).await);
     }
     Ok(CardPart::Withdrawn {
         id,
