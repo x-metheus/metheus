@@ -109,7 +109,7 @@ export function supportsBotCardCatalog(card: BotCardPart): boolean {
 // the same sequence. The live SDK data model can subsequently contain drafts.
 export function readCardSurface(card: BotCardPart) {
   const create = CreateSurfaceMessageSchema.safeParse(card.messages[0]);
-  if (!create.success || !supportsBotCardCatalog(card) || card.revision < 1) return;
+  if (!create.success || !supportsBotCardCatalog(card) || !Number.isSafeInteger(card.revision) || card.revision < 1) return;
   const { surfaceId, catalogId, sendDataModel, components, dataModel, ...extra } = create.data.createSurface;
   if (surfaceId !== card.id || catalogId !== definition.catalogId || sendDataModel || Object.keys(extra).length) return;
   const byId = new Map<string, BotCardComponent>();
@@ -125,7 +125,8 @@ export function readCardSurface(card: BotCardPart) {
       const parsed = UpdateDataModelMessageSchema.safeParse(message);
       if (!parsed.success || parsed.data.updateDataModel.surfaceId !== surfaceId) return;
       const { path = "/", value } = parsed.data.updateDataModel;
-      if (!validPointer(path, false) || path.includes("//") || (path.length > 1 && path.endsWith("/"))) return;
+      // The SDK accepts an absent `value` through z.any(). Only an explicit null can delete data.
+      if (value === undefined || !validPointer(path, false) || path.includes("//") || (path.length > 1 && path.endsWith("/"))) return;
       if ((!path || path === "/") && !record(value)) return;
       try {
         if (path.length > 1) {

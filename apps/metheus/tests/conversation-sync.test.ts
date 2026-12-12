@@ -1327,8 +1327,14 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
         reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [wrong] }]));
         expect(await render()).toBeNull();
       }
-      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [{ ...displayCard, id: "wrong" }] }]));
-      expect(await render()).toBeNull();
+      const missingValue = structuredClone(displayCard);
+      Reflect.deleteProperty(missingValue.messages[3]!.updateDataModel!, "value");
+      const fullModel = structuredClone(displayCard);
+      fullModel.messages[0]!.createSurface!.sendDataModel = true;
+      for (const invalid of [missingValue, fullModel, { ...displayCard, id: "wrong" }]) {
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [invalid] }]));
+        expect(Boolean(await render())).toBe(false);
+      }
       return;
     }
     if (vector.name === "empty templated list") {

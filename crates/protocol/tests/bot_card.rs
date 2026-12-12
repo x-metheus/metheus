@@ -86,6 +86,30 @@ fn bot_card_preserves_bound_properties_and_initial_data_on_the_wire() {
 }
 
 #[test]
+fn invalid_surface_options_and_mixed_operations_cannot_be_replayed() {
+    for (key, value) in [
+        ("components", Value::Null),
+        ("dataModel", Value::Null),
+        ("sendDataModel", Value::Null),
+        ("sendDataModel", json!(true)),
+        ("theme", json!({"color":"black"})),
+    ] {
+        let mut wire = messages();
+        wire[0]["createSurface"][key] = value;
+        assert!(
+            serde_json::from_value::<BotCardMessages>(wire).is_err(),
+            "{key}"
+        );
+    }
+    let mut wire = messages();
+    wire[1]["updateDataModel"] = wire[2]["updateDataModel"].clone();
+    assert!(serde_json::from_value::<BotCardMessages>(wire).is_err());
+    let mut wire = messages();
+    wire[2]["updateDataModel"]["path"] = Value::Null;
+    assert!(serde_json::from_value::<BotCardMessages>(wire).is_err());
+}
+
+#[test]
 fn bot_card_requires_ordered_envelopes_and_component_identifiers() {
     let mut swapped = messages();
     swapped.as_array_mut().unwrap().swap(0, 1);

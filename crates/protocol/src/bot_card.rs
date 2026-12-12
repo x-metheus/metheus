@@ -52,16 +52,39 @@ enum SurfaceMessage {
     },
 }
 
+// Optional A2UI properties can be absent but cannot be JSON null. Only an
+// update's required `value` uses null (to delete the named data key).
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateSurface {
     surface_id: Uuid,
     catalog_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(type = Option<bool>)]
     send_data_model: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(type = Option<Vec<BotCardComponent>>)]
     components: Option<Vec<BotCardComponent>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(type = Option<Map<String, Value>>)]
     data_model: Option<Map<String, Value>>,
 }
 
@@ -76,7 +99,12 @@ struct UpdateComponents {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateDataModel {
     surface_id: Uuid,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(type = Option<String>)]
     path: Option<String>,
     value: Value,
 }
