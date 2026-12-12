@@ -400,7 +400,7 @@ class Screen:
                     # The live GTK process runs the same X release and focus
                     # check in order with UI delivery, within the stop deadline.
                     browser.blocked = True
-                    await browser.drain(revision, release=True, retry=retry)
+                    await browser.drain(revision, release=True, retry=retry, reenter=retry and stopping)
                 else:
                     await self.desktop.display('drain')
                 if any(s.returncode is not None for s in self.desktop.services):
@@ -450,19 +450,27 @@ class Screen:
                 event = message.get('event')
                 if not self.controlled or (self.desktop.browser and self.desktop.browser.lost):
                     return UNAVAILABLE
+                browser = self.desktop.browser
                 if isinstance(event, dict) and text is None:
-                    await self.desktop.display('input', event=event)
+                    if browser and event.get('kind') == 'button' and event.get('pressed') is False:
+                        browser.releasing_button = {1: 'left', 2: 'middle', 3: 'right'}.get(event.get('button'))
+                    try:
+                        await self.desktop.display('input', event=event)
+                        if browser:
+                            await browser.drain(self.revision)
+                    finally:
+                        if browser:
+                            browser.releasing_button = None
                 elif event is None and isinstance(text, str) and text and '\0' not in text:
-                    browser = self.desktop.browser
                     inserted = browser and await browser.insert_text(self.revision, text)
                     if self.fencing:
                         return UNAVAILABLE
                     if not inserted:
                         await self.desktop.display('input', text.encode())
+                    if browser:
+                        await browser.drain(self.revision)
                 else:
                     return UNAVAILABLE
-                if self.desktop.browser:
-                    await self.desktop.browser.drain(self.revision)
                 return dict(status="delivered", revision=self.revision)
             if op == "release":
                 lease = str(uuid.UUID(message["lease"]))
