@@ -162,7 +162,13 @@ class Client:
 
     def open(self, expected='active'):
         state = self.request(self.path + 'open', 'POST')
+        ticket = state.pop('queue') if expected == 'queued' else None
         assert state == {'botComputer': 'available', 'screen': expected}, state
+        if expected == 'queued':
+            assert set(ticket) == {'request', 'revision'}, ticket
+            for value in ticket.values():
+                assert str(uuid.UUID(value)) == value, ticket
+        return ticket
 
     @contextmanager
     def stream(self, route):
@@ -288,7 +294,17 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
         with measure('control', sample):
             states = parallel(clients, lambda c: takeover(c, streams[c], running[c]))
         owners = dict(zip(clients, states))
-        extra.open('queued')
+        # Only the requesting device receives the cancellation ticket. An old
+        # ticket cannot withdraw a new request for the same Bot and revision.
+        queued = {'botComputer': 'available', 'screen': 'queued'}
+        ticket = extra.open('queued')
+        assert extra.capabilities() == queued
+        extra.request(extra.path + 'cancel', 'POST', 204, ticket)
+        assert extra.capabilities() == {'botComputer': 'available', 'screen': 'idle'}
+        replacement = extra.open('queued')
+        assert replacement['request'] != ticket['request']
+        extra.request(extra.path + 'cancel', 'POST', 409, ticket)
+        assert extra.capabilities() == queued
 
         def type_text(c):
             if step == 1:
@@ -309,7 +325,7 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
         paused = {c: streams[c].expect('paused') for c in clients}
         with measure('waiting for handback', sample):
             time.sleep(seconds)
-        assert extra.capabilities()['screen'] == 'queued'
+        assert extra.capabilities() == queued
         first, *others = clients
         with measure('reclaim and admit', sample):
             first.change(paused[first], 'handback')
