@@ -13,6 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
+import { validCardContent } from "../lib/botCardContent.ts";
 import { localFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
 import { buildCardGraph, instanceKey, readCardSurface, supportsBotCardCatalog } from "../lib/botCardGraph.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
@@ -25,6 +26,7 @@ import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands } from "../lib/generated/bindings.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotCardBoundary, UnavailableCard, trackRendererErrors, useRendererFailed, type CardDiagnostics } from "./BotCardBoundary.tsx";
 import { BotCardChart, validChartPoints } from "./BotCardChart.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
@@ -96,7 +98,7 @@ function CardTabTitle({ title, index }: { title: unknown; index: number }) {
   });
 }
 
-type BotCardProps = ConversationCard<BotCardPart> & CardControls;
+type BotCardProps = ConversationCard<BotCardPart> & CardControls & CardDiagnostics;
 type CardModel = NonNullable<ReturnType<typeof cardSurface>>;
 const CardActions = createContext<(BotCardProps & {
   model: CardModel;
@@ -309,7 +311,7 @@ function cardSurface(card: BotCardPart) {
     if (placement.outside) instances.push({ resolve: bindingResolver(dataModel) });
     const relative = !placement.outside;
     for (const resolve of instances.length ? instances.map(instance => instance.resolve) : [undefined]) {
-      if (resolve && !validCardFunctions(component, props, relative, resolve)) return;
+      if (!validCardContent(component, props, resolve) || !validCardFunctions(component, props, relative, resolve)) return;
       if (component === "Progress") {
         const path = record(props.value)?.["@path"];
         const value = typeof path === "string" ? resolve?.(path) : props.value;
@@ -323,7 +325,11 @@ function cardSurface(card: BotCardPart) {
     if (component === "Button") {
       if (typeof props.child !== "string") return;
       for (const { index, resolve } of instances) {
-        const button = resolveButton({ component, action: props.action }, byId.get(props.child), resolve);
+        // A nested event binding must not circumvent sendDataModel: false.
+        const button = resolveButton({ component, action: props.action }, byId.get(props.child), path => {
+          const value = resolve(path);
+          return value === dataModel ? undefined : value;
+        });
         if (!button) return;
         buttons.set(instanceKey(id, index), button);
       }
@@ -346,7 +352,7 @@ function cardSurface(card: BotCardPart) {
   const surface = processor.model.surfacesMap.get(surfaceId);
   if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
 
-  return { surface, buttons, data: dataModel, fields, graph };
+  return { surface, buttons, data: dataModel, fields, graph, errors: trackRendererErrors(surface) };
 }
 
 type ActionResponse = CardResponse & { botAuthored: Extract<CardResponse["botAuthored"], { actionName: string }> };
@@ -432,18 +438,22 @@ function ActionDetails({ answer }: { answer: ActionResponse }) {
 
 export function BotCard(props: BotCardProps) {
   if (!supportsBotCardCatalog(props.card)) return <DegradedBotCard {...props} />;
-  return <CurrentBotCard {...props} />;
+  const fallback = <UnavailableCard key={props.card.revision} surfaceId={props.card.id} reportError={props.reportError} />;
+  return <BotCardBoundary revision={props.card.revision} fallback={fallback}>
+    <CurrentBotCard {...props} fallback={fallback} />
+  </BotCardBoundary>;
 }
 
-function CurrentBotCard(props: BotCardProps) {
+function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode }) {
   const { locale } = useDisplayLanguage();
   const { card, outcome } = props;
   const model = useMemo(() => cardSurface(card), [card]);
+  const failed = useRendererFailed(model?.errors);
   const descriptionId = useId();
   const [values, setValues] = useState<ReadonlyMap<string, BotCardValue>>(() => new Map());
   const [visibleFieldProblem, reportVisibleProblem] = useState<DisplayProblem>();
   useEffect(() => {
-    if (!model || model.fields.size === 0) return;
+    if (!model || failed || model.fields.size === 0) return;
     const filled = structuredClone(model.data);
     for (const [id, { path, kind, fallback }] of model.fields) {
       if (path === undefined) continue;
@@ -456,9 +466,9 @@ function CurrentBotCard(props: BotCardProps) {
       Reflect.set(parent, key, value);
     }
     model.surface.dataModel.set("", filled);
-  }, [model, outcome, values]);
+  }, [model, failed, outcome, values]);
   if (isActionResponse(outcome)) return <ActionAnswer answer={outcome} summary={card.summary} />;
-  if (!model) return null;
+  if (!model || failed) return props.fallback;
   const skipped = outcome === "skipped";
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;
   const feedback = outcome === "pending" ? props.feedback : undefined;

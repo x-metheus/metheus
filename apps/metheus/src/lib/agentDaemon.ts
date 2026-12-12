@@ -263,6 +263,10 @@ export const agentDaemon = {
       }
     }
   },
+  async reportCardError(id: string, surfaceId: string, scope: ConnectionScope) {
+    const error = { code: "RENDER_FAILED", message: "Unable to render Bot Card.", surfaceId };
+    await request(`${botPath(id)}/card-errors`, { method: "POST", body: JSON.stringify({ version: "1.0", error }) }, scope);
+  },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
     json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
   scheduledTasks: (id: string, signal: AbortSignal, scope: ConnectionScope) =>

@@ -31,7 +31,9 @@ export const localFunctions: FunctionImplementation[] = BASIC_FUNCTIONS.flatMap(
     if (fn.returnType === "validationResult" ? ValidationResultSchema.safeParse(value).success : typeof value === fn.returnType) return value;
     throw new A2uiExpressionError("Invalid Bot Card function result", fn.name);
   }
-  return [{ ...fn, allowedCallers: "rendererOnly" as const, execute(args, context, signal) {
+  // The SDK implements array length checks, but its Basic schema only accepts strings.
+  const argsSchema = fn.name === "length" ? schema.functions.get(fn.name)!.schema : fn.schema;
+  return [{ ...fn, schema: argsSchema, allowedCallers: "rendererOnly" as const, execute(args, context, signal) {
     if (!declared.schema.safeParse(args).success) throw new A2uiExpressionError("Invalid Bot Card function arguments", fn.name);
     const result = fn.execute(args, context, signal);
     return isSignal(result) ? computed(() => checked(getValue(result))) : checked(result);

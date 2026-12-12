@@ -1,5 +1,6 @@
 //! Development tools for composing Bot Cards in a Conversation Turn.
 
+mod content;
 mod functions;
 
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
@@ -442,7 +443,7 @@ impl ComponentInput {
             "Image" => {
                 let url = self.properties["url"]
                     .as_str()
-                    .expect("validated Image URL");
+                    .ok_or("'url' must be a literal HTTPS URL.")?;
                 let https = url
                     .split_once("://")
                     .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
@@ -470,6 +471,7 @@ impl ComponentInput {
     }
 
     fn check_directives(&self, relative: bool, data: Option<DataScope<'_>>) -> Result<(), String> {
+        content::validate(self, data)?;
         for (name, value) in &self.properties {
             if self.component == "Button"
                 && name == "action"

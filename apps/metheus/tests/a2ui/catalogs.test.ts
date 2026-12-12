@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import Ajv from "ajv/dist/2020";
 import { Catalog, DataContext, DataModel, MessageProcessor } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
-import { AgentToRendererMessageSchema } from "@a2ui/web_core/v1_0";
+import { AgentToRendererMessageSchema, ErrorMessageSchema } from "@a2ui/web_core/v1_0";
 import definition from "./catalog_definition.json";
 import common from "./common_types.json";
 import toRenderer from "./agent_to_renderer.json";
@@ -11,6 +11,7 @@ import toAgent from "./renderer_to_agent.json";
 import basic from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import metheus from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import surface from "../../../agent-daemon/tests/fixtures/bot-card-surface.json";
+import renderError from "../../../agent-daemon/tests/fixtures/bot-card-error.json";
 import vectors from "../../../agent-daemon/tests/fixtures/bot-cards.json";
 import functionVectors from "../../../agent-daemon/tests/fixtures/bot-card-functions.json";
 import traffic from "../../../agent-daemon/tests/fixtures/card-function-traffic.json";
@@ -116,22 +117,25 @@ test("the official message schemas accept mixed surfaces, composed forms and sta
   const surfaceId = surface[0]!.createSurface!.surfaceId;
   for (const vector of [...vectors, ...functionVectors]) {
     const { card, error } = vector;
-    const schemaError = "schemaError" in vector && vector.schemaError;
+    const schemaError = "schemaError" in vector ? vector.schemaError : undefined;
     const measurement = card.components.some(({ component }) => component === "Chart" || component === "Progress");
-    if (error && !measurement) continue;
+    if (error && !measurement && schemaError === undefined) continue;
     const components = card.components.map(({ id, component, properties }) => ({
       id, component, ...properties, ...(Object.hasOwn(metheus.components, component) && { "@catalogId": metheus.catalogId }),
     }));
     const message = { version: "1.0", createSurface: { surfaceId, catalogId: basic.catalogId, components, dataModel: card.data } };
-    // Bound values and range relationships are checked by Metheus after protocol validation.
+    // Bound values, range relationships and trust restrictions apply after protocol validation.
     expect(agent(message), `${card.summary} ${JSON.stringify(agent.errors)}`).toBe(!schemaError);
-    if (measurement) {
+    if (measurement || schemaError !== undefined) {
       const errors = processor().processMessagesWithErrors([AgentToRendererMessageSchema.parse(message)]);
       expect(errors.length > 0, card.summary).toBe(Boolean(schemaError));
     }
   }
   const action = { version: "1.0", action: { surfaceId, sourceComponentId: "confirm", name: "confirmInventory", context: {}, timestamp: "2027-01-02T03:04:05Z" } };
   expect(renderer(action)).toBe(true);
+  expect(renderer(renderError), JSON.stringify(renderer.errors)).toBe(true);
+  expect(ErrorMessageSchema.safeParse(renderError).success).toBe(true);
+  expect(agent(renderError)).toBe(false);
   expect(agent(action)).toBe(false);
   expect(renderer(surface[0])).toBe(false);
   expect(agent({ ...surface[0], version: "0.9" })).toBe(false);
