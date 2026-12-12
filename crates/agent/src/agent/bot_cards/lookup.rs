@@ -7,6 +7,8 @@ use rig_core::{
     message::{Message, ToolResultContent, UserContent},
 };
 use rig_harness::prelude::*;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -109,12 +111,39 @@ pub(super) fn references(schema: &Value, definitions: &Value) -> Value {
     Value::Object(found)
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Example {
+    Question,
+    Chart,
+    Row,
+    Form,
+}
+
+impl Example {
+    fn call(&self) -> Value {
+        let (tool, args) = match self {
+            Self::Question => (
+                super::super::bot_questions::ASK_QUESTION,
+                include_str!("examples/question.json"),
+            ),
+            Self::Chart => (super::SHOW_CARD, include_str!("examples/chart.json")),
+            Self::Row => (super::SHOW_CARD, include_str!("examples/row.json")),
+            Self::Form => (super::SHOW_CARD, include_str!("examples/form.json")),
+        };
+        let arguments: Value = serde_json::from_str(args).expect("embedded reply example");
+        json!({"tool": tool, "arguments": arguments})
+    }
+}
+
 impl ComponentReference {
     pub(super) fn lookup(&self) -> Result<Value, String> {
-        if self.components.is_empty() && self.functions.is_empty() {
-            return Err("Request at least one component or function name.".into());
-        }
         let mut result = Map::new();
+        if let Some(example) = &self.example {
+            result.insert("example".into(), example.call());
+        } else if self.components.is_empty() && self.functions.is_empty() {
+            return Err("Request at least one component, function or example.".into());
+        }
         let mut definitions = Map::new();
         for (section, names, catalog) in [
             ("components", &self.components, &CATALOG.components),

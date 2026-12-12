@@ -17,7 +17,8 @@ pub(super) fn register(app: &mut App) {
         .push(ASK_QUESTION);
     app.add_open_tool(
         ASK_QUESTION,
-        "Group related questions. Separate independent decisions. Set blocking=false if optional. Each has id, prompt, kind (single|multiple|text), optional required (default true). Choices use options [{id,label}], optional other. Use unique IDs.",
+        "Group ordinary choices and short answers without lookup. Use show_card for visual choices. \
+         blocking=false if optional. Unique IDs. Each {id,prompt,kind:single|multiple|text,required?:bool (default true),options?:[{id,label}],other?:bool}.",
         ToolOptions::default(),
         stage_question,
     )
