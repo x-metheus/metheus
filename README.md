@@ -1,72 +1,74 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/metheus-icon-dark.svg">
+  <img src="docs/assets/metheus-icon.svg" alt="Metheus logo" width="128" height="128">
+</picture>
+
 # Metheus
 
-**AI teammates for Linux, macOS, and Windows.**
+### The fire stays lit.
 
-Create named Bots and work with each one in a continuous Conversation.
+Metheus runs AI Bots on hardware you own. Give each one a name and a job,<br>
+and it keeps working in a single Conversation that never resets.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-183D32?style=flat-square)](LICENSE)
+![Platforms: Linux, macOS, Windows](https://img.shields.io/badge/Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-0A0A0A?style=flat-square)
+![Status: early development](https://img.shields.io/badge/status-early%20development-FF3301?style=flat-square)
 
-[Install](#installation) · [Develop](#development) · [How it works](#product-model) · [Development workflow](#development-sources)
+[Features](#features) · [How it works](#how-it-works) · [Get started](#get-started) · [Develop](DEVELOPMENT.md)
 
 </div>
 
 ---
 
-Metheus is a Tauri desktop app. It pairs with a standalone Rust Agent Daemon that runs Bots through Rig. The daemon can run on your computer or on another machine.
+Most AI chats start from zero every time. Metheus gives you **Bots**: named teammates with a standing job and a single Conversation that never resets. Tell a Bot what you need once, correct it while it works, and come back tomorrow to the same thread. It remembers what matters, keeps watch on a schedule, and asks before it touches your files.
 
-## Installation
+## Features
 
-Use the development setup below to run the app from source. The desktop can start its local daemon or attach to an existing instance. For standalone setup, see the [Agent Daemon guide](apps/agent-daemon/README.md#headless-startup). Desktop installers and standalone archives are tracked in the [first release checklist](https://github.com/x-metheus/metheus/issues/31).
+- **One Bot, one Conversation.** No more new chats. Each Bot keeps a stable identity and history. Set its ongoing duties in plain language, and redirect it while it runs.
+- **Works while you're away.** Scheduled Tasks run on a time rule or event. Lightweight Prechecks watch for changes without spending model calls, and wake the Bot only when something needs a decision.
+- **Remembers what matters.** Facts and preferences you state are shared by all your Bots. Each Conversation keeps a running summary, and Bots can recall earlier messages with their sources.
+- **Acts on your devices, with your approval.** Attach files, or just say *"Find the contract in Documents on the Mac mini."* The paired desktop asks before each operation.
+- **Delegates and reports back.** A Bot can hand work to Subagents and bring the results back to the same Conversation.
+- **Connects to your tools.** Add official or custom MCP servers from the built-in MCP App Store, with permission controls for each one.
+- **Keeps secrets out of the model.** Saved credentials live in the Credential Vault, and one-time secrets expire after use. Neither reaches the model or the Message History.
+- **Your models, your machine.** Bring your own provider keys and pick models in Settings. Conversations and memory are stored on the host you choose.
+- **Speaks your language.** The desktop is available in English, 简体中文, 繁體中文, and 日本語.
 
-On first launch, connect to an Agent Daemon with its address and one-time pairing code. The desktop stores its credential in the OS keychain. Provision a model in desktop Settings after pairing. For a remote connection, use a private HTTPS endpoint such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+## How it works
 
-## Product model
+```mermaid
+flowchart LR
+  desktop["Metheus desktop<br/>Linux · macOS · Windows"]
+  daemon["Agent Daemon<br/>your computer or a server"]
+  models["Model providers"]
+  tools["MCP tools · Web Search"]
 
-Each Bot has one Conversation, a stable identity, and ongoing duties you can set in chat. The Agent can delegate work, accept corrections while it runs, and return results to the same Conversation. The daemon retains Message History and can use shared UserMemory, Observational Memory, and local Recall.
-
-Add files to a Conversation as attachments, or describe where to act in Chat, such as “Find the contract in Documents on Mac mini.” The paired desktop asks for approval before each operation. Requests with no desktop target use the Daemon host when host tools are enabled. The [Agent Daemon guide](apps/agent-daemon/README.md) documents supported providers, pairing, attachments, tools, and Recall.
-
-## Development
-
-Install [mise](https://mise.jdx.dev/getting-started.html) and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Run these commands from the repository root.
-
-```sh
-mise install
-mise exec -- bun --cwd=apps/metheus install --frozen-lockfile
-mise run dev
+  desktop <-- "pairing · HTTPS" --> daemon
+  daemon --> models
+  daemon --> tools
 ```
 
-`mise run dev` runs `bun run tauri dev` in the desktop project. Tauri starts Vite and compiles the Rust debug target as needed. Connect to a running Agent Daemon, or set `METHEUS_AGENT_DAEMON_BIN` to an executable to check desktop-managed startup. See [mise.toml](mise.toml) and [Cargo.toml](Cargo.toml).
+Metheus has two parts. The **desktop app** is where you chat, approve operations, and change settings. The **Agent Daemon** runs your Bots and keeps their Conversations, memory, schedules, and credentials.
 
-Run `cargo test --workspace --locked` from the repository root for the native workspace. Run frontend type checks and tests inside `apps/metheus`.
+The desktop can start a daemon on the same computer, or connect to one running elsewhere, such as a home server or an always-on Mac mini. Every desktop paired with the same daemon sees the same Bots and history.
 
-The desktop App writes `metheus.log` in the platform directory below. A desktop-managed Agent Daemon writes `~/.metheus/logs/agent-daemon.log`.
+## Get started
 
-| Platform | Log directory |
-| --- | --- |
-| Linux | `~/.local/share/com.metheus.desktop/logs` or `$XDG_DATA_HOME/com.metheus.desktop/logs` |
-| macOS | `~/Library/Logs/com.metheus.desktop` |
-| Windows | `%LOCALAPPDATA%\com.metheus.desktop\logs` |
+> [!NOTE]
+> Metheus is in early development. Desktop installers and standalone daemon downloads are tracked in the [first release checklist](https://github.com/x-metheus/metheus/issues/31). Until then, run it from source.
 
-Each log rotates at 5 MiB and keeps three numbered archives. The App also logs to stderr. A standalone Agent Daemon sends diagnostics to stderr and prints its `LISTENING` readiness line on stdout. A managed daemon uses the stderr stream inherited from the App when its log file is unavailable. The default level is `INFO`. Set `RUST_LOG=debug` or `RUST_LOG=metheus_agent_daemon=trace,metheus_daemon_core=trace` to increase first-party verbosity.
+1. **Run Metheus.** Follow [DEVELOPMENT.md](DEVELOPMENT.md#quick-start) to build and open the desktop app.
+2. **Connect to an Agent Daemon.** Let the desktop start one locally, or enter the address and one-time pairing code of a daemon running elsewhere. The desktop stores its credential in your OS keychain.
+3. **Add a model.** Open Settings and configure a model provider.
+4. **Create a Bot.** Give it a name and a job, and start talking.
 
-## Releases
+To reach a daemon on another machine, use a private HTTPS endpoint such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
 
-The desktop application ID is `com.metheus.desktop`. When switching from an installation with the previous ID, install the new desktop and pair it again. Desktop preferences and credentials are scoped to the application ID. Update both the desktop and the daemon for local pairing.
+## Contributing
 
-The tag-triggered [release workflow](.github/workflows/app-release.yml) builds desktop installers, signed updater artifacts, and standalone daemon archives. See the [Linux](tools/release/linux-app/README.md), [macOS](tools/release/macos-app/README.md), and [Windows](tools/release/windows-app/README.md) guides for manual workflows and native packaging commands.
-
-## Development sources
-
-| Start here | What it defines |
-| :--- | :--- |
-| [Verification tasks](mise.toml) | Build, check, and test commands |
-| [Agent instructions](AGENTS.md) | Starting instructions for coding agents |
-| [Coding standards](CODING_STANDARDS.md) | Judgment-call invariants |
-| [Issue tracker](docs/agents/issue-tracker.md) | Publishing specifications and tickets in GitHub Issues |
-| [Glossary](GLOSSARY.md) | Project terminology |
+Issues and pull requests are welcome. Start with [DEVELOPMENT.md](DEVELOPMENT.md) for setup, architecture, checks, and project conventions.
 
 ## License
 

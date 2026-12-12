@@ -1,0 +1,88 @@
+# Developing Metheus
+
+Technical reference for contributors and coding agents. For the product overview, see the [README](README.md).
+
+## Architecture
+
+Metheus is a Tauri desktop app paired with a standalone Rust Agent Daemon that runs Bots through Rig. The daemon can run on the same computer as the desktop or on another machine. See the [Glossary](GLOSSARY.md) for project terms and the [ADRs](docs/agents/adr/) for recorded decisions.
+
+| Path | Contents |
+| :--- | :--- |
+| [apps/metheus](apps/metheus) | Desktop app frontend (React, Vite, Tailwind) |
+| [apps/metheus/src-tauri](apps/metheus/src-tauri) | Desktop app native shell (Tauri) |
+| [apps/agent-daemon](apps/agent-daemon) | Standalone Agent Daemon ([guide](apps/agent-daemon/README.md)) |
+| [crates/agent](crates/agent) | Agent runtime and provider discovery backed by Rig and Bevy |
+| [crates/daemon-core](crates/daemon-core) | Agent Daemon persistence, domain services, and runtime and HTTP ports |
+| [crates/daemon-instance](crates/daemon-instance) | Daemon Home and Managed Agent Daemon session contracts shared with the desktop |
+| [crates/protocol](crates/protocol) | Shared wire types for clients and the Agent Daemon |
+| [crates/local-tools](crates/local-tools) | Filesystem and shell tools for the daemon host and Target Device |
+| [crates/egress](crates/egress) | Public destination checks, DNS pinning, and bounded HTTP reads |
+| [crates/credential-redaction](crates/credential-redaction) | Output redaction for credential-bearing tool calls |
+| [crates/private-fs](crates/private-fs) | Private filesystem primitives for approved shell executions |
+| [crates/logging](crates/logging) | Shared log output for the App and Agent Daemon |
+| [tools](tools) | Release scripts, repository invariant checks, Rig boundary checks, and memory evals |
+
+## Quick start
+
+Install [mise](https://mise.jdx.dev/getting-started.html) and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Run these commands from the repository root.
+
+```sh
+mise install
+mise exec -- bun --cwd=apps/metheus install --frozen-lockfile
+mise run dev
+```
+
+`mise run dev` builds the local Agent Daemon, then runs `bun run tauri dev` in the desktop project. Tauri starts Vite and compiles the Rust debug target as needed. The desktop can start the daemon it finds next to its executable, or connect to a running one. Set `METHEUS_AGENT_DAEMON_BIN` to an absolute executable path to override the daemon used for desktop-managed startup.
+
+To run the daemon on its own, use `mise run daemon`. See the [Agent Daemon guide](apps/agent-daemon/README.md#headless-startup) for its startup, Daemon Home, and pairing.
+
+On first launch, connect to an Agent Daemon with its address and one-time pairing code. The desktop stores its credential in the OS keychain. Provision a model in desktop Settings after pairing. For a remote connection, use a private HTTPS endpoint such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+
+## Checks
+
+All verification tasks live in [mise.toml](mise.toml). Run `mise tasks` to list them.
+
+| Task | What it runs |
+| :--- | :--- |
+| `mise run test-daemon-unit` | Agent Daemon unit tests, without integration test binaries |
+| `mise run test-daemon-fast` | Agent Daemon unit and integration tests, without the local Recall ML engine |
+| `mise run check-rust` | Rust formatting, Clippy, and documentation |
+| `mise run check-invariants` | Workspace lint inheritance, Specta pinning, crate boundaries, Debug redaction, and doc links |
+| `mise run test-rig-acl` | Rig and Bevy dependency graphs and the `metheus-agent` public API |
+| `mise run gen-types` | Regenerates the checked-in Tauri and daemon API TypeScript bindings |
+| `mise run verify-pr` | Everything above, plus the full workspace and Bun package tests |
+
+Run `cargo test --workspace --locked` for the full native workspace. In `apps/metheus`, run `bun run typecheck` and `bun test` for the frontend.
+
+## Logs
+
+The desktop App writes `metheus.log` in the platform directory below. A desktop-managed Agent Daemon writes `~/.metheus/logs/agent-daemon.log`.
+
+| Platform | Log directory |
+| --- | --- |
+| Linux | `~/.local/share/com.metheus.desktop/logs` or `$XDG_DATA_HOME/com.metheus.desktop/logs` |
+| macOS | `~/Library/Logs/com.metheus.desktop` |
+| Windows | `%LOCALAPPDATA%\com.metheus.desktop\logs` |
+
+Each log rotates at 5 MiB and keeps three numbered archives. The App also logs to stderr. A standalone Agent Daemon sends diagnostics to stderr and prints its `LISTENING` readiness line on stdout. A managed daemon uses the stderr stream inherited from the App when its log file is unavailable. The default level is `INFO`. Set `RUST_LOG=debug` or `RUST_LOG=metheus_agent_daemon=trace,metheus_daemon_core=trace` to increase first-party verbosity.
+
+## Releases
+
+The desktop application ID is `com.metheus.desktop`. When switching from an installation with the previous ID, install the new desktop and pair it again. Desktop preferences and credentials are scoped to the application ID. Update both the desktop and the daemon for local pairing.
+
+The tag-triggered [release workflow](.github/workflows/app-release.yml) builds desktop installers, signed updater artifacts, and standalone daemon archives. See the [Linux](tools/release/linux-app/README.md), [macOS](tools/release/macos-app/README.md), and [Windows](tools/release/windows-app/README.md) guides for manual workflows and native packaging commands.
+
+## Project conventions
+
+| Start here | What it defines |
+| :--- | :--- |
+| [Agent instructions](AGENTS.md) | Starting instructions for coding agents |
+| [Coding standards](CODING_STANDARDS.md) | Judgment-call invariants |
+| [Glossary](GLOSSARY.md) | Project terminology |
+| [Desktop translations](docs/i18n.md) | Translation scope and terminology |
+| [Architecture decisions](docs/agents/adr/) | Recorded design decisions |
+| [Issue tracker](docs/agents/issue-tracker.md) | Publishing specifications and tickets in GitHub Issues |
+
+## Brand assets
+
+The logo lives in [docs/assets](docs/assets): [metheus-icon.svg](docs/assets/metheus-icon.svg) for light backgrounds, [metheus-icon-dark.svg](docs/assets/metheus-icon-dark.svg) for dark backgrounds, and [social-preview.png](docs/assets/social-preview.png) (1280×640) for the GitHub repository social preview.
