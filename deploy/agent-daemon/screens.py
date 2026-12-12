@@ -82,6 +82,7 @@ class Desktop:
         self.services = []
         self.terminal = None
         self.emulator = None
+        self.display_writer = None
         self.capture = None
         self.application_worker = None
         self.input_unsettled = False
@@ -123,6 +124,21 @@ class Desktop:
             raise
 
     async def display(self, op, text=None, event=None):
+        if op in ('windows', 'drain'):
+            # The screen lock orders these requests. Reuse the shortcut
+            # process's X connection, even under load. Never accept a late
+            # focus check from a previous stop attempt.
+            nonce = secrets.token_hex(16)
+            async with asyncio.timeout(.8):
+                self.display_writer.write(f'{nonce} {op}\n'.encode())
+                await self.display_writer.drain()
+                while line := await self.display_reader.readline():
+                    token, result = json.loads(line)
+                    if token == nonce:
+                        if result is None:
+                            break
+                        return result
+                raise OSError('Cannot verify display')
         if event is not None:
             helper = await self.launch('xdotool', *input_args(event))
         elif op == "input":
@@ -219,7 +235,7 @@ class Desktop:
         try:
             self.emulator = await asyncio.create_subprocess_exec(
                 'xterm', '-title', 'Terminal', '-geometry', '96x32', f'-S{os.ttyname(slave)}/{master}',
-                env=self.env, start_new_session=True, pass_fds=(master,))
+                env=self.env, start_new_session=True, pass_fds=(master,), stderr=asyncio.subprocess.DEVNULL)
             self.terminal = await asyncio.create_subprocess_exec(
                 sys.executable, '-I', str(Path(__file__).with_name('work.py')), str(slave),
                 pass_fds=(slave,), env=dict(self.env, PATH=USER_PATH), start_new_session=True,
@@ -229,7 +245,11 @@ class Desktop:
             os.close(slave)
         if await self.terminal.stdout.readline() != b'ready\n':
             raise OSError('Shell unavailable')
-        self.shortcuts = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'terminal', output=True)
+        local, child = socket.socketpair()
+        with child:
+            self.display_reader, self.display_writer = await asyncio.open_connection(sock=local, limit=1 << 20)
+            self.shortcuts = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'terminal',
+                                               output=True, stdin=child)
         self.services.append(self.shortcuts)
         if await self.shortcuts.stdout.readline() != b'ready\n':
             raise OSError('Terminal unavailable')
@@ -248,10 +268,12 @@ class Desktop:
                 raise OSError('Terminal cleanup unconfirmed')
 
     async def close(self):
+        if self.display_writer:
+            self.display_writer.close()
         if self.terminal:
             self.terminal.stdin.close()
         if self.emulator:
-            self.services.append(self.emulator)
+            self.services.insert(0, self.emulator)
         if self.browser:
             await self.browser.close()
         # Disconnect only this display's clients. Independent services on the

@@ -1,16 +1,13 @@
 """Run inside the offline Linux image as desktop, with a disposable home."""
 
 import asyncio
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 import signal
 from pathlib import Path
 import subprocess
 import sys
-from threading import Thread
 import unittest
-from urllib.request import urlopen
 
 from test_lifecycle import SessionTest, identifier
 from test_screens import TERMINALS
@@ -43,11 +40,19 @@ def terminals():
     return json.loads(subprocess.check_output([sys.executable, '-I', '-c', TERMINALS]))
 
 
+SERVICE = '''
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 class Service(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'still serving')
+
+with HTTPServer(('127.0.0.1', 0), Service) as server:
+    print(server.server_port, flush=True)
+    server.serve_forever()
+'''
 
 
 class Automation(SessionTest):
@@ -122,6 +127,8 @@ PY'''
             os.kill(int(path.read_text()), signal.SIGCONT)
         retry = await self.request(bot, 'stop', control, next_revision=identifier())
         self.assertEqual(retry['status'], 'stopped')
+        resumed = await self.request(bot, 'resume', retry['revision'], next_revision=identifier())
+        self.assertEqual(resumed['status'], 'available')
 
     async def test_disconnecting_cancels_the_running_command_and_its_detached_child(self):
         await self.start()
@@ -142,6 +149,8 @@ PY'''
         self.assertEqual(await asyncio.wait_for(reader.read(1), 2), b'')
         stopped = await self.request(bot, 'stop', revision, next_revision=identifier())
         self.assertEqual(stopped['status'], 'stopped', stopped)
+        resumed = await self.request(bot, 'resume', stopped['revision'], next_revision=identifier())
+        self.assertEqual(resumed['status'], 'available')
 
     async def test_takeover_stops_detached_terminal_agent_only_on_its_own_screen(self):
         await self.start()
@@ -176,15 +185,22 @@ PY'''
                 await asyncio.sleep(.01)
             self.assertEqual(path.read_text(), 'done\n')
 
-        service = HTTPServer(('127.0.0.1', 0), Service)
-        self.addCleanup(service.server_close)
-        Thread(target=service.serve_forever, daemon=True).start()
-        self.addCleanup(service.shutdown)
-        url = f'http://127.0.0.1:{service.server_port}'
-        self.assertEqual(urlopen(url, timeout=2).read(), b'still serving')
+        service = await asyncio.create_subprocess_exec(sys.executable, '-I', '-c', SERVICE,
+                                                       stdout=asyncio.subprocess.PIPE)
+        self.addAsyncCleanup(service.wait)
+        self.addCleanup(service.terminate)
+        http_port = int(await asyncio.wait_for(service.stdout.readline(), 5))
+
+        async def check_service(revision):
+            command = ("python3 -c 'from urllib.request import urlopen; "
+                       f"print(urlopen(\"http://127.0.0.1:{http_port}\", timeout=2).read().decode())'")
+            result = await self.request(b, 'shell', revision, command=command)
+            self.assertEqual(result['result']['output'], 'still serving\n')
+
         async with asyncio.timeout(30):
             ra, left, wa, first = await launch(a)
-            _, right, wb, _ = await launch(b)
+            rb, right, wb, _ = await launch(b)
+            await check_service(rb)
             await asyncio.gather(prompt(left, wa, 'left'), prompt(right, wb, 'right'))
             wa.write(b'stream\n')
             for _ in range(2):
@@ -193,7 +209,7 @@ PY'''
             stopped = await self.request(a, 'stop', ra, next_revision=control)
             self.assertEqual(stopped['status'], 'stopped', stopped)
             await prompt(right, wb, 'again')
-            self.assertEqual(urlopen(url, timeout=2).read(), b'still serving')
+            await check_service(rb)
             # Drain any in-flight replies. A surviving agent keeps the stream open.
             await asyncio.wait_for(left.read(), 1)
             result = await self.request(a, 'input', control, text='echo human > confirmed\n')
