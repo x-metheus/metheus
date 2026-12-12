@@ -206,6 +206,22 @@ export function supportsBotCapabilities(scope: ConnectionScope) {
   return daemonSupportsProtocol(scope, 10);
 }
 
+export type ScreenControl = {
+  connection: string;
+  revision: string;
+  controller: boolean;
+  status: "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
+  reason?: "storage" | "executor_unavailable" | "stop_unconfirmed" | "handback_unconfirmed" | "screen_lost";
+};
+
+export type ScreenTransition = "takeover" | "reopen" | "handback";
+export type ScreenInput = { action: "input"; text: string } | { action: "event"; event:
+  | { kind: "move"; x: number; y: number }
+  | { kind: "button"; x: number; y: number; button: number; pressed: boolean }
+  | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
+  | { kind: "key"; code: string; pressed: boolean }
+};
+
 export const agentDaemon = {
   async updateStatus(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonUpdateStatus> {
     const status = await json<DaemonUpdateStatus>(updatePath, { signal }, scope);
@@ -237,6 +253,33 @@ export const agentDaemon = {
     json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope),
   screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
+  async changeScreenControl(id: string, signal: AbortSignal, scope: ConnectionScope, { connection, revision }: ScreenControl,
+    change: ScreenInput | { action: ScreenTransition }) {
+    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    const { status } = await request(`${botPath(id)}/computer/control`, {
+      method: "POST", signal, body: JSON.stringify({ connection, revision, ...change }),
+    }, scope);
+    if (status !== (change.action === "event" || change.action === "input" ? 204 : 202)) {
+      throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+    }
+  },
+  controlScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (update: ScreenControl | string | null) => void) {
+    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    return followDaemonEvents(scope, { path: `${botPath(id)}/computer/controller`, lastEventId: null }, signal, payload => {
+      if (payload.kind === "connected") return;
+      if (payload.event === "control" && !payload.id) {
+        const state = readEventData<ScreenControl>(payload.data);
+        if (typeof state?.controller === "boolean" && typeof state.connection === "string" && typeof state.revision === "string" &&
+          ["running", "stopping", "controlled", "paused", "failed_to_stop", "handing_back"].includes(state.status)) return receive(state);
+      }
+      if (payload.event === "unchanged" && !payload.id) return receive(null);
+      const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
+      if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
+        throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+      }
+      receive(jpeg);
+    });
+  },
   watchScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (jpeg: string | null) => void) {
     if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
     return followDaemonEvents(scope, { path: `${botPath(id)}/computer/watch`, lastEventId: null }, signal, payload => {

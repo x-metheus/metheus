@@ -680,13 +680,21 @@ fn bot_screen_operations_use_the_paired_json_proxy_only_from_main() {
     for (method, operation, expected) in [
         ("POST", "open", "POST /bots/abc/computer/open HTTP/1.1"),
         (
+            "POST",
+            "control",
+            "POST /bots/abc/computer/control HTTP/1.1",
+        ),
+        (
             "GET",
             "thumbnail",
             "GET /bots/abc/computer/thumbnail HTTP/1.1",
         ),
     ] {
         let path = format!("/bots/abc/computer/{operation}");
-        let request = json!({"method":method, "path":path});
+        let mut request = json!({"method":method, "path":path});
+        if operation == "control" {
+            request["body"] = json!(r#"{"action":"takeover"}"#);
+        }
         let fixture = LocalFixture::new();
         let (_app, window) = fixture.app();
         let server = fixture.reply(expected, "200 OK", r#"{"screen":"active"}"#);
@@ -1391,6 +1399,8 @@ fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
         ("/bots/%2e%2e/events", None, "path"),
         ("/bots/abc/events?next=1", None, "path"),
         ("/bots/abc/computer/watch", Some("1"), "lastEventId"),
+        ("/bots/abc/computer/controller", Some("1"), "lastEventId"),
+        ("/bots/abc/computer/controller?input=1", None, "path"),
         ("/bots/abc/computer/watch?input=1", None, "path"),
         ("/bots/abc/computer/control", None, "path"),
         ("/bots/abc/def/computer/watch", None, "path"),
