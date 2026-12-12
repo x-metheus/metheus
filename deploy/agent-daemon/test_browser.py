@@ -11,7 +11,7 @@ import uuid
 from test_screens import EXCHANGE, TERMINALS
 
 
-SITE = """
+HANDLER = """
 class BrowserSite(Site):
     def do_GET(self):
         if self.path.startswith('/auth/'):
@@ -48,6 +48,8 @@ class BrowserSite(Site):
             self.reply(f'<title>Static {side}</title><body bgcolor="{color}">', content_type='text/html')
         else:
             super().do_GET()
+"""
+SERVER = """
 server = ThreadingHTTPServer(('127.0.0.1', 8703), BrowserSite)
 server.effects = []
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -56,6 +58,7 @@ import sys
 sys.stdin.read()
 server.shutdown()
 """
+SITE = HANDLER + SERVER
 BASE = 'http://127.0.0.1:8703'
 PIXEL = '''
 from Xlib import X, display

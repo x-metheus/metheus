@@ -1,6 +1,11 @@
 //! Text-only Chromium actions. Approvals and execution use the same validated request.
 
+use super::super::effect_owners::EffectOwners;
 use super::*;
+use metheus_daemon_core::store::recovery::{
+    ReceiptOwner,
+    dispatch::{DispatchError, EffectPermit, Settlement},
+};
 use metheus_daemon_core::{
     approvals::authorize_computer_work,
     bot_computer::browser::{Action, Document, Effect, Output, owned_download},
@@ -213,11 +218,12 @@ fn called<T: Operation>(
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,
+    owners: EffectOwners,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, _)) = origin.resolve(called.call, called.agent, T::NAME) else {
+    let Some((access, source)) = origin.resolve(called.call, called.agent, T::NAME) else {
         call.insert(Outcome::refused(UNAVAILABLE));
         return;
     };
@@ -227,10 +233,12 @@ fn called<T: Operation>(
         ));
         return;
     };
+    let scope = origin.scopes.for_call(called.call, called.agent);
+    let owner = owners.for_call(called.call, called.agent, scope);
     let computer = computer.0.clone();
     let store = journal.store.clone();
     let job = runtime.0.spawn(async move {
-        let work = execute(&store, &computer, access, T::NAME, action);
+        let work = execute(&store, &computer, access, T::NAME, action, owner, source);
         match computer
             .while_running(access.bot, access.control, work)
             .await
@@ -262,6 +270,8 @@ async fn execute(
     access: Access,
     name: &str,
     action: Action,
+    owner: Option<ReceiptOwner>,
+    source: Option<Source>,
 ) -> Result<ToolResultContent, &'static str> {
     let Access { bot, revision, .. } = access;
     let current =
@@ -273,10 +283,30 @@ async fn execute(
     if let Some(text) = description.get_mut("text") {
         *text = "[omitted]".into();
     }
-    let approval = authorize_computer_work(store, bot, name, description.to_string())
-        .await
-        .map_err(|_| DENIED)?
-        .ok_or(DENIED)?;
+    let effect = store.prepare_browser_effect(bot, owner, &action).await.map_err(|error| match error {
+        DispatchError::AlreadyRunning => "A matching browser operation is already running. Do not repeat it.",
+        DispatchError::OutcomeUnknown => "The browser operation may have taken effect. Inspect the page and ask before repeating.",
+        _ => DENIED,
+    })?;
+    let proposal = Proposal {
+        bot,
+        source,
+        target: "bot_computer".into(),
+        tool: name.into(),
+        operation: description.to_string(),
+        arguments: ReviewArguments::BotComputerApplication(description),
+    };
+    let approval = if effect
+        .as_ref()
+        .is_some_and(EffectPermit::requires_confirmation)
+    {
+        metheus_daemon_core::approvals::authorize_repeat(store, proposal, Check::bot_exists(bot))
+            .await
+    } else {
+        authorize_computer_work(store, bot, name, proposal.operation).await
+    }
+    .map_err(|_| DENIED)?
+    .ok_or(DENIED)?;
     let valid = || async {
         current().await
             && store
@@ -292,12 +322,34 @@ async fn execute(
     } else {
         UNKNOWN
     };
+    let reservation = if let Some(effect) = effect {
+        Some(
+            effect
+                .reserve_approved(store, Some(approval.revision()), Check::bot_exists(bot))
+                .await
+                .map_err(|_| DENIED)?,
+        )
+    } else {
+        None
+    };
     let result = computer
         .browser(bot, revision, &action)
         .await
         .ok_or(failure)?;
     if !valid().await {
         return Err(failure);
+    }
+    if let Some(reservation) = reservation {
+        let settlement = match &result {
+            Output::Result {
+                effect: Effect::Uncertain,
+            } => Settlement::Unknown,
+            Output::Result {
+                effect: Effect::Stale | Effect::Human | Effect::IdentityChanged,
+            } => Settlement::Rejected,
+            _ => Settlement::Completed,
+        };
+        reservation.settle(settlement).await.map_err(|_| UNKNOWN)?;
     }
     if let Output::Result { effect } = &result {
         match effect {

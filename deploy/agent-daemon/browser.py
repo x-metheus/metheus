@@ -249,6 +249,8 @@ class Page:
         self.actions = asyncio.Lock()
         self.download = None
         self.selection = None
+        self.identity = None
+        self.action_world = None
         self.loader = None
         self.ready = asyncio.Event()
         self.url = 'about:blank'
@@ -312,10 +314,13 @@ class Page:
         elif method == 'Runtime.executionContextCreated':
             context = params['context']
             aux = context.get('auxData', {})
-            if aux.get('isDefault') and aux.get('frameId') == self.target:
-                self.context = context
+            if aux.get('frameId') == self.target:
+                if aux.get('isDefault'):
+                    self.context = context
+                elif context['name'] == 'metheus-actions':
+                    self.action_world = context
         elif method == 'Runtime.executionContextsCleared':
-            self.context = self.permission = None
+            self.context = self.permission = self.action_world = None
         elif method == 'Runtime.bindingCalled' and params['name'] == 'requestClipboard':
             if not self.context or self.permission or self.context['id'] != params['executionContextId']:
                 return
@@ -343,7 +348,7 @@ class Page:
         elif method == 'Page.domContentEventFired':
             self.ready.set()
         elif method == 'Page.frameNavigated' and 'parentId' not in params['frame']:
-            self.selection = None
+            self.selection = self.identity = None
             self.ready.clear()
             self.loader = params['frame']['loaderId']
             self.url = params['frame']['url']

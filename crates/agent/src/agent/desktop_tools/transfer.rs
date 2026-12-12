@@ -254,6 +254,15 @@ fn gate(
             Some(path) => format!("{name} {path}"),
             None => name.to_owned(),
         };
+        // Show the destination origin without disclosing the form value or URL query.
+        let description = if browser::sends(name)
+            && let Some(url) = function.arguments.get("url").and_then(|v| v.as_str())
+            && let Ok(url) = url::Url::parse(url)
+        {
+            format!("{description} ({})", url.origin().ascii_serialization())
+        } else {
+            description
+        };
         let store = desktops.store.clone();
         let job = runtime.0.spawn(async move {
             authorize_transfer(&store, origin.bot, route, description, devices)

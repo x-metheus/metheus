@@ -27,21 +27,28 @@ IDENTITY = '''async function(path, account) {
     } catch { return false; }
 }'''
 
-READ = '''function(snapshot) {
-    if (document.querySelector('input[type=password],input[autocomplete=one-time-code],iframe[src*=captcha i]') ||
-        /captcha|verify you are human|人机验证|验证码/i.test(document.body.innerText)) return {effect:'human'};
+HUMAN = '''
+    const body = document.body?.innerText || '';
+    const needsHuman = document.querySelector('input[type=password],input[autocomplete=one-time-code],iframe[src*=captcha i]') ||
+        /captcha|verify you are human|人机验证|验证码/i.test(body) ||
+        (!body.trim() && document.querySelector('canvas, video, img:not([alt]), iframe'));
+'''
+
+READ = '''function(snapshot) {''' + HUMAN + '''
+    if (needsHuman) return {effect:'human'};
     const nodes = Array.from(document.querySelectorAll('input, textarea, button, a[href], select'))
         .filter(n => n.checkVisibility({visibilityProperty:true,opacityProperty:true}) && !n.disabled &&
             !n.closest('[inert]') && n.type !== 'hidden').slice(0,64);
     self.metheus = {snapshot, nodes, html:nodes.map(n => n.outerHTML)};
-    return {text:document.body.innerText.slice(0,8000), elements:nodes.map(n => ({
+    return {text:body.slice(0,8000), elements:nodes.map(n => ({
         kind:n.type || n.localName, href:n.localName === 'a' ? n.href : '',
         label:(n.getAttribute('aria-label') || n.labels?.[0]?.innerText || n.innerText || n.placeholder || n.name || n.id || '').slice(0,120)
     }))};
 }'''
 
 
-ACT = '''function(snapshot, index, op, value) {
+ACT = '''function(snapshot, index, op, value) {''' + HUMAN + '''
+    if (needsHuman) return 'human';
     const state = self.metheus;
     self.metheus = null;
     const n = state?.nodes[index];
@@ -124,7 +131,7 @@ class Attempt:
 
     async def invoke(self, function, *values):
         self.check()
-        result = await self.page.call('Runtime.callFunctionOn', executionContextId=self.world,
+        result = await self.page.call('Runtime.callFunctionOn', uniqueContextId=self.world,
                                       functionDeclaration=function, arguments=[dict(value=v) for v in values],
                                       returnByValue=True, awaitPromise=True)
         self.check()
@@ -153,7 +160,14 @@ class Attempt:
         if (not path.startswith('/') or path.startswith('//') or '\\' in path or len(path) > 512
                 or not account.strip() or len(account) > 256 or account.lower() in ('guest', 'anonymous')):
             return False
-        return await self.invoke(IDENTITY, path, account)
+        # A login change elsewhere does not refresh an already-rendered page.
+        # Do not let a new expected account relabel that old document.
+        if self.page.identity not in (None, (path, account)):
+            return False
+        if not await self.invoke(IDENTITY, path, account):
+            return False
+        self.page.identity = (path, account)
+        return True
 
     async def execute(self):
         page = self.page
@@ -174,7 +188,9 @@ class Attempt:
             raise OSError('No active document')
         self.check()
         world = await page.call('Page.createIsolatedWorld', frameId=page.target, worldName='metheus-actions')
-        self.world = world['executionContextId']
+        if not page.action_world or page.action_world['id'] != world['executionContextId']:
+            raise OSError('Document replaced')
+        self.world = page.action_world['uniqueId']
         value = self.args.get('text')
         if value is not None and len(value) > 4096:
             raise ValueError('Input too long')
@@ -215,7 +231,7 @@ class Attempt:
             effect = await self.deliver(self.invoke(ACT, snapshot, index, op, value))
             if effect == 'verified' and not await self.identify():
                 return dict(effect='uncertain')
-            if effect == 'stale' or op != 'web_download':
+            if effect != 'uncertain' or op != 'web_download':
                 return dict(effect=effect)
             path = await asyncio.wait_for(future, 3)
             return dict(path=path) if await self.identify() else dict(effect='uncertain')

@@ -8,11 +8,13 @@ import sys
 import uuid
 
 import test_browser as fixture
-from test_browser import BASE, SITE, Screen, desktop
+from test_browser import BASE, HANDLER, SERVER, Screen, desktop
 
 
 BARRIER = '''
 entered = threading.Event()
+clicking = threading.Event()
+armed = threading.Event()
 release = threading.Event()
 class HeldSite(BrowserSite):
     def do_GET(self):
@@ -20,15 +22,28 @@ class HeldSite(BrowserSite):
             entered.set()
             release.wait(8)
             self.reply('demo')
+        elif self.path == '/before-click':
+            if armed.is_set():
+                clicking.set()
+                release.wait(8)
+            self.reply('demo')
+        elif self.path == '/arm':
+            armed.set()
+            self.reply('armed')
         elif self.path == '/entered':
-            self.reply(str(entered.wait(5)))
+            self.reply(str(entered.wait(5) and clicking.wait(5)))
         elif self.path == '/release':
             release.set()
             self.reply('done')
+        elif self.path == '/report':
+            self.reply('<a href="/download/A">Report</a>', 'session=fixture', 'text/html')
+        elif self.path == '/visual':
+            self.reply('<canvas>Drawn challenge</canvas>', content_type='text/html')
         elif self.path == '/verify':
             self.reply('<input autocomplete="one-time-code"><button>Verify</button>', content_type='text/html')
         else:
             super().do_GET()
+BrowserSite = HeldSite
 '''
 
 
@@ -62,6 +77,8 @@ def exercise():
     assert 'web' not in a.call('web_read', **form, **account, expression='document.cookie')
     action(b, 'web_open', url=BASE + '/auth/switch')
     assert action(a, 'web_read', **form, **account) == {'effect': 'identity_changed'}
+    # A fresh account check cannot relabel an old document from a different session.
+    assert action(a, 'web_read', **form, account='switched', identity_path='/identity') == {'effect': 'identity_changed'}
     print('Signed-in structured read, isolation and live account switch')
 
     action(a, 'web_open', url=BASE + '/auth/demo')
@@ -100,30 +117,44 @@ def exercise():
 
     verification = action(a, 'web_open', url=BASE + '/verify')
     assert action(a, 'web_read', **verification, **account) == {'effect': 'human'}
+    visual = action(a, 'web_open', url=BASE + '/visual')
+    assert action(a, 'web_read', **visual, **account) == {'effect': 'human'}
+    waiting = action(a, 'web_open', url=BASE + '/A')
+    before = action(a, 'web_open', url=BASE + '/report')
+    target = dict(**before, account='demo', identity_path='/before-click')
+    link = action(a, 'web_read', **target)['elements'][0]
+    get('/arm')
     with ThreadPoolExecutor() as pool:
-        delayed = pool.submit(a.call, 'web_read', **form, account='demo', identity_path='/wait')
+        delayed = pool.submit(a.call, 'web_read', **waiting, account='demo', identity_path='/wait')
+        click = pool.submit(a.call, 'web_click', **target, element=link['element'])
         assert get('/entered') == 'True'
         assert 'elements' in action(a, 'web_read', **report, **account)
         stopped = str(uuid.uuid4())
         assert a.call('stop', next_revision=stopped)['status'] == 'stopped'
         get('/release')
         assert 'web' not in delayed.result()
+        assert 'web' not in click.result()
     a.revision = stopped
     resumed = str(uuid.uuid4())
     assert a.call('resume', next_revision=resumed)['status'] == 'available'
     a.revision = resumed
     assert 'web' not in a.call('web_read', **form, **account)
-    print('Human verification, concurrent page progress and Takeover during read')
+    assert fixture.run({}, 'ls', 'Downloads/' + a.bot) == 'report.txt'
+    print('Human verification, concurrent page progress and Takeover during read and before click')
 
 
 if __name__ == '__main__':
     fixture.container = sys.argv[1]
     site = Path(__file__).resolve().parents[2] / 'tools/bot-screen-probe/fixture.py'
-    site_code = SITE.replace('server = ThreadingHTTPServer', BARRIER + '\nserver = ThreadingHTTPServer').replace(', BrowserSite)', ', HeldSite)')
+    site_code = HANDLER + BARRIER + SERVER
     with subprocess.Popen(desktop({}, 'python3', '-I', '-c', site.read_text() + site_code),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
         try:
             assert server.stdout.readline().strip() == 'ready'
             exercise()
+            if '--conversation' in sys.argv:
+                from test_work import conversation
+                conversation(fixture.container, 'bot_computer::official::browser::linux_browser_download',
+                             'METHEUS_TEST_BROWSER_SOCKET')
         finally:
             server.stdin.close()
