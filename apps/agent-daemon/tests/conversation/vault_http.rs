@@ -1406,6 +1406,10 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     assert!(latest_result(&call).contains("vault_approval_denied_or_stale"));
     assert!(server.take().is_empty());
     chat_reply(call, &mut reply, "The request was denied.").await;
+
+    // The HTTP deadline covers the entire SSE response. Resume at the last
+    // approval each turn so unrelated turns don't share one deadline.
+    events = daemon.events(&client, bot, events.cursor.unwrap()).await;
     let mut repeated = ReplyStream::new(
         daemon
             .send(&client, bot, "Try the same bound request again.")
@@ -1444,6 +1448,7 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     .await;
     assert!(server.take().is_empty());
 
+    events = daemon.events(&client, bot, events.cursor.unwrap()).await;
     let mut reply = ReplyStream::new(
         daemon
             .send(&client, bot, "Use the renamed demo credential.")
@@ -1501,6 +1506,7 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
     )
     .await;
 
+    events = daemon.events(&client, bot, events.cursor.unwrap()).await;
     let mut reply = ReplyStream::new(
         daemon
             .send(&client, bot, "Delegate the demo request.")
@@ -1535,6 +1541,7 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
         "The demo request is waiting for approval.",
     )
     .await;
+    events = daemon.events(&client, bot, events.cursor.unwrap()).await;
     let stop = "Stop the demo request.";
     let mut reply = ReplyStream::new(daemon.send(&client, bot, stop).await);
     tool(
