@@ -4,11 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import select
 import socketserver
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Lock, Thread
 import uuid
 
 import test_cli
@@ -26,7 +27,7 @@ def conversation(name, test='bot_computer::official::work::linux_executor_artifa
     # Start Docker once. Launching docker exec for every discovery probe can
     # exhaust the one-second deadline before the real worker sees the request.
     relay = '''
-import os, socket, sys
+import json, os, select, socket, sys
 print('ready', flush=True)
 for line in sys.stdin.buffer:
     with socket.socket(socket.AF_UNIX) as peer:
@@ -35,10 +36,28 @@ for line in sys.stdin.buffer:
         peer.sendall(line)
         sys.stdout.buffer.write(peer.makefile('rb').readline() or b'\\n')
         sys.stdout.buffer.flush()
+        if json.loads(line).get('kind') == 'help':
+            select.select([peer, sys.stdin], [], [])
+            break
 '''
+    exchange = Lock()
+
     class Bridge(socketserver.StreamRequestHandler):
         def handle(self):
-            if line := self.rfile.readline():
+            line = self.rfile.readline()
+            if not line:
+                return
+            if json.loads(line).get('kind') == 'help':
+                # A help lease is silent until either peer disconnects. Keep it
+                # separate so the same test can still take over the desktop.
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lease:
+                    assert lease.stdout.readline() == b'ready\n'
+                    lease.stdin.write(line)
+                    lease.stdin.flush()
+                    self.wfile.write(lease.stdout.readline())
+                    select.select([self.connection, lease.stdout], [], [])
+                return
+            with exchange:
                 process.stdin.write(line)
                 process.stdin.flush()
                 self.wfile.write(process.stdout.readline())
@@ -48,7 +67,7 @@ for line in sys.stdin.buffer:
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         assert process.stdout.readline() == b'ready\n'
         path = str(Path(directory) / 'work.sock')
-        with socketserver.UnixStreamServer(path, Bridge) as server:
+        with socketserver.ThreadingUnixStreamServer(path, Bridge) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
