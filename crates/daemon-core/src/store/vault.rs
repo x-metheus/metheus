@@ -40,7 +40,7 @@ use super::Store;
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum CredentialKind {
+pub enum CredentialKind {
     ApiToken,
     Login,
     Custom,

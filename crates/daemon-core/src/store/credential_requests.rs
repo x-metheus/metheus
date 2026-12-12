@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{Store, events, notifications, vault::VaultStore};
 use crate::credential_requests::{
     Admission, Answer, CaptureError, EVENT, Event, FulfillmentMetadata, Persistence, Request,
-    Resolution, Status,
+    RequestDraft, Resolution, Status,
 };
 use crate::ephemeral_credentials::{CredentialScope, OneTimeCapture};
 
@@ -111,12 +111,16 @@ impl Store {
 
     pub async fn record_credential_request(
         &self,
-        event: Event,
+        draft: RequestDraft,
         cancelled: Arc<Mutex<bool>>,
         declined: Option<Arc<AtomicBool>>,
         scope: Option<CredentialScope>,
         response: oneshot::Sender<Answer>,
     ) -> Result<Admission> {
+        let event = match draft.into_pending(scope.as_ref()) {
+            Ok(event) => event,
+            Err(error) => return Ok(Admission::Invalid(error)),
+        };
         let store = self.clone();
         self.run(move |db| {
             let live = Pending {

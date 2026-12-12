@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use metheus_credential_redaction::Scrubber;
-use metheus_protocol::Problem;
 use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue, LOCATION,
 };
@@ -20,7 +19,6 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use url::Position;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -33,10 +31,9 @@ use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::spawn_tool_answer;
 use metheus_daemon_core::activity_problems::{
-    self, APPROVAL_DENIED, APPROVAL_REQUIRED, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL,
-    READ_ONLY_CODE,
+    APPROVAL_DENIED, APPROVAL_REQUIRED, EPHEMERAL_UNAVAILABLE, MISSING_CREDENTIAL, READ_ONLY_CODE,
 };
-use metheus_daemon_core::approvals::{self, CredentialDetail};
+use metheus_daemon_core::approvals::{self, credentials::HttpUse};
 use metheus_daemon_core::ephemeral_credentials::{
     CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
 };
@@ -52,7 +49,7 @@ use metheus_daemon_core::store::vault::{
 };
 
 pub(crate) const LIST: &str = "vault_list";
-pub(crate) const REQUEST: &str = "http_request";
+pub(crate) use metheus_daemon_core::approvals::credentials::HTTP_REQUEST as REQUEST;
 const MAX_REDIRECTS: usize = 5;
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 pub(super) fn scheduled_credential_failure(result: &ToolResult) -> Option<&str> {
@@ -330,14 +327,18 @@ async fn execute(
             })
             .collect(),
     );
-    let resolved_requires_approval = resolved
-        .values()
-        .any(|credential| credential.require_approval_on_use);
-    let single_use = outcome_unknown || card_response || resolved_requires_approval;
-    if single_use {
-        if unattended && (card_response || resolved_requires_approval) {
-            return Err(Failure::Approval);
-        }
+    let approval = HttpUse {
+        card_response,
+        unattended,
+        credential_requires_approval: resolved
+            .values()
+            .any(|credential| credential.require_approval_on_use),
+        outcome_unknown,
+    }
+    .approval(&method, &destination.0)
+    .map_err(|_| Failure::Approval)?;
+    let single_use = approval.is_some();
+    if let Some(approval) = approval {
         // Reject invalid substitutions before asking and discard the expanded request while waiting.
         Prepared::new(Destination(destination.0.clone()), &args, &resolved)?;
         let mut credential_labels: Vec<_> = resolved
@@ -352,58 +353,19 @@ async fn execute(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let bot_name = store
-            .approval_bot_name(bot)
-            .await
-            .map_err(|_| Failure::Vault)?;
-        let event = approvals::Event {
-            id: Uuid::new_v4(),
-            bot,
-            bot_name,
-            target: destination.0.origin().ascii_serialization().into(),
-            tool: REQUEST.into(),
-            operation: method.to_string(),
-            status: approvals::Status::Pending,
-            reason: if card_response {
-                activity_problems::problem(
-                    Problem::ApprovalCardCredentialRequired,
-                    "Credential use requested from a Card Response requires separate approval.",
-                )
-            } else if outcome_unknown && !resolved_requires_approval {
-                activity_problems::problem(
-                    Problem::ApprovalOutcomeUnknown,
-                    "Fresh approval is required to repeat this operation.",
-                )
-            } else {
-                activity_problems::problem(
-                    Problem::ApprovalCredentialRequired,
-                    "A Vault Credential requires approval for this request.",
-                )
-            }
-            .into(),
-            resolution: None,
-            outcome_unknown: outcome_unknown.then_some(approvals::OutcomeUnknown),
-            credential_detail: Some(CredentialDetail {
+        let expected = Arc::clone(&revisions);
+        if !approval
+            .ask(
+                store,
+                bot,
                 credential_labels,
                 field_names,
-                method: Some(method.to_string()),
-                target_host: Some(
-                    destination.0[Position::BeforeHost..Position::AfterPort].to_owned(),
-                ),
-                plaintext_command_access: false,
-            }),
-        };
-        let expected = Arc::clone(&revisions);
-        if !approvals::ask(
-            store,
-            event,
-            None,
-            approvals::Check::database(move |db| {
-                VaultStore::saved_revisions_current(db, &expected)
-            }),
-        )
-        .await
-        .map_err(|_| Failure::Vault)?
+                approvals::Check::database(move |db| {
+                    VaultStore::saved_revisions_current(db, &expected)
+                }),
+            )
+            .await
+            .map_err(|_| Failure::Vault)?
         {
             return Err(Failure::ApprovalDeniedOrStale);
         }
