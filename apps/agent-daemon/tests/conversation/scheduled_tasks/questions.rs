@@ -399,6 +399,22 @@ mod cards {
 
         task.trigger().await;
         let call = task.provider.next().await;
+        assert!(
+            call.body["messages"][0]["content"]
+                .to_string()
+                .contains("<replies>")
+        );
+        for name in ["ask_question", "show_card", "card_components"] {
+            assert!(tool_definition(&call, name).is_some());
+        }
+        for name in [
+            "write",
+            "set_bot_duties",
+            "remember_user_memory",
+            "set_status",
+        ] {
+            assert!(tool_definition(&call, name).is_none());
+        }
         show(&mut task, call, "health", display_card("No change"))
             .await
             .finish()

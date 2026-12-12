@@ -110,6 +110,111 @@ fn card_response(body: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duties_alone() {
+    use super::scheduled_tasks::tool_definition;
+
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let writer = daemon.create(&client).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let preference = "My preferred format is charts.";
+    let saved = r#""preferences.format":"charts""#;
+    let format = |value: &str, evidence: &str| json!({"key":"preferences.format", "value":value, "evidence":evidence});
+    let mut setup = ReplyStream::new(daemon.send(&client, bot_id(&writer), preference).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "remember",
+            "remember_user_memory",
+            format("charts", preference),
+        )])
+        .await;
+    super::chat_reply(provider.next().await, &mut setup, "Saved.").await;
+
+    let once = "Plain text only this time. How much did signups grow from 12 to 27?";
+    let mut plain = ReplyStream::new(daemon.send(&client, id, once).await);
+    let call = provider.next().await;
+    assert!(super::user_memory::system_prompt(&call).contains(saved));
+    assert_eq!(call.last_message()["content"], once);
+    call.tools(&[("once", "remember_user_memory", format("Plain text", once))])
+        .await;
+    let call = provider.next().await;
+    assert!(super::host_tools::latest_result(&call).contains("not written"));
+    call.text("Signups grew by 15.").await;
+    call.finish().await;
+    let reply = plain.until("committed").await;
+    assert_eq!(reply["text"], "Signups grew by 15.");
+    assert!(reply["cards"].is_null());
+
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "Ask me to choose a preview format.")
+            .await,
+    );
+    let call = provider.next().await;
+    // Both tools point to the alternative at the decision boundary, without discovery.
+    for (tool, alternative) in [("ask_question", "show_card"), ("show_card", "ask_question")] {
+        assert!(
+            tool_definition(&call, tool).unwrap()["description"]
+                .as_str()
+                .unwrap()
+                .contains(alternative)
+        );
+    }
+    let label = "My preferred format is tables.";
+    let mut preview = question();
+    preview["questions"][0]["prompt"] = json!("Which format for this preview?");
+    preview["questions"][0]["options"][0]["label"] = json!(label);
+    preview["questions"][0]["options"][1]["label"] = json!("Chart");
+    call.tools(&[("preview", "ask_question", preview)]).await;
+    provider.next().await.finish().await;
+    let reply = stream.until("committed").await;
+    let response = submission(&reply["id"], &reply["cards"][0]["id"]);
+    let clicked = accepted(
+        answer(&client, &daemon, id, SETTINGS_TOKEN, &response)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let call = provider.next().await;
+    assert_delivered(&call, &clicked);
+    call.tools(&[
+        ("default", "remember_user_memory", format("tables", label)),
+        (
+            "duty",
+            "set_bot_duties",
+            json!({"duties":label, "evidence":label}),
+        ),
+    ])
+    .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "default", "not written");
+    super::bot_cards::expect_tool_result(&call, "duty", "Duties require");
+    let mut events = daemon.events(&client, id, 0).await;
+    call.text("Table preview selected.").await;
+    call.finish().await;
+    while events.until("item").await["message"]["text"] != "Table preview selected." {}
+    let mut followup = ReplyStream::new(
+        daemon
+            .send(&client, id, "Which default still applies?")
+            .await,
+    );
+    let call = provider.next().await;
+    let prompt = super::user_memory::system_prompt(&call);
+    assert!(prompt.contains(saved) && !prompt.contains(label));
+    super::chat_reply(call, &mut followup, "Charts.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn bot_question_creation_reports_invalid_questions_and_accepts_the_limits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -1209,6 +1314,16 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     } else {
         (two, one)
     };
+    assert_eq!(
+        super::user_memory::system_prompt(&root)
+            .matches("<replies>")
+            .count(),
+        1
+    );
+    assert!(!super::user_memory::system_prompt(&child).contains("<replies>"));
+    for name in ["ask_question", "show_card", "card_components"] {
+        assert!(super::scheduled_tasks::tool_definition(&child, name).is_none());
+    }
     root.finish().await;
     let committed = event(&mut reply, "committed").await;
     let mut bot_events = daemon.events(&client, id, reply.cursor.unwrap()).await;
@@ -1325,6 +1440,29 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
             .status(),
         StatusCode::CONFLICT
     );
+    // A preview choice cannot grant write permission. Deny through the dedicated
+    // approval flow and commit the explanation without asking a second time.
+    let approval_id = pending["id"].as_str().unwrap();
+    let denied = client
+        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
+        .json(&json!({"decision":"deny"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::ACCEPTED);
+    assert_eq!(approval(&mut events).await["status"], "denied");
+    let call = provider.next().await;
+    assert!(super::host_tools::latest_result(&call).contains("denied"));
+    let explanation = "Permission denied. No drafts were published.";
+    call.text(explanation).await;
+    call.finish().await;
+    loop {
+        let item = events.until("item").await;
+        if item["message"]["text"] == explanation {
+            assert!(item["message"]["cards"].is_null());
+            break;
+        }
+    }
     assert!(!directory.path().join("workspace/public.txt").exists());
     assert_eq!(
         daemon.read(&client, id).await["messages"]

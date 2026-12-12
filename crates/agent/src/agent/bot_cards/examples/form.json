@@ -1,0 +1,23 @@
+{
+  "summary": "Choose settings for a sample alert.",
+  "data": {"level": 3, "notify": false},
+  "components": [
+    {"id": "root", "component": "Column", "properties": {"children": ["priority", "notify", "save"]}},
+    {"id": "priority", "component": "Slider", "properties": {
+      "label": "Sample alert priority", "min": 1, "max": 5, "steps": 4, "value": {"@path": "/level"}
+    }},
+    {"id": "notify", "component": "CheckBox", "properties": {"label": "Notify team", "value": {"@path": "/notify"}}},
+    {"id": "save", "component": "Button", "properties": {
+      "child": "label", "action": {"event": {"name": "preview"}},
+      "@checks": [{
+        "condition": {"@call": "or", "args": {"values": [
+          {"@call": "not", "args": {"value": {"@path": "/notify"}}},
+          {"@call": "numeric", "args": {"value": {"@path": "/level"}, "min": 3}}
+        ]}},
+        "message": "Choose priority 3 or higher to notify the team."
+      }]
+    }},
+    {"id": "label", "component": "Text", "properties": {"text": "Preview alert"}}
+  ],
+  "responses": [{"componentId": "save", "groupId": "alert", "fieldIds": ["priority", "notify"], "blocking": true, "lifetime": "single_use"}]
+}

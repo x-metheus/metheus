@@ -137,11 +137,12 @@ struct ShowCard {
     card_id: Option<Uuid>,
     base_revision: Option<u32>,
     withdraw_reason: Option<String>,
-    #[serde(default)]
-    components: Vec<ComponentInput>,
+    // Only creation needs an initial surface. Distinguish omitted fields from
+    // an explicitly empty batch or object when validating that operation.
+    components: Option<Vec<ComponentInput>>,
     #[serde(default)]
     #[schemars(schema_with = "open_object")]
-    data: Map<String, Value>,
+    data: Option<Map<String, Value>>,
     // Avoid repeating the component schema and enum in every model request.
     // Serde still checks each update against SurfaceUpdate before staging.
     /// Ordered {components} or {path,value}.
@@ -192,6 +193,7 @@ struct ComponentReference {
     components: Vec<String>,
     #[serde(default)]
     functions: Vec<String>,
+    example: Option<lookup::Example>,
 }
 
 pub(super) fn register(app: &mut App) {
@@ -202,7 +204,9 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Compose UI with summary, components (unique IDs from root), data. Pair Icons with Text. For card_id + base_revision send updates or withdraw_reason.",
+        "Visualize trends, compare records/images or coordinate inputs. Prefer ask_question for simple choices. \
+         Card alone or with complementary text. Use summary, components (unique IDs from root), data. Pair Icons with Text. \
+         With card_id + base_revision send updates + summary or withdraw_reason.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -211,7 +215,7 @@ pub(super) fn register(app: &mut App) {
     ).add_observer(refresh::stage_refresh);
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Look up missing show_card schemas only.",
+        "Fetch only missing show_card schemas or a reply example.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
@@ -365,13 +369,28 @@ fn tool_outcome(result: Result<ToolResult, String>) -> Outcome {
     }))
 }
 impl ShowCard {
+    fn has_initial_surface(&self) -> bool {
+        self.components
+            .as_ref()
+            .is_some_and(|items| !items.is_empty())
+            || self.data.as_ref().is_some_and(|data| !data.is_empty())
+    }
+
     fn build(
         &self,
         id: Uuid,
         revision: u32,
         references: &mut ComponentReference,
     ) -> Result<(CardPart, usize), String> {
-        if self.components.len() > MAX_COMPONENTS {
+        let components = self
+            .components
+            .as_deref()
+            .ok_or("Provide components for the Bot Card.")?;
+        let data = self
+            .data
+            .as_ref()
+            .ok_or("Provide data for the Bot Card, using {} for none.")?;
+        if components.len() > MAX_COMPONENTS {
             return Err(format!(
                 "Use at most {MAX_COMPONENTS} components per Bot Card."
             ));
@@ -379,17 +398,17 @@ impl ShowCard {
         if self.summary.trim().is_empty() {
             return Err("Provide a one-sentence summary.".into());
         }
-        for value in self.data.values() {
+        for value in data.values() {
             check_data_depth(value, 1)?;
         }
         let mut inputs = HashMap::new();
-        let components = Self::batch(&self.components, &mut inputs, references)?;
+        let components = Self::batch(components, &mut inputs, references)?;
         let mut messages = BotCardMessages::new(
             id,
             &CATALOG.protocol_version,
             &CATALOG.catalog_id,
             components,
-            Value::Object(self.data.clone()),
+            Value::Object(data.clone()),
         );
         for update in &self.updates {
             match update {

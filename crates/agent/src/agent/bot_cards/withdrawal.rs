@@ -18,8 +18,7 @@ pub(super) async fn load(
     if reason.is_empty() || reason.chars().count() > 1024 {
         return Err("Provide a withdrawal reason of 1 to 1024 characters.".into());
     }
-    if !input.components.is_empty()
-        || !input.data.is_empty()
+    if input.has_initial_surface()
         || !input.updates.is_empty()
         || !input.responses.is_empty()
         || !input.summary.is_empty()

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use bevy_ecs::system::SystemParam;
-use rig_core::completion::{FinishReason, Message};
+use rig_core::completion::{FinishReason, Message, Section};
 use rig_core::effect::Answered;
 use rig_core::message::StopReason;
 use rig_harness::prelude::*;
@@ -20,6 +20,13 @@ pub(super) const CARD_TOOLS: &[&str] = &[
     super::bot_cards::SHOW_CARD,
     super::bot_cards::CARD_COMPONENTS,
 ];
+
+const REPLY_GUIDANCE: &str = "Honor this turn's format. Prefer the simplest fit. Keep code, diffs, static tables, \
+    standalone images and attachments native. Simple follow-ups in prose. One submission path per decision, unrelated ones separate. \
+    Block only for necessary input. Offer useful visuals and only feasible, permitted actions (usually 1–3 suggestions, one primary per group). \
+    Use dedicated approvals and credential requests. State missing data, known timestamps, staleness and estimate basis. \
+    Label simulated data and use it only for explicitly requested examples or prototypes. \
+    Use Activity Status and task views for long work. No persistent dashboards.";
 
 type ReplyAgents<'w, 's> = Query<'w, 's, (), Or<(With<BotAgent>, With<ScheduledRun>)>>;
 
@@ -44,6 +51,10 @@ pub(super) fn restrict_card_tools(
                 .request_mut()
                 .tools
                 .retain(|tool| !CARD_TOOLS.contains(&tool.name.as_str()));
+        } else if let Some(prompt) = &mut request.prompt {
+            prompt
+                .sections
+                .push(Section::new("replies", REPLY_GUIDANCE));
         }
     }
 }

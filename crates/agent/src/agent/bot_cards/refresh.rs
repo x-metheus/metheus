@@ -77,11 +77,7 @@ impl ShowCard {
                 .await
                 .map(Change::Withdraw);
         }
-        if !self.components.is_empty()
-            || !self.data.is_empty()
-            || self.updates.is_empty()
-            || !self.responses.is_empty()
-        {
+        if self.has_initial_surface() || self.updates.is_empty() || !self.responses.is_empty() {
             return Err(
                 "Provide updates for a display card with components [], data {} and no responses."
                     .into(),
@@ -156,25 +152,29 @@ impl Refresh {
             }
             surface = messages;
         }
-        self.input.components = surface
-            .components()
-            .iter()
-            .map(|component| {
-                let mut properties = component.properties.clone();
-                properties.remove("@catalogId");
-                properties.values_mut().for_each(remove_function_catalog);
-                ComponentInput {
-                    id: component.id.as_str().into(),
-                    component: component.component.clone(),
-                    properties,
-                }
-            })
-            .collect();
-        self.input.data = surface
-            .data()
-            .as_object()
-            .ok_or("Invalid Bot Card data.")?
-            .clone();
+        self.input.components = Some(
+            surface
+                .components()
+                .iter()
+                .map(|component| {
+                    let mut properties = component.properties.clone();
+                    properties.remove("@catalogId");
+                    properties.values_mut().for_each(remove_function_catalog);
+                    ComponentInput {
+                        id: component.id.as_str().into(),
+                        component: component.component.clone(),
+                        properties,
+                    }
+                })
+                .collect(),
+        );
+        self.input.data = Some(
+            surface
+                .data()
+                .as_object()
+                .ok_or("Invalid Bot Card data.")?
+                .clone(),
+        );
         self.input.build(self.id, revision, references)
     }
 }
