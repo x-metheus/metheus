@@ -20,7 +20,7 @@ use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::RunScope;
 use super::host_tools::WorkspaceRoot;
 use super::mcp::Connections;
-use super::recovery::{Delegations, Journal, NamedDelegation};
+use super::recovery::{Delegations, Journal};
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
 use super::work_control::authored_evidence;
@@ -649,7 +649,7 @@ fn connect_spawned_run(
     if let Ok((&SpawnedAgent(agent), model, run, scope, attempt, &ForAgent(root), pending)) =
         runs.get_mut(spawned.entity)
     {
-        let delegations = pending
+        let mut delegations = pending
             .map(|mut pending| std::mem::take(&mut *pending))
             .unwrap_or_default();
         if let (Ok(mut awaiting), Ok(id)) = (waiting.get_mut(root), agents.get(agent)) {
@@ -689,7 +689,7 @@ pub(super) fn model_unconfigured(world: &mut World, run: Uuid) {
     if world
         .resource::<Writer>()
         .0
-        .finish_scheduled(run, ScheduledReport::Failed(Box::new(failure)))
+        .finish_scheduled(run, ScheduledReport::Failed(Box::new(failure)), None)
         .is_err()
     {
         world.write_message(rig_harness::AppExit::error());
@@ -698,17 +698,21 @@ pub(super) fn model_unconfigured(world: &mut World, run: Uuid) {
 
 fn on_spawn_settled(
     settled: On<Add<Settled>>,
-    spawns: Query<&ScheduledSpawn, Without<SpawnedAgent>>,
+    mut spawns: Query<(&ScheduledSpawn, Option<&mut Delegations>), Without<SpawnedAgent>>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let Ok(scheduled) = spawns.get(settled.entity) else {
+    let Ok((scheduled, pending)) = spawns.get_mut(settled.entity) else {
         return;
     };
     let failure = super::subagent_reports::action_spawn_failure();
     if writer
         .0
-        .finish_scheduled(scheduled.0.id, ScheduledReport::Failed(Box::new(failure)))
+        .finish_scheduled(
+            scheduled.0.id,
+            ScheduledReport::Failed(Box::new(failure)),
+            pending.and_then(|mut pending| pending.finish_pending()),
+        )
         .is_err()
     {
         commands.write_message(rig_harness::AppExit::error());
@@ -725,6 +729,7 @@ type ScheduledReports<'w, 's> = Query<
     's,
     (
         &'static AgentId,
+        &'static SpawnedBy,
         &'static Conversation,
         Option<&'static Work>,
         &'static mut ScheduledRun,
@@ -755,8 +760,11 @@ fn on_report(
     let (Some(id), Ok(&BotAgent(bot))) = (scheduled_id(sender), roots.get(root)) else {
         return;
     };
-    let execution = work.iter_mut().find(|(agent, ..)| agent.0 == sender);
-    let (report, source) = if let Some((
+    let execution = work
+        .iter_mut()
+        .find(|(agent, parent, ..)| agent.0 == sender && parent.parent() == root);
+    let (report, coverage) = if let Some((
+        _,
         _,
         conversation,
         work,
@@ -769,11 +777,16 @@ fn on_report(
         mut delegations,
     )) = execution
     {
-        owner.close();
         if run.stopped {
             discard_report(&mut commands, root, added.entity, sender.to_owned());
             return;
         }
+        if !delegations.is_current_attempt(&incoming.author) {
+            // Leave newer requests in Awaiting for their own report.
+            commands.entity(added.entity).despawn();
+            return;
+        }
+        owner.close();
         let reply = staged_reply::report(conversation, staged, &incoming);
         let failure = work.and_then(|work| {
             work.failure(conversation, &reply.parts, FailureOrigin::ScheduledAction)
@@ -823,13 +836,8 @@ fn on_report(
     };
     // Rig emits this Report after the Subagent is finished, including when it was waiting
     // for delegated work. Commit before Inbox delivery can wake or steer the parent.
-    let committed = writer.0.finish_scheduled(id, report);
+    let committed = writer.0.finish_scheduled(id, report, coverage);
     if let Ok(Some(published)) = committed {
-        if let Some(source) = source {
-            commands
-                .entity(added.entity)
-                .insert(NamedDelegation(source));
-        }
         *incoming.text_mut() = published.text;
         incoming.mode = DeliveryMode::Inform;
         commands
@@ -838,10 +846,6 @@ fn on_report(
     } else {
         if committed.is_err() {
             commands.write_message(rig_harness::AppExit::error());
-        }
-        // Quiet completions and ineligible Reports also skip model delivery.
-        if let Some(source) = source {
-            writer.0.consumed_report(bot, source);
         }
         discard_report(&mut commands, root, added.entity, sender.to_owned());
     }

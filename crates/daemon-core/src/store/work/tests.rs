@@ -1,4 +1,5 @@
 use metheus_local_tools::WriteArgs;
+use serde_json::json;
 
 use super::*;
 use crate::host_tools::WorkspaceWrite;
@@ -49,6 +50,159 @@ fn delegation() -> Report {
 }
 
 #[tokio::test]
+async fn only_explicitly_covered_requests_join_and_settle_with_a_report_only_turn() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+    let other = store.create_bot("Unrelated".into()).await.unwrap().id;
+    let one = input(&store, bot, "First review").await;
+    let skipped = input(&store, bot, "Keep this open").await;
+    let three = input(&store, bot, "Third review").await;
+    let separate = input(&store, bot, "Another reviewer").await;
+    let later = input(&store, bot, "Later follow-up").await;
+    let turn = Uuid::new_v4();
+    let a = delegation();
+    let b = delegation();
+    let middle = Report {
+        agent: a.agent,
+        ..delegation()
+    };
+    let named = Report {
+        agent: a.agent,
+        ..delegation()
+    };
+    let follow_up = Report {
+        agent: a.agent,
+        ..delegation()
+    };
+    store
+        .start_work(
+            bot,
+            turn,
+            vec![one, skipped, three, separate, later],
+            vec![],
+        )
+        .await
+        .unwrap();
+    for (source, request) in [
+        (one, a),
+        (separate, b),
+        (skipped, middle),
+        (three, named),
+        (later, follow_up),
+    ] {
+        store.add_delegation(source, turn, request).await.unwrap();
+    }
+    store
+        .settle_reply_without_message(bot, turn, None, Settlement::default())
+        .await
+        .unwrap();
+    let coverage = ReportCoverage {
+        named,
+        additional: vec![a.request, a.request],
+    };
+    for (owner, invalid) in [
+        (other, named),
+        (
+            bot,
+            Report {
+                agent: a.agent,
+                ..delegation()
+            },
+        ),
+        (
+            bot,
+            Report {
+                agent: a.agent,
+                request: b.request,
+            },
+        ),
+    ] {
+        let report = ReportCoverage {
+            named: invalid,
+            ..coverage.clone()
+        };
+        assert!(
+            store
+                .start_work(owner, Uuid::new_v4(), vec![], vec![report.clone()])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        store.consume_report(owner, report, Ok(())).await.unwrap();
+    }
+    let reporting = Uuid::new_v4();
+    let reports = vec![coverage.clone(), coverage.clone()];
+    let started = store
+        .start_work(bot, reporting, vec![], reports.clone())
+        .await
+        .unwrap();
+    assert_eq!(started, [one.message_id, three.message_id]);
+    assert_eq!(
+        store
+            .report_source(bot, &named)
+            .unwrap()
+            .unwrap()
+            .message_id,
+        three.message_id
+    );
+    let settlement = || Settlement {
+        reports: reports.clone(),
+        ..Settlement::default()
+    };
+    let db = Connection::open(file.path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_settlement BEFORE INSERT ON conversation_events
+        WHEN NEW.name = 'item' BEGIN SELECT RAISE(ABORT, 'event failed'); END;",
+    )
+    .unwrap();
+    assert!(
+        store
+            .settle_reply_without_message(bot, reporting, None, settlement())
+            .await
+            .is_err()
+    );
+    for report in [a, middle, b, named, follow_up] {
+        assert!(store.report_source(bot, &report).unwrap().is_some());
+    }
+    db.execute_batch("DROP TRIGGER fail_settlement").unwrap();
+    store
+        .settle_reply_without_message(bot, reporting, None, settlement())
+        .await
+        .unwrap();
+    for report in [a, named] {
+        assert!(store.report_source(bot, &report).unwrap().is_none());
+    }
+    let late = ReportCoverage {
+        named,
+        additional: vec![middle.request],
+    };
+    assert!(
+        store
+            .start_work(bot, Uuid::new_v4(), vec![], vec![coverage, late.clone()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .consume_report(bot, late, Err(TurnFailure::BotFailed))
+        .await
+        .unwrap();
+    for report in [middle, b, follow_up] {
+        assert!(store.report_source(bot, &report).unwrap().is_some());
+    }
+    let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+    assert_eq!(
+        snapshot
+            .work
+            .iter()
+            .map(|work| work.message_id)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([skipped.message_id, separate.message_id, later.message_id])
+    );
+}
+
+#[tokio::test]
 async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
@@ -71,7 +225,14 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
         .start_work(bot, original, vec![first, second], vec![])
         .await
         .unwrap();
-    let reports = [delegation(), delegation()];
+    let earlier = delegation();
+    let reports = [
+        earlier,
+        Report {
+            agent: earlier.agent,
+            ..delegation()
+        },
+    ];
     store
         .add_delegation(first, original, reports[0])
         .await
@@ -90,7 +251,7 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
     );
     let mismatched = Report {
         request: reports[0].request,
-        agent: reports[1].agent,
+        agent: delegation().agent,
     };
     assert!(store.report_source(bot, &mismatched).unwrap().is_none());
     prepare(original)
@@ -108,10 +269,15 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
         .unwrap();
     assert_eq!(receipts(original).await.unwrap().len(), 1);
 
-    for (report, source, old_receipts) in [(reports[0], first, 1), (reports[1], second, 0)] {
+    // The later request can be answered independently of the earlier one.
+    for (report, source, old_receipts) in [(reports[1], second, 1), (reports[0], first, 0)] {
+        let report = ReportCoverage {
+            named: report,
+            additional: vec![],
+        };
         let reporting_turn = Uuid::new_v4();
         let started = store
-            .start_work(bot, reporting_turn, vec![], vec![report])
+            .start_work(bot, reporting_turn, vec![], vec![report.clone()])
             .await
             .unwrap();
         assert_eq!(started, [source.message_id]);
@@ -136,6 +302,141 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
             .await
             .unwrap();
         assert!(receipts(reporting_turn).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn only_the_active_run_can_commit_its_result_and_release_shared_receipts() {
+    use crate::store::{History, scheduled_tasks};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+    let args = serde_json::from_value(json!({
+        "action":"create", "name":"Releases", "instructions":"Check the release notes",
+        "timeZone":"Etc/UTC", "recurrence":{"kind":"interval", "seconds":3600},
+        "reportingMode":"new_findings"
+    }))
+    .unwrap();
+    store.manage_scheduled(bot, args, None).await.unwrap();
+    let start = async || {
+        let plan = store
+            .scheduled_plans(Some(bot))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        store
+            .start_scheduled(bot, plan.id, plan.next_occurrence.unwrap(), History::Live)
+            .await
+            .unwrap()
+            .run
+            .unwrap()
+            .id
+    };
+    let stopped = start().await;
+    assert!(
+        store
+            .stop_scheduled_run(bot, stopped)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let active = start().await;
+    let correction = input(&store, bot, "Use the beta release instead").await;
+    let shared = input(&store, bot, "Confirm with another reviewer").await;
+    let turn = Uuid::new_v4();
+    store
+        .start_work(bot, turn, vec![correction, shared], vec![])
+        .await
+        .unwrap();
+    let named = delegation();
+    let other = delegation();
+    store.add_delegation(correction, turn, named).await.unwrap();
+    store.add_delegation(shared, turn, other).await.unwrap();
+    let coverage = ReportCoverage {
+        named,
+        additional: vec![],
+    };
+    let receipts = || {
+        store
+            .with_connection(move |db| recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn)))
+    };
+    let summary = WorkspaceWrite::new(WriteArgs {
+        path: "summary".into(),
+        content: "release notes".into(),
+    })
+    .unwrap();
+    store
+        .prepare_workspace_write(bot, Some(ReceiptOwner::Turn(turn)), &summary)
+        .await
+        .unwrap()
+        .reserve(&store, |_| Ok(true))
+        .await
+        .unwrap()
+        .settle(EffectSettlement::Completed)
+        .await
+        .unwrap();
+    store
+        .settle_reply_without_message(bot, turn, None, Settlement::default())
+        .await
+        .unwrap();
+    let quiet = || scheduled_tasks::Report::findings(r#"{"findings":[]}"#.into()).unwrap();
+    assert!(
+        store
+            .finish_scheduled(
+                stopped,
+                scheduled_tasks::Report::InvalidFindings,
+                Some(coverage.clone())
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.scheduled_action_is_active(active).unwrap());
+    assert!(store.scheduled_run_failures(bot).await.unwrap().is_empty());
+    assert!(store.report_source(bot, &named).unwrap().is_some());
+
+    let db = Connection::open(file.path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_correction BEFORE INSERT ON conversation_events
+        WHEN NEW.name = 'item' BEGIN SELECT RAISE(ABORT, 'event failed'); END;",
+    )
+    .unwrap();
+    assert!(
+        store
+            .finish_scheduled(active, quiet(), Some(coverage.clone()))
+            .await
+            .is_err()
+    );
+    assert!(store.scheduled_action_is_active(active).unwrap());
+    assert!(store.report_source(bot, &named).unwrap().is_some());
+    db.execute_batch("DROP TRIGGER reject_correction").unwrap();
+    let finished = store
+        .finish_scheduled(active, quiet(), Some(coverage))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(finished.published.is_none());
+    assert!(!store.scheduled_action_is_active(active).unwrap());
+    assert!(store.report_source(bot, &named).unwrap().is_none());
+    assert_eq!(receipts().await.unwrap().len(), 1);
+    assert!(store.live_events_after(0).await.unwrap().is_empty());
+    store
+        .consume_report(
+            bot,
+            ReportCoverage {
+                named: other,
+                additional: vec![],
+            },
+            Ok(()),
+        )
+        .await
+        .unwrap();
+    assert!(receipts().await.unwrap().is_empty());
+    let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
+    for item in snapshot["items"].as_array().unwrap() {
+        assert_eq!(item["work"]["status"], "completed");
     }
 }
 
@@ -223,6 +524,24 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
         .start_work(bot, replacement, vec![leader], vec![])
         .await
         .unwrap();
+    let late_report = ReportCoverage {
+        named: prior,
+        additional: vec![],
+    };
+    assert!(
+        store
+            .start_work(bot, Uuid::new_v4(), vec![], vec![late_report.clone()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .consume_report(bot, late_report, Err(TurnFailure::BotFailed))
+        .await
+        .unwrap();
+    let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+    assert_eq!(snapshot.work.len(), 2);
+    assert!(snapshot.work.iter().all(|work| work.status == "running"));
     assert!(matches!(
         stale.reserve(&store, |_| Ok(true)).await,
         Err(DispatchError::Stale)

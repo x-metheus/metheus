@@ -26,7 +26,9 @@ use crate::store::scheduled_tasks::{
     Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
     WebhookPendingFull, events::Event as TriggerEvent,
 };
-use crate::store::work::{Report, Retry, Settlement, TurnFailure, UserMessageSource};
+use crate::store::work::{
+    Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
+};
 use crate::store::{
     ActiveExecution, Admission, CardRejection, History, Message, MessageInput, Reply, ReplySegment,
     Store, TurnEvent,
@@ -331,13 +333,14 @@ impl ConversationWriter {
         &self,
         id: Uuid,
         report: ScheduledReport,
+        correction: Option<ReportCoverage>,
     ) -> Result<Option<Published>, WriterError> {
         self.request_blocking("finish_scheduled", |reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
                     let message = ctx
                         .store
-                        .finish_scheduled(id, report)
+                        .finish_scheduled(id, report, correction)
                         .await
                         .map_err(log_storage_error)
                         .and_then(|finished| {
@@ -466,7 +469,7 @@ impl ConversationWriter {
         bot: Uuid,
         turn: Uuid,
         sources: Vec<UserMessageSource>,
-        reports: Vec<Report>,
+        reports: Vec<ReportCoverage>,
     ) -> Result<Vec<i64>, WriterError> {
         self.request_blocking("start_turn", |reply| {
             ConversationCommand::run(move |ctx| {
@@ -497,12 +500,17 @@ impl ConversationWriter {
         })
     }
 
-    pub fn consumed_report(&self, bot: Uuid, report: Report) {
+    pub fn consumed_report(
+        &self,
+        bot: Uuid,
+        report: ReportCoverage,
+        outcome: Result<(), TurnFailure>,
+    ) {
         let _ = self.0.send(ConversationCommand::run(move |ctx| {
             Box::pin(async move {
                 let _ = ctx
                     .store
-                    .consume_report(bot, report)
+                    .consume_report(bot, report, outcome)
                     .await
                     .map_err(log_storage_error);
             })

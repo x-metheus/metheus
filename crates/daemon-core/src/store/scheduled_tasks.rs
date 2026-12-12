@@ -41,7 +41,7 @@ use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
 use crate::settings::ModelAdmissionSnapshot;
 use crate::shutdown::Shutdown;
-use crate::store::work::UserMessageSource;
+use crate::store::work::{self, TurnFailure, UserMessageSource};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1023,8 +1023,10 @@ impl Store {
         &self,
         run: Uuid,
         report: Report,
+        correction: Option<work::ReportCoverage>,
     ) -> Result<Option<Finished>> {
         let shutdown = self.shutdown().clone();
+        let live = self.live.clone();
         let committed = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
@@ -1073,8 +1075,20 @@ impl Store {
                     })
                     .transpose()?
                     .unwrap_or_default();
+                // A Run can succeed without publishing. Only the admitted Run can
+                // settle its corrections, atomically with the result and release.
+                let finished = if let Some(correction) = correction {
+                    let outcome = match failure {
+                        Some(_) => Err(TurnFailure::BotFailed),
+                        None => Ok(()),
+                    };
+                    work::settle_report(&tx, bot, correction, outcome)?
+                } else {
+                    Vec::new()
+                };
                 changed(&tx, bot)?;
                 tx.commit()?;
+                live.report_consumed(bot, &finished);
                 Ok(Some((Finished { published, release }, bot, failure)))
             })
             .await?;
@@ -1501,7 +1515,7 @@ mod tests {
                 store.stop_scheduled_run(bot, run).await.unwrap().unwrap()
             } else {
                 store
-                    .finish_scheduled(run, findings(&[]))
+                    .finish_scheduled(run, findings(&[]), None)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1521,7 +1535,7 @@ mod tests {
                 .unwrap();
             assert!(stale.next.is_none() && stale.run.is_none());
             let finished = store
-                .finish_scheduled(follow_up.id, findings(&[]))
+                .finish_scheduled(follow_up.id, findings(&[]), None)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1556,7 +1570,7 @@ mod tests {
             recorded.next
         );
         let finished = store
-            .finish_scheduled(run, findings(&[]))
+            .finish_scheduled(run, findings(&[]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1573,7 +1587,7 @@ mod tests {
         )
         .await;
         let finished = store
-            .finish_scheduled(follow_up.id, findings(&[]))
+            .finish_scheduled(follow_up.id, findings(&[]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1624,7 +1638,7 @@ mod tests {
             let run = start_run(&store, bot, task).await;
             let completion = Report::Completed(answer.into());
             let result = store
-                .finish_scheduled(run, completion)
+                .finish_scheduled(run, completion, None)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1652,7 +1666,7 @@ mod tests {
         let task = create_task(&store, bot).await;
         let run = start_run(&store, bot, task).await;
         let quiet = store
-            .finish_scheduled(run, findings(&[]))
+            .finish_scheduled(run, findings(&[]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1661,7 +1675,7 @@ mod tests {
 
         let run = start_run(&store, bot, task).await;
         let first = store
-            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]), None)
             .await
             .unwrap()
             .unwrap()
@@ -1680,6 +1694,7 @@ mod tests {
             .finish_scheduled(
                 run,
                 findings(&[("project:v1", "A new v1 release is available.")]),
+                None,
             )
             .await
             .unwrap()
@@ -1694,6 +1709,7 @@ mod tests {
                     ("project:v1", "Still at version 1."),
                     ("project:v2", "Version 2 is out."),
                 ]),
+                None,
             )
             .await
             .unwrap()
@@ -1709,7 +1725,7 @@ mod tests {
         let other_task = create_task(&store, bot).await;
         let run = start_run(&store, bot, other_task).await;
         let result = store
-            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]))
+            .finish_scheduled(run, findings(&[("project:v1", "Version 1 is out.")]), None)
             .await
             .unwrap()
             .unwrap();
@@ -1733,7 +1749,7 @@ mod tests {
         let report = [("project:v1", "Version 1 is out.")];
         assert!(
             store
-                .finish_scheduled(run, findings(&report))
+                .finish_scheduled(run, findings(&report), None)
                 .await
                 .is_err()
         );
@@ -1750,7 +1766,7 @@ mod tests {
 
         db.execute_batch("DROP TRIGGER fail_publication;").unwrap();
         let completion = store
-            .finish_scheduled(run, findings(&report))
+            .finish_scheduled(run, findings(&report), None)
             .await
             .unwrap()
             .unwrap();
@@ -1802,7 +1818,7 @@ mod tests {
         assert_eq!(updated["plan"]["permissionMode"], "normal");
         let failure = SubagentFailure::new("The model request timed out.".to_owned());
         let outcome = store
-            .finish_scheduled(run.id, Report::Failed(Box::new(failure)))
+            .finish_scheduled(run.id, Report::Failed(Box::new(failure)), None)
             .await
             .unwrap()
             .unwrap();

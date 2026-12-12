@@ -15,7 +15,7 @@ use super::scheduled_tasks::ActionAttempt;
 use metheus_daemon_core::logging::agent_wait;
 use metheus_daemon_core::store::{
     Store,
-    work::{DelegationId, Report, SubagentId, UserMessageSource},
+    work::{DelegationId, Report, ReportCoverage, SubagentId, TurnFailure, UserMessageSource},
 };
 
 #[derive(Resource)]
@@ -38,6 +38,7 @@ pub(super) struct Delegation {
 pub(super) struct Delegations {
     pub(super) id: SubagentId,
     open: Vec<(RequestId, DelegationId)>,
+    scheduled_brief: Option<RequestId>,
 }
 
 impl Default for Delegations {
@@ -45,6 +46,7 @@ impl Default for Delegations {
         Self {
             id: SubagentId(Uuid::new_v4()),
             open: Vec::new(),
+            scheduled_brief: None,
         }
     }
 }
@@ -67,31 +69,63 @@ impl Delegations {
 
     /// Rig adds its own brief first. Restore the outstanding user requests after it so
     /// the replacement reports to the same Delegations as the retired attempt.
-    pub(super) fn resume(&self, awaiting: &mut Awaiting, replacement: &AgentId) {
+    pub(super) fn resume(&mut self, awaiting: &mut Awaiting, replacement: &AgentId) {
+        self.scheduled_brief = awaiting
+            .0
+            .iter()
+            .rev()
+            .find(|request| request.to == *replacement)
+            .map(|request| request.id.clone());
         awaiting.0.extend(self.open.iter().map(|(id, _)| Request {
             id: id.clone(),
             to: replacement.clone(),
         }));
     }
 
+    /// A scheduled attempt can finish the Run only after its latest correction.
+    pub(super) fn is_current_attempt(&self, author: &Author) -> bool {
+        let expected = self
+            .open
+            .last()
+            .map(|(id, _)| id)
+            .or(self.scheduled_brief.as_ref());
+        expected.is_some() && expected == author.request.as_ref()
+    }
+
+    /// A terminal refusal can end an Action before Rig produces a report.
+    pub(super) fn finish_pending(&mut self) -> Option<ReportCoverage> {
+        self.take_through(self.open.len().checked_sub(1)?)
+    }
+
     /// The caller has matched the sender and its parent. Only that sender's requests
     /// through the named one are retired by Rig 0.47.1.
-    pub(super) fn reported(&mut self, author: &Author) -> Option<Report> {
+    pub(super) fn reported(&mut self, author: &Author) -> Option<ReportCoverage> {
         let named = author.request.as_ref()?;
-        let index = self.open.iter().position(|(id, _)| id == named)?;
-        let (_, request) = self.open.drain(..=index).next_back()?;
-        Some(Report {
-            agent: self.id,
-            request,
+        let index = self.open.iter().rposition(|(id, _)| id == named)?;
+        self.take_through(index)
+    }
+
+    fn take_through(&mut self, index: usize) -> Option<ReportCoverage> {
+        let mut covered = self.open.drain(..=index);
+        let (_, request) = covered.next_back()?;
+        Some(ReportCoverage {
+            named: Report {
+                agent: self.id,
+                request,
+            },
+            additional: covered.map(|(_, id)| id).collect(),
         })
     }
 }
 
 #[derive(Component)]
-pub(super) struct NamedDelegation(pub(super) Report);
+pub(super) struct ResolvedDelegations {
+    pub(super) coverage: ReportCoverage,
+    pub(super) outcome: Result<(), TurnFailure>,
+}
 
 #[derive(Component, Default)]
-pub(super) struct DeliveredReports(pub(super) Vec<Report>);
+pub(super) struct DeliveredReports(pub(super) Vec<ReportCoverage>);
 
 pub(super) fn register(app: &mut App, store: &Store) {
     app.insert_resource(Journal {
@@ -129,7 +163,9 @@ impl Journal {
         }
         let source = source.or_else(|| {
             let report = reports?.0.last()?;
-            match agent_wait("report_source", || self.store.report_source(bot.0, report)) {
+            match agent_wait("report_source", || {
+                self.store.report_source(bot.0, &report.named)
+            }) {
                 Ok(source) => source,
                 Err(_) => {
                     tracing::error!(
@@ -218,25 +254,26 @@ fn on_tool_settled(
 
 fn on_report(
     delivered: On<Add<DeliveredAs>>,
-    reports: Query<(&NamedDelegation, &ForAgent, Option<&DeliveredIn>)>,
+    reports: Query<(&ResolvedDelegations, &ForAgent, Option<&DeliveredIn>)>,
     roots: Query<&BotAgent>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let Ok((&NamedDelegation(report), &ForAgent(root), turn)) = reports.get(delivered.entity)
-    else {
+    let Ok((resolved, &ForAgent(root), turn)) = reports.get(delivered.entity) else {
         return;
     };
     let Ok(&BotAgent(bot)) = roots.get(root) else {
         return;
     };
+    let report = resolved.coverage.clone();
     if let Some(&DeliveredIn(turn)) = turn {
+        // The Bot can answer successfully even after a failed Subagent.
         commands
             .entity(turn)
             .entry::<DeliveredReports>()
             .or_default()
             .and_modify(move |mut reports| reports.0.push(report));
     } else {
-        writer.0.consumed_report(bot, report);
+        writer.0.consumed_report(bot, report, resolved.outcome);
     }
 }
