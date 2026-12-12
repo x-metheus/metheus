@@ -83,7 +83,10 @@ class HeldSite(BrowserSite):
             self.reply('<p>' + body + '</p><button>Send</button><script>document.body.append("session data")</script>',
                        content_type='text/html')
         elif self.path == '/report':
-            self.reply('<a href="/download/A">Report</a>', 'session=fixture', 'text/html')
+            # This navigation establishes the session in its response, so
+            # the document itself must attest to its signed-in account.
+            self.reply('<meta name="current-user" content="demo"><a href="/download/A">Report</a>',
+                       'session=fixture', 'text/html')
         elif self.path == '/visual':
             self.reply('<canvas>Drawn challenge</canvas>', content_type='text/html')
         elif self.path == '/verify':
@@ -167,7 +170,14 @@ def exercise():
     print('Shared project file bytes, rejected links, private, oversized and out-of-scope paths')
     field = read['elements'][0]
     unread = action(a, 'web_open', url=BASE + '/orders')
+    unmarked = action(a, 'web_open', url=BASE + '/notice')
+    ambiguous = action(a, 'web_open', url=BASE + '/ambiguous')
+    assert action(a, 'web_read', **ambiguous, account='demo', identity_path='/identity') == {'effect': 'identity_changed'}
     action(b, 'web_open', url=BASE + '/auth/switch')
+    for target in (unread, unmarked):
+        result = action(a, 'web_read', **target, account='switched', identity_path='/identity')
+        assert result == {'effect': 'identity_changed'}
+    print('First read after a shared login switch refuses both marked and unmarked old documents')
     assert action(a, 'web_fill', **signed, element=field['element'], text='wrong') == {'effect': 'identity_changed'}
     assert action(a, 'web_read', **signed) == {'effect': 'identity_changed'}
     assert action(a, 'web_read', **unread, account='switched', identity_path='/settings') == {'effect': 'identity_changed'}

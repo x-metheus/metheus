@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -10,6 +12,7 @@ import uuid
 
 from browser import BrowserView
 
+STAMP_KEY = os.urandom(32)
 COMMON = {'version', 'bot', 'revision', 'op'}
 PAGE = {'page', 'url', 'account', 'identity_path'}
 OPERATIONS = {'web_open': {'url'}, 'web_pages': set(), 'web_read': PAGE,
@@ -90,7 +93,10 @@ IDENTITY = '''async function(path, account) {''' + HUMAN + NETWORK + '''
         const guest = await fetchText(url, 'omit', true);
         if (guest && (guest.source.trim() === account || markers(guest.root).some(Boolean))) return false;
         const live = await fetchText(url, 'same-origin');
-        if (live.type === 'text/plain') return live.source.trim() === account;
+        if (live.type === 'text/plain') {
+            if (live.source.trim() !== account) return false;
+            return markers(document).length ? matches(document) : 'unmarked';
+        }
         for (const n of live.root.querySelectorAll('script,style,template')) n.remove();
         return matches(live.root) && !challenge(live.root, live.root.textContent) && matches(document);
     } catch { return false; }
@@ -231,6 +237,16 @@ class Attempt:
         self.page.identity_probe = None
         return result
 
+    async def session_stamp(self):
+        # Compare only the cookies applicable to this exact URL. Never return,
+        # log or persist their contents. The stamp alone cannot identify a user.
+        self.check()
+        reply = await self.page.call('Network.getCookies', urls=[self.args['url']])
+        self.check()
+        cookies = sorted((c['domain'], c['path'], c['name'], c['value']) for c in reply['cookies'])
+        if cookies:
+            return hashlib.blake2b(json.dumps(cookies).encode(), key=STAMP_KEY).digest()
+
     async def identify(self):
         path, account = self.args['identity_path'], self.args['account']
         if (not path.startswith('/') or path.startswith('//') or '\\' in path or len(path) > 512
@@ -240,8 +256,14 @@ class Attempt:
         # Do not let a new expected account relabel that old document.
         if self.page.identity not in (None, (path, account)):
             return False
-        if not await self.probe(IDENTITY, path, account):
+        proof = await self.probe(IDENTITY, path, account)
+        if not proof:
             return False
+        if proof == 'unmarked':
+            # A live account endpoint alone cannot identify an old document.
+            stamp = self.page.navigation_stamp
+            if not stamp or stamp != await self.session_stamp():
+                return False
         self.page.identity = (path, account)
         return True
 
@@ -249,6 +271,7 @@ class Attempt:
         page = self.page
         self.check()
         if self.args['op'] == 'web_open':
+            stamp = await self.session_stamp()
             page.ready.clear()
             result = await self.deliver(self.navigate())
             if result.get('errorText'):
@@ -256,6 +279,8 @@ class Attempt:
             await asyncio.wait_for(page.ready.wait(), 4)
             if page.loader != result.get('loaderId'):
                 raise OSError('Page changed')
+            if page.url == self.args['url']:
+                page.navigation_stamp = stamp
             return describe(page)
         if page.dialog or page.chooser or page.permission:
             return dict(effect='human')
