@@ -280,7 +280,8 @@ async fn staged_surface_is_atomic_and_replays_after_restart() {
         "updates":[
             {"components":[
                 {"component":"Text","id":"title","properties":{"text":{"@call":"formatString","args":{"value":"Build ${/build/name}"}}}},
-                {"component":"Badge","id":"state","properties":{"label":{"@path":"/build/status"}}}
+                {"component":"Badge","id":"state","properties":{"label":{"@path":"/build/status"},
+                    "@accessibility":{"label":"Build status","description":{"@path":"/build/name"},"live":"polite","hidden":false}}}
             ]},
             {"path":"/build/name","value":"Atlas"},
             {"path":"/build/status","value":"Ready"}
@@ -288,13 +289,31 @@ async fn staged_surface_is_atomic_and_replays_after_restart() {
     });
     let mut invalid = input.clone();
     invalid["updates"][2]["path"] = json!("/missing/status");
+    let mut invalid_live = input.clone();
+    invalid_live["updates"][0]["components"][1]["properties"]["@accessibility"]["live"] =
+        json!(true);
+    let mut invalid_hidden = input.clone();
+    invalid_hidden["updates"][0]["components"][1]["properties"]["@accessibility"]["hidden"] =
+        json!({"@call":"formatString","args":{"value":"no"}});
+    let mut null_label = input.clone();
+    null_label["updates"][0]["components"][1]["properties"]["@accessibility"]["label"] =
+        Value::Null;
     provider
         .next()
         .await
-        .tools(&[("bad", "show_card", invalid), ("good", "show_card", input)])
+        .tools(&[
+            ("bad", "show_card", invalid),
+            ("bad_live", "show_card", invalid_live),
+            ("bad_hidden", "show_card", invalid_hidden),
+            ("null_label", "show_card", null_label),
+            ("good", "show_card", input),
+        ])
         .await;
     let call = provider.next().await;
     expect_tool_result(&call, "bad", "existing parent");
+    expect_tool_result(&call, "bad_live", "/@accessibility/live");
+    expect_tool_result(&call, "bad_hidden", "@accessibility.hidden");
+    expect_tool_result(&call, "null_label", "attributes cannot be null");
     expect_tool_result(&call, "good", "staged");
     call.finish().await;
     let committed = stream.expect("committed").await;

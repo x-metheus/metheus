@@ -47,6 +47,20 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         .expect("catalog definitions");
     defs.remove("anyComponent");
     defs.remove("anyFunction");
+    // Project the A2UI envelope onto show_card input without changing either
+    // shipped catalog. The model can describe a component but cannot route it.
+    defs.insert(
+        "AccessibilityAttributes".into(),
+        json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "label": {"$ref": "#/$defs/DynamicString"},
+                "description": {"$ref": "#/$defs/DynamicString"},
+                "live": {"enum": ["off", "polite", "assertive"]},
+                "hidden": {"$ref": "#/$defs/DynamicBoolean"}
+            }
+        }),
+    );
     for (name, schema) in &mut catalog.components {
         let fields = if schema.get("allOf").is_some() {
             &mut schema["allOf"][0]
@@ -63,6 +77,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .as_array_mut()
             .unwrap()
             .retain(|field| field != "component");
+        fields["properties"]["@accessibility"] = json!({"$ref": "#/$defs/AccessibilityAttributes"});
         fields["additionalProperties"] = json!(false);
         schema["$defs"] = catalog.definitions.clone();
     }
@@ -454,13 +469,35 @@ impl ComponentInput {
                 check_directives(&call["args"], relative, data, 3)?;
             } else {
                 check_directives(value, relative, data, 1)?;
-                if name != "@checks" {
+                if name == "@accessibility" {
+                    check_accessibility(value)?;
+                } else if name != "@checks" {
                     check_display_function(value)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+fn check_accessibility(attributes: &Value) -> Result<(), String> {
+    // Rig treats optional nulls as absent. The A2UI message schema rejects them.
+    if attributes
+        .as_object()
+        .is_some_and(|fields| fields.values().any(Value::is_null))
+    {
+        return Err("@accessibility attributes cannot be null.".into());
+    }
+    if let Some(name) = attributes["hidden"]["@call"].as_str()
+        && !matches!(
+            CATALOG.functions[name]["returnType"].as_str(),
+            Some("boolean" | "validationResult")
+        )
+    {
+        return Err("@accessibility.hidden requires a boolean or validation result.".into());
+    }
+    check_display_function(&attributes["label"])?;
+    check_display_function(&attributes["description"])
 }
 
 // The current catalogs accept calls in display text, check expressions and
