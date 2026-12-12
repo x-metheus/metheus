@@ -146,16 +146,17 @@ class Desktop:
                 raise OSError('Cannot verify display')
         if event is not None:
             helper = await self.launch('xdotool', *input_args(event))
-        elif (op == 'input' and not text.isascii() and self.emulator.returncode is None
-              and await self.display('foreground') == self.terminal_window):
-            helper = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'commit',
-                                       str(self.terminal_window), self.text_prefix, stdin=asyncio.subprocess.PIPE)
-        elif op == "input":
-            # Non-ASCII typing installs temporary X key mappings. Give GTK
-            # time to consume each mapping before xdotool reuses it.
-            delay = '1' if text.isascii() else '15'
-            helper = await self.launch("xdotool", "type", "--delay", delay, "--file", "-",
-                                       stdin=asyncio.subprocess.PIPE)
+        elif op == 'input':
+            # xdotool can exit successfully even with no window to receive text.
+            target = await self.display('foreground')
+            if target == self.terminal_window and self.emulator.returncode is None and not text.isascii():
+                helper = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'commit',
+                                           str(target), self.text_prefix, stdin=asyncio.subprocess.PIPE)
+            else:
+                # Give GTK time to consume temporary non-ASCII key mappings.
+                delay = '1' if text.isascii() else '15'
+                helper = await self.launch('xdotool', 'type', '--delay', delay, '--file', '-',
+                                           stdin=asyncio.subprocess.PIPE)
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
         try:

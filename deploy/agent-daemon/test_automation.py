@@ -192,6 +192,27 @@ PY'''
         for selection in selections:
             self.assertEqual(connection.get_selection_owner(selection), owner)
 
+    async def test_text_requires_a_foreground_window_after_terminal_loss(self):
+        await self.start()
+        before = terminals()
+        bot, grant = identifier(), identifier()
+        revision = await self.open(bot)
+        env, = [env for env in terminals() if env not in before]
+        stopped = await self.request(bot, 'stop', revision, next_revision=grant)
+        self.assertEqual(stopped['status'], 'stopped')
+        terminal = int(subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowpid'],
+                                               env=os.environ | env))
+        self.assertEqual(Path(f'/proc/{terminal}/comm').read_text().strip(), 'xterm')
+        os.kill(terminal, signal.SIGKILL)
+        async with asyncio.timeout(3):
+            while terminals() != before:
+                await asyncio.sleep(.01)
+        for text in ('测试', 'example'):
+            with self.subTest(text=text):
+                result = await self.request(bot, 'input', grant, text=text)
+                self.assertEqual(result['status'], 'temporarily_unavailable')
+        self.assertEqual((await self.request(bot))['status'], 'paused')
+
     async def test_exiting_the_terminal_does_not_lose_the_desktop(self):
         await self.start()
         before = terminals()
