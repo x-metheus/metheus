@@ -142,15 +142,8 @@ struct SnapshotRead {
 #[derive(SystemParam)]
 struct PrepareMemory<'w, 's> {
     calls: Query<'w, 's, MemoryRequest, RootCalls>,
-    turns: Query<
-        'w,
-        's,
-        (
-            &'static Turn,
-            Option<&'static ContinueWork>,
-            &'static mut Visibility,
-        ),
-    >,
+    turns: Query<'w, 's, (&'static Turn, Option<&'static ContinueWork>)>,
+    visibility: Query<'w, 's, &'static mut Visibility>,
     bots: Query<'w, 's, (&'static BotAgent, &'static mut LiveSources)>,
     pending_reports:
         Query<'w, 's, (&'static ForAgent, &'static CommittedReport), Without<DeliveredAs>>,
@@ -188,6 +181,7 @@ impl PrepareMemory<'_, '_> {
         let Self {
             calls,
             turns,
+            visibility,
             bots,
             pending_reports,
             reads,
@@ -208,8 +202,8 @@ impl PrepareMemory<'_, '_> {
         else {
             return;
         };
-        let (Ok((turn, continuation, mut visibility)), Ok((&BotAgent(bot), mut sources))) =
-            (turns.get_mut(turn_entity), bots.get_mut(agent))
+        let (Ok((turn, continuation)), Ok((&BotAgent(bot), mut sources))) =
+            (turns.get(turn_entity), bots.get_mut(agent))
         else {
             return;
         };
@@ -329,7 +323,9 @@ impl PrepareMemory<'_, '_> {
             projection
         });
         let fixed = fixed_before_tools + live;
-        visibility.budget(input, fixed);
+        if let Ok(mut visibility) = visibility.get_mut(turn_entity) {
+            visibility.budget(input, fixed);
+        }
         let deadline = read
             .as_ref()
             .map(|read| read.deadline)
@@ -508,7 +504,7 @@ type AdmittedModelCall = (RootCalls, Added<Admitted>);
 fn fit_subagent_tool_context(
     mut calls: Query<(Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest), AdmittedModelCall>,
     bots: Query<(), With<BotAgent>>,
-    mut turns: Query<(&Turn, &mut Visibility)>,
+    mut turns: Query<(&Turn, Option<&mut Visibility>)>,
     mut commands: Commands,
 ) {
     for (entity, &ForAgent(agent), &CallOf(turn_entity), Adapted(model), mut call) in &mut calls {
@@ -516,7 +512,7 @@ fn fit_subagent_tool_context(
             continue;
         }
         let (
-            Ok((turn, mut visibility)),
+            Ok((turn, visibility)),
             ModelRequest {
                 request,
                 prompt: Some(prompt),
@@ -533,9 +529,11 @@ fn fit_subagent_tool_context(
         let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
             serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
         });
-        let fixed = prompt_tokens(prompt, tools.as_deref())
-            + history.messages().iter().map(message_tokens).sum::<u64>();
-        visibility.budget(limit, fixed);
+        if let Some(mut visibility) = visibility {
+            let fixed = prompt_tokens(prompt, tools.as_deref())
+                + history.messages().iter().map(message_tokens).sum::<u64>();
+            visibility.budget(limit, fixed);
+        }
         if !tool_context::has_results(&history.messages()[past..]) {
             continue;
         }

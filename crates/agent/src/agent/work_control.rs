@@ -16,17 +16,13 @@ use super::scheduled_tasks::{self, Checking, ScheduledRun};
 const WORK_STATUS: &str = "work_status";
 const STOP_WORK: &str = "stop_work";
 
-const BOT_GUIDANCE: &str = "When the user asks about ongoing work, use work_status and the reports \
-    you have received. Say what is running or waiting without interrupting it. If a progress, \
-    correction, or stop request could refer to several operations or to a saved plan and its \
-    active Run, ask which one before acting. For a clear correction, use redirect_work on the \
-    specific Subagent, including every dependent part it must update. Use message for ordinary \
-    coordination. Leave independent Subagents working. Acknowledge the correction and let the \
-    work report back. Use current results for the revised answer. When the user explicitly asks to stop one operation, use \
-    stop_work on its Subagent or Precheck. For scheduled work, use the agent ID from work_status. \
-    A Run correction is only for that occurrence. Stopping the current recurring Run keeps the \
-    schedule enabled. Use discover_scheduled_tasks to load scheduled_tasks for saved plan changes. \
-    Explain any uncertainty about side effects already in flight.";
+const BOT_GUIDANCE: &str = "Report running or waiting work from work_status and received reports \
+    without interruption. Clarify ambiguous progress, correction or stop requests, including plan \
+    versus active Run. Acknowledge corrections. Use redirect_work on the affected Subagent with all \
+    dependent changes, leave independent work running and answer from updated reports. Use message \
+    for coordination. For explicit cancellation use stop_work on the target Subagent or Precheck. \
+    Explain uncertain effects in flight. Use work_status agent IDs for Runs. Corrections affect only \
+    that Run. For saved plans load scheduled_tasks via tool_search or discover_scheduled_tasks.";
 
 const SUBAGENT_GUIDANCE: &str = "Follow corrections from your parent Agent before acting on or \
     reporting results. A result from earlier instructions can arrive after a correction. Treat \
@@ -49,17 +45,14 @@ pub(super) fn install(app: &mut App) {
     })
     .add_open_tool(
         WORK_STATUS,
-        "List the IDs, titles, and current activity of your ongoing Subagents and Scheduled Task \
-         Runs, including the plan ID and current stage for a Precheck, without affecting them. Ask which operation the user means if \
-         more than one is plausible.",
+        "List active Subagents and Runs with IDs, titles, activity and Precheck plan ID and stage. Clarify ambiguous targets.",
         ToolOptions { footprint: Some(Touches::Independent) },
         work_status,
     )
     .add_open_tool(
         STOP_WORK,
-        "Stop one ongoing Subagent or Scheduled Task Run and the work it delegated. For a recurring Scheduled Task, \
-         stop only its current Run and keep future occurrences enabled. Use only for an explicit \
-         user cancellation that identifies one operation. Ask for clarification if the target is unclear.",
+        "Only on explicit user cancellation, stop one Subagent or Run including its delegations. \
+         Keep future recurring Runs enabled. Clarify ambiguous targets first.",
         ToolOptions::default(),
         stop_work,
     );
