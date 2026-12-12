@@ -220,6 +220,7 @@ Exercise Takeover with two real interactive terminals, a detached coding task, c
 docker run --rm --init --network none --user desktop --cap-drop ALL \
   --security-opt no-new-privileges -w /home/desktop \
   --mount "type=bind,src=$PWD/deploy/agent-daemon/test_automation.py,dst=/tests/test_automation.py,readonly" \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_application.py,dst=/tests/test_application.py,readonly" \
   --mount "type=bind,src=$PWD/deploy/agent-daemon/test_lifecycle.py,dst=/tests/test_lifecycle.py,readonly" \
   --mount "type=bind,src=$PWD/deploy/agent-daemon/test_screens.py,dst=/tests/test_screens.py,readonly" \
   --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \

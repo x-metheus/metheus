@@ -462,9 +462,10 @@ class Screen:
             await asyncio.gather(self.application_task, return_exceptions=True)
 
     async def close(self, state):
-        self.pool.protect(self)
         await self.drain_application()
         await self.revoke_viewers()
+        # Application cleanup can rearm the idle timer while close is waiting.
+        self.pool.protect(self)
         desktop, self.desktop = self.desktop, None
         self.revision = str(uuid.uuid4())
         self.state = state
@@ -655,7 +656,7 @@ class Screen:
                 return self.status(**result)
             finally:
                 self.application_task = None
-                self.pool.activity(self)
+                self.pool.released(self)
 
     async def dispatch(self, message, reader):
         op = message["op"]
