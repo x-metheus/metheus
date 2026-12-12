@@ -577,7 +577,15 @@ impl BotComputer {
         let next = Uuid::new_v4();
         let request = json!({"version":VERSION,"op":"resume","bot":bot,"revision":revision,"next_revision":next});
         match self.exchange(bot, request).await {
-            Some(State::Available { revision, .. }) if revision == next => {
+            Some(State::TemporarilyUnavailable {
+                screen: Some(ScreenState::Idle | ScreenState::Lost),
+            }) => failed(&state, Failure::ScreenLost),
+            Some(State::Available {
+                revision,
+                observation,
+            }) if revision == next
+                && matches!(observation.screen, None | Some(ScreenState::Active)) =>
+            {
                 if self.persist(bot, false).await.is_err() {
                     return failed(&state, Failure::Storage);
                 }

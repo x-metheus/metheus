@@ -32,7 +32,7 @@ impl Request {
             .unwrap()
             .extend(fields.as_object().unwrap().clone());
         if self.0["op"] == "resume" || self.0["op"] == "stop" {
-            let status = if self.0["op"] == "resume" {
+            let status = if self.0["op"] == "resume" && reply["status"] == "available" {
                 "available"
             } else {
                 "paused"
@@ -683,6 +683,43 @@ async fn capability(daemon: &Daemon, bot: &str) -> Value {
         .await
         .unwrap();
     body["botComputer"].clone()
+}
+
+#[tokio::test]
+async fn losing_the_desktop_during_handback_keeps_the_pause_until_explicit_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    session.takeover(&mut executor, id).await;
+    let (one, two) = tokio::join!(session.change("handback"), session.change("handback"));
+    assert!([one, two].contains(&StatusCode::ACCEPTED));
+    assert!([one, two].contains(&StatusCode::CONFLICT));
+    session.expect("handing_back").await;
+    executor
+        .expect(id, "resume")
+        .await
+        .reply(json!({"status":"temporarily_unavailable","screen":"lost"}))
+        .await;
+    session.expect("failed_to_stop").await;
+    assert_eq!(session.state["reason"], "screen_lost");
+    assert_eq!(capability(&daemon, id).await, "paused");
+    assert_eq!(session.change("handback").await, StatusCode::CONFLICT);
+    assert_eq!(session.change("reopen").await, StatusCode::ACCEPTED);
+    session.expect("stopping").await;
+    let open = executor.expect(id, "open").await;
+    let revision = open.0["revision"].clone();
+    open.reply(json!({"status":"paused", "revision":revision, "screen":"active"}))
+        .await;
+    executor.expect(id, "stop").await.stopped().await;
+    session.expect("controlled").await;
+    session.handback(&mut executor, id).await;
+    daemon.stop().await;
 }
 
 #[tokio::test]
