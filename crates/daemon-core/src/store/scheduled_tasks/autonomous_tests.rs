@@ -356,6 +356,102 @@ async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
     );
 }
 
+#[tokio::test]
+async fn autonomous_runs_publish_only_new_cards_and_necessary_input() {
+    use crate::cards::{CardPart, catalog_version};
+    use crate::store::{Reply, notifications::LiveEvent};
+    use metheus_protocol::bot_card::BotCardMessages;
+
+    let (_file, store, bot) = setup().await;
+    let duty = "Monitor project releases and report each new version.";
+    let revision = save_duties(&store, bot, duty, duty).await.unwrap();
+    store.claim_autonomous_planning(bot).await.unwrap().unwrap();
+    let Some(Change::Arm(plan)) = store
+        .create_autonomous_task(bot, revision, proposal("Releases"))
+        .await
+        .unwrap()
+    else {
+        panic!("duty authorizes the plan");
+    };
+    let boundary = store.live_event_boundary().await.unwrap();
+    let release = || {
+        let mut reply = Reply::from(r#"{"findings":[{"key":"project:v2"}]}"#);
+        let id = Uuid::new_v4();
+        reply.parts.cards.push(CardPart::BotCard {
+            id,
+            summary: "Version 2 is out.".into(),
+            catalog_version: catalog_version(),
+            revision: 1,
+            responses: vec![],
+            messages: Box::new(BotCardMessages::new(
+                id,
+                "1.0",
+                "https://metheus.app/bot-card/v1",
+                serde_json::from_value(
+                    json!([{"id":"root","component":"Text","text":"Version 2 is out."}]),
+                )
+                .unwrap(),
+                json!({}),
+            )),
+        });
+        Report::Completed(reply)
+    };
+    let question = |blocking| {
+        let mut reply = Reply::from(r#"{"findings":[]}"#);
+        reply.parts.cards.push(
+            serde_json::from_value(json!({
+                "kind":"question", "id":Uuid::new_v4(), "blocking":blocking,
+                "question":{"id":"feed","kind":"text","prompt":"Which feed should I check?"}
+            }))
+            .unwrap(),
+        );
+        Report::Completed(reply)
+    };
+
+    // A late result cannot claim the key before a successful occurrence.
+    let cancelled = start(&store, bot, plan.id).await;
+    store
+        .stop_scheduled_run(bot, cancelled.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .finish_scheduled(cancelled.id, release(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for (report, publish) in [
+        (release(), true),
+        (release(), false),
+        (question(false), false),
+        (question(true), true),
+    ] {
+        let run = start(&store, bot, plan.id).await;
+        let result = store
+            .finish_scheduled(run.id, report, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.published.is_some(), publish);
+    }
+    let notices = store.live_events_after(boundary).await.unwrap();
+    assert_eq!(
+        notices
+            .iter()
+            .map(|event| match event {
+                LiveEvent::Notification(notice) => notice.summary.as_deref(),
+                LiveEvent::CredentialRequest(_) => panic!("unexpected credential request"),
+            })
+            .collect::<Vec<_>>(),
+        [
+            Some("Version 2 is out."),
+            Some("Which feed should I check?")
+        ]
+    );
+}
+
 async fn start(store: &Store, bot: Uuid, task: Uuid) -> Run {
     let plan = store
         .scheduled_plans(Some(bot))
