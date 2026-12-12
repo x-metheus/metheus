@@ -322,7 +322,8 @@ async fn mcp_settings_report_invalid_values_on_their_fields() {
 async fn mcp_settings_two_bots_restore_and_replace_connection() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let server = Mcp::start("find_item").await;
+    // Even a name shared with a built-in uses the MCP server's inventory schema.
+    let server = Mcp::start("shell").await;
     let replacement = Mcp::start("new_inventory").await;
     let (daemon, db) = start(dir.path(), &provider, &server).await;
     let draft = server.draft();
@@ -361,7 +362,7 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
         let listed = provider.next().await;
         assert!(latest_result(&listed).contains("Fixture inventory"));
         assert!(!listed.body.to_string().contains(CREDENTIAL));
-        tool(listed, 2, "mcp_call", args(&created, "find_item", "bolts")).await;
+        tool(listed, 2, "mcp_call", args(&created, "shell", "bolts")).await;
         let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
         assert_eq!(reviewed["proposed_call"]["arguments"]["item"], "bolts");
         assert!(

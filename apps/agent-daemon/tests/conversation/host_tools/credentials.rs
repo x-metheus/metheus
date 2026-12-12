@@ -351,7 +351,83 @@ async fn host_tools_credentials_clean_up_after_timeout_abort_and_restart() {
     restarted.stop().await;
 }
 
-#[cfg(unix)]
+#[tokio::test]
+async fn credential_shell_retry_preserves_order_and_recognizes_the_decoded_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let model = "gpt-4.1-mini";
+    let (daemon, _) = start_for_model(directory.path(), &provider, model).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let saved = save(&daemon, &client).await;
+    let handle = saved["handle"].as_str().unwrap();
+    let mut input = args("echo checked", handle);
+    input["credentials"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"handle":handle,"field":"account"}));
+    input["timeout_secs"] = json!(30.0);
+    let mut events = daemon.events(&client, id, 0).await;
+    let reply = send(&daemon, &client, &bot, "Check the attached fields.").await;
+    tool(provider.next().await, 1, "shell", input.clone()).await;
+    let pending = approval(&mut events).await;
+    approve(&client, &format!("{}/bots/{id}", daemon.url), &pending).await;
+    let held = provider.next().await;
+    assert!(latest_result(&held).contains("[exit code 0]"));
+    let message = daemon.read(&client, id).await["messages"][0]["id"]
+        .as_i64()
+        .unwrap();
+    daemon.stop().await;
+    drop((held, reply, events));
+
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, model).await;
+    let bot_url = format!("{}/bots/{id}", daemon.url);
+    let mut events = daemon.events(&client, id, 0).await;
+    let retry = client
+        .post(format!("{bot_url}/work/{message}/retry"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), StatusCode::ACCEPTED);
+    input["timeout_secs"] = json!(30);
+    input["cwd"] = json!("./");
+    let mut reversed = input.clone();
+    reversed["credentials"].as_array_mut().unwrap().reverse();
+    for (index, (args, repeated, fields)) in [
+        (reversed, false, ["account", "token"]),
+        (input, true, ["token", "account"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tool(provider.next().await, index + 2, "shell", args).await;
+        let pending = loop {
+            let item = events.until("item").await;
+            if item["approval"]["status"] == "pending" && item["approval"]["id"] != pending["id"] {
+                break item["approval"].clone();
+            }
+        };
+        assert_eq!(pending["outcomeUnknown"] == true, repeated);
+        assert_eq!(pending["credentialDetail"]["fieldNames"], json!(fields));
+        assert_secret_free(pending.to_string().as_bytes());
+        let response = client
+            .post(format!(
+                "{bot_url}/approvals/{}",
+                pending["id"].as_str().unwrap()
+            ))
+            .json(&json!({"decision":"deny"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+    daemon.stop().await;
+}
+
 async fn approve(client: &Client, bot_url: &str, pending: &Value) {
     let response = client
         .post(format!(

@@ -99,6 +99,8 @@ async fn review(
         }
         ReviewArguments::DaemonHost(_)
         | ReviewArguments::WorkspaceEdit(_)
+        | ReviewArguments::WorkspaceWrite(_)
+        | ReviewArguments::WorkspaceShell(_)
         | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
     };
     let prompt = if let Some(response) = quoted {
@@ -153,6 +155,20 @@ fn arguments_for_request<'args>(
     let value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
+        ReviewArguments::WorkspaceShell(shell) => {
+            let args = shell.args();
+            return Cow::Owned(
+                json!({"command":args.command, "cwd":shell.directory(), "timeout_secs":args.timeout_secs}),
+            );
+        }
+        ReviewArguments::WorkspaceWrite(write) => {
+            let write = write.args();
+            return Cow::Owned(if request.contains(&write.content) {
+                json!({"path": write.path, "content": write.content})
+            } else {
+                json!({"path": write.path, "content_omitted": true})
+            });
+        }
         ReviewArguments::WorkspaceEdit(edit) => {
             let edit = edit.args();
             let replacements = edit

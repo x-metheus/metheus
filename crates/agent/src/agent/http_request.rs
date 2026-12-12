@@ -40,10 +40,11 @@ use metheus_daemon_core::ephemeral_credentials::{
 use metheus_daemon_core::execution_scope::{PermissionMode, READ_ONLY_REFUSAL};
 use metheus_daemon_core::read_retry::{ReadRetry, transient_http, transient_status};
 use metheus_daemon_core::store::Store;
+use metheus_daemon_core::store::recovery::ReceiptOwner;
+use metheus_daemon_core::store::recovery::dispatch::HttpMutation;
 use metheus_daemon_core::store::recovery::dispatch::{
     DispatchError, EffectPermit, Reservation, Settlement,
 };
-use metheus_daemon_core::store::recovery::{self, ReceiptOwner};
 use metheus_daemon_core::store::vault::{
     ProtectionError, ResolvedCredential, SavedRevisions, VaultStore,
 };
@@ -209,7 +210,6 @@ fn request_called(
     let credential_scope = credential_scopes.for_call(called.call, called.agent);
     let owner = owners.for_call(called.call, called.agent, scope);
     let args = called.args.clone();
-    let arguments = Value::Object(called.tool_call.function.arguments.clone());
     let source = source.map(|source| source.0.message_id);
     let delegated = if scope.is_none() && source.is_none() && !args.credentials.is_empty() {
         let mut agent = called.agent;
@@ -249,7 +249,6 @@ fn request_called(
                     owner,
                 },
                 args,
-                arguments,
             )
             .await
             .map(|output| output.to_string())
@@ -284,7 +283,6 @@ async fn execute(
     store: &Store,
     context: RequestContext<'_>,
     args: RequestArgs,
-    arguments: Value,
 ) -> Result<Value, Failure> {
     let RequestContext {
         bot,
@@ -299,15 +297,21 @@ async fn execute(
     } = Template::parse(&args)?;
     let method = Method::from(args.method);
     let mut effect = if !matches!(method, Method::GET | Method::HEAD) {
-        let url = destination.0.to_string();
-        let handles = args.credentials.clone();
         Some(
             store
-                .prepare_effect_with(bot, owner, move |db| {
-                    let handles: Vec<_> = handles.iter().map(String::as_str).collect();
-                    let scope = recovery::http_scope(db, &url, &handles)?;
-                    recovery::effect_key(db, scope, REQUEST, arguments)
-                })
+                .prepare_http_mutation(
+                    bot,
+                    owner,
+                    HttpMutation {
+                        method: &method,
+                        destination: &destination.0,
+                        url: &args.url,
+                        headers: &args.headers,
+                        query: &args.query,
+                        body: args.body.as_deref(),
+                        credentials: &args.credentials,
+                    },
+                )
                 .await
                 .map_err(Failure::Effect)?,
         )

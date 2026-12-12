@@ -1,8 +1,6 @@
 //! Agent tool registration, routing, and translation for Target Device calls.
 
-use metheus_protocol::target_device::{
-    CompletedOutput, ContentItem, Execution, Operation, ShellArgs,
-};
+use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
 use rig_core::completion::prompt::Section;
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
@@ -15,7 +13,6 @@ use rig_core::tool::{
 use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
 use rig_harness::rig_tools::{Edit, Read, Shell, Write};
-use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -27,7 +24,7 @@ use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
 use super::reply_images::NAME as ATTACH_IMAGES;
 use super::tool_errors::{dispatch_error, dispatch_reply, protection_error, reference_error};
-use metheus_daemon_core::credential_attachments::{Attachment, MAX_ATTACHMENTS};
+use metheus_daemon_core::credential_attachments::MAX_ATTACHMENTS;
 use metheus_daemon_core::desktop_tools::credentials::{
     AttachmentRequest, CredentialFailure, UNAVAILABLE,
 };
@@ -36,8 +33,8 @@ use metheus_daemon_core::desktop_tools::{
 };
 use metheus_daemon_core::ephemeral_credentials::CredentialScope;
 use metheus_daemon_core::host_tools::NAMES;
+use metheus_daemon_core::store::recovery::ReceiptOwner;
 use metheus_daemon_core::store::recovery::dispatch::DispatchError;
-use metheus_daemon_core::store::recovery::{EffectScope, ReceiptOwner};
 use metheus_daemon_core::store::{Device, Store};
 
 pub(crate) const DESKTOP_SHELL: &str = "desktop_shell";
@@ -946,11 +943,7 @@ impl Serve for DesktopCall {
     }
 
     async fn serve(&self, kind: EffectKind, _: Dispatch) -> Reply {
-        let EffectKind::ToolCall {
-            name: operation,
-            args,
-        } = kind
-        else {
+        let EffectKind::ToolCall { args, .. } = kind else {
             return Reply::Outcome(Err(ErrorReport::new(
                 ErrorKind::Internal,
                 "expected a desktop tool call",
@@ -1008,46 +1001,28 @@ impl Serve for DesktopCall {
                 "Invalid desktop tool arguments.",
             ));
         };
-        // Keep the ordered credential handles in the guard key. The native request
-        // carries only the shell arguments and the consent labels.
-        let fingerprint = match &request {
-            Operation::Read(_) => None,
-            Operation::Edit(args) => Some(serde_json::to_value(args)),
-            Operation::Write(args) => Some(serde_json::to_value(args)),
-            Operation::Shell(args) => Some(serde_json::to_value(GuardedShellArgs {
-                args,
-                credentials: attachment.as_ref().map_or(&[], AttachmentRequest::entries),
-            })),
-        };
-        let effect = if let Some(fingerprint) = fingerprint {
-            let fingerprint = fingerprint.expect("typed desktop arguments serialize");
-            let store = self.desktops.store.clone();
-            let (bot, device, owner) = (
-                target.destination.bot,
-                target.destination.device,
-                self.owner,
-            );
-            let task = self.runtime.spawn(async move {
-                store
-                    .prepare_effect(
-                        bot,
-                        owner,
-                        EffectScope::Desktop { device },
-                        operation.to_string(),
-                        fingerprint,
-                    )
-                    .await
-            });
-            let _abort = AbortOnDrop(task.abort_handle());
-            match task
-                .await
-                .unwrap_or_else(|cause| Err(DispatchError::storage(cause.into())))
-            {
-                Ok(effect) => Some(effect),
-                Err(error) => return dispatch_reply(error),
-            }
-        } else {
-            None
+        let store = self.desktops.store.clone();
+        let (bot, device, owner) = (
+            target.destination.bot,
+            target.destination.device,
+            self.owner,
+        );
+        let task = self.runtime.spawn(async move {
+            let entries = attachment
+                .as_ref()
+                .map_or(&[][..], AttachmentRequest::entries);
+            let effect = store
+                .prepare_desktop_effect(bot, owner, device, &request, entries)
+                .await?;
+            Ok((request, attachment, effect))
+        });
+        let _abort = AbortOnDrop(task.abort_handle());
+        let (request, attachment, effect) = match task
+            .await
+            .unwrap_or_else(|cause| Err(DispatchError::storage(cause.into())))
+        {
+            Ok(prepared) => prepared,
+            Err(error) => return dispatch_reply(error),
         };
         let credentials = if let Some(attachment) = attachment {
             let vault = self.desktops.store.vault();
@@ -1120,14 +1095,6 @@ impl Serve for DesktopCall {
         };
         Reply::Outcome(Ok(Answered::ToolResult { result }))
     }
-}
-
-#[derive(Serialize)]
-struct GuardedShellArgs<'a> {
-    #[serde(flatten)]
-    args: &'a ShellArgs,
-    #[serde(skip_serializing_if = "<[Attachment]>::is_empty")]
-    credentials: &'a [Attachment],
 }
 
 fn tool_failure(error: ToolExecutionError) -> Reply {

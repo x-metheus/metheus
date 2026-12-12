@@ -1163,6 +1163,104 @@ async fn check_card_approval(brief: Option<&str>) {
 }
 
 #[tokio::test]
+async fn retry_after_restart_recognizes_http_defaults_before_credential_substitution() {
+    let server = Server::start(0).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut input = api_token("First", &server.url(""));
+    input["allowInQuery"] = json!(true);
+    let first = save(&client, &daemon, input.clone()).await;
+    input["name"] = json!("Second");
+    let second = save(&client, &daemon, input).await;
+    let request = |handle: &str| {
+        json!({
+            "method":"POST", "credentials":[handle],
+            "url":server.url(&format!("/submit?token={}", field(handle, "token")))
+        })
+    };
+    let handle = first["handle"].as_str().unwrap();
+    let original = request(handle);
+    let stream = ReplyStream::new(daemon.send(&client, bot, "Post the update.").await);
+    let call = provider.next().await;
+    let (held, result) = call_tool(&mut provider, call, 1, HTTP, original.clone()).await;
+    assert_eq!(result["status"], 200);
+    assert_eq!(server.take().len(), 1);
+    let message = daemon.read(&client, bot).await["messages"][0]["id"]
+        .as_i64()
+        .unwrap();
+    daemon.stop().await;
+    drop((held, stream));
+
+    let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
+    let rotated = client.patch(format!("{}/settings/credential-vault/{handle}", daemon.url))
+        .json(&json!({"revision":first["revision"], "fields":[{"name":"token","value":"rotated-token"}]}))
+        .send().await.unwrap();
+    settings_json(rotated, StatusCode::OK).await;
+    let mut events = daemon.events(&client, bot, 0).await;
+    let retry = client
+        .post(format!("{}/bots/{bot}/work/{message}/retry", daemon.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), StatusCode::ACCEPTED);
+    let mut call = provider.next().await;
+    let brief = call.last_message()["content"].to_string();
+    assert!(brief.contains(HTTP), "{brief}");
+    assert!(!brief.contains(handle) && !brief.contains("/submit"));
+    assert_no_echoes(brief.as_bytes());
+    for (index, (key, value)) in [
+        ("method", json!("PATCH")),
+        (
+            "url",
+            json!(server.url(&format!("/elsewhere?token={}", field(handle, "token")))),
+        ),
+        ("headers", json!({"X-Report":"draft"})),
+        ("query", json!({"format":"text"})),
+        ("body", json!("")),
+        ("body", json!("payload")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut changed = original.clone();
+        changed[key] = value;
+        let (next, result) = call_tool(&mut provider, call, index + 2, HTTP, changed).await;
+        assert_eq!(result["status"], 200, "changed {key}");
+        assert_eq!(server.take().len(), 1);
+        call = next;
+    }
+    let (call, result) = call_tool(
+        &mut provider,
+        call,
+        8,
+        HTTP,
+        request(second["handle"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(result["status"], 200);
+    assert_eq!(server.take().len(), 1);
+    let mut repeated = original;
+    repeated["headers"] = json!({});
+    repeated["query"] = json!({});
+    repeated["body"] = Value::Null;
+    tool(call, 9, HTTP, repeated).await;
+    let pending = tokio::select! {
+        pending = approval(&mut events) => pending,
+        _ = provider.next() => panic!("equivalent request ran without confirmation"),
+    };
+    assert_eq!(pending["outcomeUnknown"], true);
+    assert!(server.take().is_empty());
+    assert_no_echoes(pending.to_string().as_bytes());
+    assert!(!pending.to_string().contains("rotated-token"));
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set() {
     let server = Server::start(0).await;
     let other = Server::start(0).await;
