@@ -119,6 +119,72 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
 }
 
 #[tokio::test]
+async fn exhausting_one_parallel_presentation_cannot_spend_its_siblings_corrections() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("repairs/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Show two builds.").await);
+    let bad = card(json!("<b>Unsafe</b>"));
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("a", "show_card", bad.clone()),
+            ("b", "show_card", bad.clone()),
+        ])
+        .await;
+    let first = provider.next().await;
+    let repair = |id| super::card_recall::result(&first, id)["repair_id"].clone();
+    let (a, b) = (repair("a"), repair("b"));
+    assert!(a.is_string() && b.is_string() && a != b);
+    let fix = |id: &Value, text: &str| {
+        let mut input = card(json!(text));
+        input["repair_id"] = id.clone();
+        input
+    };
+    first
+        .tools(&[
+            ("a1", "show_card", fix(&a, "<b>Unsafe</b>")),
+            ("duplicate", "show_card", fix(&a, "Duplicate")),
+        ])
+        .await;
+    let second = provider.next().await;
+    expect_tool_result(&second, "a1", "1 correction");
+    expect_tool_result(&second, "duplicate", "repair_id");
+    second
+        .tools(&[("a2", "show_card", fix(&a, "<b>Unsafe</b>"))])
+        .await;
+    let fallback = provider.next().await;
+    expect_tool_result(&fallback, "a2", "Markdown");
+    fallback
+        .tools(&[
+            ("late", "show_card", fix(&a, "Late")),
+            ("b1", "show_card", fix(&b, "<b>Unsafe</b>")),
+        ])
+        .await;
+    let remaining = provider.next().await;
+    expect_tool_result(&remaining, "late", "repair_id");
+    expect_tool_result(&remaining, "b1", "1 correction");
+    remaining
+        .tools(&[("b2", "show_card", fix(&b, "Build B"))])
+        .await;
+    let done = provider.next().await;
+    expect_tool_result(&done, "b2", "staged");
+    done.text("Build A passed.").await;
+    done.finish().await;
+    let reply = stream.until("committed").await;
+    assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reply["cards"][0]["messages"][0]["createSurface"]["components"][0]["text"],
+        "Build B"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn independent_cards_can_succeed_initially_and_on_the_first_correction_after_a_retry() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
