@@ -11,6 +11,7 @@ import tempfile
 from threading import Thread
 import uuid
 
+import test_cli
 from test_screens import EXCHANGE, TERMINALS
 
 
@@ -18,7 +19,7 @@ def docker(*args, data=None):
     return subprocess.check_output(['docker', *args], text=True, input=data).strip()
 
 
-def conversation(name):
+def conversation(name, scenario='linux_executor_artifact'):
     # Let the paired daemon test use the real peer on Linux, including from a
     # macOS development checkout. No container port or host profile is exposed.
     class Bridge(socketserver.StreamRequestHandler):
@@ -36,7 +37,7 @@ def conversation(name):
             try:
                 subprocess.run(['cargo', 'test', '--locked', '-p', 'metheus-agent-daemon',
                                 '--no-default-features', '--test', 'conversation', '--', '--ignored',
-                                '--exact', 'bot_computer::official::work::linux_executor_artifact'],
+                                '--exact', f'bot_computer::official::work::{scenario}'],
                                env=dict(os.environ, METHEUS_TEST_WORK_SOCKET=path), check=True)
             finally:
                 server.shutdown()
@@ -99,6 +100,16 @@ while True:
             assert desktop('cat', 'result.txt') == 'Friday'
             desktop('rm', 'result.txt', 'job.py')
 
+        def restart_with_login():
+            docker('restart', name)
+            ready()
+            if '--conversation' in sys.argv:
+                conversation(name, 'linux_shared_login_keeps_project_work_in_its_own_conversation')
+
+        test_cli.exercise(request, desktop, restart_with_login)
+        logs = subprocess.check_output(['docker', 'logs', name], stderr=subprocess.STDOUT)
+        assert b'deskcheck-secret-' not in logs
+        revision = ready()
         assert shell('id -u; pwd') == dict(kind='shell', exit_code=0, output='12001\n/home/desktop\n')
         assert shell('command -v sudo node npm')['output'] == ''
         assert shell('env | grep -E "METHEUS_|DISPLAY|TOKEN|KEY"')['output'] == ''
