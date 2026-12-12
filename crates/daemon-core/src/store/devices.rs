@@ -1,5 +1,7 @@
 //! Durable pairing codes and device credentials, stored as SHA-256 digests.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use ring::digest::Digest;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -9,7 +11,7 @@ use uuid::Uuid;
 
 use super::Store;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename = "PairedDevice", rename_all = "camelCase")]
 pub struct Device {
@@ -55,6 +57,7 @@ impl Store {
         native_digest: Option<[u8; 32]>,
         now: u64,
     ) -> Result<Option<Device>> {
+        let devices = self.desktop_devices.clone();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
             let Some(name) = tx.query_row(
@@ -72,7 +75,7 @@ impl Store {
                     params![id.as_bytes(), digest.as_slice()],
                 )?;
             }
-            tx.commit()?;
+            publish_devices(tx, &devices)?;
             Ok(Some(Device { id, name, created_at: now, revoked_at: None }))
         }).await
     }
@@ -118,19 +121,28 @@ impl Store {
         self.run(|db| paired_devices(&db.connection)).await
     }
 
+    /// Committed pairing metadata only. Session presence must be checked live.
+    pub fn desktop_device_snapshot(&self) -> Arc<[Device]> {
+        Arc::clone(&self.desktop_devices.borrow())
+    }
+
     pub fn desktop_devices(&self) -> Result<Vec<Device>> {
-        crate::logging::agent_wait("desktop_devices", || {
-            let db = self.db.lock().expect("SQLite connection lock poisoned");
-            paired_devices(&db.connection)
-        })
+        Ok(self.desktop_device_snapshot().to_vec())
     }
 
     pub async fn revoke_device(&self, device: Uuid, now: u64) -> Result<bool> {
+        let devices = self.desktop_devices.clone();
         self.run(move |db| {
-            Ok(db.connection.execute(
+            let tx = db.connection.transaction()?;
+            if tx.execute(
                 "UPDATE paired_devices SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
                 params![device.as_bytes(), now],
-            )? != 0)
+            )? == 0
+            {
+                return Ok(false);
+            }
+            publish_devices(tx, &devices)?;
+            Ok(true)
         })
         .await
     }
@@ -146,7 +158,19 @@ fn authenticated_device(db: &Connection, digest: Digest) -> Result<Option<Uuid>>
         .optional()?)
 }
 
-fn paired_devices(db: &Connection) -> Result<Vec<Device>> {
+// Read inside the transaction so a failed snapshot cannot leave a committed
+// revocation unpublished. Publish before the next Store operation can start.
+fn publish_devices(
+    tx: rusqlite::Transaction<'_>,
+    devices: &tokio::sync::watch::Sender<Arc<[Device]>>,
+) -> Result<()> {
+    let snapshot = paired_devices(&tx)?.into();
+    tx.commit()?;
+    devices.send_replace(snapshot);
+    Ok(())
+}
+
+pub(super) fn paired_devices(db: &Connection) -> Result<Vec<Device>> {
     let mut statement = db.prepare_cached(
         "SELECT id, name, created_at, revoked_at FROM paired_devices ORDER BY created_at DESC, id",
     )?;
@@ -160,4 +184,57 @@ fn paired_devices(db: &Connection) -> Result<Vec<Device>> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::digest::{SHA256, digest};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn desktop_devices_survive_restart_and_revocation_without_waiting_for_sqlite() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let code = digest(&SHA256, b"pair");
+        let token = digest(&SHA256, b"device");
+        store
+            .issue_pairing_code(code, "Desk".into(), 1, 10)
+            .await
+            .unwrap();
+        let device = store
+            .exchange_pairing_code(code, token, None, 2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.desktop_devices().unwrap()[0].id, device.id);
+        drop(store);
+        let store = Store::open(file.path()).unwrap();
+        let (busy, started) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let worker = store.clone();
+        let transaction = tokio::spawn(async move {
+            worker
+                .with_connection(move |db| {
+                    let tx = db.transaction()?;
+                    tx.execute("UPDATE paired_devices SET name = 'Uncommitted'", [])?;
+                    busy.send(()).unwrap();
+                    resume.recv()?;
+                    Ok(tx.rollback()?)
+                })
+                .await
+        });
+        started.await.unwrap();
+        let reader = store.clone();
+        let read = tokio::task::spawn_blocking(move || reader.desktop_devices());
+        let snapshot = tokio::time::timeout(Duration::from_secs(1), read).await;
+        release.send(()).unwrap();
+        transaction.await.unwrap().unwrap();
+        let devices = snapshot.expect("Agent waited for SQLite").unwrap().unwrap();
+        assert_eq!(devices[0].id, device.id);
+        assert_eq!(devices[0].name, "Desk");
+        assert!(store.revoke_device(device.id, 3).await.unwrap());
+        assert_eq!(store.desktop_devices().unwrap()[0].revoked_at, Some(3));
+        assert!(store.authenticate_device(token).await.unwrap().is_none());
+    }
 }

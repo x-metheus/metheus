@@ -319,6 +319,7 @@ pub struct Store {
     db: Arc<Mutex<Database>>,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
+    desktop_devices: watch::Sender<Arc<[Device]>>,
     changes: watch::Sender<u64>,
     pub(crate) mcp_directory_changes: watch::Sender<()>,
     live: Arc<events::LiveReplies>,
@@ -374,6 +375,7 @@ impl Store {
         }));
         Ok(Self {
             mcp_directory_changes,
+            desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
             db: Arc::new(Mutex::new(Database {
                 web_search_configured: web_search::configured(&connection),
                 connection,

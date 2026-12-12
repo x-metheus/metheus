@@ -235,7 +235,7 @@ fn guide(
     for (call, &ForAgent(agent), mut request, source, input) in &mut requests {
         let scheduled = scopes.for_call(call, agent).is_some();
         let devices = source
-            .map(|_| desktops.store.desktop_devices().unwrap_or_default())
+            .map(|_| desktops.store.desktop_device_snapshot())
             .unwrap_or_default();
         let text = request
             .history
@@ -312,9 +312,7 @@ impl DeviceAccess<'_, '_> {
         else {
             return false;
         };
-        let Ok(devices) = desktops.store.desktop_devices() else {
-            return false;
-        };
+        let devices = desktops.store.desktop_device_snapshot();
         if resolve_device(&devices, "this computer", sender).is_err() {
             return false;
         }
@@ -941,10 +939,7 @@ fn route(
                     call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
                     continue;
                 };
-                let Ok(mut devices) = desktops.store.desktop_devices() else {
-                    call.insert(Outcome::refused("The paired devices are unavailable."));
-                    continue;
-                };
+                let devices = desktops.store.desktop_device_snapshot();
                 let index = match resolve_device(&devices, selector, *sender) {
                     Ok(index) => index,
                     Err(message) => {
@@ -964,7 +959,7 @@ fn route(
                     call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
                     continue;
                 }
-                let device = devices.swap_remove(index);
+                let device = &devices[index];
                 let Some(&UserMessageOrigin(origin)) = origin else {
                     call.insert(Outcome::refused(
                         "A paired user message is required for a desktop operation.",
@@ -981,7 +976,7 @@ fn route(
                         device: device.id,
                         approval: DesktopApproval::default(),
                     },
-                    name: device.name,
+                    name: device.name.clone(),
                 }
             };
             let Some(handler) = handler else {
@@ -1005,10 +1000,7 @@ fn route(
             && input
                 .and_then(|input| input.text(conversations.get(agent).ok()?))
                 .is_some_and(|text| {
-                    desktops
-                        .store
-                        .desktop_devices()
-                        .map_or(true, |devices| !workspace_allowed(text, &devices, function))
+                    !workspace_allowed(text, &desktops.store.desktop_device_snapshot(), function)
                 })
         {
             call.insert(Outcome::refused("Use the requested desktop directly. Ask in Chat if its device or path is ambiguous."));
