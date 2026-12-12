@@ -305,9 +305,9 @@ fn show_card(
             bevy_tasks::AsyncComputeTaskPool::get(),
             &wake,
             async move {
-                task.await.unwrap_or_else(|_| {
-                    Err(refresh::ChangeError::Read("Could not read this Bot Card."))
-                })
+                task.await.unwrap_or(Err(refresh::ChangeError::Read(
+                    "Could not read this Bot Card.",
+                )))
             },
         ));
         return;
