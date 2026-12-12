@@ -27,6 +27,7 @@ async fn notifications_invalidate_fresh_pages_without_reopening_the_session() {
     let args = json!({"query":"", "target":saved["id"], "intent":"discover"});
     let (mut call, result) = search(&mut provider, call, "discover", args.clone()).await;
     assert_eq!(result["candidates"][0]["name"], "old_tool", "{result}");
+    let target = &result["candidates"][0]["target"];
     peer.state.release.notify_one();
     timeout(DEADLINE, peer.state.listed.notified())
         .await
@@ -47,9 +48,35 @@ async fn notifications_invalidate_fresh_pages_without_reopening_the_session() {
         }
         assert!(i < 7, "{local}");
     }
+    for (id, selector, status) in [
+        ("previous", target.clone(), "unindexed"),
+        (
+            "invalid",
+            json!(format!("{}:bad", saved["id"].as_str().unwrap())),
+            "no_match",
+        ),
+    ] {
+        let (next, local) = search(
+            &mut provider,
+            call,
+            id,
+            json!({"query":"", "target":selector, "summaries_only":true}),
+        )
+        .await;
+        assert_eq!(local["status"], status, "{local}");
+        call = next;
+    }
     assert_eq!(traffic(&peer), [1, 1, 0]);
     let (call, result) = search(&mut provider, call, "refresh", args).await;
     assert_eq!(result["candidates"][0]["name"], "change_item", "{result}");
+    let (call, local) = search(
+        &mut provider,
+        call,
+        "missing",
+        json!({"query":"", "target":target, "summaries_only":true}),
+    )
+    .await;
+    assert_eq!(local["status"], "no_match", "{local}");
     assert_eq!(traffic(&peer), [1, 2, 0]);
     chat_reply(call, &mut stream, "Done.").await;
     daemon.stop().await;
