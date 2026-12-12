@@ -1,0 +1,9 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/**
+!apps/agent-daemon/**
+!apps/metheus/src-tauri/Cargo.toml
+!deploy/agent-daemon/haproxy.cfg
+!deploy/agent-daemon/serve.py
+!deploy/agent-daemon/pair-device
