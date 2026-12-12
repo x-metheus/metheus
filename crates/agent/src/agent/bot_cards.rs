@@ -2,6 +2,7 @@
 
 mod content;
 mod functions;
+mod refresh;
 
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult, Touches, validate};
@@ -18,7 +19,8 @@ use uuid::Uuid;
 mod lookup;
 mod measurements;
 
-use super::conversation::ConversationTools;
+use super::conversation::{BotAgent, ConversationTools, TurnDelivery};
+use super::recall::RecallResource;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use metheus_daemon_core::cards::{
     CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version, decisions, forms,
@@ -126,9 +128,12 @@ struct Catalog {
     functions: Map<String, Value>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ShowCard {
+    #[schemars(with = "Option<String>")]
+    card_id: Option<Uuid>,
+    base_revision: Option<u32>,
     components: Vec<ComponentInput>,
     #[schemars(schema_with = "open_object")]
     data: Map<String, Value>,
@@ -145,14 +150,14 @@ struct ShowCard {
     summary: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum SurfaceUpdate {
     Components { components: Vec<ComponentInput> },
     Data { path: String, value: Value },
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentInput {
     id: String,
@@ -190,13 +195,13 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Compose UI from root. Unique IDs. Pair Icons with Text.",
+        "Compose UI from root. Unique IDs. Pair Icons with Text. Refresh via card_id, base_revision, updates, components [], data {}.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
         },
         show_card,
-    );
+    ).add_observer(refresh::stage_refresh);
     app.add_open_tool(
         CARD_COMPONENTS,
         "Look up missing show_card schemas only.",
@@ -254,14 +259,49 @@ fn show_card(
     calls: Query<&CallOf>,
     turns: Query<(&TurnOf, &Turn), Without<TurnOutcome>>,
     access: ReplyAccess,
+    bots: Query<&BotAgent>,
+    deliveries: Query<&TurnDelivery>,
+    (recall, runtime, wake): (Option<Res<RecallResource>>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
     let call = called.call;
     let agent = called.agent;
+    if called.args.card_id.is_some() || called.args.base_revision.is_some() {
+        let scope = calls.get(call).ok().and_then(|&CallOf(entity)| {
+            let (owner, _) = turns.get(entity).ok()?;
+            let &BotAgent(bot_id) = bots.get(agent).ok()?;
+            let from = deliveries
+                .get(entity)
+                .ok()
+                .and_then(TurnDelivery::first_user);
+            (owner.0 == agent).then_some(metheus_daemon_core::recall::RecallScope {
+                bot_id,
+                through: from.map_or(i64::MAX, |user| user.message_id - 1),
+            })
+        });
+        let (Some(scope), Some(recall)) = (scope, recall) else {
+            commands.entity(call).insert(tool_outcome(Err(
+                "Refresh a card in this Conversation only.".into(),
+            )));
+            return;
+        };
+        let task = runtime
+            .0
+            .spawn(called.args.clone().refresh(recall.recall.clone(), scope));
+        commands.entity(call).insert(Running::spawn(
+            bevy_tasks::AsyncComputeTaskPool::get(),
+            &wake,
+            async move {
+                task.await
+                    .unwrap_or_else(|_| Err("Could not read this Bot Card.".into()))
+            },
+        ));
+        return;
+    }
     let card = calls.get(call).ok().and_then(|&CallOf(entity)| {
         let (owner, turn) = turns.get(entity).ok()?;
         (owner.0 == agent && access.allows(agent))
-            .then(|| (entity, turn.index, called.args.build()))
+            .then(|| (entity, turn.index, called.args.build(Uuid::new_v4(), 1)))
     });
     commands.queue(move |world: &mut World| {
         if world.get::<Decision>(call).is_none_or(Decision::is_decided) {
@@ -269,20 +309,38 @@ fn show_card(
         }
         let result = (|| {
             let (turn, index, card) = card.ok_or("Bot Cards need an active Conversation reply.")?;
-            let (card, size) = card?;
-            let previous = world.get::<StagedCardBytes>(turn).map_or(2, |size| size.0);
-            let total = previous + usize::from(previous > 2) + size;
-            if total > MAX_REPLY_CARD_BYTES {
-                return Err("Bot Cards in one reply may total at most 256 KiB.".into());
-            }
-            StagedReply::stage_card(world, agent, index, card)?;
-            world.entity_mut(turn).insert(StagedCardBytes(total));
-            Ok(ToolResult::success("Bot Card staged.".into()))
+            stage(world, turn, agent, index, card?)
         })();
         if let Some(mut decision) = world.get_mut::<Decision>(call) {
             decision.decide(Decider::plugin(SHOW_CARD), tool_outcome(result));
         }
     });
+}
+
+fn stage(
+    world: &mut World,
+    turn: Entity,
+    agent: Entity,
+    index: u64,
+    (card, size): (CardPart, usize),
+) -> Result<ToolResult, String> {
+    let previous = world.get::<StagedCardBytes>(turn).map_or(2, |size| size.0);
+    let replaced = match &card {
+        CardPart::BotCard {
+            id, revision: 2.., ..
+        } => StagedReply::update(world, agent, index, *id).map(serialized_size),
+        _ => None,
+    };
+    let total = match replaced {
+        Some(old) => previous - old + size,
+        None => previous + usize::from(previous > 2) + size,
+    };
+    if total > MAX_REPLY_CARD_BYTES {
+        return Err("Bot Cards in one reply may total at most 256 KiB.".into());
+    }
+    StagedReply::stage_card(world, agent, index, card)?;
+    world.entity_mut(turn).insert(StagedCardBytes(total));
+    Ok(ToolResult::success("Bot Card staged.".into()))
 }
 
 #[derive(Component)]
@@ -294,7 +352,7 @@ fn tool_outcome(result: Result<ToolResult, String>) -> Outcome {
     }))
 }
 impl ShowCard {
-    fn build(&self) -> Result<(CardPart, usize), String> {
+    fn build(&self, id: Uuid, revision: u32) -> Result<(CardPart, usize), String> {
         if self.components.len() > MAX_COMPONENTS {
             return Err(format!(
                 "Use at most {MAX_COMPONENTS} components per Bot Card."
@@ -306,7 +364,6 @@ impl ShowCard {
         for value in self.data.values() {
             check_data_depth(value, 1)?;
         }
-        let id = Uuid::new_v4();
         let mut inputs = HashMap::new();
         let components = Self::batch(&self.components, &mut inputs)?;
         let mut messages = BotCardMessages::new(
@@ -329,11 +386,22 @@ impl ShowCard {
         }
         Self::validate(&messages, &inputs)?;
         decisions::validate(&messages, &self.responses)?;
+        if revision > 1 {
+            // Each revision replays independently. Do not charge old patches against
+            // every subsequent revision's size limit.
+            messages = BotCardMessages::new(
+                id,
+                &CATALOG.protocol_version,
+                &CATALOG.catalog_id,
+                messages.components().to_vec(),
+                messages.data().clone(),
+            );
+        }
         let card = CardPart::BotCard {
             id,
             summary: self.summary.trim().to_owned(),
             catalog_version: catalog_version(),
-            revision: 1,
+            revision,
             responses: self.responses.clone(),
             messages: Box::new(messages),
         };

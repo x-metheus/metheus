@@ -907,18 +907,11 @@ pub async fn run(
                     Ok(answer) => {
                         let committed_duties = duties.as_ref().map(|update| update.duties.clone());
                         let authored_turn = !work.started.is_empty();
-                        let saved = match answer {
-                            Some(answer) => ctx
-                                .store
-                                .commit_reply(bot, turn_id, answer, duties, work)
-                                .await
-                                .map(|(record, id)| (record, Some(id))),
-                            None => ctx
-                                .store
-                                .settle_reply_without_message(bot, turn_id, duties, work)
-                                .await
-                                .map(|record| (record, None)),
-                        };
+                        let history_changed = answer.is_some();
+                        let saved = ctx
+                            .store
+                            .commit_turn(bot, turn_id, answer, duties, work)
+                            .await;
                         match saved {
                             Ok((record, message_id)) => {
                                 let source = reply.zip(message_id);
@@ -929,7 +922,7 @@ pub async fn run(
                                         duties: committed_duties,
                                     };
                                 }
-                                if message_id.is_some() {
+                                if history_changed {
                                     ctx.recall.history_changed();
                                 }
                                 if authored_turn && !stopping && !shutdown.requested() {

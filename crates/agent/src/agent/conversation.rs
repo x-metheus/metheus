@@ -142,6 +142,7 @@ pub(crate) struct TurnDelivery {
     executions: Vec<ActiveExecution>,
     messages: Vec<DeliveredUser>,
     started: usize,
+    only_card_responses: bool,
     source: Option<(
         EffectId,
         UserMessageSource,
@@ -1060,6 +1061,10 @@ fn on_settled(
                 .iter()
                 .map(|user| user.source.message_id),
         );
+        delivery.only_card_responses = delivery.started > 0
+            && delivery.messages[..delivery.started]
+                .iter()
+                .all(|user| !user.authored && !user.continuation);
         let context_refused = incomplete.get(added.entity).is_ok();
         // Keep durable input identity across settlement. Context refusals must
         // never feed the failed live entry into a later, independent Turn.
@@ -1224,6 +1229,7 @@ fn terminal_reply(
     message: &AssistantMessage,
     staged: ReplyParts,
     has_interim: bool,
+    delivery: Option<&TurnDelivery>,
 ) -> Option<Option<Reply>> {
     let failed = message.stop.as_ref().is_some_and(StopReason::is_failure);
     let mut reply = Reply {
@@ -1232,6 +1238,23 @@ fn terminal_reply(
     };
     if reply.is_image_only() {
         reply.text.clear();
+    }
+    if reply.text.trim().is_empty()
+        && !reply.parts.updates.is_empty()
+        && !delivery.is_some_and(|input| input.only_card_responses)
+    {
+        reply.text = reply
+            .parts
+            .updates
+            .iter()
+            .filter_map(|card| match card {
+                metheus_daemon_core::cards::CardPart::BotCard { summary, .. } => {
+                    Some(summary.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
     }
     if !reply.is_empty() {
         Some(Some(reply))
@@ -1285,6 +1308,7 @@ fn finish_turns(world: &mut World) {
                     settled
                         .get::<ReplyTurn>()
                         .is_some_and(ReplyTurn::has_interim_reply),
+                    settled.get::<TurnDelivery>(),
                 ),
                 _ => None,
             };
