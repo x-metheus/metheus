@@ -79,6 +79,18 @@ _Avoid_: desktop daemon, bundled daemon, owned daemon
 
 The directory on the **Agent Daemon** host that serves as the shared root for file operations by all of its **Bots**.
 
+**Bot Computer**
+
+An optional work environment provided by the **Agent Daemon** where **Bots** share installed software, user settings, files, and browser and command-line sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.
+
+**Bot Screen**
+
+The independent graphical desktop of one **Bot** on the **Bot Computer**. The user can watch the **Bot** work in several windows at once or take control of the screen. Input, pop-ups, and takeover on one screen must leave every other **Bot** free to use its own screen.
+
+**Takeover**
+
+The period when the user controls a **Bot Screen** and its **Bot** pauses computer operations and observation across all its tasks. It lasts until the user explicitly hands control back, even if they disconnect.
+
 **Conversation**
 
 The continuous exchange of messages between the user and one **Bot**.
@@ -167,7 +179,7 @@ The token ceilings for a model offered by a provider. The context window limits 
 
 **Target Device**
 
-A device paired with the **Agent Daemon** that the user names in a **Conversation** as the place to carry out an operation.
+A device paired with the **Agent Daemon** that the user names in a **Conversation** as the place to carry out an operation. “This computer” refers to the device that sent the request.
 
 **MCP App Store**
 
