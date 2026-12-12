@@ -312,18 +312,15 @@ impl PrepareMemory<'_, '_> {
         };
         let fixed_before_tools = base + historical_reports;
         let live_budget = input.saturating_sub(fixed_before_tools);
-        let mut live = live_tokens(history);
         let mut visibility = visibility.get_mut(turn_entity).ok();
+        let protected = tool_context::project_schemas(history, past, visibility.as_deref_mut());
+        let mut live = live_tokens(history);
         // Preserve the original request history while an observation or snapshot is pending.
         let compacted = (dispatched_tools && live > live_budget).then(|| {
             let mut projection = history.clone();
-            tool_context::compact(
-                &mut projection,
-                past,
-                live_budget,
-                protected(visibility.as_deref()),
-                |id| sources.committed_message(id).is_some(),
-            );
+            tool_context::compact(&mut projection, past, live_budget, &protected, |id| {
+                sources.committed_message(id).is_some()
+            });
             live = live_tokens(&projection);
             projection
         });
@@ -463,7 +460,7 @@ impl PrepareMemory<'_, '_> {
                     prompt,
                     tools.as_deref(),
                     input,
-                    protected(visibility.as_deref()),
+                    &protected,
                     |id| sources.committed_message(id).is_some(),
                 )
             {
@@ -485,10 +482,6 @@ pub(super) fn definition_tokens(tool: &str) -> u64 {
 
 fn prompt_tokens(prompt: &rig_core::completion::SystemPrompt, tools: Option<&str>) -> u64 {
     request_tokens((Some(&prompt.text()), tools), &[] as &[Arc<Message>], None)
-}
-
-fn protected(visibility: Option<&Visibility>) -> &[rig_core::message::CallId] {
-    visibility.map_or(&[], |state| &state.schemas)
 }
 
 fn fit_tool_context(
@@ -540,33 +533,39 @@ fn fit_subagent_tool_context(
         let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
             serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
         });
-        if let Some(visibility) = visibility.as_deref_mut() {
+        let protected = tool_context::project_schemas(history, past, visibility.as_deref_mut());
+        if tool_context::has_results(&history.messages()[past..]) {
+            Arc::make_mut(request).max_tokens = Some(reserve);
+            if !fit_tool_context(
+                history,
+                past,
+                prompt,
+                tools.as_deref(),
+                limit,
+                &protected,
+                |_| false,
+            ) {
+                refuse_context(
+                    &mut commands,
+                    entity,
+                    turn_entity,
+                    ContextRefusal::AfterTools,
+                );
+                continue;
+            }
+        }
+        // Charge the fitted request. The unabridged history can still contain
+        // several windows of ordinary results even after a successful fit.
+        if let Some(mut visibility) = visibility {
             let fixed = prompt_tokens(prompt, tools.as_deref())
                 + history.messages().iter().map(message_tokens).sum::<u64>();
             visibility.budget(limit, fixed);
         }
-        if !tool_context::has_results(&history.messages()[past..]) {
-            continue;
-        }
-        Arc::make_mut(request).max_tokens = Some(reserve);
-        if !fit_tool_context(
-            history,
-            past,
-            prompt,
-            tools.as_deref(),
-            limit,
-            protected(visibility.as_deref()),
-            |_| false,
-        ) {
-            refuse_context(
-                &mut commands,
-                entity,
-                turn_entity,
-                ContextRefusal::AfterTools,
-            );
-        }
     }
 }
+
+pub(super) const AFTER_TOOLS_CODE: &str = "turn_context_after_tools";
+pub(super) const AFTER_TOOLS: &str = "The Turn exceeded the model context after tool execution. Check completed actions before starting a smaller request.";
 
 fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, refusal: ContextRefusal) {
     let before_tools = matches!(refusal, ContextRefusal::BeforeTools);
@@ -580,12 +579,9 @@ fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, refusal: 
         Outcome::refused(INCOMPLETE_CONTEXT)
     } else {
         use rig_core::error::{ErrorKind, ErrorReport};
-        Outcome(Err(ErrorReport::new(
-            ErrorKind::Denied,
-            "The Turn exceeded the model context after tool execution.",
-        )
-        .refused()
-        .with_code("turn_context_after_tools")))
+        Outcome(Err(ErrorReport::new(ErrorKind::Denied, AFTER_TOOLS)
+            .refused()
+            .with_code(AFTER_TOOLS_CODE)))
     };
     commands.entity(call).try_insert_if_new(outcome);
 }

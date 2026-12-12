@@ -6,7 +6,7 @@ use metheus_daemon_core::execution_scope::ExecutionScope;
 pub(super) use metheus_daemon_core::mcp::search::Directory;
 use metheus_daemon_core::mcp::{
     CALL, ToolSummary,
-    search::{Application, DiscoveryError, Index},
+    search::{Application, DefinitionScope, DiscoveryError, Index},
 };
 use rig_harness::prelude::*;
 use serde_json::{Value, json};
@@ -66,15 +66,18 @@ impl<'a> Entry<'a> {
         uuid::Uuid::try_parse(target).is_ok_and(|id| id == self.app.id || id == self.app.connection)
     }
 
-    pub(super) fn definition(&self, directory: &Directory) -> Option<Value> {
+    pub(super) fn definition(&self, directory: &Directory) -> Option<(Value, DefinitionScope)> {
         let tool = self.tool?;
-        let schema = directory.input_schema(self.app.connection, &tool.name)?;
-        Some(json!({
-            "status":"loaded", "source":"mcp", "target":self.target,
-            "app":self.app.id, "connection":self.app.connection, "tool":tool.name,
-            "inputSchema":schema,
-            "hint":"Use mcp_call with app, connection, tool and arguments matching inputSchema. Pass the account exactly as the user named it."
-        }))
+        let (schema, scope) = directory.selected_schema(self.app.connection, &tool.name)?;
+        Some((
+            json!({
+                "status":"loaded", "source":"mcp", "target":self.target,
+                "app":self.app.id, "connection":self.app.connection, "tool":tool.name,
+                "inputSchema":schema,
+                "hint":"Use mcp_call with app, connection, tool and arguments matching inputSchema. Pass the account exactly as the user named it."
+            }),
+            scope,
+        ))
     }
 
     pub(super) fn describe(&self, result: &mut Value) {

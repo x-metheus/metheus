@@ -33,6 +33,7 @@ pub struct DirectoryEntry {
     /// Targeted discovery also verifies the live account and grant before reuse.
     pub fresh: bool,
     pub(crate) expires: Option<tokio::time::Instant>,
+    pub(crate) selection: Option<search::SelectionScope>,
     pub tools: Option<Vec<ToolSummary>>,
 }
 

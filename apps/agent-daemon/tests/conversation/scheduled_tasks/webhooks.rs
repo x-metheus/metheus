@@ -9,7 +9,7 @@ pub(crate) struct Webhook {
 }
 
 impl Webhook {
-    pub(super) async fn create(
+    pub(crate) async fn create(
         daemon: &Daemon,
         client: &Client,
         bot: &str,

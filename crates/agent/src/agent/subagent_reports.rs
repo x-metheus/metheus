@@ -305,6 +305,11 @@ impl ModelFailure {
                 {
                     (Problem::ScheduledActionBudgetExceeded, false)
                 }
+                _ if error.kind == ErrorKind::Denied
+                    && error.code.as_deref() == Some(super::memory::AFTER_TOOLS_CODE) =>
+                {
+                    (Problem::TurnContextAfterTools, false)
+                }
                 _ => (Problem::ScheduledActionFailed, false),
             };
         let reason = model_failure_reason(error, &action_problem);
@@ -361,6 +366,9 @@ fn scheduled_action_budget_refusals_are_identified_by_code() {
 }
 
 fn model_failure_reason(error: &ErrorReport, problem: &Problem) -> String {
+    if matches!(problem, Problem::TurnContextAfterTools) {
+        return super::memory::AFTER_TOOLS.to_owned();
+    }
     if matches!(problem, Problem::ScheduledActionBudgetExceeded) {
         return BUDGET_EXHAUSTED.to_owned();
     }

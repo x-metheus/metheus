@@ -1,5 +1,7 @@
 //! Explicit discovery against one selected MCP connection through the Conversation.
 
+#[path = "mcp_discovery_context.rs"]
+mod context;
 #[path = "mcp_discovery_lifetime.rs"]
 mod lifetime;
 
