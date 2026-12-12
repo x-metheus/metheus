@@ -8,4 +8,6 @@
 !deploy/agent-daemon/serve.py
 !deploy/agent-daemon/screens.py
 !deploy/agent-daemon/display.py
+!deploy/agent-daemon/browser.py
+!deploy/agent-daemon/browser_view.py
 !deploy/agent-daemon/pair-device

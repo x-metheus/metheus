@@ -12,6 +12,10 @@ import tempfile
 import uuid
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from browser import BrowserView, Chromium
+
+CHROMIUM = Chromium()
 UNAVAILABLE = {"status": "temporarily_unavailable"}
 DISPLAY_HELPER = str(Path(__file__).with_name("display.py"))
 
@@ -29,6 +33,7 @@ class Desktop:
         self.env = dict(os.environ, XDG_RUNTIME_DIR=self.runtime.name, TMPDIR=self.runtime.name,
                         XAUTHORITY=self.runtime.name + "/Xauthority")
         self.services = []
+        self.browser = None
 
     async def launch(self, *args, output=False, stdin=None):
         return await asyncio.create_subprocess_exec(
@@ -78,6 +83,8 @@ class Desktop:
         await self.display("terminal")
 
     async def close(self):
+        if self.browser:
+            await self.browser.close()
         # Disconnect only this display's clients. Independent services on the
         # shared account must not be killed by UID or program name.
         for service in self.services:
@@ -132,6 +139,9 @@ class Screen:
             asyncio.create_task(self.watch(desktop, service))
 
     def status(self, **fields):
+        if self.desktop and self.desktop.browser:
+            view = self.desktop.browser
+            fields['browser'] = 'lost' if view.lost else ('active' if view.pages else 'idle')
         return dict(fields, status="paused" if self.paused else "available",
                     revision=self.revision, screen=self.state)
 
@@ -142,6 +152,8 @@ class Screen:
         if revision == self.revision or (not stopping and not self.paused):
             return UNAVAILABLE
         self.fencing = True
+        if self.desktop and self.desktop.browser:
+            self.desktop.browser.blocked = True
         try:
             async with self.lock:
                 if message["revision"] != self.revision:
@@ -149,14 +161,19 @@ class Screen:
                 self.paused = True
                 self.controlled = False
                 self.revision = revision
-                # All work on this peer is synchronous with the per-Bot lock.
-                # No input helper or observation may survive its release.
                 if not self.desktop:
                     return UNAVAILABLE
                 await self.desktop.display("drain")
+                browser = self.desktop.browser
+                if browser:
+                    browser.blocked = True
+                    await browser.drain(revision)
+                    await self.desktop.display('drain')
                 if any(s.returncode is not None for s in self.desktop.services):
                     await self.close("lost")
                     return UNAVAILABLE
+                if browser:
+                    browser.blocked = False
                 if stopping:
                     self.controlled = True
                     return dict(status="stopped", revision=revision, screen=self.state,
@@ -185,6 +202,8 @@ class Screen:
                 if not self.controlled or not isinstance(text, str) or not text or "\0" in text:
                     return UNAVAILABLE
                 await self.desktop.display("input", text.encode())
+                if self.desktop.browser:
+                    await self.desktop.browser.drain(self.revision)
                 return dict(status="delivered", revision=self.revision)
             if self.paused:
                 # After loss, an explicit open may restore the human's target.
@@ -195,10 +214,20 @@ class Screen:
             if op == "close":
                 await self.close("idle")
                 return self.status()
-            if op not in ("open", "windows") or (op == "windows" and self.state == "lost"):
+            if op not in ("open", "windows", "browser") or (op != "open" and self.state == "lost"):
                 return UNAVAILABLE
             if not self.desktop:
                 await self.open()
+            if op == 'browser' and not self.fencing:
+                if self.desktop.browser and self.desktop.browser.lost:
+                    await self.desktop.browser.close()
+                    self.desktop.browser = None
+                if not self.desktop.browser:
+                    self.desktop.browser = BrowserView(CHROMIUM, self.desktop, str(uuid.UUID(message['bot'])))
+                try:
+                    await self.desktop.browser.open(message.get('url', 'about:blank'))
+                except (OSError, ValueError):
+                    return dict(UNAVAILABLE, browser='unavailable')
             if op == "windows" and not self.fencing:
                 titles = await self.desktop.display("windows")
                 return UNAVAILABLE if self.fencing else self.status(windows=titles)
@@ -230,7 +259,14 @@ async def serve(listener):
             writer.close()
 
     async with await asyncio.start_unix_server(handle, sock=listener) as server:
-        await server.serve_forever()
+        if '--shutdown-on-eof' not in sys.argv:
+            await server.serve_forever()
+        shutdown = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        loop.add_reader(0, shutdown.set)
+        await shutdown.wait()
+        loop.remove_reader(0)
+    await CHROMIUM.shutdown()
 
 
 if __name__ == "__main__":
