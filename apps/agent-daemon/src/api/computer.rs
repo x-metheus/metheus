@@ -14,7 +14,7 @@ use axum::{
     routing::{get, post},
 };
 use futures::StreamExt;
-use metheus_daemon_core::bot_computer::{Action, BotComputerStatus, ControlError};
+use metheus_daemon_core::bot_computer::{Action, BotComputerStatus, ControlError, ControlFeed};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,7 +25,16 @@ use super::{
 
 pub(super) fn routes() -> Router<Daemon> {
     Router::new()
-        .route("/bots/{bot}/computer/control", get(connect).post(change))
+        .route(
+            "/bots/{bot}/computer/control",
+            get(connect)
+                .post(change)
+                .layer(Extension(ControlFeed::Status)),
+        )
+        .route(
+            "/bots/{bot}/computer/controller",
+            get(connect).layer(Extension(ControlFeed::WithFrames)),
+        )
         .route("/bots/{bot}/computer/open", post(open))
         .route("/bots/{bot}/computer/thumbnail", get(thumbnail))
         .route("/bots/{bot}/computer/watch", get(watch))
@@ -86,13 +95,14 @@ async fn watch(
 
 async fn connect(
     State(daemon): State<Daemon>,
+    Extension(feed): Extension<ControlFeed>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     RequestPath(bot): RequestPath<Uuid>,
 ) -> Result<Response, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
-    let Some(events) = daemon.computer.connect(bot, device) else {
+    let Some(events) = daemon.computer.connect_feed(bot, device, feed) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     Ok(Sse::new(events.map(sse_event))
@@ -118,8 +128,8 @@ async fn change(
         return Err(BOT_NOT_FOUND);
     }
     let success = match change.action {
-        Action::Input { .. } => StatusCode::NO_CONTENT,
-        Action::Takeover | Action::Handback => StatusCode::ACCEPTED,
+        Action::Input { .. } | Action::Event { .. } => StatusCode::NO_CONTENT,
+        Action::Takeover | Action::Reopen | Action::Handback => StatusCode::ACCEPTED,
     };
     Ok(
         match daemon

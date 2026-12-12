@@ -21,8 +21,10 @@
 //! including queued input, and install `next_revision`. Probe a paused screen with
 //! `status:paused` and its revision. A `stopped` reply must attest that input and
 //! observation are idle, cleanup (including child automation and held keys) is
-//! complete, and screen ownership and focus are verified. `input` carries text
-//! and requires the stopped revision. Return `delivered` with the same revision.
+//! complete, and screen ownership and focus are verified. `input` carries text or
+//! a bounded keyboard/pointer event. Return `delivered` with the same revision.
+//! `control_frame` returns a full JPEG only for the stopped revision. Ordinary
+//! `frame` and `thumbnail` stay unavailable throughout the pause.
 //! On resume drain human input before replying `available` with the new revision.
 
 mod application;
@@ -30,7 +32,7 @@ pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 mod viewer;
 pub mod work;
-pub use control::{Action, ControlError, Controls};
+pub use control::{Action, ControlError, ControlFeed, Controls};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -91,9 +93,12 @@ struct Reply {
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum State {
-    TemporarilyUnavailable,
+    TemporarilyUnavailable {
+        screen: Option<ScreenState>,
+    },
     Paused {
         revision: Option<Uuid>,
+        screen: Option<ScreenState>,
     },
     Stopped {
         revision: Uuid,
@@ -104,6 +109,10 @@ enum State {
     },
     Delivered {
         revision: Uuid,
+    },
+    ControlFrame {
+        revision: Uuid,
+        jpeg: String,
     },
     Available {
         revision: Uuid,
@@ -258,6 +267,7 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
         Some("controls" | "type_text" | "click") => (10, 1024 * 1024),
         Some("open") => (6, 64 * 1024),
         Some("thumbnail") => (2, 64 * 1024),
+        Some("control_frame") => (2, 1_400_000),
         _ => (1, 64 * 1024),
     };
     tokio::time::timeout(Duration::from_secs(seconds), async {

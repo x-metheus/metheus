@@ -254,6 +254,10 @@ for frame in sys.stdin:
     assert request(a, "probe")["status"] == "paused"
     assert request(a, "windows", paused)["status"] == "paused"
     assert "jpeg" not in request(a, "thumbnail", paused)
+    assert "jpeg" not in request(a, "frame", paused)
+    assert "jpeg" not in request(a, "control_frame", ra)
+    frame = request(a, "control_frame", paused)
+    assert frame["status"] == "control_frame" and frame["revision"] == paused and frame["jpeg"].startswith("/9j/")
     assert "jpeg" in request(b, "thumbnail", rb)
     assert request(a, "input", ra, text="stale")["status"] == "temporarily_unavailable"
     assert request(a, "input", paused, text="echo human > checked")["status"] == "delivered"
@@ -262,6 +266,7 @@ for frame in sys.stdin:
     assert request(b, "windows", rb)["windows"] == ["Terminal"]
     assert request(a, "resume", paused, next_revision=resumed)["revision"] == resumed
     assert request(a, "input", paused, text="stale")["status"] == "temporarily_unavailable"
+    assert "jpeg" not in request(a, "control_frame", resumed)
     if paired_control:
         paired_control()
         run(left, "xdotool", "key", "Return")
@@ -313,7 +318,7 @@ for frame in sys.stdin:
     assert request(b, "close", rb)["screen"] == "idle"
     idle = request(a, "probe")["revision"]
     failed = request(a, "stop", idle, next_revision=str(uuid.uuid4()))
-    assert failed["status"] == "temporarily_unavailable", failed
+    assert failed["status"] == "temporarily_unavailable" and failed["screen"] == "idle", failed
     assert request(a, "probe")["status"] == "paused"
     print("Verified A close, crash, stale observation rejection and restart while B keeps typing")
 
