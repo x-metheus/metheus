@@ -36,7 +36,10 @@ async fn pending(events: &mut ReplyStream) -> Value {
     loop {
         let item = events.until("item").await;
         if item["kind"] == "computer_help" {
-            assert_eq!(item["help"]["reason"], REASON);
+            assert_eq!(
+                item["help"]["reason"],
+                json!({"kind":"request","text":REASON})
+            );
             assert_eq!(item["help"]["status"], "pending");
             return item["help"]["id"].clone();
         }
@@ -44,9 +47,32 @@ async fn pending(events: &mut ReplyStream) -> Value {
 }
 
 async fn assist(control: &Control, request: &Value) -> StatusCode {
-    http_client().post(&control.url).bearer_auth(&control.token).json(&json!({
-        "connection":control.state["connection"], "revision":control.state["revision"], "action":"assist", "request":request
-    })).send().await.unwrap().status()
+    http_client()
+        .post(&control.url)
+        .bearer_auth(&control.token)
+        .json(&json!({
+            "connection":control.state["connection"], "revision":control.state["revision"],
+            "action":"assist", "request":request
+        }))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+pub(crate) async fn complete_linux_verification(daemon: &Daemon, bot: &str, request: &Value) {
+    let token = pair(daemon, &http_client(), "helper").await;
+    let mut control = Control::subscribe(daemon, bot, &token, "controller").await;
+    assert_eq!(control.state["status"], "running");
+    assert_eq!(assist(&control, request).await, StatusCode::ACCEPTED);
+    control.expect("stopping").await;
+    control.expect("controlled").await;
+    let frame = control.events.until("frame").await;
+    assert!(frame["jpeg"].as_str().unwrap().starts_with("/9j/"));
+    assert_eq!(control.change("input").await, StatusCode::NO_CONTENT);
+    assert_eq!(control.change("handback").await, StatusCode::ACCEPTED);
+    control.expect("handing_back").await;
+    control.expect("running").await;
 }
 
 #[tokio::test]

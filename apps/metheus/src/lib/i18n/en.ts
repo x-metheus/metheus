@@ -107,6 +107,8 @@ export const en = {
   "botScreen.takeover": "Take control",
   "botScreen.help.pending": "This step needs your help on the Bot Screen",
   "botScreen.help.cancel": "Cancel work",
+  "botScreen.help.verification": "Complete the verification in the browser.",
+  "botScreen.help.identity_changed": "The signed-in account changed or couldn’t be verified. Check the account in the browser.",
   "botScreen.help.cancelFailed": "Couldn’t confirm cancellation. Check the request before trying again.",
   "botScreen.help.cancelled": "Work cancelled",
   "botScreen.help.stale": "This help request has expired",

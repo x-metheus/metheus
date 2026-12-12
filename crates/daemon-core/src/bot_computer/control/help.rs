@@ -1,6 +1,6 @@
 //! Waiting for a person owns no viewer, control connection or screen lease.
 use super::{BotComputer, ControlError, Controls, ScreenState, Status};
-use crate::store::timeline::{ComputerHelp, HelpStatus};
+use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -56,7 +56,7 @@ impl BotComputer {
         bot: Uuid,
         control: Uuid,
         revision: Uuid,
-        reason: String,
+        reason: HelpReason,
     ) -> HelpStatus {
         let Some(controls) = self.controls() else {
             return HelpStatus::Stale;

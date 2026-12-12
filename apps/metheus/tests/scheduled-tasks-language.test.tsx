@@ -193,7 +193,8 @@ test("Conversation offers localized help without watching and binds each choice 
     const path = new URL(String(url)).pathname;
     if (path === "/health") return Response.json({ service: "metheus-agent-daemon", protocolVersion: 10, instanceId: "412" });
     if (path === `/bots/${botId}`) return Response.json({ bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
-      { kind: "computer_help", position: "1", settled: false, help: { id: request, reason, status: "pending" } },
+      { kind: "computer_help", position: "1", settled: false, help: { id: request, reason: { kind: "request", text: reason }, status: "pending" } },
+      { kind: "computer_help", position: "2", settled: true, help: { id: "earlier", reason: { kind: "verification" }, status: "cancelled" } },
     ] });
     if (path.endsWith("/events")) return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
     if (path.includes("/computer/")) computer.push([path, init?.body ? JSON.parse(String(init.body)) : null]);
@@ -217,6 +218,7 @@ test("Conversation offers localized help without watching and binds each choice 
         expect(button(takeover).disabled).toBe(false);
         expect(button(cancel).disabled).toBe(false);
         if (language === "en") {
+          expect(document.body.textContent).toContain("Complete the verification in the browser.");
           await act(async () => button(takeover).click());
           expect(computer).toEqual([[`/bots/${botId}/computer/controller`, null], [`/bots/${botId}/computer/control`, { action: "assist", connection, revision, request }]]);
           expect(document.querySelector('[role="dialog"]')).not.toBeNull();

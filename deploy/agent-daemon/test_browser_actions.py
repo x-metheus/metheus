@@ -87,7 +87,8 @@ class HeldSite(BrowserSite):
         elif self.path == '/visual':
             self.reply('<canvas>Drawn challenge</canvas>', content_type='text/html')
         elif self.path == '/verify':
-            self.reply('<input autocomplete="one-time-code"><button>Verify</button>', content_type='text/html')
+            self.reply('<title>Verification</title><input autofocus autocomplete="one-time-code" '
+                       'oninput="document.title=`Checked-${this.value}`"><button>Verify</button>', content_type='text/html')
         else:
             super().do_GET()
 BrowserSite = HeldSite
@@ -265,6 +266,8 @@ elif __name__ == '__main__':
             if '--conversation' in sys.argv:
                 from test_work import conversation
                 conversation(fixture.container, 'bot_computer::official::browser::linux_browser_download',
+                             'METHEUS_TEST_BROWSER_SOCKET')
+                conversation(fixture.container, 'bot_computer::official::browser::linux_browser_verification',
                              'METHEUS_TEST_BROWSER_SOCKET')
             else:
                 # Keep the test on the Unix peer. Multiple Docker launches

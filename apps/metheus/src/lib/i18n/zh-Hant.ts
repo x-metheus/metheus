@@ -109,6 +109,8 @@ export const zhHant = {
   "botScreen.takeover": "接管螢幕",
   "botScreen.help.pending": "這個步驟需要你在 Bot 螢幕上協助完成",
   "botScreen.help.cancel": "取消工作",
+  "botScreen.help.verification": "請在瀏覽器中完成驗證。",
+  "botScreen.help.identity_changed": "登入的帳號已變更或無法驗證。請在瀏覽器中確認帳號。",
   "botScreen.help.cancelFailed": "無法確認是否已取消。請先檢查請求狀態再試一次。",
   "botScreen.help.cancelled": "工作已取消",
   "botScreen.help.stale": "此協助請求已失效",

@@ -140,7 +140,7 @@ export type ComponentId = string;
 
 export type ComputerHelp = {
 	id: string,
-	reason: string,
+	reason: HelpReason,
 	status: HelpStatus,
 };
 
@@ -270,6 +270,8 @@ export type Health = {
 	/**  Zero identifies a health response from before protocol negotiation. */
 	protocolVersion: number,
 };
+
+export type HelpReason = { kind: "request"; text: string } | { kind: "verification" } | { kind: "identity_changed" };
 
 export type HelpStatus = "pending" | "waiting_for_handback" | "handed_back" | "cancelled" | "stale";
 

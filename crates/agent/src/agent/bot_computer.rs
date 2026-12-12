@@ -6,7 +6,10 @@ use metheus_daemon_core::{
     approvals::{Check, Proposal, ReviewArguments, Source},
     attachments::Stored,
     bot_computer::BotComputer,
-    store::Store,
+    store::{
+        Store,
+        timeline::{HelpReason, HelpStatus},
+    },
 };
 use rig_core::{
     conversation::Author,
@@ -167,17 +170,26 @@ fn called<T: application::Operation>(
         &wake,
         async move {
             let _abort = abort;
-            Observation {
-                access,
-                result: job.await.unwrap_or(Err(UNAVAILABLE)),
-            }
+            Observation::tool(access, job.await.unwrap_or(Err(UNAVAILABLE)))
         },
     ));
 }
 
-struct Observation {
-    access: Access,
-    result: Result<Observed, &'static str>,
+enum Observation {
+    Tool {
+        access: Access,
+        result: Result<Box<Observed>, &'static str>,
+    },
+    Help(HelpStatus),
+}
+
+impl Observation {
+    fn tool(access: Access, result: Result<Observed, &'static str>) -> Self {
+        Self::Tool {
+            access,
+            result: result.map(Box::new),
+        }
+    }
 }
 
 struct Observed {
@@ -196,35 +208,35 @@ fn observed(
     let Ok((&CallOf(turn), mut done, request)) = calls.get_mut(ready.entity) else {
         return;
     };
-    let observation = &mut done.0;
-    let Ok((mut visibility, mut observations, turn, &TurnOf(agent))) = turns.get_mut(turn) else {
+    let Ok((mut visibility, mut observations, current, &TurnOf(agent))) = turns.get_mut(turn)
+    else {
         return;
     };
-    let outcome = if visibility.computer_access(request.call.function.name.as_str())
-        != Some(observation.access)
+    let (access, result) = match &mut done.0 {
+        Observation::Tool { access, result } => (*access, result),
+        Observation::Help(status) => {
+            visibility.update_computer(None);
+            help::answered(*status, agent, turn, ready.entity, &mut commands);
+            return;
+        }
+    };
+    let outcome = if visibility.computer_access(request.call.function.name.as_str()) != Some(access)
     {
         Outcome::refused(UNAVAILABLE)
-    } else if computer.0.automation_revision(observation.access.bot)
-        != Some(observation.access.control)
-    {
+    } else if computer.0.automation_revision(access.bot) != Some(access.control) {
         visibility.update_computer(None);
         Outcome::refused(INTERRUPTED)
     } else {
-        match &mut observation.result {
+        match result {
             Ok(result) => {
                 if let Some(file) = result.attachment.take() {
                     let stage = |staged: &mut StagedReply| {
-                        staged.attach_computer_file(
-                            turn.index,
-                            file,
-                            computer.0.clone(),
-                            observation.access,
-                        )
+                        staged.attach_computer_file(current.index, file, computer.0.clone(), access)
                     };
                     let attached = if let Ok(mut reply) = staged.get_mut(agent) {
                         stage(&mut reply)
                     } else {
-                        let mut reply = StagedReply::new(turn.index);
+                        let mut reply = StagedReply::new(current.index);
                         let attached = stage(&mut reply);
                         commands.entity(agent).insert(reply);
                         attached
@@ -236,9 +248,7 @@ fn observed(
                         return;
                     }
                 }
-                observations
-                    .0
-                    .push((request.call.id.clone(), observation.access));
+                observations.0.push((request.call.id.clone(), access));
                 ToolResult::success(result.content.clone().into()).into()
             }
             Err(message) => {

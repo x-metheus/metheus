@@ -234,10 +234,7 @@ fn called<A: Operation>(
         &wake,
         async move {
             let _abort = abort;
-            Observation {
-                access,
-                result: job.await.unwrap_or(Err(FAILED)),
-            }
+            Observation::tool(access, job.await.unwrap_or(Err(FAILED)))
         },
     ));
 }

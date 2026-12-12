@@ -34,7 +34,9 @@ export function ComputerHelpPrompt({ botId, scope, help, disabled }: {
     <Item variant="outline">
       <ItemContent>
         <ItemTitle className="line-clamp-none">{translate(locale, `botScreen.help.${help.status}`)}</ItemTitle>
-        <ItemDescription className="line-clamp-none whitespace-pre-wrap wrap-anywhere">{help.reason}</ItemDescription>
+        <ItemDescription className="line-clamp-none whitespace-pre-wrap wrap-anywhere">
+          {help.reason.kind === "request" ? help.reason.text : translate(locale, `botScreen.help.${help.reason.kind}`)}
+        </ItemDescription>
         {help.status === "pending" && failed && <p role="alert">{translate(locale, "botScreen.help.cancelFailed")}</p>}
       </ItemContent>
       {help.status === "pending" && <ItemActions>

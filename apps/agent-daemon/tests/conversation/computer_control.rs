@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 mod application;
 mod browser_control;
-mod help;
+pub(crate) mod help;
 
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
 struct Request(Value, UnixStream, Screens);

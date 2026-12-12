@@ -109,6 +109,8 @@ export const zhHans = {
   "botScreen.takeover": "接管屏幕",
   "botScreen.help.pending": "这一步需要你在 Bot 屏幕上协助完成",
   "botScreen.help.cancel": "取消工作",
+  "botScreen.help.verification": "请在浏览器中完成验证。",
+  "botScreen.help.identity_changed": "登录账号已更改或无法验证。请在浏览器中检查账号。",
   "botScreen.help.cancelFailed": "无法确认是否已取消。请先检查请求状态再重试。",
   "botScreen.help.cancelled": "工作已取消",
   "botScreen.help.stale": "此协助请求已失效",

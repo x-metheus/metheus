@@ -109,6 +109,8 @@ export const ja = {
   "botScreen.takeover": "手動操作に切り替える",
   "botScreen.help.pending": "この手順は Bot の画面で操作してください",
   "botScreen.help.cancel": "作業をキャンセル",
+  "botScreen.help.verification": "ブラウザーで認証を完了してください。",
+  "botScreen.help.identity_changed": "ログイン中のアカウントが変わったか、認証できませんでした。ブラウザーでアカウントを確認してください。",
   "botScreen.help.cancelFailed": "キャンセルを確認できませんでした。リクエストの状態を確認してから再試行してください。",
   "botScreen.help.cancelled": "作業をキャンセルしました",
   "botScreen.help.stale": "このサポート依頼は無効になりました",

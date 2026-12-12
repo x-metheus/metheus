@@ -256,8 +256,17 @@ pub(super) fn save_credential_request(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ComputerHelp {
     pub id: Uuid,
-    pub reason: String,
+    pub reason: HelpReason,
     pub status: HelpStatus,
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HelpReason {
+    Request { text: String },
+    Verification,
+    IdentityChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
