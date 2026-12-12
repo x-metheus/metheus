@@ -117,9 +117,61 @@ impl SurfaceUpdate {
             Self::Data { path, .. } => {
                 let path = if path == "/" { "" } else { path };
                 base.data().pointer(path) != current.data().pointer(path)
+                    || path.match_indices('/').any(|(offset, _)| {
+                        let parent = &path[..offset];
+                        let old = base.data().pointer(parent);
+                        let new = current.data().pointer(parent);
+                        if !old.is_some_and(Value::is_array) && !new.is_some_and(Value::is_array) {
+                            return false;
+                        }
+                        let index = path[offset + 1..].split('/').next().unwrap_or_default();
+                        match (
+                            row_identity(base, parent, index),
+                            row_identity(current, parent, index),
+                        ) {
+                            // A changed unkeyed array cannot prove which row the writer saw.
+                            (None, None) => old != new,
+                            (before, after) => before != after,
+                        }
+                    })
             }
         }
     }
+}
+
+// Array offsets are not identities. Require an unambiguous declaration and
+// unique key at each changed enclosing array, even for a nested scalar patch.
+fn row_identity<'a>(
+    surface: &'a BotCardMessages,
+    path: &str,
+    index: &str,
+) -> Option<(&'a str, &'a str)> {
+    let rows = surface.data().pointer(path)?.as_array()?;
+    let mut keys = surface.components().iter().filter_map(|component| {
+        let binding = match component.component.as_str() {
+            "Table" => &component.property("rows")["@path"],
+            "List" => &component.property("children")["path"],
+            _ => return None,
+        };
+        (binding.as_str()? == path)
+            .then(|| component.property("rowKey").as_str())
+            .flatten()
+    });
+    let field = keys.next()?;
+    if keys.any(|other| field != other) {
+        return None;
+    }
+    let key = rows
+        .get(index.parse::<usize>().ok()?)?
+        .get(field)?
+        .as_str()?;
+    (!key.is_empty()
+        && rows
+            .iter()
+            .filter(|row| row.get(field).and_then(Value::as_str) == Some(key))
+            .count()
+            == 1)
+        .then_some((field, key))
 }
 
 impl Refresh {

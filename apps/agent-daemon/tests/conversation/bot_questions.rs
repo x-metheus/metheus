@@ -925,6 +925,80 @@ fn retry_build(committed: &Value, revision: u32) -> Value {
 }
 
 #[tokio::test]
+async fn stale_array_write_requires_the_same_record_even_when_the_value_matches() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("write/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut builds = optional_builds();
+    for row in builds["data"]["builds"].as_array_mut().unwrap() {
+        row["status"] = json!("failed");
+    }
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "List failed builds").await);
+    provider
+        .next()
+        .await
+        .tools(&[("builds", "show_card", builds.clone())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let card = &committed["cards"][0]["id"];
+    let rows = builds["data"]["builds"].as_array_mut().unwrap();
+    rows.swap(1, 2);
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        1,
+        json!([{"path":"/builds","value":rows}]),
+    )
+    .await;
+    // A stayed in place. B and C exchanged positions but both still say failed.
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        1,
+        json!([{"path":"/builds/0/status","value":"passed"}]),
+    )
+    .await;
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Mark B passed").await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "stale",
+            "show_card",
+            json!({
+                "card_id": card, "base_revision":1, "summary":"B passed",
+                "updates":[{"path":"/builds/1/status","value":"passed"}]
+            }),
+        )])
+        .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "stale", "conflict");
+    call.tools(&[("reread", "recall", json!({"card_id":card}))])
+        .await;
+    let call = provider.next().await;
+    let current = super::card_recall::result(&call, "reread");
+    assert_eq!(current["card"]["revision"], 3);
+    let rows = &current["card"]["messages"][0]["createSurface"]["dataModel"]["builds"];
+    assert_eq!(rows[0]["status"], "passed");
+    assert_eq!(rows[1]["id"], "c");
+    assert_eq!(rows[1]["status"], "failed");
+    call.text("The list moved.").await;
+    call.finish().await;
+    reply.expect("fragment").await;
+    reply.expect("committed").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_restart() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
