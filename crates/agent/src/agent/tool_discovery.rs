@@ -127,12 +127,18 @@ impl Availability<'_, '_> {
 
 fn prepare(
     mut requests: Query<(Entity, &ForAgent, &CallOf, &mut ModelRequest), NewRequest>,
+    agents: Query<&Connection>,
     scopes: super::execution_permissions::ExecutionScopes,
     mut turns: Query<&mut Visibility>,
     tools: Res<ConversationTools>,
     availability: Availability,
 ) {
     for (call, &ForAgent(agent), &CallOf(turn), mut model) in &mut requests {
+        let images = model
+            .connection
+            .as_ref()
+            .or_else(|| agents.get(agent).ok())
+            .is_some_and(|connection| connection.spec.input.image);
         let available = availability.for_call(call);
         let Ok(mut state) = turns.get_mut(turn) else {
             continue;
@@ -142,6 +148,9 @@ fn prepare(
             let Some(native) = tools.find(tool.name.as_str()) else {
                 return false;
             };
+            if native.name == super::bot_computer::SCREENSHOT && !images {
+                return false;
+            }
             state.eligible.push(Definition {
                 native,
                 deferred: native.deferred().then(|| Arc::clone(tool)),
@@ -171,22 +180,24 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
-    pub(super) fn computer_access(&self) -> Option<super::bot_computer::Access> {
-        self.computer.filter(|_| {
-            self.loaded
-                .contains_key(&(Source::Builtin, super::bot_computer::WINDOWS.into()))
+    pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
+        self.computer.filter(|access| {
+            (!super::bot_computer::is_application(name) || access.application)
+                && self.loaded.contains_key(&(Source::Builtin, name.into()))
         })
     }
 
     pub(super) fn update_computer(&mut self, access: Option<super::bot_computer::Access>) {
         let name = super::bot_computer::WINDOWS;
         if self.computer != access {
-            self.reconcile(|tool| tool != name);
+            self.reconcile(|tool| tool != name && !super::bot_computer::is_application(tool));
             self.computer = access;
         }
-        if access.is_none() {
-            self.eligible.retain(|d| d.native.name != name);
-        }
+        self.eligible.retain(|d| {
+            (access.is_some() || d.native.name != name)
+                && (access.is_some_and(|a| a.application)
+                    || !super::bot_computer::is_application(d.native.name))
+        });
     }
 
     fn reconcile(&mut self, available: impl Fn(&str) -> bool) {

@@ -19,6 +19,8 @@
 //! and requires the stopped revision. Return `delivered` with the same revision.
 //! On resume drain human input before replying `available` with the new revision.
 
+mod application;
+pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 pub use control::{Action, ControlError, Controls};
 
@@ -74,6 +76,11 @@ enum State {
     Available {
         revision: Uuid,
         windows: Option<Vec<String>>,
+        #[serde(default)]
+        application: bool,
+        controls: Option<Vec<serde_json::Value>>,
+        screenshot: Option<String>,
+        effect: Option<InputEffect>,
     },
 }
 
@@ -98,7 +105,7 @@ impl BotComputer {
         let request = serde_json::json!({"version": VERSION, "op":"probe", "bot":bot});
         self.request(bot, request)
             .await
-            .map(|(revision, _)| revision)
+            .map(|(revision, ..)| revision)
     }
 
     /// The executor must atomically check the supplied revision before observing the
@@ -110,7 +117,7 @@ impl BotComputer {
     ) -> Result<Vec<String>, BotComputerStatus> {
         let request =
             serde_json::json!({"version":VERSION, "op":"windows", "bot":bot, "revision":revision});
-        let (current, windows) = self.request(bot, request).await?;
+        let (current, windows, _) = self.request(bot, request).await?;
         windows
             .filter(|_| current == revision)
             .ok_or(BotComputerStatus::TemporarilyUnavailable)
@@ -120,7 +127,7 @@ impl BotComputer {
         &self,
         bot: Uuid,
         request: serde_json::Value,
-    ) -> Result<(Uuid, Option<Vec<String>>), BotComputerStatus> {
+    ) -> Result<(Uuid, Option<Vec<String>>, bool), BotComputerStatus> {
         if matches!(self, Self::Unsupported) {
             return Err(BotComputerStatus::Unsupported);
         }
@@ -133,7 +140,12 @@ impl BotComputer {
             .ok_or(BotComputerStatus::Paused)?;
         match reply {
             Some(State::Paused { .. }) => Err(BotComputerStatus::Paused),
-            Some(State::Available { revision, windows }) => Ok((revision, windows)),
+            Some(State::Available {
+                revision,
+                windows,
+                application,
+                ..
+            }) => Ok((revision, windows, application)),
             _ => Err(BotComputerStatus::TemporarilyUnavailable),
         }
     }
@@ -154,14 +166,19 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
     use tokio::net::UnixStream;
 
     // Bound the entire exchange, including connect and partial or unterminated responses.
-    tokio::time::timeout(Duration::from_secs(1), async {
+    let (seconds, limit) = match request["op"].as_str() {
+        Some("screenshot") => (6, 5 * 1024 * 1024),
+        Some("controls" | "type_text" | "click") => (6, 1024 * 1024),
+        _ => (1, 64 * 1024),
+    };
+    tokio::time::timeout(Duration::from_secs(seconds), async {
         let mut stream = UnixStream::connect(socket).await.ok()?;
         stream
             .write_all(format!("{request}\n").as_bytes())
             .await
             .ok()?;
         let mut bytes = Vec::new();
-        BufReader::new(stream.take(64 * 1024))
+        BufReader::new(stream.take(limit))
             .read_until(b'\n', &mut bytes)
             .await
             .ok()?;

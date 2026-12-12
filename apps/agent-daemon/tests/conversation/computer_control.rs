@@ -17,6 +17,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod application;
+
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
 struct Request(Value, UnixStream, Screens);
 
@@ -110,7 +112,9 @@ impl Executor {
                     .or_insert_with(|| json!({"status":"available","revision":Uuid::new_v4()}))
                     .clone();
                 if request.0["op"] == "probe" {
-                    request.reply(current).await;
+                    let mut capabilities = current;
+                    capabilities["application"] = json!(true);
+                    request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);
                     tx.send(request).await.unwrap();

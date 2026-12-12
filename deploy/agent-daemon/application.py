@@ -7,6 +7,7 @@ import sys
 import time
 
 import pyatspi as at
+from gi.repository import GLib
 from Xlib import X, display, protocol
 from Xlib.ext import xtest
 
@@ -130,9 +131,22 @@ def click(window, node, checked):
         event = connection.next_event()
         if event.type == X.ClientMessage and list(event.data[1][:3]) == [ping, stamp, window.id]:
             break
-    node.clear_cache()
-    if node.getState().contains(at.STATE_CHECKED) != checked:
-        return 'verified'
+    if node.getRole() not in (at.ROLE_CHECK_BOX, at.ROLE_TOGGLE_BUTTON):
+        return 'uncertain'
+    # The toolkit publishes accessibility changes asynchronously. Observe
+    # the new state without ever clicking again or replaying the request.
+    deadline = time.monotonic() + 0.4
+    context = GLib.MainContext.default()
+    while time.monotonic() < deadline:
+        context.iteration(False)
+        node.clear_cache()
+        state = node.getState()
+        if state.contains(at.STATE_DEFUNCT):
+            break
+        if state.contains(at.STATE_CHECKED) != checked:
+            return 'verified'
+        if cancelled():
+            break
     return 'uncertain'
 
 
