@@ -82,7 +82,8 @@
     },
     "FunctionCall": {
       "type": "object",
-      "required": ["@call", "args"],
+      "required": ["@call"],
+      "anyOf": [{"required": ["args"]}, {"properties": {"@call": {"const": "@index"}}}],
       "additionalProperties": false,
       "properties": {
         "@call": {"type": "string"},
