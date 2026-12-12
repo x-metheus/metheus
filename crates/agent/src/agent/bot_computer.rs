@@ -30,6 +30,7 @@ use super::{
 };
 
 mod application;
+pub(super) mod browser;
 pub(super) mod help;
 pub(super) mod work;
 pub(super) use application::{CLICK, SCREENSHOT, TYPE_TEXT, is_application};
@@ -37,7 +38,10 @@ pub(super) use application::{CLICK, SCREENSHOT, TYPE_TEXT, is_application};
 pub(super) const WINDOWS: &str = "bot_computer_windows";
 
 pub(super) fn is_computer_tool(name: &str) -> bool {
-    matches!(name, WINDOWS | help::NAME) || is_application(name) || work::operation(name).is_some()
+    matches!(name, WINDOWS | help::NAME)
+        || is_application(name)
+        || browser::contains(name)
+        || work::operation(name).is_some()
 }
 
 #[derive(Resource)]
@@ -49,6 +53,7 @@ pub(super) struct Access {
     pub(super) revision: Uuid,
     pub(super) control: Uuid,
     pub(super) application: bool,
+    pub(super) browser: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -86,6 +91,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
     help::register(app);
     work::install(app);
     application::register(app);
+    browser::register(app);
     Native::shared(
         Loading::Deferred,
         WINDOWS,
@@ -97,7 +103,7 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
 
 const UNAVAILABLE: &str =
     "Bot Computer unavailable or session changed. Do not retry on another computer.";
-const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. Do not retry on another computer.";
+const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. For an uncertain submission, ask before repeating. Do not retry on another computer.";
 const DENIED: &str = "Bot Computer observation refused. Do not retry on another computer.";
 
 #[derive(SystemParam)]

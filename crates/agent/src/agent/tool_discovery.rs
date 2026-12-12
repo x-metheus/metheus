@@ -183,6 +183,7 @@ impl Visibility {
     pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
         self.computer.filter(|access| {
             (!super::bot_computer::is_application(name) || access.application)
+                && (!super::bot_computer::browser::contains(name) || access.browser)
                 && self.loaded.contains_key(&(Source::Builtin, name.into()))
         })
     }
@@ -197,6 +198,8 @@ impl Visibility {
             (access.is_some() || !is_computer_tool(d.native.name))
                 && (access.is_some_and(|a| a.application)
                     || !super::bot_computer::is_application(d.native.name))
+                && (access.is_some_and(|a| a.browser)
+                    || !super::bot_computer::browser::contains(d.native.name))
         });
     }
 
