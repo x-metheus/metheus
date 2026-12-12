@@ -35,9 +35,33 @@ pub(super) fn routes() -> Router<Daemon> {
             "/bots/{bot}/computer/controller",
             get(connect).layer(Extension(ControlFeed::WithFrames)),
         )
+        .route("/bots/{bot}/computer/cancel", post(cancel))
         .route("/bots/{bot}/computer/open", post(open))
         .route("/bots/{bot}/computer/thumbnail", get(thumbnail))
         .route("/bots/{bot}/computer/watch", get(watch))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancel {
+    request: Uuid,
+}
+
+async fn cancel(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+    RequestJson(cancel): RequestJson<Cancel>,
+) -> Result<StatusCode, ApiError> {
+    if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
+        return Err(BOT_NOT_FOUND);
+    }
+    Ok(
+        match daemon.computer.cancel_help(bot, cancel.request).await {
+            Ok(()) => StatusCode::NO_CONTENT,
+            Err(ControlError::Conflict) => StatusCode::CONFLICT,
+            Err(ControlError::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
+        },
+    )
 }
 
 async fn open(
@@ -129,7 +153,9 @@ async fn change(
     }
     let success = match change.action {
         Action::Input { .. } | Action::Event { .. } => StatusCode::NO_CONTENT,
-        Action::Takeover | Action::Reopen | Action::Handback => StatusCode::ACCEPTED,
+        Action::Assist { .. } | Action::Takeover | Action::Reopen | Action::Handback => {
+            StatusCode::ACCEPTED
+        }
     };
     Ok(
         match daemon

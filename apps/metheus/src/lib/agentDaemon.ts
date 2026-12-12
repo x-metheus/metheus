@@ -215,6 +215,7 @@ export type ScreenControl = {
 };
 
 export type ScreenTransition = "takeover" | "reopen" | "handback";
+export type ScreenCommand = ScreenInput | { action: ScreenTransition } | { action: "assist"; request: string };
 export type ScreenInput = { action: "input"; text: string } | { action: "event"; event:
   | { kind: "move"; x: number; y: number }
   | { kind: "button"; x: number; y: number; button: number; pressed: boolean }
@@ -253,8 +254,15 @@ export const agentDaemon = {
     json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope),
   screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
+  async cancelComputerHelp(id: string, helpId: string, signal: AbortSignal, scope: ConnectionScope) {
+    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    const { status } = await request(`${botPath(id)}/computer/cancel`, {
+      method: "POST", signal, body: JSON.stringify({ request: helpId }),
+    }, scope);
+    if (status !== 204) throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  },
   async changeScreenControl(id: string, signal: AbortSignal, scope: ConnectionScope, { connection, revision }: ScreenControl,
-    change: ScreenInput | { action: ScreenTransition }) {
+    change: ScreenCommand) {
     if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
     const { status } = await request(`${botPath(id)}/computer/control`, {
       method: "POST", signal, body: JSON.stringify({ connection, revision, ...change }),

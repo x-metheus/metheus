@@ -27,6 +27,7 @@ import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentM
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
+import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
@@ -79,6 +80,13 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
         const id = `approval-${approval.id}`;
         return <MessageScrollerItem key={id} messageId={id}>
           <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
+        </MessageScrollerItem>;
+      }
+      case "computer_help": {
+        const id = `computer-help-${part.help.id}`;
+        return <MessageScrollerItem key={id} messageId={id}>
+          <ComputerHelpPrompt key={`${bot.id}:${scope.expectedOrigin}:${scope.connectionGeneration}`} botId={bot.id}
+            scope={scope} help={part.help} disabled={connection !== "connected"} />
         </MessageScrollerItem>;
       }
       case "credential_request": {
