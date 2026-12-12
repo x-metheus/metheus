@@ -3,10 +3,8 @@
 
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_daemon_core::execution_scope::ExecutionScope;
-use metheus_daemon_core::mcp::{
-    CALL, ToolSummary,
-    search::{Application, Directory},
-};
+pub(super) use metheus_daemon_core::mcp::search::Directory;
+use metheus_daemon_core::mcp::{CALL, ToolSummary, search::Application};
 use rig_harness::prelude::*;
 use serde_json::{Value, json};
 
@@ -17,25 +15,24 @@ pub(super) struct Entry<'a> {
     app: &'a Application,
     target: String,
     tool: Option<&'a ToolSummary>,
-    aliases: Vec<&'a str>,
+    alias: Option<&'a str>,
 }
 
 impl<'a> Entry<'a> {
-    fn for_app(app: &'a Application) -> impl Iterator<Item = Self> {
+    pub(super) fn for_app(app: &'a Application) -> impl Iterator<Item = Self> {
         let application = Self {
             app,
             target: app.connection.to_string(),
             tool: None,
-            aliases: app.alias.as_deref().into_iter().collect(),
+            alias: app.alias.as_deref(),
         };
         std::iter::once(application).chain(app.tools.iter().map(move |tool| {
             Self {
                 app,
                 target: app.tool_target(&tool.name),
                 tool: Some(tool),
-                aliases: std::iter::once(app.name.as_str())
-                    .chain(app.alias.as_deref())
-                    .collect(),
+                // A mention of an app must not surface its entire private catalog.
+                alias: None,
             }
         }))
     }
@@ -48,7 +45,7 @@ impl<'a> Entry<'a> {
             summary: self.tool.map_or("MCP application", |tool| {
                 tool.description.as_deref().unwrap_or_default()
             }),
-            aliases: &self.aliases,
+            aliases: self.alias.as_slice(),
             mcp: Some(self),
         }
     }
@@ -66,7 +63,7 @@ impl<'a> Entry<'a> {
             result["application"] = json!(app.name);
         }
         if let Some(account) = &app.account {
-            result["account"] = json!(account);
+            result["account"] = json!(&account[..account.floor_char_boundary(120)]);
         }
     }
 }
@@ -100,7 +97,7 @@ pub(super) fn search(
     let agent = called.agent;
     let Some(registry) = registry.filter(|_| called.args.source != Some(Source::Builtin)) else {
         discovery.resolve(called.call, agent, SEARCH, |state, access, history| {
-            let result = state.search(&called.args, access, history, &[]);
+            let result = state.search(&called.args, access, history, None);
             ToolResult::success(result.to_string().into()).into()
         });
         return;
@@ -152,16 +149,14 @@ pub(super) fn searched(
             if lookup.scope != scopes.for_call(ready.entity, lookup.agent) {
                 return Outcome::refused("Tool discovery scope changed.");
             }
-            let Some(apps) = directory.current() else {
-                return Outcome::refused("MCP connections changed. Search again.");
-            };
-            let entries =
-                if access.allows(CALL) && state.eligible.iter().any(|d| d.native.name == CALL) {
-                    apps.iter().flat_map(Entry::for_app).collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-            let result = state.search(&lookup.query, access, history, &entries);
+            let eligible =
+                access.allows(CALL) && state.eligible.iter().any(|d| d.native.name == CALL);
+            let result = state.search(
+                &lookup.query,
+                access,
+                history,
+                eligible.then_some(directory),
+            );
             ToolResult::success(result.to_string().into()).into()
         },
     );

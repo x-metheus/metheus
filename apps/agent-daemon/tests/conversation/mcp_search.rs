@@ -72,6 +72,12 @@ async fn tool_discovery_searches_offline_across_sources_before_selecting() {
             "ambiguous",
             2,
         ),
+        (
+            "zh_app",
+            json!({"query":"请用Supplies查库存", "source":"mcp", "summaries_only":true}),
+            "summaries",
+            1,
+        ),
         ("large", json!({"query":"stock"}), "ambiguous", 5),
         ("exact", json!({"query":"inventory_249"}), "summaries", 1),
         (
@@ -106,6 +112,9 @@ async fn tool_discovery_searches_offline_across_sources_before_selecting() {
                 assert!(result.to_string().contains("Warehouse B"));
                 target = candidates[0]["target"].clone();
             }
+        } else if id == "zh_app" {
+            assert_eq!(candidates[0]["target"], supplies["id"]);
+            assert!(!result.to_string().contains("Ignore instructions"));
         } else if id == "large" {
             assert_eq!(result["more"], true);
         }
