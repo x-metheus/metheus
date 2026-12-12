@@ -189,13 +189,29 @@ async fn credential_requests_sync_across_paired_clients() {
     let _other_conversation = other_chat.events(0).await;
     let mut owner_events = owning_chat.events(0).await;
     let _reply = owning_chat.send("Set up a credential for reports.").await;
+    let mut input = login();
+    input["allowed_hosts"] = json!(["https://API.example.test:443"]);
+    input["fields"] = json!([{"name":"username", "label":"Email", "secret":true}]);
     provider
         .next()
         .await
-        .tools(&[("capture", TOOL, login())])
+        .tools(&[("capture", TOOL, input)])
         .await;
     let pending = request(&mut owner_events, "pending").await;
     let id = &pending["id"];
+    assert_eq!(
+        pending,
+        json!({
+            "id":id, "bot":owning_chat.bot, "status":"pending", "kind":"login",
+            "persistence":"vault", "label":"**Sign in**", "reason":"For reports",
+            "url":"https://accounts.example.test/setup", "suggestedName":"Reports",
+            "allowedHosts":["api.example.test"],
+            "fields":[
+                {"name":"username", "label":"Email", "secret":false},
+                {"name":"password", "label":"Password", "secret":true}
+            ]
+        })
+    );
 
     for sync in [&mut first_sync, &mut second_sync] {
         // The first frame after caught_up is live, even with committed history.
@@ -237,6 +253,7 @@ async fn credential_requests_sync_across_paired_clients() {
         "credential_request_stale"
     );
     let fulfilled = request(&mut owner_events, "fulfilled").await;
+    assert_secret_free(fulfilled.to_string().as_bytes());
     assert_eq!(fulfilled["id"], *id);
     assert_eq!(
         request(&mut first_owner_events, "fulfilled").await,

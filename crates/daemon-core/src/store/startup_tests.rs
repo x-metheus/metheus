@@ -5,9 +5,77 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::Store;
+use super::{Store, vault::CredentialKind};
 use crate::approvals::Reason as ApprovalReason;
+use crate::credential_requests::{Persistence, RequestDraft, RequestedField};
 use crate::{approvals, credential_requests};
+
+fn release_request(id: Uuid, bot: Uuid) -> RequestDraft {
+    RequestDraft {
+        id,
+        bot,
+        kind: CredentialKind::ApiToken,
+        persistence: Persistence::Ephemeral,
+        label: "Release API".into(),
+        reason: "Read release notes".into(),
+        url: None,
+        suggested_name: None,
+        allowed_hosts: Vec::new(),
+        fields: vec![RequestedField {
+            name: "custom".into(),
+            label: "Custom".into(),
+            placeholder: None,
+            requested_public: true,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn requests_without_a_live_scope_stay_vault_only_through_restart() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Release Bot".to_owned()).await.unwrap();
+    let id = Uuid::new_v4();
+    let (response, _waiter) = oneshot::channel();
+    let admission = store
+        .record_credential_request(
+            release_request(id, bot.id),
+            Arc::new(Mutex::new(false)),
+            None,
+            None,
+            response,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(admission, credential_requests::Admission::Started));
+    let pending = store
+        .pending_credential_requests(bot.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut expected = serde_json::to_value(&pending[0]).unwrap();
+    assert_eq!(expected["persistence"], "vault");
+    assert_eq!(expected["vaultOnly"], true);
+    assert_eq!(
+        expected["fields"],
+        json!([
+            {"name":"custom", "label":"Custom", "secret":true},
+            {"name":"token", "label":"Token", "secret":true}
+        ])
+    );
+    drop(store);
+
+    let store = Store::open(file.path()).unwrap();
+    let events = store.events_after(bot.id, 0).await.unwrap();
+    let mut requests = events
+        .iter()
+        .filter(|event| event.name == "credential_request")
+        .map(|event| serde_json::from_str::<Value>(&event.data).unwrap());
+    assert_eq!(requests.next(), Some(expected.clone()));
+    expected["status"] = json!("stale");
+    assert_eq!(requests.next(), Some(expected));
+    assert!(requests.next().is_none());
+}
 
 #[tokio::test]
 async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
@@ -44,20 +112,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     assert!(matches!(
         store
             .record_credential_request(
-                credential_requests::Event {
-                    id: credential,
-                    bot: bot.id,
-                    status: credential_requests::Status::Pending,
-                    request: serde_json::from_value(json!({
-                        "kind": "api_token",
-                        "persistence": "vault",
-                        "label": "Release API",
-                        "reason": "Read release notes",
-                        "fields": [{"name": "token", "label": "Token", "secret": true}],
-                    }))
-                    .unwrap(),
-                    fulfillment: None,
-                },
+                release_request(credential, bot.id),
                 Arc::new(Mutex::new(false)),
                 None,
                 None,

@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use bevy_tasks::AsyncComputeTaskPool;
 use rig_core::tool::{ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
@@ -15,10 +17,11 @@ use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use metheus_daemon_core::credential_requests::{
-    Admission, Answer, Event, Request, RequestValidationError, Status,
+    Admission, Answer, Persistence, RequestDraft, RequestValidationError, RequestedField,
 };
 use metheus_daemon_core::ephemeral_credentials::CredentialScope;
 use metheus_daemon_core::store::Store;
+use metheus_daemon_core::store::vault::CredentialKind;
 
 pub(super) use metheus_daemon_core::activity_problems::CREDENTIAL_REQUEST_UNATTENDED as UNATTENDED;
 pub(super) use metheus_daemon_core::credential_requests::TOOL as NAME;
@@ -41,8 +44,58 @@ pub(super) fn register(app: &mut App) {
     );
 }
 
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RequestArgs {
+    kind: CredentialKind,
+    persistence: Persistence,
+    label: String,
+    reason: String,
+    url: Option<String>,
+    #[serde(alias = "suggestedName")]
+    suggested_name: Option<String>,
+    #[serde(alias = "allowedHosts", default)]
+    allowed_hosts: Vec<String>,
+    fields: Vec<FieldArgs>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FieldArgs {
+    name: String,
+    label: String,
+    placeholder: Option<String>,
+    secret: Option<bool>,
+}
+
+impl RequestArgs {
+    fn into_draft(self, bot: Uuid) -> RequestDraft {
+        RequestDraft {
+            id: Uuid::new_v4(),
+            bot,
+            kind: self.kind,
+            persistence: self.persistence,
+            label: self.label,
+            reason: self.reason,
+            url: self.url,
+            suggested_name: self.suggested_name,
+            allowed_hosts: self.allowed_hosts,
+            fields: self
+                .fields
+                .into_iter()
+                .map(|field| RequestedField {
+                    name: field.name,
+                    label: field.label,
+                    placeholder: field.placeholder,
+                    requested_public: field.secret == Some(false),
+                })
+                .collect(),
+        }
+    }
+}
+
 fn called(
-    called: On<ToolCalled<Request>>,
+    called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     context: Query<&CallOf>,
     (entities, scopes, credential_scopes, mut declined_turns): (
@@ -56,50 +109,29 @@ fn called(
     mut commands: Commands,
 ) {
     let turn = context.get(called.call).ok();
-    let bot = owning_bot(called.agent, &agents);
-    let request = if scopes.for_call(called.call, called.agent).is_some() {
-        Err(refused(
+    if scopes.for_call(called.call, called.agent).is_some() {
+        commands.entity(called.call).insert(Outcome::from(refused(
             UNATTENDED,
             "A Scheduled Task cannot ask for a credential. Ask the user to add or adjust it in Desktop Settings → Credential Vault.",
-        ))
-    } else {
-        called
-            .args
-            .clone()
-            .validate()
-            .map_err(|RequestValidationError(code, message)| refused(code, message))
-    };
-    let mut event = match (bot, request) {
-        (Some(bot), Ok(request)) => Event {
-            id: Uuid::new_v4(),
-            bot,
-            status: Status::Pending,
-            request,
-            fulfillment: None,
-        },
-        (_, Err(result)) => {
-            commands.entity(called.call).insert(Outcome::from(result));
-            return;
-        }
-        (None, Ok(_)) => {
-            commands.entity(called.call).insert(Outcome::refused(
-                "A credential request requires a Bot Conversation.",
-            ));
-            return;
-        }
-    };
-    let scope = credential_scopes.for_capture(called.call, called.agent);
-    if scope.is_none() {
-        event.request.limit_to_vault();
+        )));
+        return;
     }
+    let Some(bot) = owning_bot(called.agent, &agents) else {
+        commands.entity(called.call).insert(Outcome::refused(
+            "A credential request requires a Bot Conversation.",
+        ));
+        return;
+    };
+    let draft = called.args.clone().into_draft(bot);
+    let scope = credential_scopes.for_capture(called.call, called.agent);
     declined_turns.retain(|turn, _| entities.get(*turn).is_ok());
     let declined = turn.map(|turn| declined_turns.entry(turn.0).or_default().clone());
     let store = journal.store.clone();
-    let id = event.id;
+    let id = draft.id;
     let cancelled = Arc::new(Mutex::new(false));
     let work = runtime.0.spawn(wait_for_answer(
         store.clone(),
-        event,
+        draft,
         cancelled.clone(),
         declined,
         scope,
@@ -129,17 +161,20 @@ fn called(
 
 async fn wait_for_answer(
     store: Store,
-    event: Event,
+    draft: RequestDraft,
     cancelled: Arc<Mutex<bool>>,
     declined: Option<Arc<AtomicBool>>,
     scope: Option<CredentialScope>,
 ) -> ToolResult {
     let (send, receive) = oneshot::channel();
     match store
-        .record_credential_request(event, cancelled, declined, scope, send)
+        .record_credential_request(draft, cancelled, declined, scope, send)
         .await
     {
         Ok(Admission::Started) => {}
+        Ok(Admission::Invalid(RequestValidationError(code, message))) => {
+            return refused(code, message);
+        }
         Ok(Admission::Busy) => {
             return refused(
                 "credential_request_pending",

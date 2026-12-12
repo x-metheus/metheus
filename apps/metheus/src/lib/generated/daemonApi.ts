@@ -139,17 +139,7 @@ export type CredentialRequest = {
 	bot: string,
 	status: CredentialRequestStatus,
 	fulfillment?: FulfillmentMetadata,
-} & {
-	kind: CredentialKind,
-	persistence: Persistence,
-	label: string,
-	reason: string,
-	url?: string,
-	suggestedName?: string,
-	allowedHosts: string[],
-	fields: Field[],
-	vaultOnly?: boolean,
-};
+} & Request;
 
 export type CredentialRequestStatus = "pending" | "fulfilled" | "declined" | "stale";
 
@@ -208,7 +198,7 @@ export type Field = {
 	name: string,
 	label: string,
 	placeholder?: string,
-	secret: boolean | null,
+	secret: boolean,
 };
 
 export type FieldContext = {
@@ -461,6 +451,7 @@ export type ReportingMode =
 /**  Publish only findings the task has not reported before. */
 "new_findings";
 
+/**  Validated metadata shared by storage and paired clients. */
 export type Request = {
 	kind: CredentialKind,
 	persistence: Persistence,
