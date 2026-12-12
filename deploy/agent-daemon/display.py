@@ -50,6 +50,17 @@ def held():
 if sys.argv[1] == "terminal":
     while not foreground() or not list(titles()):
         time.sleep(0.01)
+    for mask in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
+        root.grab_key(connection.keysym_to_keycode(ord('b')), X.ControlMask | X.Mod1Mask | mask,
+                      False, X.GrabModeAsync, X.GrabModeAsync)
+    connection.sync()
+    print('ready', flush=True)
+    while True:
+        if connection.next_event().type == X.KeyPress:
+            print('browser', flush=True)
+elif sys.argv[1] == 'browser-unavailable':
+    from tkinter import messagebox
+    messagebox.showerror('Chromium', 'Browser unavailable. Check the container sandbox and profile.')
 elif sys.argv[1] == "drain":
     for event, detail in held():
         xtest.fake_input(connection, event, detail)

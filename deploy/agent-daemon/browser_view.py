@@ -17,6 +17,8 @@ window.add(box)
 bar = Gtk.Box()
 box.pack_start(bar, False, False, 0)
 address = Gtk.Entry(placeholder_text='https://')
+bookmarks = Gtk.Box(no_show_all=True)
+box.pack_start(bookmarks, False, False, 0)
 tabs = Gtk.Notebook(scrollable=True)
 box.pack_end(tabs, True, True, 0)
 pages = {}
@@ -98,11 +100,15 @@ def type_key(page, event, kind):
 
 def key(_, event):
     name = Gdk.keyval_name(event.keyval)
+    if modifiers(event) == 1 and name in '123456789' and bookmarks.get_visible():
+        if len(bookmarks.get_children()) >= int(name):
+            bookmarks.get_children()[int(name) - 1].clicked()
+        return True
     if event.state & Gdk.ModifierType.CONTROL_MASK:
         if name == 'l':
             focus_address()
             return True
-        shortcuts = {'t': 'new', 'w': 'close', 'r': 'reload'}
+        shortcuts = {'t': 'new', 'w': 'close', 'r': 'reload', 'd': 'bookmark', 'B': 'bar'}
         if name in shortcuts:
             send(current(), shortcuts[name])
             return True
@@ -119,6 +125,8 @@ button('←', 'back')
 button('→', 'forward')
 button('Reload', 'reload')
 bar.pack_start(address, True, True, 0)
+button('☆', 'bookmark')
+button('Bookmarks', 'bar')
 button('+', 'new')
 button('Close tab', 'close')
 address.connect('activate', go)
@@ -155,6 +163,31 @@ def choose(page, data):
     dialog.present()
 
 
+def site_dialog(page, data):
+    dialog = page.dialog = Gtk.MessageDialog(transient_for=window, modal=True, title='Site dialog',
+                                             text=data['url'][:128])
+    dialog.format_secondary_text(data['message'])
+    entry = Gtk.Entry(text=data['default'], activates_default=True)
+    if data['type'] == 'prompt':
+        dialog.get_content_area().add(entry)
+    if data['type'] != 'alert':
+        dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+    dialog.add_button('OK', Gtk.ResponseType.ACCEPT)
+    dialog.set_default_response(Gtk.ResponseType.ACCEPT)
+
+    def respond(_, response):
+        send(page, 'dialog', accept=response == Gtk.ResponseType.ACCEPT, text=entry.get_text()[:4000])
+        dialog.destroy()
+        page.dialog = None
+        window.present()
+
+    dialog.connect('response', respond)
+    dialog.show_all()
+    dialog.present()
+    if data['type'] == 'prompt':
+        entry.grab_focus()
+
+
 def permission(page, data):
     if page != current() or page.dialog:
         send(page, 'permission', token=data['token'], allow=False, text='')
@@ -189,7 +222,16 @@ def permission(page, data):
 
 def message(data):
     target, kind = data['target'], data['kind']
-    if kind == 'drain':
+    if kind == 'preferences':
+        for child in bookmarks.get_children():
+            child.destroy()
+        for url in data['bookmarks']:
+            link = Gtk.Button(label=url[:24], tooltip_text=url)
+            link.connect('clicked', lambda _, value=url: send(current(), 'navigate', url=value))
+            bookmarks.add(link)
+            link.show()
+        bookmarks.set_visible(data['show'])
+    elif kind == 'drain':
         # XSync brings queued events into GDK. Reply at idle priority, after
         # GTK has delivered those events to the ordered return stream.
         Gdk.Display.get_default().sync()
@@ -216,11 +258,13 @@ def message(data):
         window.present()
         focus_address()
     elif page := pages.get(target):
-        if kind in ('close', 'dismiss', 'choose') and page.dialog:
+        if kind in ('close', 'dismiss', 'choose', 'dialog') and page.dialog:
             page.dialog.destroy()
             page.dialog = None
         if kind == 'choose':
             choose(page, data)
+        elif kind == 'dialog':
+            site_dialog(page, data)
         elif kind == 'close':
             pages.pop(target)
             tabs.remove_page(tabs.page_num(page))

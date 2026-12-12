@@ -51,9 +51,7 @@ class Desktop:
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
         try:
-            # Concurrent cold desktops can both be populating font caches.
-            # Terminal readiness already runs inside the bounded startup.
-            async with asyncio.timeout(None if op == "terminal" else 0.8):
+            async with asyncio.timeout(0.8):
                 output, _ = await helper.communicate(text)
             if helper.returncode:
                 raise OSError("Cannot query display")
@@ -84,7 +82,10 @@ class Desktop:
         # windows. Starting xterm from its startup hook avoids an unfocused client.
         self.services.append(await self.launch(
             "openbox", "--startup", "xterm -title Terminal -geometry 96x32 -e /bin/bash"))
-        await self.display("terminal")
+        self.shortcuts = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'terminal', output=True)
+        self.services.append(self.shortcuts)
+        if await self.shortcuts.stdout.readline() != b'ready\n':
+            raise OSError('Terminal unavailable')
 
     async def close(self):
         if self.browser:
@@ -105,7 +106,8 @@ class Desktop:
 
 
 class Screen:
-    def __init__(self, pool):
+    def __init__(self, pool, bot):
+        self.bot = bot
         self.pool = pool
         self.lock = asyncio.Lock()
         self.revision = str(uuid.uuid4())
@@ -153,6 +155,32 @@ class Screen:
         self.state = "active"
         for service in desktop.services:
             asyncio.create_task(self.watch(desktop, service))
+        asyncio.create_task(self.shortcuts(desktop))
+
+    async def shortcuts(self, desktop):
+        while await desktop.shortcuts.stdout.readline():
+            revision = self.revision
+            async with self.lock:
+                if self.desktop is not desktop or self.fencing or revision != self.revision:
+                    continue
+                if self.paused and not self.controlled:
+                    continue
+                try:
+                    await self.open_browser('about:blank')
+                except OSError:
+                    if not self.fencing:
+                        await desktop.launch(sys.executable, '-I', DISPLAY_HELPER, 'browser-unavailable')
+                finally:
+                    self.pool.activity(self)
+
+    async def open_browser(self, url):
+        desktop = self.desktop
+        if desktop.browser and desktop.browser.lost:
+            await desktop.browser.close()
+            desktop.browser = None
+        if not desktop.browser:
+            desktop.browser = BrowserView(CHROMIUM, desktop, self.bot, lambda: self.pool.activity(self))
+        await desktop.browser.open(url)
 
     def status(self, **fields):
         if self.desktop and self.desktop.browser:
@@ -268,13 +296,8 @@ class Screen:
                 await self.open()
             try:
                 if op == 'browser' and not self.fencing:
-                    if self.desktop.browser and self.desktop.browser.lost:
-                        await self.desktop.browser.close()
-                        self.desktop.browser = None
-                    if not self.desktop.browser:
-                        self.desktop.browser = BrowserView(CHROMIUM, self.desktop, str(uuid.UUID(message['bot'])))
                     try:
-                        await self.desktop.browser.open(message.get('url', 'about:blank'))
+                        await self.open_browser(message.get('url', 'about:blank'))
                     except (OSError, ValueError):
                         return dict(UNAVAILABLE, browser='unavailable')
                 if op == "windows" and not self.fencing:
@@ -297,7 +320,7 @@ async def serve(listener, *, clock=None):
             if message["version"] != 1 or not isinstance(message["op"], str):
                 return
             if bot not in screens:
-                screens[bot] = Screen(pool)
+                screens[bot] = Screen(pool, bot)
             try:
                 reply = await screens[bot].dispatch(message)
             except (OSError, ValueError):

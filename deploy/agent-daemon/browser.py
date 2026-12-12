@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import socket
 import sys
+import tempfile
 from urllib.parse import urlsplit
 
 
 PROFILE = Path.home() / '.local/share/metheus/chromium'
 VIEW = str(Path(__file__).with_name('browser_view.py'))
 STAGING = PROFILE / 'incoming'
+PREFERENCES = PROFILE.parent / 'browser.json'
 
 # Chromium's permission overrides apply across a browser context, including
 # peer tabs of the same origin. Broker single clipboard requests instead. Never
@@ -57,12 +59,29 @@ class Chromium:
         self.sessions = {}
         self.targets = {}
         self.downloads = {}
+        self.preferences = dict(bookmarks=[], show=False)
+
+    def bookmark(self, url):
+        preferences = dict(self.preferences)
+        if url is None:
+            preferences['show'] = not preferences['show']
+        else:
+            saved = preferences['bookmarks']
+            preferences['bookmarks'] = [item for item in saved if item != url] if url in saved else saved + [url]
+        with tempfile.NamedTemporaryFile(dir=PREFERENCES.parent, delete=False, mode='w') as file:
+            json.dump(preferences, file)
+        os.replace(file.name, PREFERENCES)
+        self.preferences = preferences
+        for view in {page.view for page in self.targets.values()}:
+            view.send(None, 'preferences', **preferences)
 
     async def start(self):
         async with self.lock:
             if self.writer:
                 return
             PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if PREFERENCES.is_file():
+                self.preferences = json.loads(PREFERENCES.read_text())
             local, child = socket.socketpair()
             with child:
                 self.process = await asyncio.create_subprocess_exec(
@@ -182,7 +201,8 @@ class Chromium:
                 elif message['method'] == 'Target.targetInfoChanged':
                     info = params['targetInfo']
                     if tab := self.targets.get(info['targetId']):
-                        tab.view.send(tab.target, 'info', url=info['url'])
+                        tab.url = info['url']
+                        tab.view.send(tab.target, 'info', url=tab.url)
                 elif message['method'] == 'Target.targetDestroyed':
                     if closed := self.targets.get(params['targetId']):
                         closed.detach()
@@ -205,8 +225,10 @@ class Page:
     def __init__(self, view, target):
         self.view = view
         self.target = target
+        self.url = 'about:blank'
         self.session = None
         self.chooser = None
+        self.dialog = False
         self.held = {}
         self.frames = {target}
         self.context = None
@@ -279,6 +301,13 @@ class Page:
                            op=request['op'], text=request['text'][:8000])
         elif method == 'Runtime.bindingCalled' and params['name'] == 'reportTitle':
             self.view.send(self.target, 'title', title=params['payload'])
+        elif method == 'Page.javascriptDialogOpening':
+            self.dialog = True
+            self.view.send(self.target, 'dialog', url=params['url'], type=params['type'],
+                           message=params['message'][:1024], default=params.get('defaultPrompt', '')[:1024])
+        elif method == 'Page.javascriptDialogClosed':
+            self.dialog = False
+            self.view.send(self.target, 'dismiss')
         elif method == 'Page.fileChooserOpened' and 'backendNodeId' in params:
             self.chooser = params['backendNodeId']
             self.view.send(self.target, 'choose', node=self.chooser, multiple=params['mode'] == 'selectMultiple')
@@ -299,7 +328,8 @@ class Page:
 
 
 class BrowserView:
-    def __init__(self, chrome, desktop, bot):
+    def __init__(self, chrome, desktop, bot, activity):
+        self.activity = activity
         self.bot = bot
         self.chrome = chrome
         self.desktop = desktop
@@ -341,6 +371,7 @@ class BrowserView:
                     start_new_session=True)
             reader, self.writer = await asyncio.open_connection(sock=local)
             self.receiver = asyncio.create_task(self.receive(reader))
+            self.send(None, 'preferences', **self.chrome.preferences)
         target = (await self.chrome.call('Target.createTarget', url='about:blank', newWindow=True))['targetId']
         page = Page(self, target)
         await page.attach()
@@ -361,6 +392,7 @@ class BrowserView:
                     continue
                 page = self.pages.get(message['target'])
                 if page and not self.blocked:
+                    self.activity()
                     try:
                         await self.action(page, message)
                     except (OSError, ValueError) as error:
@@ -396,6 +428,13 @@ class BrowserView:
             await self.chrome.call('Target.closeTarget', targetId=page.target)
         elif kind == 'new':
             await self.open('about:blank')
+        elif kind == 'bookmark':
+            self.check_url(page.url)
+            self.chrome.bookmark(page.url)
+        elif kind == 'bar':
+            self.chrome.bookmark(None)
+        elif kind == 'dialog' and page.dialog:
+            await page.call('Page.handleJavaScriptDialog', accept=message['accept'], promptText=message['text'])
         elif kind == 'files' and page.chooser is not None and message['node'] == page.chooser:
             node, page.chooser = page.chooser, None
             files = [Path(path).resolve(strict=True) for path in message['files']]
