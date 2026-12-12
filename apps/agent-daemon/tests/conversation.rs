@@ -772,6 +772,22 @@ async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() 
 
     let status = recall_status(&client, &daemon, "unavailable").await;
     assert_eq!(status["reason"], "model_missing");
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot_id(&bot), "What did we discuss?")
+            .await,
+    );
+    let call = provider.next().await;
+    let call = tool_discovery_search::load_native(&mut provider, call, "recall").await;
+    call.tools(&[("history", "recall", json!({"query":"greeting"}))])
+        .await;
+    let call = provider.next().await;
+    assert!(
+        call.last_message()
+            .to_string()
+            .contains("Recall model is unavailable")
+    );
+    chat_reply(call, &mut stream, "We exchanged greetings.").await;
     daemon.stop().await;
 }
 
