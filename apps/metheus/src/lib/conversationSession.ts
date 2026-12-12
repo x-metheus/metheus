@@ -62,7 +62,6 @@ const timelinePageSize = 30;
 
 type ConversationTimelinePart =
   | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
-  | { kind: "response-work"; work: AgentWork }
   | { kind: "approval"; approval: BotApproval }
   | { kind: "credential_request"; request: CredentialRequest };
 
@@ -94,8 +93,8 @@ export interface ConversationFeed {
   attachments: DraftAttachment[];
   failure: "" | DisplayProblem;
   submitting: boolean;
-  cardSubmission?: { request: CardResponseRequest; submitting: boolean };
-  cardResponseFeedback?: CardResponseFeedback;
+  cardSubmissions: Map<string, { request: CardResponseRequest; submitting: boolean }>;
+  cardResponseFeedback: Map<string, CardResponseFeedback>;
   version: number;
   listeners: Set<() => void>;
 }
@@ -127,6 +126,8 @@ export function createConversationFeed(): ConversationFeed {
     messages: new Map(),
     placements: new Map(),
     cardOutcomes: new Map(),
+    cardSubmissions: new Map(),
+    cardResponseFeedback: new Map(),
     work: new Map(),
     approvals: new Map(),
     credentialRequests: new Map(),
@@ -161,8 +162,16 @@ function notifyConversationFeed(feed: ConversationFeed): void {
 
 function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage): void {
   if (message.role !== "user") return;
-  if (feed.cardSubmission && message.id > feed.cardSubmission.request.card.messageId) delete feed.cardSubmission;
-  if (feed.cardResponseFeedback && message.id > feed.cardResponseFeedback.input.card.messageId) delete feed.cardResponseFeedback;
+  const answered = message.cardResponse?.card;
+  const closes = (card: CardResponseInput["card"]) => answered
+    ? answered.messageId === card.messageId && answered.cardId === card.cardId
+    : message.id > card.messageId;
+  for (const [id, { request }] of feed.cardSubmissions) {
+    if (closes(request.card)) feed.cardSubmissions.delete(id);
+  }
+  for (const [id, { input }] of feed.cardResponseFeedback) {
+    if (closes(input.card)) feed.cardResponseFeedback.delete(id);
+  }
 }
 
 /** Merge a paired-client update and report whether the request is still pending. */
@@ -326,10 +335,14 @@ function placeTimelineItem(
       const id = item.message.id;
       feed.messages.set(id, item.message);
       if (item.work) feed.work.set(id, item.work);
-      // Events and cached pages from protocol 4 carry question states under `questions`.
-      const { questions } = item as typeof item & { questions?: CardState[] };
-      const states = item.cardStates ?? questions;
-      if (states) feed.cardOutcomes.set(id, states);
+      if (item.cardStates) {
+        feed.cardOutcomes.set(id, item.cardStates);
+        for (const { cardId, outcome } of item.cardStates) {
+          if (outcome === "pending") continue;
+          feed.cardSubmissions.delete(cardId);
+          feed.cardResponseFeedback.delete(cardId);
+        }
+      }
       reconcileCardSubmission(feed, item.message);
       break;
     }
@@ -433,28 +446,28 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
   }
 
   const messages = selectOrderedMessages(feed);
-  const nextUser = messages.filter(message => message.role === "user");
-  let userIndex = 0;
+  const answers = new Map<string, NonNullable<AgentMessage["cardResponse"]>>();
+  let latestText = 0;
+  for (const message of messages) {
+    if (message.cardResponse) answers.set(message.cardResponse.card.cardId, message.cardResponse);
+    else if (message.role === "user") latestText = message.id;
+  }
   for (const message of messages) {
     const work = feed.work.get(message.id);
     const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
-    if (message.cardResponse) {
-      if (work && getWorkNoticeProblem(work)) add(message.id, { kind: "response-work", work }, pendingWork);
-      continue;
-    }
-    while (nextUser[userIndex] && nextUser[userIndex]!.id <= message.id) userIndex++;
-    const following = nextUser[userIndex];
     const saved = feed.cardOutcomes.get(message.id);
     const cards = message.cards?.map((card): ConversationCard => {
       const savedOutcome = saved?.find(state => state.cardId === card.id)?.outcome;
-      const response = following?.cardResponse;
-      const answered = response?.card.messageId === message.id && response.card.cardId === card.id ? response : undefined;
-      let outcome = savedOutcome ?? answered ?? (isInteractiveCard(card) ? "pending" : undefined);
-      if (outcome === "pending" && following) outcome = answered ?? "skipped";
+      const response = answers.get(card.id);
+      const answered = response?.card.messageId === message.id ? response : undefined;
+      let outcome = answered ?? savedOutcome ?? (isInteractiveCard(card) ? "pending" : undefined);
+      if (outcome === "pending" && latestText > message.id) outcome = "skipped";
       return { card, messageId: message.id, outcome };
     });
-    add(message.id, cards?.length ? { kind: "message", message, cards } : { kind: "message", message },
-      pendingWork || Boolean(cards?.some(card => card.outcome === "pending")));
+    const visibleCards = area === "page" ? cards : cards?.filter(({ card, outcome }) =>
+      outcome === "pending" && (card.kind !== "question" || card.blocking));
+    add(message.id, visibleCards?.length ? { kind: "message", message, cards: visibleCards } : { kind: "message", message },
+      pendingWork || Boolean(visibleCards?.length));
   }
   for (const approval of feed.approvals.values()) {
     add(approval.id, { kind: "approval", approval }, approval.status === "pending");
@@ -474,37 +487,38 @@ export async function submitCardResponse(
   submit: (request: CardResponseRequest) => Promise<AgentMessage>,
 ): Promise<void> {
   const { card } = input;
-  const previous = feed.cardSubmission;
-  if (previous && (previous.submitting || previous.request.card.cardId !== card.cardId ||
+  const previous = feed.cardSubmissions.get(card.cardId);
+  if (previous && (previous.submitting ||
     previous.request.card.messageId !== card.messageId ||
     JSON.stringify(previous.request.answers ?? previous.request.selection ?? previous.request.action) !==
       JSON.stringify(input.answers ?? input.selection ?? input.action))) return;
   for (const message of feed.messages.values()) {
-    if (message.role === "user" && message.id > card.messageId) return;
+    if (message.role === "user" && message.id > card.messageId &&
+      (!message.cardResponse || message.cardResponse.card.cardId === card.cardId)) return;
   }
 
   const attempt = { request: previous?.request ?? { ...input, requestId: crypto.randomUUID() }, submitting: true };
-  feed.cardSubmission = attempt;
-  delete feed.cardResponseFeedback;
+  feed.cardSubmissions.set(card.cardId, attempt);
+  feed.cardResponseFeedback.delete(card.cardId);
   notifyConversationFeed(feed);
   try {
     const message = await submit(attempt.request);
     if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
     reconcileCardSubmission(feed, message);
   } catch (error) {
-    if (feed.cardSubmission !== attempt) return;
+    if (feed.cardSubmissions.get(card.cardId) !== attempt) return;
     if (isTerminalDaemonError(error)) {
-      delete feed.cardSubmission;
+      feed.cardSubmissions.delete(card.cardId);
     } else if (error instanceof DaemonError && (error.code === "provider_unconfigured" ||
       error.code === "shell_daemon_certificate_untrusted" || error.code === "desktop_connection_changed" ||
       (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408))) {
-      delete feed.cardSubmission;
-      feed.cardResponseFeedback = { input, problem: error.problem };
+      feed.cardSubmissions.delete(card.cardId);
+      feed.cardResponseFeedback.set(card.cardId, { input, problem: error.problem });
     } else {
       attempt.submitting = false;
       const problem = error instanceof DaemonError && error.code !== "shell_daemon_unreachable"
         && error.code !== "shell_daemon_response_invalid" ? error.problem : { code: "desktop_card_response_unconfirmed" } as const;
-      feed.cardResponseFeedback = { input, problem };
+      feed.cardResponseFeedback.set(card.cardId, { input, problem });
     }
   } finally {
     notifyConversationFeed(feed);
@@ -620,7 +634,6 @@ export function useConversationSession(
   }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount]);
 
   const reloadConversation = useCallback(() => {
-    delete feed.cardResponseFeedback;
     setConnection("connecting");
     setReloadCount(count => count + 1);
   }, [feed]);
@@ -732,7 +745,7 @@ export function useConversationSession(
     connection,
     connectionProblem,
     submitting: feed.submitting,
-    cardSubmission: feed.cardSubmission,
+    cardSubmissions: feed.cardSubmissions,
     cardResponseFeedback: feed.cardResponseFeedback,
     reloadConversation,
     hasHistory: feed.bot !== undefined,

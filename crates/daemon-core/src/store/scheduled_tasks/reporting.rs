@@ -39,7 +39,7 @@ impl Published {
         mut reply: Reply,
     ) -> Self {
         if reply.text.trim().is_empty() && !reply.parts.cards.is_empty() {
-            let action = if reply.parts.has_interactive_card() {
+            let action = if reply.parts.has_blocking_card() {
                 "asked for user input"
             } else {
                 "published Bot Cards"

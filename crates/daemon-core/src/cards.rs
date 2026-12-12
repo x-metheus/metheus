@@ -47,6 +47,7 @@ pub(crate) fn catalog_version() -> u32 {
 pub enum CardPart {
     Question {
         id: Uuid,
+        blocking: bool,
         #[serde(flatten)]
         form: QuestionForm,
     },
@@ -81,6 +82,13 @@ impl CardPart {
         summary
             .into_iter()
             .chain(questions.iter().map(|question| question.prompt.as_str()))
+    }
+
+    pub(crate) fn is_blocking(&self) -> bool {
+        match self {
+            Self::Question { blocking, .. } => *blocking,
+            Self::BotCard { .. } => self.is_interactive(),
+        }
     }
 
     pub fn is_interactive(&self) -> bool {
