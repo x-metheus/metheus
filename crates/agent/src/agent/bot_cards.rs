@@ -100,14 +100,16 @@ struct Catalog {
 struct ShowCard {
     components: Vec<ComponentInput>,
     data: Map<String, Value>,
-    /// Optional ordered replacements by component ID or data updates by JSON Pointer.
+    // Avoid repeating the component schema and enum in every model request.
+    // Serde still checks each update against SurfaceUpdate before staging.
+    /// Ordered {components} or {path, value} changes.
     #[serde(default)]
+    #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// One sentence describing what the card shows.
     summary: String,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum SurfaceUpdate {
     Components { components: Vec<ComponentInput> },
@@ -117,7 +119,6 @@ enum SurfaceUpdate {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentInput {
-    /// Unique component ID. Use `root` for the card's entry point.
     id: String,
     #[schemars(schema_with = "component_names")]
     component: String,
@@ -133,7 +134,6 @@ fn component_names(_: &mut schemars::SchemaGenerator) -> Schema {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ComponentReference {
-    /// Component names to look up.
     components: Vec<String>,
 }
 
@@ -144,7 +144,7 @@ pub(super) fn register(app: &mut App) {
         .extend([SHOW_CARD, CARD_COMPONENTS]);
     app.add_open_tool(
         SHOW_CARD,
-        "Stage a Bot Card with a 'root' component. See card_components. Pair Icons with Text.",
+        "Compose UI with unique IDs, starting at root. Pair Icons with Text.",
         // Card staging is serialized on the Turn and needs no host write lock.
         ToolOptions {
             footprint: Some(Touches::Independent),
@@ -153,7 +153,7 @@ pub(super) fn register(app: &mut App) {
     );
     app.add_open_tool(
         CARD_COMPONENTS,
-        "Look up Bot Card schemas, examples, and display functions.",
+        "Get UI schemas, examples and functions.",
         ToolOptions {
             footprint: Some(Touches::Reads(Scope::Anything)),
         },
