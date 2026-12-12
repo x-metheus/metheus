@@ -4,6 +4,7 @@ import {
   setDesktopProtocol, setWatchedConnection,
 } from "./daemonIpc.ts";
 import { commands, events, type BootstrapState, type ConnectionScope, type PairingDecision, type PairingRequest, type PendingPairingInfo } from "./generated/bindings.ts";
+import { removeCardDrafts } from "./botCardDrafts.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
@@ -37,6 +38,7 @@ function publishSnapshot(bootstrap: BootstrapState, cacheReset?: Promise<void>, 
 }
 
 export function initializeConnection(bootstrap: BootstrapState, cacheReset?: Promise<void>): void {
+  removeCardDrafts(origin => origin !== bootstrap.baseUrl, bootstrap.connectionGeneration);
   publishSnapshot(bootstrap, cacheReset);
 }
 
@@ -53,6 +55,7 @@ function applyConnectionSnapshot(bootstrap: BootstrapState): void {
     return;
   }
   if (BigInt(bootstrap.connectionGeneration) < BigInt(previous.connectionGeneration)) return;
+  removeCardDrafts(() => true);
   const cacheReset = previous.paired
     ? (previous.cacheReset ?? Promise.resolve()).then(() => desktopTimelineCache.remove(previous.serviceUrl)).catch(error => {
       console.warn("Could not remove cached Conversations for the daemon.", error);

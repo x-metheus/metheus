@@ -96,7 +96,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           }}>
             {part.cards?.map(({ card, messageId, outcome, decisions }) => {
               const controls = { reload: session.reloadConversation, respond: session.respondToCard };
-              if (card.kind !== "question") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome}
+              if (card.kind !== "question") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} scope={scope} botId={bot.id}
                 decisions={decisions} disabled={session.composerDisabled}
                 reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
               const submission = session.cardSubmissions.get(card.id);

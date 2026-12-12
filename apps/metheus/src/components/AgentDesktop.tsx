@@ -29,6 +29,7 @@ import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDa
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { removeCardDrafts } from "../lib/botCardDrafts.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
@@ -229,7 +230,9 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const { expectedOrigin: baseUrl } = scope;
   const bots = useQuery(daemonQueries.bots(scope, current => {
     if (cacheAvailable && isCurrentConnection(scope)) {
-      void desktopTimelineCache.removeMissingBots(baseUrl, new Set(current.map(({ id }) => id)), () => isCurrentConnection(scope)).catch(error => {
+      const ids = new Set(current.map(({ id }) => id));
+      removeCardDrafts((origin, id) => origin === baseUrl && !ids.has(id));
+      void desktopTimelineCache.removeMissingBots(baseUrl, ids, () => isCurrentConnection(scope)).catch(error => {
         console.warn("Could not remove cached Conversations for missing Bots.", error);
       });
     }
@@ -328,6 +331,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     setMissingBot(problem);
     feeds.delete(id);
     if (cacheAvailable && isCurrentConnection(scope)) {
+      removeCardDrafts((origin, botId) => origin === baseUrl && botId === id);
       void desktopTimelineCache.remove(baseUrl, id).catch(error => {
         console.warn("Could not remove the Bot's cached Conversation.", error);
       });

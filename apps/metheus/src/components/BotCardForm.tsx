@@ -13,6 +13,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 
 type FormState = {
+  conflicts: ReadonlySet<string>;
   data: Record<string, unknown>;
   value: (id: string, itemKey?: string) => BotCardValue | undefined;
   setValue: (id: string, itemKey: string | undefined, value: BotCardValue) => void;
