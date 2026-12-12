@@ -63,7 +63,7 @@ async fn loads_only_one_of_fifty_schemas_then_calls_with_live_checks() {
         assert_eq!(body.matches("private-schema-27").count(), schemas);
         assert_eq!(call.body["tools"], initial);
         assert!(!initial.to_string().contains("inventory_"));
-        assert_eq!(traffic(&unrelated), [0; 3]);
+        assert_eq!(unrelated.state.requests.load(Ordering::SeqCst), 0);
     };
     check(&first, 0);
     let (next, result) = search(
@@ -83,8 +83,13 @@ async fn loads_only_one_of_fifty_schemas_then_calls_with_live_checks() {
     assert!(result["hint"].as_str().unwrap().contains("mcp_call"));
     assert_eq!(traffic(&peer), [1, 1, 0]);
     check(&next, 1);
-    next.tools(&[("invoke", "mcp_call", args(&saved, "inventory_27", "bolts"))])
-        .await;
+    next.tools(&[(
+        "invoke",
+        "mcp_call",
+        json!({"app":result["app"], "connection":result["connection"], "tool":result["tool"],
+            "account":"Warehouse A", "arguments":{"item":"bolts"}}),
+    )])
+    .await;
     let done = provider.next().await;
     check(&done, 1);
     assert!(latest_result(&done).contains("fixture done"));
