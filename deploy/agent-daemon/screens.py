@@ -14,7 +14,7 @@ import uuid
 # Isolated mode (-I) excludes even the image's read-only script directory.
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from browser import BrowserView, Chromium
+from browser import BrowserView, Chromium, foreign_download
 import browser_actions
 from lifecycle import ScreenPool
 
@@ -202,6 +202,8 @@ class Screen:
         self.cleanup_uncertain = False
 
     async def work(self, message):
+        if 'path' in message and foreign_download(self.bot, Path(message['path'])):
+            return UNAVAILABLE
         async with self.lock:
             if self.fencing or self.paused or message['revision'] != self.revision:
                 return UNAVAILABLE

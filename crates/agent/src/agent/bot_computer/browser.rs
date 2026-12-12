@@ -65,14 +65,18 @@ struct Click {
 #[serde(deny_unknown_fields)]
 struct Download {
     #[serde(flatten)]
-    link: Click,
+    read: Read,
+    /// One-use link handle from the latest read.
+    element: String,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Fill {
     #[serde(flatten)]
-    field: Click,
+    read: Read,
+    /// One-use text field handle from the latest read.
+    element: String,
     text: String,
 }
 
@@ -80,7 +84,9 @@ struct Fill {
 #[serde(deny_unknown_fields)]
 struct Upload {
     #[serde(flatten)]
-    field: Click,
+    read: Read,
+    /// One-use file input handle from the latest read.
+    element: String,
     path: String,
 }
 
@@ -186,8 +192,8 @@ impl Operation for Download {
     const NAME: &'static str = DOWNLOAD;
     fn prepare(self, _: Uuid) -> Option<Action> {
         Some(Action::WebDownload {
-            document: self.link.read.document()?,
-            element: self.link.element.parse().ok()?,
+            document: self.read.document()?,
+            element: self.element.parse().ok()?,
         })
     }
 }
@@ -195,8 +201,8 @@ impl Operation for Fill {
     const NAME: &'static str = FILL;
     fn prepare(self, _: Uuid) -> Option<Action> {
         (self.text.len() <= 4096).then_some(Action::WebFill {
-            document: self.field.read.document()?,
-            element: self.field.element.parse().ok()?,
+            document: self.read.document()?,
+            element: self.element.parse().ok()?,
             text: self.text,
         })
     }
@@ -205,8 +211,8 @@ impl Operation for Upload {
     const NAME: &'static str = UPLOAD;
     fn prepare(self, bot: Uuid) -> Option<Action> {
         owned_download(bot, &self.path).then_some(Action::WebUpload {
-            document: self.field.read.document()?,
-            element: self.field.element.parse().ok()?,
+            document: self.read.document()?,
+            element: self.element.parse().ok()?,
             path: self.path,
         })
     }

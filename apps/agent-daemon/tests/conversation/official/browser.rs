@@ -187,7 +187,7 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut events = daemon.events(&client, id, 0).await;
-    let _stream = daemon.send(&client, id, "Download report.txt in the Bot Computer browser for demo, read the file and attach it here.").await;
+    let _stream = daemon.send(&client, id, "On the Bot Computer, download report.txt in Chromium for demo, read report.txt and attach report.txt here.").await;
     let url = "http://127.0.0.1:8703/report";
     let mut page = json!(Uuid::new_v4());
     let mut element = json!(Uuid::new_v4());
@@ -244,7 +244,10 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
             )
             .await;
         } else {
-            decide(&daemon, id, &mut events, name, "approve").await;
+            tokio::select! {
+                _ = decide(&daemon, id, &mut events, name, "approve") => (),
+                response = provider.next() => panic!("{name} continued without its approval: {}", response.last_message()),
+            }
         }
         call = provider.next().await;
         let result = latest_result(&call);

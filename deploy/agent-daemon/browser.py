@@ -38,6 +38,19 @@ if (self === top && isSecureContext && navigator.clipboard) {
 '''
 
 
+def foreign_download(bot, path):
+    # Ordinary home files are shared. The UUID directories created by the
+    # download broker belong to their respective Bots.
+    parts = path.parts
+    if len(parts) < 2 or parts[0] != 'Downloads':
+        return False
+    try:
+        owner = str(uuid.UUID(parts[1]))
+    except ValueError:
+        return False
+    return owner != bot
+
+
 def launch(fd):
     # A connected socket pair cannot be reopened via /proc/<pid>/fd like an
     # anonymous pipe. Chromium expects a NUL-delimited DevTools stream on 3/4.
@@ -520,6 +533,7 @@ class BrowserView:
             node, page.chooser = page.chooser, None
             files = [Path(path).resolve(strict=True) for path in message['files']]
             if any(not path.is_relative_to(Path.home()) or path.is_relative_to(PROFILE)
+                   or foreign_download(self.bot, path.relative_to(Path.home()))
                    or not path.is_file() for path in files):
                 raise ValueError('Unsupported file')
             await page.call('DOM.setFileInputFiles', backendNodeId=node, files=list(map(str, files)))
