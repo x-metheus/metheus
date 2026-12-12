@@ -18,6 +18,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
+use crate::cards::{CardPart, CardResponse};
 use crate::recall_assets::{self, ModelLocation};
 use crate::store::{Role, Store};
 
@@ -43,6 +44,35 @@ pub struct Hit {
     pub(crate) text: String,
     pub(crate) start_byte: usize,
     pub(crate) end_byte: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CardEvidence {
+    pub(crate) bot_id: Uuid,
+    pub(crate) message_id: i64,
+    pub(crate) card: CardPart,
+    pub(crate) actions: Vec<ActionEvidence>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ActionEvidence {
+    pub(crate) group_id: String,
+    pub(crate) blocking: bool,
+    pub(crate) repeatable: bool,
+    pub(crate) available: bool,
+    #[serde(flatten)]
+    pub(crate) outcome: Outcome,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    Pending,
+    Skipped,
+    Accepted {
+        message_id: i64,
+        response: Box<CardResponse>,
+    },
 }
 
 #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
@@ -195,6 +225,24 @@ impl Recall {
             self.0.store.save_recall_vectors(rows).await?;
             *after = through;
         }
+    }
+
+    /// Reads a committed Bot Card without a search model. Missing and out-of-scope
+    /// revisions are indistinguishable.
+    ///
+    /// # Errors
+    /// Returns [`QueryError::Failed`] if the stored evidence cannot be read.
+    pub async fn card(
+        &self,
+        scope: RecallScope,
+        card_id: Uuid,
+        revision: Option<u32>,
+    ) -> Result<Option<CardEvidence>, QueryError> {
+        self.0
+            .store
+            .recall_card(scope, card_id, revision)
+            .await
+            .map_err(|_| QueryError::Failed)
     }
 
     /// Searches original messages within the caller's Conversation history boundary.

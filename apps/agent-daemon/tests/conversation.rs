@@ -29,6 +29,10 @@ mod activity_status;
 mod bot_cards;
 #[path = "conversation/bot_questions.rs"]
 mod bot_questions;
+#[path = "conversation/card_functions.rs"]
+mod card_functions;
+#[path = "conversation/card_recall.rs"]
+mod card_recall;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]

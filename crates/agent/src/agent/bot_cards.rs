@@ -1,5 +1,8 @@
 //! Development tools for composing Bot Cards in a Conversation Turn.
 
+mod content;
+mod functions;
+
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult, Touches, validate};
 use rig_harness::prelude::*;
@@ -49,6 +52,20 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         .expect("catalog definitions");
     defs.remove("anyComponent");
     defs.remove("anyFunction");
+    // Project the A2UI envelope onto show_card input without changing either
+    // shipped catalog. The model can describe a component but cannot route it.
+    defs.insert(
+        "AccessibilityAttributes".into(),
+        json!({
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "label": {"$ref": "#/$defs/DynamicString"},
+                "description": {"$ref": "#/$defs/DynamicString"},
+                "live": {"enum": ["off", "polite", "assertive"]},
+                "hidden": {"$ref": "#/$defs/DynamicBoolean"}
+            }
+        }),
+    );
     for (name, schema) in &mut catalog.components {
         let fields = if schema.get("allOf").is_some() {
             &mut schema["allOf"][0]
@@ -65,11 +82,28 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .as_array_mut()
             .unwrap()
             .retain(|field| field != "component");
+        fields["properties"]["@accessibility"] = json!({"$ref": "#/$defs/AccessibilityAttributes"});
         fields["additionalProperties"] = json!(false);
         schema["$defs"] = catalog.definitions.clone();
     }
-    // openUrl is handled only by the trusted Button gesture path.
-    catalog.functions.remove("openUrl");
+    // Only the trusted Button gesture path can invoke openUrl.
+    let open_url = catalog
+        .functions
+        .remove("openUrl")
+        .expect("registered openUrl");
+    assert_eq!(open_url["returnType"], "void");
+    assert_eq!(open_url["requiresUserActivation"], true);
+    assert!(matches!(
+        open_url["allowedCallers"].as_str(),
+        None | Some("rendererOnly")
+    ));
+    catalog.functions.retain(|_, function| {
+        function["requiresUserActivation"] != true
+            && matches!(
+                function["allowedCallers"].as_str(),
+                None | Some("rendererOnly" | "rendererOrAgent")
+            )
+    });
     for schema in catalog.functions.values_mut() {
         let mut args = schema["properties"]["args"].take();
         args["description"] = schema["description"].take();
@@ -106,8 +140,9 @@ struct ShowCard {
     #[serde(default)]
     #[schemars(with = "Vec<Value>")]
     updates: Vec<SurfaceUpdate>,
-    /// One rule per event Button. Omit local controls such as openUrl.
+    /// Per event Button: {componentId, groupId, blocking, lifetime: single_use|repeatable}.
     #[serde(default)]
+    #[schemars(with = "Vec<Value>")]
     responses: Vec<decisions::ResponseRule>,
     summary: String,
 }
@@ -383,6 +418,8 @@ impl ShowCard {
                     input.check_directives(relative, Some(scope))?;
                     if input.component == "Button" {
                         actions::resolve(component, components, scope)?;
+                    } else if input.component == "Table" {
+                        input.check_table(scope)?;
                     }
                 }
                 Ok::<(), String>(())
@@ -407,7 +444,11 @@ impl ShowCard {
 fn assign_function_catalog(value: &mut Value) {
     match value {
         Value::Object(fields) => {
-            if fields.contains_key("@call") {
+            if fields
+                .get("@call")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !name.starts_with('@'))
+            {
                 fields.insert("catalogId".into(), json!(CATALOG.catalog_id));
             }
             fields.values_mut().for_each(assign_function_catalog);
@@ -423,7 +464,7 @@ impl ComponentInput {
             "Image" => {
                 let url = self.properties["url"]
                     .as_str()
-                    .expect("validated Image URL");
+                    .ok_or("'url' must be a literal HTTPS URL.")?;
                 let https = url
                     .split_once("://")
                     .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
@@ -432,17 +473,14 @@ impl ComponentInput {
                 }
             }
             "Table" => {
-                let headers = self.properties["headers"]
-                    .as_array()
-                    .expect("validated Table headers");
-                let rows = self.properties["rows"]
-                    .as_array()
-                    .expect("validated Table rows");
-                if rows
-                    .iter()
-                    .any(|row| row.as_array().expect("validated Table row").len() != headers.len())
-                {
-                    return Err("Each Table row must have one cell per header.".into());
+                for column in self.table_columns() {
+                    if ["field", "label"].iter().any(|key| {
+                        column[*key]
+                            .as_str()
+                            .is_none_or(|text| text.trim().is_empty())
+                    }) {
+                        return Err("Table columns need a nonblank field and label.".into());
+                    }
                 }
             }
             _ => {}
@@ -450,7 +488,62 @@ impl ComponentInput {
         Ok(())
     }
 
+    fn table_columns(&self) -> &[Value] {
+        self.properties["columns"]
+            .as_array()
+            .expect("validated Table columns")
+    }
+
+    fn check_table(&self, scope: DataScope<'_>) -> Result<(), String> {
+        let path = self.properties["rows"]["@path"]
+            .as_str()
+            .expect("validated Table binding");
+        let rows = scope
+            .pointer(path)
+            .and_then(Value::as_array)
+            .ok_or("Bind Table rows to an array of records.")?;
+        let columns = self.table_columns();
+        let key = self.properties.get("rowKey").and_then(Value::as_str);
+        let mut keys = HashSet::new();
+        for row in rows {
+            let row = row
+                .as_object()
+                .ok_or("Bind Table rows to an array of records.")?;
+            if let Some(key) = key
+                && !row
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.trim().is_empty() && keys.insert(id))
+            {
+                return Err("Table row keys must be unique nonempty strings.".into());
+            }
+            for column in columns {
+                let field = column["field"].as_str().expect("validated Table field");
+                let Some(value) = row.get(field).filter(|value| !value.is_null()) else {
+                    continue;
+                };
+                let valid = match column["format"].as_str() {
+                    Some("number" | "percent") => value.is_number(),
+                    Some("date") => value.as_str().is_some_and(|text| {
+                        text.len() == 10
+                            && text
+                                .parse::<chrono::NaiveDate>()
+                                .is_ok_and(|date| date.to_string() == text)
+                    }),
+                    _ => value.is_string(),
+                };
+                if !valid {
+                    return Err(format!(
+                        "Invalid Table cell for field '{field}'. Check its column format."
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_directives(&self, relative: bool, data: Option<DataScope<'_>>) -> Result<(), String> {
+        content::validate(self, data)?;
         for (name, value) in &self.properties {
             if self.component == "Button"
                 && name == "action"
@@ -459,7 +552,9 @@ impl ComponentInput {
                 check_directives(&call["args"], relative, data, 3)?;
             } else {
                 check_directives(value, relative, data, 1)?;
-                if name != "@checks" {
+                if name == "@accessibility" {
+                    check_accessibility(value)?;
+                } else if name != "@checks" {
                     check_display_function(value)?;
                 }
             }
@@ -468,13 +563,33 @@ impl ComponentInput {
     }
 }
 
+fn check_accessibility(attributes: &Value) -> Result<(), String> {
+    // Rig treats optional nulls as absent. The A2UI message schema rejects them.
+    if attributes
+        .as_object()
+        .is_some_and(|fields| fields.values().any(Value::is_null))
+    {
+        return Err("@accessibility attributes cannot be null.".into());
+    }
+    if let Some(name) = attributes["hidden"]["@call"].as_str()
+        && !matches!(
+            CATALOG.functions[name]["returnType"].as_str(),
+            Some("boolean" | "validationResult")
+        )
+    {
+        return Err("@accessibility.hidden requires a boolean or validation result.".into());
+    }
+    check_display_function(&attributes["label"])?;
+    check_display_function(&attributes["description"])
+}
+
 // The current catalogs accept calls in display text, check expressions and
 // gesture actions. Numeric and writable inputs only accept literals or paths.
 fn check_display_function(value: &Value) -> Result<(), String> {
     match value {
         Value::Object(fields) => {
             if let Some(name) = fields.get("@call").and_then(Value::as_str) {
-                if CATALOG.functions[name]["returnType"] != "string" {
+                if name == "@index" || CATALOG.functions[name]["returnType"] != "string" {
                     return Err(format!("Display function '{name}' must return a string."));
                 }
                 return Ok(());
@@ -557,21 +672,8 @@ fn check_directives(
                         "Invalid JSON pointer '{path}'. Use an absolute JSON Pointer or an item-relative path inside a List template. Escape '~' as '~0' and '/' as '~1'."
                     ));
                 }
-            } else if let Some(name) = fields.get("@call") {
-                if fields
-                    .get("catalogId")
-                    .is_some_and(|id| id != &CATALOG.catalog_id)
-                {
-                    return Err("Function catalogId does not declare this function.".into());
-                }
-                check_schema(&CATALOG.definitions["FunctionCall"], value)?;
-                let name = name.as_str().expect("validated function name");
-                let schema = CATALOG.functions.get(name).ok_or_else(|| format!("Unsupported function '{name}'. Use card_components for supported functions."))?;
-                check_schema(schema, &value["args"])
-                    .map_err(|error| format!("Invalid arguments for '{name}': {error}"))?;
-                if name == "formatString" {
-                    check_format_string(&value["args"]["value"], data)?;
-                }
+            } else if fields.contains_key("@call") {
+                functions::validate(value, relative, data, depth)?;
             } else if let Some(key) = fields
                 .keys()
                 .find(|key| key.starts_with('@') && !key.starts_with("@@"))
@@ -588,79 +690,6 @@ fn check_directives(
             }
         }
         _ => {}
-    }
-    Ok(())
-}
-
-fn check_format_string(template: &Value, data: Option<DataScope<'_>>) -> Result<(), String> {
-    if data.is_none() && template.get("@path").is_some() {
-        return Ok(());
-    }
-    let template = template.as_str().or_else(|| data?.pointer(template.get("@path")?.as_str()?)?.as_str())
-        .ok_or("formatString requires a literal template or a binding to a string in the initial data model.")?;
-    if template.encode_utf16().take(10_001).count() > 10_000 {
-        return Err("formatString templates may contain at most 10000 UTF-16 code units.".into());
-    }
-    let mut remaining = template;
-    let mut parts = 0;
-    while let Some((prefix, expression)) = remaining.split_once("${") {
-        parts += 1 + usize::from(!prefix.is_empty());
-        if parts > 1_000 {
-            return Err("formatString has too many interpolation parts.".into());
-        }
-        remaining = expression;
-        if prefix.ends_with('\\') {
-            continue;
-        }
-        let mut braces = 1;
-        let mut quote = None;
-        let mut escaped = false;
-        for (index, character) in expression.char_indices() {
-            if let Some(delimiter) = quote {
-                if escaped {
-                    escaped = false;
-                } else if character == '\\' {
-                    escaped = true;
-                } else if character == delimiter {
-                    quote = None;
-                }
-                continue;
-            }
-            match character {
-                '\'' | '"' => quote = Some(character),
-                '{' => braces += 1,
-                '}' => {
-                    braces -= 1;
-                    if braces == 0 {
-                        remaining = &expression[index + 1..];
-                        break;
-                    }
-                }
-                '(' => {
-                    let head = expression[..index].trim_end();
-                    let name = head
-                        .rsplit(|character: char| {
-                            !(is_xid_continue(character)
-                                || matches!(character, '@' | '/' | '.' | '-'))
-                        })
-                        .next()
-                        .unwrap_or_default();
-                    // Use a separate structured call to format another template.
-                    if name == "formatString" || !CATALOG.functions.contains_key(name) {
-                        return Err(format!(
-                            "Unsupported function '{name}' in formatString interpolation."
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if braces != 0 {
-            return Err("formatString interpolation is missing a closing '}'.".into());
-        }
-    }
-    if parts == 1_000 && !remaining.is_empty() {
-        return Err("formatString has too many interpolation parts.".into());
     }
     Ok(())
 }

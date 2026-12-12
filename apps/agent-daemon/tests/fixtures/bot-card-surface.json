@@ -6,7 +6,8 @@
   }},
   {"version":"1.0","updateComponents":{"surfaceId":"f37edc6d-d752-4885-ae1d-bacbd99f4944","components":[
     {"component":"Text","id":"title","text":{"@call":"formatString","catalogId":"https://metheus.app/bot-card/v1","args":{"value":"Build ${/build/name}"}}},
-    {"component":"Badge","@catalogId":"https://metheus.app/bot-card/extensions/v1","id":"state","label":{"@path":"/build/status"}}
+    {"component":"Badge","@catalogId":"https://metheus.app/bot-card/extensions/v1","id":"state","label":{"@path":"/build/status"},
+      "@accessibility":{"label":"Build status","description":{"@path":"/build/name"},"live":"polite","hidden":false}}
   ]}},
   {"version":"1.0","updateDataModel":{"surfaceId":"f37edc6d-d752-4885-ae1d-bacbd99f4944","path":"/build/name","value":"Atlas"}},
   {"version":"1.0","updateDataModel":{"surfaceId":"f37edc6d-d752-4885-ae1d-bacbd99f4944","path":"/build/status","value":"Ready"}}

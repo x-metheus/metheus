@@ -14,7 +14,7 @@ import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
-import { workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
+import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
 import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -97,7 +97,8 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
             {part.cards?.map(({ card, messageId, outcome, decisions }) => {
               const controls = { reload: session.reloadConversation, respond: session.respondToCard };
               if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome}
-                decisions={decisions} disabled={session.composerDisabled} {...controls} />;
+                decisions={decisions} disabled={session.composerDisabled}
+                reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
               const submission = session.cardSubmissions.get(card.id);
               if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }}
                 disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
