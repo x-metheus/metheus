@@ -1785,6 +1785,9 @@ mod tests {
 
     #[tokio::test]
     async fn action_failure_survives_plan_deletion_and_restart() {
+        use crate::store::{LiveEvent, notifications::Kind};
+        use metheus_protocol::{NotificationDestination, Problem, ProblemKind};
+
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Release Bot".to_owned()).await.unwrap().id;
@@ -1816,7 +1819,9 @@ mod tests {
             "action": "edit", "id": task, "permissionMode": "normal", "instructions": "New instructions",
         })).await;
         assert_eq!(updated["plan"]["permissionMode"], "normal");
-        let failure = SubagentFailure::new("The model request timed out.".to_owned());
+        let boundary = store.live_event_boundary().await.unwrap();
+        let failure = SubagentFailure::new("The model request timed out.".to_owned())
+            .with_problem(Problem::TurnProviderUnavailable);
         let outcome = store
             .finish_scheduled(run.id, Report::Failed(Box::new(failure)), None)
             .await
@@ -1828,6 +1833,13 @@ mod tests {
             serde_json::to_value(snapshot).unwrap()["items"],
             serde_json::json!([])
         );
+        let live = store.live_events_after(boundary).await.unwrap();
+        let [LiveEvent::Notification(notice)] = live.as_slice() else {
+            panic!("expected one Device Notification for the failed Run");
+        };
+        assert_eq!(notice.bot, bot);
+        assert_eq!(notice.kind, Kind::ActionableFailure);
+        assert_eq!(notice.destination, NotificationDestination::ScheduledTasks);
         assert!(store.delete_scheduled(bot, task).await.unwrap().is_some());
         drop(store);
 
@@ -1841,6 +1853,15 @@ mod tests {
         assert_eq!((failure.task, failure.run), (task, run.id));
         assert_eq!(failure.task_name.as_deref(), Some("Releases"));
         assert!(!failure.deleted_one_time_plan);
+        assert_eq!(
+            failure.problem.problem,
+            ProblemKind::Daemon(Problem::TurnProviderUnavailable)
+        );
+        let restored = store.live_events_after(boundary).await.unwrap();
+        let [LiveEvent::Notification(saved)] = restored.as_slice() else {
+            panic!("expected the original Device Notification after restart");
+        };
+        assert_eq!(json!(saved), json!(notice));
     }
 
     async fn create_task(store: &Store, bot: Uuid) -> Uuid {

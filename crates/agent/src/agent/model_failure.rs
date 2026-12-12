@@ -10,9 +10,9 @@ pub(super) enum StreamProgress {
 
 pub(super) fn classify_model_error(error: &ErrorReport, progress: StreamProgress) -> TurnFailure {
     let provider_unavailable = matches!(error.kind, ErrorKind::Http | ErrorKind::Timeout)
-        || (error.kind == ErrorKind::ProviderResponse && error.retryable)
-        // Rig 0.47.1 represents a stream ending early as a retryable Response.
-        || error == &rig_core::serve::stream_truncated();
+        // Rig 0.47.1 classifies a truncated stream as a retryable Response.
+        || (matches!(error.kind, ErrorKind::ProviderResponse | ErrorKind::Response)
+            && error.retryable);
     match error.http_status {
         Some(401 | 403) => TurnFailure::ProviderAuthentication,
         Some(429) => TurnFailure::ProviderRateLimit,
@@ -57,6 +57,8 @@ mod tests {
         for error in [
             ErrorReport::new(ErrorKind::Http, "fixture"),
             rig_core::serve::stream_truncated(),
+            ErrorReport::new(ErrorKind::Response, "private provider diagnostic")
+                .with_retryable(true),
         ] {
             assert!(matches!(
                 classify_model_error(&error, StreamProgress::BeforeOutput),
