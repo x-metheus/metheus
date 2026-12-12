@@ -16,10 +16,20 @@ pub(super) enum TriggerInput {
     WebhookBatch(Vec<String>),
 }
 
+/// Which already accepted work crossed handback. New Triggers after this
+/// batch do not inherit the requirement from their predecessor.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(super) enum Recheck {
+    Run,
+    RunAndPending,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Attempt {
     pub(super) trigger: Option<TriggerInput>,
     pub(super) rerun: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) recheck: Option<Recheck>,
 }
 
 impl Attempt {

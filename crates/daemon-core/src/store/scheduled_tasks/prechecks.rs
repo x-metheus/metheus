@@ -85,10 +85,11 @@ pub(super) fn recover_detached(
             failure.rerun = true;
             clear(tx, run)?;
             let mut task = input.check.task.clone();
-            task.after_handback = after_handback;
+            task.after_handback |= after_handback;
             task.instructions = Attempt {
                 trigger: None,
                 rerun: true,
+                recheck: None,
             }
             .brief(task.instructions, true);
             let id = Uuid::new_v4();

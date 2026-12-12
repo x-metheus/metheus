@@ -10,6 +10,221 @@ use crate::{
 };
 
 #[tokio::test]
+async fn disabling_cancels_the_active_run_and_clears_its_overlap_before_handback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let task = &plans(&daemon, &client, id).await[0];
+    let route = format!(
+        "{}/bots/{id}/scheduled-tasks/{}",
+        daemon.url,
+        task["id"].as_str().unwrap()
+    );
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    hook.accept(&daemon, &client, &json!(1)).await;
+    let active = provider.next().await;
+    control.takeover(&mut executor, id).await;
+    hook.accept(&daemon, &client, &json!(2)).await;
+    for enabled in [false, true] {
+        assert_eq!(
+            client
+                .patch(&route)
+                .json(&json!({"enabled":enabled}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    timeout(DEADLINE, active.frames.closed()).await.unwrap();
+    hook.accept(&daemon, &client, &json!(3)).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let run = provider.next().await;
+    assert_eq!(brief_data(&run), json!([3]));
+    run.text("New delivery only.").await;
+    run.finish().await;
+    scheduled_result(&mut events).await;
+    assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn only_an_accepted_uncancelled_one_time_trigger_survives_downtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    let mut tasks = Vec::new();
+    for (parcel, seconds) in [("Alder", 2), ("Birch", 2), ("Cedar", 8)] {
+        let request = format!("Check parcel {parcel} once in {seconds} seconds in Etc/UTC.");
+        let mut args = create(&request, seconds);
+        args["name"] = json!(parcel);
+        args["instructions"] = json!(format!("Check parcel {parcel}."));
+        let (mut stream, call, saved) =
+            chat_tool(&daemon, &client, id, &mut provider, &request, args).await;
+        chat_reply(call, &mut stream, "Scheduled.").await;
+        tasks.push(saved["plan"].clone());
+    }
+    // The periodic alarm's next occurrence is the public acknowledgement
+    // that this daemon has processed alarms after the first two deadlines.
+    let request = "Check parcels every three seconds in Etc/UTC.";
+    let (mut stream, call, saved) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        request,
+        interval(request, 3),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+    let periodic = &saved["plan"];
+    timeout(DEADLINE, async {
+        loop {
+            let tasks = plans(&daemon, &client, id).await;
+            if tasks
+                .iter()
+                .any(|p| p["id"] == periodic["id"] && occurrence(p) > occurrence(periodic))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for task in [&tasks[1], periodic] {
+        let route = format!(
+            "{}/bots/{id}/scheduled-tasks/{}",
+            daemon.url,
+            task["id"].as_str().unwrap()
+        );
+        assert_eq!(
+            client.delete(route).send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    daemon.stop().await;
+    crate::scheduled_tasks::wait_for_occurrence(occurrence(&tasks[2])).await;
+    let daemon = start(dir.path(), &provider).await;
+    let stop = executor.expect(id, "stop").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    stop.stopped().await;
+    control.expect("paused").await;
+    let restored = plans(&daemon, &client, id).await;
+    assert_eq!(restored.len(), 1, "{restored:?}");
+    assert_eq!(restored[0]["id"], tasks[0]["id"]);
+    assert!(!restored[0]["running"].as_bool().unwrap());
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let call = provider.next().await;
+    assert!(call.last_message().to_string().contains("parcel Alder"));
+    call.text("Alder checked.").await;
+    call.finish().await;
+    scheduled_result(&mut events).await;
+    assert!(plans(&daemon, &client, id).await.is_empty());
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn file_events_keep_only_the_latest_change_through_a_paused_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    crate::provision_settings(&db);
+    std::fs::write(
+        crate::daemon_home(&db).join("config.toml"),
+        format!(
+            "listen_port = 0\nworkspace = {}\nhost_tools_enabled = true\n{}",
+            json!(workspace),
+            crate::VAULT_FIXTURE_CONFIG
+        ),
+    )
+    .unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    let id = bot_id(&a);
+    let request = "Report changes to report.txt in my Agent Workspace.";
+    for bot in [id, bot_id(&b)] {
+        let (mut stream, call, saved) = chat_tool(
+            &daemon,
+            &client,
+            bot,
+            &mut provider,
+            request,
+            json!({
+                "action":"create", "name":"File change", "instructions":request, "evidence":request,
+                "trigger":{"kind":"file_change", "path":"report.txt"}
+            }),
+        )
+        .await;
+        assert!(saved["plan"]["id"].is_string(), "{saved}");
+        chat_reply(call, &mut stream, "Watching.").await;
+    }
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    let file = workspace.join("report.txt");
+    let mut events = daemon.events(&client, bot_id(&b), 0).await;
+    // B's committed reports synchronize the two real watcher samples.
+    for change in ["created", "removed"] {
+        if change == "created" {
+            std::fs::write(&file, "Report").unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let call = provider.next().await;
+        assert_eq!(brief_data(&call)["change"], change);
+        call.text(change).await;
+        call.finish().await;
+        assert_eq!(scheduled_result(&mut events).await["text"], change);
+        assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    }
+    daemon.stop().await;
+    let daemon = start(dir.path(), &provider).await;
+    let stop = executor.expect(id, "stop").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    stop.stopped().await;
+    control.expect("paused").await;
+    assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    assert!(provider.calls.try_recv().is_err());
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let call = provider.next().await;
+    assert_eq!(
+        brief_data(&call),
+        json!({"kind":"file_change","path":"report.txt","change":"removed"})
+    );
+    call.text("Removed.").await;
+    call.finish().await;
+    scheduled_result(&mut events).await;
+    assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_recovered_run_reconciles_a_completed_submission_before_repeating() {
     submission(true).await;
 }
@@ -340,6 +555,24 @@ async fn paused_restarts_do_not_spend_the_rerun_or_admit_its_overlap() {
     );
     let batch = provider.next().await;
     assert_eq!(brief_data(&batch), json!([2, 3, 4]));
+    // This batch waited behind the recovered Run. It still crossed handback.
+    let click = "bot_computer_browser_click";
+    load_native(&mut provider, batch, click)
+        .await
+        .tools(&[(
+            "stale",
+            click,
+            json!({
+                "page":Uuid::new_v4(),"element":Uuid::new_v4(),"url":"https://supplier.test/form",
+                "account":"demo","identity_path":"/account"
+            }),
+        )])
+        .await;
+    let batch = tokio::select! {
+        _ = pending(&mut events) => panic!("a queued batch must inspect the current account too"),
+        call = provider.next() => call,
+    };
+    assert!(batch.last_message().to_string().contains("Inspect"));
     batch.text("Batch finished.").await;
     batch.finish().await;
     assert_eq!(

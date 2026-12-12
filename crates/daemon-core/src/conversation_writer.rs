@@ -789,7 +789,7 @@ pub async fn run(
                 for (bot, revision) in store.scheduled_pauses.ready() {
                     let runs = match store.resume_scheduled(bot, revision).await {
                         Ok(runs) => runs,
-                        Err(error) => { log_storage_error(error); return; }
+                        Err(error) => { log_storage_error(error); continue; }
                     };
                     for run in runs {
                         if ctx.dispatch_scheduled(run).is_err() { return; }

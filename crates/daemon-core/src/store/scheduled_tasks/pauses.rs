@@ -7,7 +7,10 @@ use chrono::Utc;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use super::{Admission, Run, Store, admit_pending, changed, list, restart};
+use super::{
+    Admission, Recheck, Run, Store, activate_run, admit_pending, changed, list, pending, restart,
+    run_inputs,
+};
 
 #[derive(Default)]
 struct Pause {
@@ -84,6 +87,19 @@ impl Store {
                     Vec::new()
                 };
                 for plan in list(&tx, Some(bot))? {
+                    // The active Run owns the task until settlement. Preserve
+                    // the inspection requirement for the batch behind it too.
+                    if let Some(id) = plan.active_run.map(Uuid::from_bytes)
+                        && let Some(mut attempt) = run_inputs::load(&tx, id)?
+                    {
+                        attempt.recheck = Some(if pending::exists(&tx, plan.id)? {
+                            Recheck::RunAndPending
+                        } else {
+                            Recheck::Run
+                        });
+                        activate_run(&tx, plan.id, id, &attempt)?;
+                        continue;
+                    }
                     if let Some(run) =
                         admit_pending(&tx, &plan, model.clone(), Admission::Handback)?
                     {
@@ -94,15 +110,21 @@ impl Store {
                 // Roll back if another Takeover won while rechecking the plans.
                 // The Store still owns the SQLite connection through commit.
                 {
-                    let mut bots = pauses.bots.lock().unwrap();
+                    let bots = pauses.bots.lock().unwrap();
                     if shutdown.requested()
                         || bots.get(&bot).and_then(|pause| pause.handback) != Some(revision)
                     {
                         return Ok(Vec::new());
                     }
-                    bots.remove(&bot);
                 }
                 tx.commit()?;
+                let mut bots = pauses.bots.lock().unwrap();
+                if bots.get(&bot).and_then(|pause| pause.handback) == Some(revision) {
+                    bots.remove(&bot);
+                } else if let Some(pause) = bots.get_mut(&bot) {
+                    // A subsequent Takeover now covers live, already recovered Runs.
+                    pause.interrupted = false;
+                }
                 Ok(runs)
             })
             .await?;

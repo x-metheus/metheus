@@ -19,7 +19,7 @@ use chrono_tz::Tz;
 use events::{Event, EventData, EventTrigger, Registration};
 use metheus_protocol::{NotificationDestination, Problem, ProblemBody};
 use recurrence::Recurrence;
-use run_inputs::{Attempt, TriggerInput};
+use run_inputs::{Attempt, Recheck, TriggerInput};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1252,9 +1252,10 @@ fn admit_run(
     let attempt = Attempt {
         trigger: Some(trigger),
         rerun: false,
+        recheck: (admission == Admission::Handback).then_some(Recheck::Run),
     };
     let mut task = plan.task();
-    task.after_handback = admission == Admission::Handback;
+    task.after_handback = attempt.recheck.is_some();
     task.instructions = attempt.brief(task.instructions, plan.precheck.is_some());
     activate_run(tx, plan.id, id, &attempt)?;
     let stage = if let Some(definition) = plan.precheck.clone() {
@@ -1319,7 +1320,7 @@ fn rerun(
     attempt.rerun = true;
     let precheck = prechecks::interrupted(tx, interrupted)?;
     let mut task = plan.task();
-    task.after_handback = after_handback;
+    task.after_handback = after_handback || attempt.recheck.is_some();
     task.instructions = attempt.brief(task.instructions, precheck.is_some());
     let id = Uuid::new_v4();
     let bot = plan.bot;
@@ -1423,6 +1424,15 @@ fn release_plan(
         )?;
         return Ok(Release::default());
     }
+    let mut admission = pauses.admission(plan.bot);
+    if admission == Admission::Ready
+        && let Some(id) = plan.active_run.map(Uuid::from_bytes)
+        && pending::exists(tx, plan.id)?
+        && run_inputs::load(tx, id)?.and_then(|attempt| attempt.recheck)
+            == Some(Recheck::RunAndPending)
+    {
+        admission = Admission::Handback;
+    }
     // After a wake, work can settle before Rig processes an already-due alarm.
     let now = Utc::now();
     let next = if let Some(deadline) = plan.next_occurrence.filter(|&next| next <= now) {
@@ -1438,7 +1448,7 @@ fn release_plan(
     )?;
     plan.running = false;
     plan.active_run = None;
-    let run = admit_pending(tx, &plan, model, pauses.admission(plan.bot))?;
+    let run = admit_pending(tx, &plan, model, admission)?;
     let change = next.map(|next| {
         plan.next_occurrence = Some(next);
         Change::Arm(Box::new(plan))

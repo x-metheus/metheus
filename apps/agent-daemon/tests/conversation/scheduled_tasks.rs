@@ -127,7 +127,7 @@ pub(super) fn occurrence(plan: &Value) -> i64 {
     (plan["nextOccurrence"].as_f64().unwrap() * 1000.0).round() as i64
 }
 
-async fn wait_for_occurrence(deadline: i64) {
+pub(super) async fn wait_for_occurrence(deadline: i64) {
     let wait = DateTime::from_timestamp_millis(deadline).unwrap() - Utc::now();
     sleep(wait.to_std().unwrap_or_default()).await;
 }
