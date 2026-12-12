@@ -28,6 +28,9 @@ pub struct DirectoryEntry {
     pub connection: Entry<ConnectionMetadata>,
     /// Opaque scope that also changes on same-revision credential rotation.
     pub authorization: uuid::Uuid,
+    /// A complete listing with negotiated hints that are still valid locally.
+    /// Targeted discovery also verifies the live account and grant before reuse.
+    pub fresh: bool,
     pub tools: Option<Vec<ToolSummary>>,
 }
 

@@ -25,6 +25,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
+use super::changes::ToolChanges;
 use super::sse::Framer;
 use super::{Error, LEGACY_VERSIONS};
 use crate::network;
@@ -44,6 +45,8 @@ pub(super) struct Http {
     expired: Arc<AtomicBool>,
     request_timeout: Duration,
     resource_stream: Option<watch::Sender<LegacyStream>>,
+    tool_changes: Option<ToolChanges>,
+    legacy_tool_stream: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,8 +67,14 @@ impl Drop for StreamClosed {
 }
 
 impl Http {
-    pub(super) fn new(credential: Option<&str>, request_timeout: Duration) -> Result<Self, Error> {
-        Self::with_stream(credential, request_timeout, None)
+    pub(super) fn new(
+        credential: Option<&str>,
+        request_timeout: Duration,
+        changes: Option<ToolChanges>,
+    ) -> Result<Self, Error> {
+        let mut http = Self::with_stream(credential, request_timeout, None)?;
+        http.tool_changes = changes;
+        Ok(http)
     }
 
     pub(super) fn with_stream(
@@ -96,6 +105,8 @@ impl Http {
             expired: Arc::default(),
             request_timeout,
             resource_stream,
+            tool_changes: None,
+            legacy_tool_stream: Arc::default(),
         })
     }
 
@@ -127,7 +138,7 @@ impl StreamableHttpClient for Http {
             .is_some_and(|version| {
                 version.as_bytes() >= ProtocolVersion::NO_INITIALIZE.as_str().as_bytes()
             });
-        if self.resource_stream.is_some()
+        if (self.resource_stream.is_some() || self.tool_changes.is_some())
             && matches!(&message, ClientJsonRpcMessage::Request(request)
                 if matches!(request.request, ClientRequest::SubscriptionsListenRequest(_)))
         {
@@ -239,7 +250,7 @@ impl StreamableHttpClient for Http {
         } else {
             None
         };
-        match read_reply(response, &request, modern).await {
+        match read_reply(response, &request, modern, self).await {
             Ok(reply) => Ok(PostResponse::Json(reply, new_session_id)),
             // Legacy middleware often returns an empty response or a plain HTTP 4xx.
             Err(_) if let Some(id) = probe => Ok(legacy_discovery_rejection(id)),
@@ -255,8 +266,12 @@ impl StreamableHttpClient for Http {
         _auth_header: Option<String>,
         headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<BoxedSseResponse, HttpError> {
-        let Some(lifecycle) = &self.resource_stream else {
-            return Err(HttpError::ServerDoesNotSupportSse);
+        let lifecycle = match &self.resource_stream {
+            Some(stream) => stream.clone(),
+            None if self.legacy_tool_stream.load(Ordering::Acquire) => {
+                watch::Sender::new(LegacyStream::Pending)
+            }
+            None => return Err(HttpError::ServerDoesNotSupportSse),
         };
         if last_event_id.is_some() {
             return Err(HttpError::ServerDoesNotSupportSse);
@@ -374,6 +389,7 @@ async fn read_reply(
     mut response: Response,
     request: &JsonRpcRequest<ClientRequest>,
     modern: bool,
+    http: &Http,
 ) -> Result<ServerJsonRpcMessage, Error> {
     let media_type = response
         .headers()
@@ -398,8 +414,24 @@ async fn read_reply(
     let id = serde_json::to_value(&request.id).map_err(|_| Error::ResponseLost)?;
     let rejections = matches!(request.request, ClientRequest::DiscoverRequest(_))
         && response.status().is_client_error();
-    let decode = |bytes: &[u8]| {
-        let message = serde_json::from_slice(bytes).map_err(|_| Error::ResponseLost)?;
+    let decode = async |bytes: &[u8]| {
+        let message: Value = serde_json::from_slice(bytes).map_err(|_| Error::ResponseLost)?;
+        // A POST event stream may carry an unscoped change before its reply.
+        // Process it in wire order, before accepting the page.
+        if let Some(changes) = &http.tool_changes {
+            if message["jsonrpc"] == "2.0"
+                && message.get("id").is_none()
+                && message["method"] == "notifications/tools/list_changed"
+            {
+                changes.invalidate().await;
+            }
+            if matches!(request.request, ClientRequest::InitializeRequest(_))
+                && message["id"] == id
+                && message["result"]["capabilities"]["tools"]["listChanged"] == true
+            {
+                http.legacy_tool_stream.store(true, Ordering::Release);
+            }
+        }
         decode_reply(message, request, &id, modern, rejections)
     };
     while let Some(chunk) = response
@@ -416,7 +448,7 @@ async fn read_reply(
                 let event = event?;
                 let data = event.as_bytes();
                 if !data.iter().all(u8::is_ascii_whitespace)
-                    && let Some(reply) = decode(data)?
+                    && let Some(reply) = decode(data).await?
                 {
                     return Ok(reply);
                 }
@@ -428,7 +460,7 @@ async fn read_reply(
     if streaming {
         return Err(Error::ResponseLost);
     }
-    decode(&body)?.ok_or(Error::ResponseLost)
+    decode(&body).await?.ok_or(Error::ResponseLost)
 }
 
 fn decode_reply(
@@ -529,13 +561,15 @@ fn decode_result(
                     matches!(key.as_str(), "name" | "description" | "inputSchema")
                 });
             }
-            let page = ListToolsResult {
-                tools: serde_json::from_value(value["tools"].take())
-                    .map_err(|_| Error::ResponseLost)?,
-                next_cursor: serde_json::from_value(value["nextCursor"].take())
-                    .map_err(|_| Error::ResponseLost)?,
-                ..ListToolsResult::default()
-            };
+            value
+                .as_object_mut()
+                .ok_or(Error::ResponseLost)?
+                .retain(|key, _| {
+                    matches!(key.as_str(), "tools" | "nextCursor")
+                        || (modern && matches!(key.as_str(), "ttlMs" | "cacheScope"))
+                });
+            let page: ListToolsResult =
+                serde_json::from_value(value).map_err(|_| Error::ResponseLost)?;
             Ok(ServerResult::ListToolsResult(page))
         }
         ClientRequest::CallToolRequest(_) if value["content"].is_array() => {

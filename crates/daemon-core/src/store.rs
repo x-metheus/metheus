@@ -284,6 +284,9 @@ struct Database {
     active_executions: Arc<AtomicUsize>,
     pending_approvals: HashMap<Uuid, approvals::Pending>,
     pending_credential_requests: HashMap<Uuid, credential_requests::Pending>,
+    // Monotonic expiries never survive daemon restart. Keys include the
+    // directory authorization, which changes even on in-place grant rotation.
+    mcp_indexes: HashMap<Uuid, mcp::IndexState>,
 }
 
 struct ExpiringCommit<T> {
@@ -378,6 +381,7 @@ impl Store {
                 active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),
                 pending_credential_requests: HashMap::new(),
+                mcp_indexes: HashMap::new(),
             })),
             vault_key,
             user_memory,
