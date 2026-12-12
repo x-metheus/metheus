@@ -10,7 +10,7 @@ mod questions;
 #[path = "scheduled_tasks/settlement.rs"]
 mod settlement;
 #[path = "scheduled_tasks/webhooks.rs"]
-mod webhooks;
+pub(super) mod webhooks;
 
 use chrono::{DateTime, Datelike, Duration as Span, Utc};
 use reqwest::{Client, StatusCode};
