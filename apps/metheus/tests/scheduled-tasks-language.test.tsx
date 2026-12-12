@@ -179,6 +179,52 @@ test("watching shows changing read-only frames, scales, reconnects and closes wi
   }
 });
 
+test("drawer handback uses the displayed pause once and never applies a delayed gesture to a later pause", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  let events!: ReadableStreamDefaultController<Uint8Array>;
+  const posts: unknown[] = [];
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
+    if (String(url).endsWith("/control")) {
+      posts.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 202 });
+    }
+    if (String(url).endsWith("/controller")) {
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    return Response.json({ botComputer: "paused" });
+  }) as typeof fetch);
+  const connection = crypto.randomUUID();
+  const state = (status: string, revision = crypto.randomUUID()) => act(async () => {
+    const data = { connection, revision, status, controller: false };
+    events.enqueue(new TextEncoder().encode(`event: control\ndata: ${JSON.stringify(data)}\n\n`));
+  });
+  try {
+    await withPanel([], async ({ document }) => {
+      const handback = () => [...document.querySelectorAll("button")].find(button => button.textContent === "Hand back");
+      expect(handback()?.disabled ?? true).toBe(true);
+      await state("stopping");
+      expect(handback()?.disabled ?? true).toBe(true);
+      const revision = crypto.randomUUID();
+      await state("paused", revision);
+      await act(async () => { handback()!.click(); handback()?.click(); });
+      expect(posts).toEqual([{ connection, revision, action: "handback" }]);
+      await state("handing_back");
+      await state("running");
+      expect(document.body.textContent).toContain("The Bot has control");
+      expect(document.body.textContent).not.toContain("waiting for handback");
+      expect(document.body.textContent).toContain("check what changed");
+      await state("controlled");
+      await state("paused");
+      expect(posts).toHaveLength(1);
+    }, undefined, "en", 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
 test("takeover waits for a grant and private frame, maps fitted input and closes without handing back", async () => {
   const restore = installNativeFixture({ baseUrl });
   let events!: ReadableStreamDefaultController<Uint8Array>;
@@ -396,7 +442,7 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
     .mockResolvedValueOnce(Response.json({ botComputer: "available", jpeg: "/9j/QQ==" }))
     .mockResolvedValueOnce(result === "revoked" ? new Response(null, { status: 401 }) : Response.json({
       botComputer: result === "paused" ? "paused" : "available", jpeg: result === "invalid" ? "invalid" : "/9j/Qg==",
-    }));
+    })).mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } }));
   try {
     jest.useFakeTimers();
     await withPanel([], async browser => {
@@ -408,7 +454,7 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
       expect(panel.querySelector("img") === null).toBe(true);
       expect(panel.textContent).toContain(result === "paused" ? "paused during takeover" : "temporarily unavailable");
       await act(async () => { jest.advanceTimersByTime(10_000); });
-      expect(fetcher.mock.calls).toHaveLength(4);
+      expect(fetcher.mock.calls.filter(([url]) => !String(url).endsWith("/controller"))).toHaveLength(4);
     }, undefined, "en", 10);
   } finally {
     jest.useRealTimers();
@@ -423,6 +469,7 @@ test("failed and paused screens allow a fresh check, never an automatic retry of
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "lost" }))
     .mockRejectedValueOnce(new Error("private diagnostic"))
     .mockResolvedValueOnce(Response.json({ botComputer: "paused" }))
+    .mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } }))
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "queued" }))
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }));
   try {
@@ -438,7 +485,7 @@ test("failed and paused screens allow a fresh check, never an automatic retry of
         await act(async () => button("Check again").click());
       }
       expect(button("Open screen").disabled).toBe(false);
-      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"))).toHaveLength(1);
+      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/")).map(([url]) => String(url).split("/").at(-1))).toEqual(["open", "controller"]);
     }, undefined, "en", 10);
   } finally {
     fetcher.mockRestore();

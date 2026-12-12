@@ -179,19 +179,16 @@ function ScreenView({ botId, scope, watch, control }: Props & { watch: (open: bo
   }, [botId, scope, request]);
 
   function checkAgain() {
-    setView({ status });
+    setView({ status: status === "paused" ? "checking" : status });
     setRequest({ action: "probe" });
   }
   const watching = request?.action === "open" && status === "active";
   return <div className="flex flex-col gap-2">
-    <p aria-live="polite" className="text-sm text-muted-foreground">{translate(locale, `botScreen.${status}`)}</p>
+    {status !== "paused" && <p aria-live="polite" className="text-sm text-muted-foreground">{translate(locale, `botScreen.${status}`)}</p>}
     {preview && <img className="w-full rounded-md border" width={320} height={200} alt={translate(locale, "botScreen.preview")}
       src={`data:image/jpeg;base64,${preview}`} onError={() => { setRequest(null); setView({ status: "temporarily_unavailable" }); }} />}
     <div className="flex flex-wrap gap-2">
-      {status === "paused" && <>
-        <Button size="sm" onClick={() => control("reenter")}>{translate(locale, "botScreen.reenter")}</Button>
-        <Button size="sm" variant="outline" onClick={() => control("handback")}>{translate(locale, "botScreen.handback")}</Button>
-      </>}
+      {status === "paused" && <ScreenController botId={botId} scope={scope} intent="drawer" reenter={() => control("reenter")} />}
       {(status === "active" || status === "idle" || status === "lost") &&
         <Button size="sm" onClick={() => watch(status !== "active")}>{translate(locale, "botScreen.watch")}</Button>}
       {watching ? <Button size="sm" variant="outline" onClick={checkAgain}>{translate(locale, "botScreen.stop")}</Button>
