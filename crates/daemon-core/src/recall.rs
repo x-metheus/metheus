@@ -50,7 +50,7 @@ pub struct Hit {
 pub struct CardEvidence {
     pub(crate) bot_id: Uuid,
     pub(crate) message_id: i64,
-    pub(crate) card: CardPart,
+    pub card: CardPart,
     pub(crate) actions: Vec<ActionEvidence>,
 }
 

@@ -1,13 +1,42 @@
 //! Exact evidence shares the Conversation boundary with Recall search, never its ranking.
 
 use anyhow::{Result, ensure};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{Role, Store};
 use crate::cards::{CardPart, CardResponse};
 use crate::recall::{ActionEvidence, CardEvidence, Outcome, RecallScope};
+
+/// Compare again under the writer transaction. A revision staged by an earlier
+/// Turn cannot replace a newer surface, even if both read the same head.
+pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Result<()> {
+    let CardPart::BotCard { id, revision, .. } = card else {
+        anyhow::bail!("Only Bot Cards can be refreshed");
+    };
+    ensure!(!card.is_interactive() && *revision > 1);
+    let (message_id, position, index): (i64, i64, i64) = tx.prepare_cached(
+        "SELECT s.message_id, t.position, c.key FROM bot_card_sources s
+         JOIN conversation_timeline t ON t.message_id = s.message_id
+         JOIN message_cards m ON m.message_id = s.message_id, json_each(m.cards) c
+         WHERE s.card_id = ?1 AND t.bot_id = ?2 AND c.value ->> 'id' = s.card_id
+           AND c.value ->> 'revision' = ?3
+           AND NOT EXISTS (SELECT 1 FROM card_requests WHERE message_id = s.message_id AND card_id = ?4)"
+    )?.query_row(params![id.to_string(), bot.as_bytes(), revision - 1, id.as_bytes()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    // The archive trigger must see the old surface and all of its requests.
+    tx.execute(
+        "UPDATE message_cards SET cards = json_set(cards, ?1, json(?2)) WHERE message_id = ?3",
+        params![
+            format!("$[{index}]"),
+            serde_json::to_string(card)?,
+            message_id
+        ],
+    )?;
+    super::timeline::publish_item(tx, bot, position, true)
+}
 
 #[derive(Deserialize)]
 struct Request {

@@ -73,6 +73,20 @@ impl StagedReply {
         &mut self.parts
     }
 
+    pub(super) fn update(
+        world: &World,
+        agent: Entity,
+        turn: u64,
+        id: uuid::Uuid,
+    ) -> Option<&CardPart> {
+        world
+            .get::<Self>(agent)?
+            .for_turn(turn)?
+            .updates
+            .iter()
+            .find(|card| matches!(card, CardPart::BotCard { id: target, .. } if *target == id))
+    }
+
     pub(super) fn stage_card(
         world: &mut World,
         agent: Entity,
@@ -86,7 +100,23 @@ impl StagedReply {
             .entry::<Self>()
             .or_insert_with(|| Self::new(turn))
             .into_mut();
-        staged.for_turn_mut(turn).cards.push(card);
+        let parts = staged.for_turn_mut(turn);
+        if let CardPart::BotCard {
+            id, revision: 2.., ..
+        } = &card
+        {
+            if let Some(previous) = parts
+                .updates
+                .iter_mut()
+                .find(|prior| matches!(prior, CardPart::BotCard { id: target, .. } if target == id))
+            {
+                *previous = card;
+            } else {
+                parts.updates.push(card);
+            }
+        } else {
+            parts.cards.push(card);
+        }
         Ok(())
     }
 
@@ -129,10 +159,11 @@ pub(super) fn accept_empty_completion(
                 .any(|content| content.as_text().is_some());
         let accepts_empty_choice = reply.is_some_and(ReplyTurn::has_interim_reply)
             || parts.is_some_and(|parts| {
-                parts.cards.iter().any(|card| {
-                    matches!(card, CardPart::BotCard { .. })
-                        || matches!(response.finish_reason(), Some(FinishReason::Stop))
-                })
+                !parts.updates.is_empty()
+                    || parts.cards.iter().any(|card| {
+                        matches!(card, CardPart::BotCard { .. })
+                            || matches!(response.finish_reason(), Some(FinishReason::Stop))
+                    })
             });
         if image_only || (accepts_empty_choice && response.choice.is_empty()) {
             Arc::make_mut(response)
