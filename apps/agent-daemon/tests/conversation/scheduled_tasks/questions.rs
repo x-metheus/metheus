@@ -290,7 +290,8 @@ mod cards {
     }
 
     fn interactive_card() -> Value {
-        json!({"summary": "Build logs available", "data": {}, "components": [
+        json!({"summary": "Build logs available", "data": {},
+            "responses":[{"componentId":"root","groupId":"logs","blocking":true,"lifetime":"single_use"}], "components": [
             {"id": "root", "component": "Button", "properties": {
                 "child": "label", "action": {"event": {"name": "inspectLogs"}}
             }},
@@ -440,7 +441,7 @@ mod cards {
         assert_eq!(
             item["cardStates"],
             json!([
-                {"cardId": result["cards"][1]["id"], "outcome": "pending"}
+                {"cardId": result["cards"][1]["id"], "groupId": "logs", "outcome": "pending"}
             ])
         );
 

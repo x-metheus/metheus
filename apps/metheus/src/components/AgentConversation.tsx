@@ -94,18 +94,15 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           <ConversationMessage message={message} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
-            {part.cards?.map(({ card, messageId, outcome }) => {
-              const submission = session.cardSubmissions.get(card.id);
-              const controls = {
-                disabled: session.composerDisabled || Boolean(submission?.submitting),
-                attempt: submission?.request,
-                feedback: session.cardResponseFeedback.get(card.id),
-                reload: session.reloadConversation,
-                respond: session.respondToCard,
-              };
+            {part.cards?.map(({ card, messageId, outcome, decisions }) => {
+              const controls = { reload: session.reloadConversation, respond: session.respondToCard };
               if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome}
+                decisions={decisions} disabled={session.composerDisabled}
                 reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
-              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }} {...controls} />;
+              const submission = session.cardSubmissions.get(card.id);
+              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }}
+                disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
+                feedback={session.cardResponseFeedback.get(card.id)} {...controls} />;
             })}
             {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
           </ConversationMessage>

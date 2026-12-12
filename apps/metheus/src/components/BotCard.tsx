@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
+import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import { A2uiSurface, createComponentImplementation, type ReactA2uiComponentProps } from "@a2ui/react";
 import { Catalog, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FieldError } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
@@ -31,6 +30,7 @@ import { BotCardChart, validChartPoints } from "./BotCardChart.tsx";
 import { BotCardField, BotCardForm } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
 import { BotCardProgress, validProgress } from "./BotCardProgress.tsx";
+import { BotCardTable, validTable, type TableProps } from "./BotCardTable.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -92,7 +92,6 @@ function BotCardImage({ src, alt, className, accessibilityRef }: {
     fallback={<span className="text-sm text-muted-foreground">{alt || unavailable}</span>} />;
 }
 
-type ComparisonTable = { headers: string[]; rows: (string | number)[][] };
 type CardTab = { title: unknown; child: string };
 
 function CardTabTitle({ title, index }: { title: unknown; index: number }) {
@@ -102,10 +101,11 @@ function CardTabTitle({ title, index }: { title: unknown; index: number }) {
   });
 }
 
-type BotCardProps = ConversationCard<BotCardPart> & CardControls & CardDiagnostics;
+type BotCardProps = ConversationCard<BotCardPart> & Pick<CardControls, "disabled" | "respond" | "reload"> & CardDiagnostics;
 type CardModel = NonNullable<ReturnType<typeof cardSurface>>;
 const CardActions = createContext<(BotCardProps & {
   model: CardModel;
+  feedback: CardControls["feedback"];
   noticeId: string | undefined;
   invalidField: { id: string; itemIndex: number | undefined } | undefined;
   reportVisibleProblem: (problem: DisplayProblem | undefined) => void;
@@ -151,11 +151,15 @@ function CardButton({ id, itemIndex, variant, props, accessibilityRef }: {
     {linkError && <ProblemDisplay problem={linkError} variant="inline" className="text-sm text-destructive" />}
   </>;
 
-  const { card, messageId, outcome, attempt, disabled, respond, model } = controls;
+  const { card, messageId, respond, model } = controls;
+  const rule = card.responses?.find(rule => rule.componentId === id);
+  const decision = rule && controls.decisions?.get(rule.groupId);
+  const attempt = decision?.attempt;
+  const disabled = controls.disabled || decision?.submitting;
   const retry = attempt?.card.cardId === card.id && attempt.card.messageId === messageId
     && attempt.action?.action.sourceComponentId === id
     && attempt.action.action.metadata.extensions.metheus.itemIndex === itemIndex ? attempt.action : undefined;
-  const pending = outcome === "pending";
+  const pending = decision?.available;
   const errors = !form?.disabled && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
   // The Bot may name the action, but only the client can identify a retry.
   const retrying = retry && !disabled;
@@ -188,6 +192,7 @@ function CardButton({ id, itemIndex, variant, props, accessibilityRef }: {
       } });
     }}>
     <span id={labelId}>{retrying ? translate(locale, "conversation.retryAction", { label: button.label }) : button.label}</span>
+    {decision?.outcome === "skipped" && controls.outcome === "pending" && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
   </Button>;
   return <>
     {actionButton}
@@ -268,19 +273,7 @@ const implementations = [
     <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
     <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
   </dl>),
-  createComponentImplementation(component("Table"), ({ props }) => {
-    const { headers, rows } = props as ComparisonTable;
-    return <Table>
-      <TableHeader><TableRow>
-        {headers.map((header, index) => <TableHead key={index} scope="col">{header}</TableHead>)}
-      </TableRow></TableHeader>
-      <TableBody>
-        {rows.map((row, index) => <TableRow key={index}>
-          {row.map((cell, column) => <TableCell key={column}>{cell}</TableCell>)}
-        </TableRow>)}
-      </TableBody>
-    </Table>;
-  }),
+  createComponentImplementation(component("Table"), ({ props }) => <BotCardTable {...props as TableProps} />),
   createComponentImplementation(component("Tabs"), ({ props, buildChild, accessibilityRef }) => {
     const tabs = props.tabs as CardTab[];
     return <Tabs defaultValue={0} className="min-w-0">
@@ -330,10 +323,6 @@ function cardSurface(card: BotCardPart) {
     if (!validCardFunctions(component, { ...props, "@accessibility": accessibility }, true)) return;
     if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
     if (component === "Image" && (typeof props.url !== "string" || !parseHttpsImageUrl(props.url))) return;
-    if (component === "Table") {
-      const { rows, headers } = props as ComparisonTable;
-      if (rows.some(row => row.length !== headers.length)) return;
-    }
   }
   const graph = buildCardGraph(components, dataModel);
   if (!graph) return;
@@ -358,6 +347,7 @@ function cardSurface(card: BotCardPart) {
         const path = record(props.points)?.["@path"];
         if (typeof path !== "string" || !validChartPoints(resolve(path))) return;
       }
+      if (component === "Table" && !validTable(props, resolve)) return;
     }
     if (component === "Button") {
       if (typeof props.child !== "string") return;
@@ -504,11 +494,15 @@ function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode }) {
     }
     model.surface.dataModel.set("", filled);
   }, [model, failed, outcome, values]);
-  if (isActionResponse(outcome)) return <ActionAnswer answer={outcome} summary={card.summary} />;
+  const groups = [...(props.decisions ?? [])];
+  const hasLocalLinks = model && [...model.buttons.values()].some(button => button.kind === "link");
+  if (isActionResponse(outcome) && groups.length === 1 && !hasLocalLinks) {
+    return <ActionAnswer answer={outcome} summary={card.summary} />;
+  }
   if (!model || failed) return props.fallback;
-  const skipped = outcome === "skipped";
+  const skipped = outcome === "skipped" && groups.every(([, group]) => group.outcome === "skipped");
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;
-  const feedback = outcome === "pending" ? props.feedback : undefined;
+  const feedback = groups.find(([, group]) => group.feedback)?.[1].feedback;
   const problem = feedback?.problem;
   const fieldId = problem && "code" in problem ? problem.field?.match(/^action\.values\.(.+)$/)?.[1] : undefined;
   const action = feedback?.input.action?.action;
@@ -526,14 +520,24 @@ function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode }) {
     <CardActions.Provider value={{ ...props, feedback, model, noticeId, invalidField, reportVisibleProblem }}>
       <BotCardForm.Provider value={{ data: model.data,
         value: (id, index) => skipped ? undefined : values.get(fieldKey(id, index)),
-        disabled: props.disabled || Boolean(props.attempt) || outcome !== "pending",
+        disabled: props.disabled || !groups.some(([, group]) => group.available && !group.attempt),
         setValue: (id, index, value) => setValues(previous => new Map(previous).set(fieldKey(id, index), value)),
       }}>
         <A2uiSurface surface={model.surface} />
       </BotCardForm.Provider>
     </CardActions.Provider>
-    {feedback && feedback.problem !== visibleFieldProblem && <ProblemDisplay problem={feedback.problem}
-      actions={{ ...(props.reload && { reload: props.reload }), retry: () => void props.respond(feedback.input) }} busy={props.disabled} />}
+    {groups.map(([id, { feedback, outcome, submitting }]) => {
+      const event = feedback?.input.action?.action;
+      const label = event && model.buttons.get(instanceKey(event.sourceComponentId, event.metadata.extensions.metheus.itemIndex))?.label;
+      return <Fragment key={id}>
+        {isActionResponse(outcome) && <ActionAnswer answer={outcome} />}
+        {feedback && feedback.problem !== visibleFieldProblem && <div role="group" aria-label={label}>
+          {groups.length > 1 && <CardDescription>{label}</CardDescription>}
+          <ProblemDisplay problem={feedback.problem} busy={props.disabled || submitting}
+            actions={{ ...(props.reload && { reload: props.reload }), retry: () => void props.respond(feedback.input) }} />
+        </div>}
+      </Fragment>;
+    })}
     {noticeId && <CardDescription id={noticeId}>{translate(locale, "conversation.card.answerNotice")}</CardDescription>}
   </section>;
 }

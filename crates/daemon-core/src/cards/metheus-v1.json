@@ -86,18 +86,28 @@
     },
     "Table": {
       "type": "object",
-      "required": ["component", "headers", "rows"],
+      "required": ["component", "columns", "rows"],
       "properties": {
         "component": {"const": "Table"},
-        "headers": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-        "rows": {
-          "type": "array",
-          "description": "Plain text or numeric comparison cells, one per header in each row",
-          "items": {"type": "array", "items": {"type": ["string", "number"]}}
+        "rows": {"$ref": "#/$defs/DataBinding", "description": "Bind an array of records. Sorting, filtering and paging only explore these records."},
+        "rowKey": {"type": "string", "minLength": 1, "description": "Field containing a unique stable nonempty string per record. Omit for unkeyed display rows."},
+        "pageSize": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+        "columns": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["field", "label"], "additionalProperties": false,
+            "properties": {
+              "field": {"type": "string", "minLength": 1, "description": "Direct record field. Missing or null values display as gaps."},
+              "label": {"type": "string", "minLength": 1},
+              "format": {"enum": ["text", "number", "percent", "date", "badge"], "default": "text", "description": "Use strings for text and badges, numbers for number and percent (0.5 means 50%), and YYYY-MM-DD for dates."},
+              "align": {"enum": ["start", "center", "end"], "default": "start"},
+              "variant": {"enum": ["default", "secondary", "outline", "destructive"], "description": "Badge variant"}
+            }
+          }
         },
         "weight": {"$ref": "#/$defs/Weight"}
       },
-      "examples": [{"headers": ["Plan", "Seats"], "rows": [["Basic", 3], ["Team", 10]]}]
+      "examples": [{"columns": [{"field": "name", "label": "Plan"}, {"field": "seats", "label": "Seats", "format": "number", "align": "end"}], "rows": {"@path": "/plans"}}]
     }
   },
   "functions": {}

@@ -89,13 +89,13 @@
     "name": "comparison tabs",
     "card": {
       "summary": "Plan comparison",
-      "data": { "planCount": 0 },
+      "data": { "planCount": 0, "plans": [{ "name": "Team", "seats": 10 }] },
       "components": [
         { "id": "root", "component": "Tabs", "properties": { "tabs": [{ "title": { "@path": "/planCount" }, "child": "overview" }, { "title": "Chart", "child": "chart" }] } },
         { "id": "overview", "component": "Column", "properties": { "children": ["status", "statusLabel", "comparison"] } },
         { "id": "status", "component": "Icon", "properties": { "name": "check" } },
         { "id": "statusLabel", "component": "Text", "properties": { "text": "Plans verified" } },
-        { "id": "comparison", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team", 10]] } },
+        { "id": "comparison", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Plan" }, { "field": "seats", "label": "Seats", "format": "number" }], "rows": { "@path": "/plans" } } },
         { "id": "chart", "component": "Image", "properties": { "url": "https://example.com/chart.png", "description": "Plan chart" } }
       ]
     }
@@ -137,9 +137,55 @@
     "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Image", "properties": { "url": "https://" } }] }
   },
   {
-    "name": "uneven table row",
-    "error": "one cell per header",
-    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Table", "properties": { "headers": ["Plan", "Seats"], "rows": [["Team"]] } }] }
+    "name": "build table",
+    "card": {
+      "summary": "Builds",
+      "data": { "builds": [
+        { "id": "a", "name": "Alpha", "checks": 1000, "rate": 0.125, "date": "2026-12-01", "status": "Ready" },
+        { "id": "b", "name": "Beta", "checks": 10, "rate": null, "status": "Failed" },
+        { "id": "c", "name": "Gamma", "checks": 2, "status": "Failed" },
+        { "id": "d", "name": "Delta", "status": "Ready" }
+      ] },
+      "components": [{ "id": "root", "component": "Table", "properties": {
+        "rows": { "@path": "/builds" }, "rowKey": "id", "pageSize": 2,
+        "columns": [
+          { "field": "name", "label": "Build" },
+          { "field": "checks", "label": "Checks", "format": "number", "align": "end" },
+          { "field": "rate", "label": "Coverage", "format": "percent" },
+          { "field": "date", "label": "Completed", "format": "date" },
+          { "field": "status", "label": "Status", "format": "badge", "variant": "secondary", "align": "center" }
+        ]
+      } }]
+    }
+  },
+  {
+    "name": "empty table",
+    "card": { "summary": "Build queue", "data": { "items": [] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Build" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "blank table label",
+    "error": "nonblank",
+    "card": { "summary": "Invalid", "data": { "items": [] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "  " }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "nested table cell",
+    "error": "Invalid Table cell",
+    "card": { "summary": "Invalid", "data": { "items": [{ "name": { "child": "nested" } }] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Name" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "invalid table date",
+    "error": "Invalid Table cell",
+    "card": { "summary": "Invalid", "data": { "items": [{ "day": "2026-02-30" }] }, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "day", "label": "Date", "format": "date" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "duplicate table keys",
+    "error": "unique nonempty strings",
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }, { "id": "a" }] }, "components": [{ "id": "root", "component": "Table", "properties": { "rowKey": "id", "columns": [{ "field": "id", "label": "ID" }], "rows": { "@path": "/items" } } }] }
+  },
+  {
+    "name": "unbound table rows",
+    "error": "array of records",
+    "card": { "summary": "Invalid", "data": {}, "components": [{ "id": "root", "component": "Table", "properties": { "columns": [{ "field": "name", "label": "Name" }], "rows": { "@path": "/items" } } }] }
   },
   {
     "name": "inert code and icon path",
@@ -250,9 +296,29 @@
     ] }
   },
   {
+    "name": "independent actions",
+    "interactive": true,
+    "card": { "summary": "Deploy and monitor", "data": {}, "components": [
+      { "id": "root", "component": "Column", "properties": { "children": ["ship", "hold", "refresh"] } },
+      { "id": "ship", "component": "Button", "properties": { "child": "yes", "action": { "event": { "name": "deploy", "context": { "project": "atlas" } } } } },
+      { "id": "yes", "component": "Text", "properties": { "text": "Ship" } },
+      { "id": "hold", "component": "Button", "properties": { "child": "no", "action": { "event": { "name": "wait" } } } },
+      { "id": "no", "component": "Text", "properties": { "text": "Hold" } },
+      { "id": "refresh", "component": "Button", "properties": { "child": "again", "action": { "event": { "name": "poll" } } } },
+      { "id": "again", "component": "Text", "properties": { "text": "Refresh" } }
+    ], "responses": [
+      { "componentId": "ship", "groupId": "release", "blocking": true, "lifetime": "single_use" },
+      { "componentId": "hold", "groupId": "release", "blocking": true, "lifetime": "single_use" },
+      { "componentId": "refresh", "groupId": "monitor", "blocking": false, "lifetime": "repeatable" }
+    ] }
+  },
+  {
     "name": "response buttons",
     "interactive": true,
-    "card": { "summary": "Choose a build", "data": { "build/id": "nightly", "label": "Use nightly" }, "components": [
+    "card": { "summary": "Choose a build", "responses": [
+      { "componentId": "nightly", "groupId": "channel", "blocking": true, "lifetime": "single_use" },
+      { "componentId": "stable", "groupId": "channel", "blocking": true, "lifetime": "single_use" }
+    ], "data": { "build/id": "nightly", "label": "Use nightly" }, "components": [
       { "id": "root", "component": "Row", "properties": { "children": ["nightly", "stable", "docs"] } },
       { "id": "nightly", "component": "Button", "properties": { "child": "nightlyLabel", "action": { "event": { "name": "choose", "userMessage": "Run against every build", "context": { "target": { "id": { "@path": "/build~1id" } }, "channel": "preview" } } } } },
       { "id": "nightlyLabel", "component": "Text", "properties": { "text": { "@path": "/label" } } },
@@ -274,7 +340,10 @@
       },
       "enteredValues": { "note": { "text": "Save a copy" } }
     },
-    "card": { "summary": "Archive an email", "data": { "mailbox": "inbox", "mail/items": [
+    "card": { "summary": "Archive an email", "responses": [
+      { "componentId": "archive", "groupId": "archive", "blocking": true, "lifetime": "single_use" },
+      { "componentId": "done", "groupId": "archive", "blocking": true, "lifetime": "single_use" }
+    ], "data": { "mailbox": "inbox", "mail/items": [
       { "id": "msg-1", "label": "Archive invoice", "subject": "Invoice", "heading": "${subject} in ${/mailbox}" },
       { "id": "msg-2", "label": "Archive release notes", "subject": "Release notes", "heading": "${subject} in ${/mailbox}" }
     ] }, "components": [
@@ -291,7 +360,9 @@
   },
   {
     "name": "empty templated list",
-    "card": { "summary": "No email found", "data": { "items": [] }, "components": [
+    "card": { "summary": "No email found", "responses": [
+      { "componentId": "archive", "groupId": "archive", "blocking": true, "lifetime": "single_use" }
+    ], "data": { "items": [] }, "components": [
       { "id": "root", "component": "List", "properties": { "children": { "componentId": "archive", "path": "items" } } },
       { "id": "archive", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "archive" } } } },
       { "id": "label", "component": "Text", "properties": { "text": { "@path": "label" } } }
@@ -337,7 +408,10 @@
   {
     "name": "batch form",
     "interactive": true,
-    "card": { "summary": "Review inventory changes", "data": { "form": { "note": "Quarterly review", "notify": true, "items": ["washers", "bolts"], "priority": 3, "date": "2027-03-15" } }, "components": [
+    "card": { "summary": "Review inventory changes", "responses": [
+      { "componentId": "confirm", "groupId": "inventory", "blocking": true, "lifetime": "single_use" },
+      { "componentId": "cancel", "groupId": "inventory", "blocking": true, "lifetime": "single_use" }
+    ], "data": { "form": { "note": "Quarterly review", "notify": true, "items": ["washers", "bolts"], "priority": 3, "date": "2027-03-15" } }, "components": [
       { "id": "root", "component": "Column", "properties": { "children": ["note", "notify", "items", "priority", "date", "confirm", "cancel"] } },
       { "id": "note", "component": "TextField", "properties": { "label": "Note", "value": { "@path": "/form/note" }, "@checks": [{ "condition": { "@call": "required", "args": { "value": { "@path": "/form/note" } } }, "message": "Enter a note." }] } },
       { "id": "notify", "component": "CheckBox", "properties": { "label": "Notify the team", "value": { "@path": "/form/notify" } } },
