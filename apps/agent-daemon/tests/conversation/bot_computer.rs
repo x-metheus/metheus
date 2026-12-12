@@ -152,6 +152,28 @@ mod official {
     }
 
     #[tokio::test]
+    async fn screen_availability_is_per_bot_and_never_starts_a_desktop() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3");
+        let socket = directory.path().join("executor.sock");
+        let provider = Provider::start().await;
+        let executor = Executor::start(&socket);
+        let daemon = start(&db, &provider, &socket).await;
+        let bot = daemon.create(&http_client()).await;
+        for state in ["idle", "active", "lost", "queued"] {
+            executor.reply.lock().unwrap()["screen"] = json!(state);
+            assert_eq!(
+                capabilities(&daemon, bot_id(&bot)).await,
+                json!({"botComputer":"available", "screen":state})
+            );
+        }
+        assert!(executor.actions.lock().unwrap().is_empty());
+        daemon.stop().await;
+    }
+
+    #[tokio::test]
     async fn user_instructions_cannot_bypass_a_window_read_approval() {
         use crate::host_tools::{approval, set_permissions};
         let directory = tempfile::tempdir().unwrap();

@@ -92,7 +92,7 @@ root.destroy()
 '''
 
 
-def exercise(name, a, b, while_lost, paired_control=None):
+def exercise(name, a, b, while_lost, paired_control=None, paired_screen=None):
     def request(bot, op, revision=None, **fields):
         message = dict(version=1, bot=bot, op=op, **fields)
         if revision is not None:
@@ -122,8 +122,15 @@ def exercise(name, a, b, while_lost, paired_control=None):
     assert first["screen"] == second["screen"] == "idle" and not terminals()
     ra, rb = first["revision"], second["revision"]
     assert uuid.UUID(ra) != uuid.UUID(rb)
+    assert request(a, "thumbnail", ra)["status"] == "temporarily_unavailable"
+    assert request(a, "probe") == first and not terminals()
     assert request(b, "open", ra)["status"] == "temporarily_unavailable"
     assert request(b, "probe") == second
+    if paired_screen:
+        assert paired_screen(a, "thumbnail") == {"botComputer": "temporarily_unavailable"}
+        assert request(a, "probe") == first and not terminals()
+        assert paired_screen(a, "open") == {"botComputer": "available", "screen": "active"}
+        initial = paired_screen(a, "thumbnail")["jpeg"]
     opened = request(a, "open", ra)
     assert opened.get("screen") == "active" and opened["revision"] == ra, opened
     assert request(a, "open", ra) == opened
@@ -148,6 +155,21 @@ def exercise(name, a, b, while_lost, paired_control=None):
             assert dialog.stdout.readline().strip() == "ready"
             titles = request(bot, "windows", revision)["windows"]
             assert sorted(titles) == ["Confirm", "Same title", "Terminal"], titles
+        assert request(b, "thumbnail", ra)["status"] == "temporarily_unavailable"
+        for bot, revision, channel in [(a, ra, 0), (b, rb, 2)]:
+            frame = request(bot, "thumbnail", revision)
+            assert frame["revision"] == revision and len(frame["jpeg"]) <= 60 * 1024
+            if paired_screen:
+                frame = paired_screen(bot, "thumbnail")
+                assert frame["botComputer"] == "available" and frame["jpeg"] != initial
+            subprocess.run(command({}, "python3", "-I", "-c", '''
+from PIL import Image
+import base64, io, sys
+image = Image.open(io.BytesIO(base64.b64decode(sys.stdin.read(), validate=True)))
+assert image.format == "JPEG" and image.size == (320, 200)
+pixel = image.getpixel((125, 100))
+assert pixel[int(sys.argv[1])] > 220 and sum(pixel) < 300, pixel
+''', str(channel)), input=frame["jpeg"], text=True, timeout=5, check=True)
         for dialog in dialogs:
             dialog.stdin.write("start\n")
             dialog.stdin.flush()
@@ -167,6 +189,8 @@ def exercise(name, a, b, while_lost, paired_control=None):
     assert all(stopped[k] for k in ("input_idle", "observation_idle", "cleanup_complete", "target_verified"))
     assert request(a, "probe")["status"] == "paused"
     assert request(a, "windows", paused)["status"] == "paused"
+    assert "jpeg" not in request(a, "thumbnail", paused)
+    assert "jpeg" in request(b, "thumbnail", rb)
     assert request(a, "input", ra, text="stale")["status"] == "temporarily_unavailable"
     assert request(a, "input", paused, text="echo human > checked")["status"] == "delivered"
     run(left, "xdotool", "key", "Return")

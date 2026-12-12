@@ -612,6 +612,11 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "/bots/abc/events"}),
         json!({"method": "POST", "path": "/bots/abc/capabilities"}),
         json!({"method": "GET", "path": "/bots/abc/capabilities?open=true"}),
+        json!({"method": "GET", "path": "/bots/abc/computer/open"}),
+        json!({"method": "POST", "path": "/bots/abc/computer/open", "body":"{}"}),
+        json!({"method": "POST", "path": "/bots/abc/computer/thumbnail"}),
+        json!({"method": "GET", "path": "/bots/abc/computer/thumbnail?display=1"}),
+        json!({"method": "POST", "path": "/bots/abc/computer/control"}),
         json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
         json!({"method": "GET", "path": "/bots/%2e%2e"}),
         json!({"method": "GET", "path": "/bots/%2Finternal"}),
@@ -668,6 +673,55 @@ fn bot_capabilities_use_the_authenticated_json_proxy() {
     .unwrap();
     assert_eq!(response["outcome"]["body"]["botComputer"], "paused");
     server.join().unwrap();
+}
+
+#[test]
+fn bot_screen_operations_use_the_paired_json_proxy_only_from_main() {
+    for (method, operation, expected) in [
+        ("POST", "open", "POST /bots/abc/computer/open HTTP/1.1"),
+        (
+            "GET",
+            "thumbnail",
+            "GET /bots/abc/computer/thumbnail HTTP/1.1",
+        ),
+    ] {
+        let path = format!("/bots/abc/computer/{operation}");
+        let request = json!({"method":method, "path":path});
+        let fixture = LocalFixture::new();
+        let (_app, window) = fixture.app();
+        let server = fixture.reply(expected, "200 OK", r#"{"screen":"active"}"#);
+        let response = json_request(&window, &fixture.origin, request.clone()).unwrap();
+        assert_eq!(response["outcome"]["body"]["screen"], "active");
+        server.join().unwrap();
+        let error = invoke(
+            "other",
+            Proxy::new(None, ConnectionGeneration::INITIAL),
+            "daemon_json_request",
+            json!({"scope":{"expectedOrigin": fixture.origin,"connectionGeneration":"0"},"request":request}),
+        ).unwrap_err();
+        assert_eq!(error["code"], "shell_command_failed");
+    }
+}
+
+#[test]
+fn oversized_screen_data_cannot_reach_the_webview() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.serve("GET /bots/abc/computer/thumbnail HTTP/1.1", |wire| {
+        write_response(
+            wire,
+            "200 OK",
+            &json!({"jpeg":"A".repeat(65536)}).to_string(),
+        );
+    });
+    let error = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"GET", "path":"/bots/abc/computer/thumbnail"}),
+    )
+    .expect_err("oversized thumbnail");
+    server.join().unwrap();
+    assert_eq!(error["code"], "shell_daemon_response_invalid");
 }
 
 #[test]
