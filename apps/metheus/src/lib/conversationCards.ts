@@ -53,7 +53,11 @@ export function submissionKey(feed: ConversationFeed, input: CardResponseInput) 
   const id = submissionId(input, rule);
   const state = feed.cardOutcomes.get(input.card.messageId)?.find(state => key(state.cardId, state.groupId, state.itemKey) === id);
   if (state && (state.outcome === "skipped" || (state.outcome !== "pending" && rule?.lifetime !== "repeatable"))) return;
-  for (const message of feed.messages.values()) if (closes(message, input, rule)) return;
+  for (const message of feed.messages.values()) {
+    // The originating message predates requests introduced by a later refresh.
+    if (state && input.action && !message.cardResponse) continue;
+    if (closes(message, input, rule)) return;
+  }
   return id;
 }
 
@@ -100,8 +104,9 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
     function outcome(groupId?: string, skip = true, itemKey?: string): CardOutcome {
       const answer = answers.get(key(card.id, groupId, itemKey));
       if (answer?.card.messageId === messageId) return answer;
-      const stored = saved?.find(state => state.groupId === groupId && state.itemKey === itemKey)?.outcome ?? "pending";
-      return stored === "pending" && skip && latestText > messageId ? "skipped" : stored;
+      const stored = saved?.find(state => state.groupId === groupId && state.itemKey === itemKey)?.outcome;
+      if (stored !== undefined) return stored;
+      return skip && latestText > messageId ? "skipped" : "pending";
     }
     if (card.kind === "question") return { card, messageId, outcome: outcome() };
     const rejected = [...feed.cardResponseFeedback.values()].filter(({ input }) =>

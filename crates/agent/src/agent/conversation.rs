@@ -120,7 +120,7 @@ pub(crate) struct ConversationTools {
 }
 
 #[derive(Component)]
-struct CardResponseInput;
+pub(super) struct CardResponseInput;
 
 /// Instructions for resuming work are internal to its Turn.
 #[derive(Component)]
@@ -801,7 +801,8 @@ fn on_delivery(
         let execution = world.entity_mut(entity).take::<ExecutionLease>();
         let desktop = world.get::<DesktopSource>(entity).copied();
         let continuation = world.entity_mut(entity).take::<ContinueWork>();
-        let authored = continuation.is_none() && world.get::<CardResponseInput>(entity).is_none();
+        let card_response = world.get::<CardResponseInput>(entity).is_some();
+        let authored = continuation.is_none() && !card_response;
         if continuation.is_none()
             && let Some(mut observation) = world.get_mut::<LiveSources>(agent)
         {
@@ -826,6 +827,9 @@ fn on_delivery(
             had_attachments = true;
         }
         let mut turn = world.entity_mut(turn);
+        if card_response {
+            turn.insert(CardResponseInput);
+        }
         let mut delivery = turn.entry::<TurnDelivery>().or_default().into_mut();
         debug_assert!(delivery.messages.last().is_none_or(|prev| {
             prev.source.bot == source.bot && prev.source.message_id < source.message_id

@@ -515,6 +515,10 @@ impl Failure {
                 "The MCP operation may already have taken effect.",
                 Problem::ToolMcpOutcomeUnknown,
             ),
+            DispatchError::CardTargetUnavailable => Self::new(
+                "The selected Bot Card target or operation changed. Review the current record before proceeding.",
+                Problem::CardActionUnavailable,
+            ),
             DispatchError::Stale => CHANGED,
             DispatchError::InvalidArguments | DispatchError::Storage(_) => INTERNAL,
         };

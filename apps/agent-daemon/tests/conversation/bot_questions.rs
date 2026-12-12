@@ -784,6 +784,364 @@ async fn free_text_skips_blocking_decisions_and_preserves_optional_actions_after
     daemon.stop().await;
 }
 
+fn optional_builds() -> Value {
+    let mut card = super::bot_cards::fixture("build row decisions");
+    for rule in card["responses"].as_array_mut().unwrap() {
+        rule["blocking"] = json!(false);
+    }
+    card
+}
+
+async fn refresh_builds(
+    daemon: &Daemon,
+    provider: &mut Provider,
+    id: &str,
+    card: &Value,
+    base: u32,
+    updates: Value,
+) {
+    let mut reply = ReplyStream::new(daemon.send(&http_client(), id, "Refresh builds.").await);
+    provider.next().await.tools(&[("refresh", "show_card", json!({
+        "card_id":card, "base_revision":base, "summary":"Builds updated", "components":[],"data":{},"updates":updates
+    }))]).await;
+    let next = provider.next().await;
+    super::bot_cards::expect_tool_result(&next, "refresh", "staged");
+    next.finish().await;
+    reply.expect("committed").await;
+}
+
+fn retry_build(committed: &Value, revision: u32) -> Value {
+    let card = &committed["cards"][0]["id"];
+    let mut action = super::bot_cards::action_message(
+        card,
+        "retry",
+        "retry",
+        json!({"job":"second"}),
+        json!({"itemKey":"b"}),
+    );
+    action["action"]["metadata"]["extensions"]["metheus"]["revision"] = json!(revision);
+    json!({"requestId":Uuid::new_v4(),"card":{"messageId":committed["id"],"cardId":card},"action":action})
+}
+
+#[tokio::test]
+async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_restart() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let desktop = pair(&daemon, &client, "Desktop").await;
+    let laptop = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut builds = optional_builds();
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Failed builds").await);
+    provider
+        .next()
+        .await
+        .tools(&[("builds", "show_card", builds.clone())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let card = &committed["cards"][0]["id"];
+    let rows = builds["data"]["builds"].as_array_mut().unwrap();
+    rows.swap(1, 2);
+    rows[2]["retries"] = json!(4);
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        1,
+        json!([{"path":"/builds","value":rows}]),
+    )
+    .await;
+    let a = retry_build(&committed, 1);
+    let b = retry_build(&committed, 1);
+    let (left, right) = tokio::join!(
+        answer(&client, &daemon, id, &desktop, &a).send(),
+        answer(&client, &daemon, id, &laptop, &b).send()
+    );
+    let (left, right) = (left.unwrap(), right.unwrap());
+    let (winner, receipt, loser) = if left.status() == StatusCode::ACCEPTED {
+        (&a, left, right)
+    } else {
+        (&b, right, left)
+    };
+    let receipt = accepted(receipt).await;
+    assert_eq!(loser.status(), StatusCode::CONFLICT);
+    assert_eq!(receipt["cardResponse"]["selection"]["itemKey"], "b");
+    assert_eq!(
+        receipt["cardResponse"]["botAuthored"]["context"],
+        json!({"job":"second"})
+    );
+    let call = provider.next().await;
+    assert_delivered(&call, &receipt);
+    call.text("Retried Beta").await;
+    call.finish().await;
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        2,
+        json!([{"path":"/builds","value":&rows[..2]}]),
+    )
+    .await;
+    refresh_builds(
+        &daemon,
+        &mut provider,
+        id,
+        card,
+        3,
+        json!([{"path":"/builds","value":rows}]),
+    )
+    .await;
+    daemon.stop().await;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    assert_eq!(
+        accepted(
+            answer(&client, &daemon, id, &laptop, winner)
+                .send()
+                .await
+                .unwrap()
+        )
+        .await,
+        receipt
+    );
+    assert_eq!(
+        answer(&client, &daemon, id, &desktop, &retry_build(&committed, 4))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let snapshot = daemon.snapshot(&client, id).await;
+    let item = super::bot_cards::message_item(&snapshot, &committed);
+    assert_eq!(item["message"]["cards"][0]["revision"], 4);
+    let states = item["cardStates"].as_array().unwrap();
+    assert_eq!(states.len(), 3);
+    assert_eq!(
+        states.iter().find(|s| s["itemKey"] == "b").unwrap()["outcome"],
+        receipt["cardResponse"]
+    );
+    assert_eq!(
+        timeline_items(&snapshot)
+            .iter()
+            .filter(|item| item["message"]["cardResponse"].is_object())
+            .count(),
+        1
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn stale_build_cannot_target_a_replacement_row_or_changed_operation() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let builds = optional_builds();
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Failed builds").await);
+    provider
+        .next()
+        .await
+        .tools(&[("builds", "show_card", builds.clone())])
+        .await;
+    provider.next().await.finish().await;
+    let committed = reply.expect("committed").await;
+    let card = &committed["cards"][0]["id"];
+    let rows = &builds["data"]["builds"];
+    let stale = retry_build(&committed, 1);
+    let submit = |body: &Value| answer(&client, &daemon, id, SETTINGS_TOKEN, body).send();
+    let missing = submit(&retry_build(&committed, 9)).await.unwrap();
+    assert_eq!(
+        missing.json::<Value>().await.unwrap()["code"],
+        "card_action_unavailable"
+    );
+    for (base, patch, code) in [
+        (
+            1,
+            json!({"path":"/builds","value":[rows[0],rows[2]]}),
+            "card_item_unavailable",
+        ),
+        (
+            2,
+            json!({"path":"/builds","value":[rows[0],{"id":"b","name":"Beta","job":"other"},rows[2]]}),
+            "card_action_unavailable",
+        ),
+        (
+            3,
+            json!({"components":[{"id":"retryLabel","component":"Text","properties":{"text":"Deploy"}}]}),
+            "card_action_unavailable",
+        ),
+    ] {
+        let mut updates = json!([patch]);
+        if base == 3 {
+            updates
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"path":"/builds","value":rows}));
+        }
+        refresh_builds(&daemon, &mut provider, id, card, base, updates).await;
+        let response = submit(&stale).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+        let snapshot = daemon.snapshot(&client, id).await;
+        let item = super::bot_cards::message_item(&snapshot, &committed);
+        let states = item["cardStates"].as_array().unwrap();
+        assert_eq!(states.len(), if base == 1 { 2 } else { 3 });
+        assert!(states.iter().all(|s| s["outcome"] == "pending"));
+    }
+    let fresh = retry_build(&committed, 4);
+    let receipt = accepted(submit(&fresh).await.unwrap()).await;
+    assert_eq!(receipt["cardResponse"]["botAuthored"]["label"], "Deploy");
+    let mut reused = fresh.clone();
+    reused["action"]["action"]["metadata"]["extensions"]["metheus"]["itemKey"] = json!("c");
+    assert_eq!(
+        submit(&reused).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(accepted(submit(&fresh).await.unwrap()).await, receipt);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
+    use super::host_tools::{APPEND_FIXTURE, latest_result, start_for_model, tool};
+    for removed in [false, true] {
+        let mut provider = Provider::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory
+            .path()
+            .join("conversation/.metheus/metheus.sqlite3");
+        let (daemon, workspace) =
+            start_for_model(directory.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+        let report = workspace.join("report.txt");
+        std::fs::write(&report, "seed").unwrap();
+        let client = http_client();
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let mut reply = ReplyStream::new(
+            daemon
+                .send(&client, id, "Record the retry for the chosen build.")
+                .await,
+        );
+        provider
+            .next()
+            .await
+            .tools(&[("builds", "show_card", optional_builds())])
+            .await;
+        provider.next().await.finish().await;
+        let committed = reply.expect("committed").await;
+        let body = retry_build(&committed, 1);
+        let receipt = accepted(
+            answer(&client, &daemon, id, SETTINGS_TOKEN, &body)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let call = provider.next().await;
+        assert_delivered(&call, &receipt);
+        let operation = json!({"command":APPEND_FIXTURE});
+        tool(call, 1, "shell", operation.clone()).await;
+        let held = provider.next().await;
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "seedx");
+        daemon.stop().await;
+        drop((held, reply));
+        let mut command = super::settings_command(&db, &provider);
+        command
+            .env("METHEUS_AGENT_MODEL", super::FULL_CONTEXT_MODEL)
+            .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+        let daemon = Daemon::launch(command).await;
+        if removed {
+            refresh_builds(
+                &daemon,
+                &mut provider,
+                id,
+                &committed["cards"][0]["id"],
+                1,
+                json!([{"path":"/builds","value":[{"id":"c","name":"Gamma","job":"third"}]}]),
+            )
+            .await;
+        }
+        assert_eq!(
+            accepted(
+                answer(&client, &daemon, id, SETTINGS_TOKEN, &body)
+                    .send()
+                    .await
+                    .unwrap()
+            )
+            .await,
+            receipt
+        );
+        let message_id = receipt["id"].as_i64().unwrap();
+        let retry = client
+            .post(format!("{}/bots/{id}/work/{message_id}/retry", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retry.status(), StatusCode::ACCEPTED);
+        let resumed = provider.next().await;
+        let mut events = daemon.events(&client, id, 0).await;
+        if removed {
+            tool(
+                resumed,
+                2,
+                "write",
+                json!({"path":"retargeted.txt","content":"invalid"}),
+            )
+            .await;
+            let refused = provider.next().await;
+            assert!(
+                latest_result(&refused).contains("card_target_unavailable"),
+                "{}",
+                latest_result(&refused)
+            );
+            assert!(!workspace.join("retargeted.txt").exists());
+            refused.text("Beta is no longer available.").await;
+            refused.finish().await;
+        } else {
+            tool(resumed, 2, "shell", operation).await;
+            let pending = loop {
+                let item = tokio::select! {
+                    item = events.until("item") => item,
+                    _ = provider.next() => panic!("A completed write must require fresh approval"),
+                };
+                if item["approval"]["tool"] == "shell" && item["approval"]["status"] == "pending" {
+                    break item["approval"].clone();
+                }
+            };
+            assert_eq!(pending["outcomeUnknown"], true);
+            let approval = pending["id"].as_str().unwrap();
+            client
+                .post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
+                .bearer_auth(SETTINGS_TOKEN)
+                .json(&json!({"decision":"deny"}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let done = provider.next().await;
+            done.text("Already retried.").await;
+            done.finish().await;
+        }
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "seedx");
+        daemon.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn keyed_build_decisions_settle_independently_across_devices() {
     let mut provider = Provider::start().await;

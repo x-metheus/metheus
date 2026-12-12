@@ -2018,6 +2018,15 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.textContent).toContain("This item is no longer available");
       expect(container.textContent).toContain("Gamma");
       expect(submitted).toHaveLength(3);
+      // On reconnect, an earlier chat message cannot skip a newly added request.
+      snapshot.items.push({ kind: "message", message: plain, position: "2", settled: true });
+      reconcileConversationSnapshot(feed, snapshot);
+      await render();
+      const current = [...container.querySelectorAll("button")].find(item => item.textContent === "Retry")!;
+      expect(current.disabled).toBe(false);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => current.click());
+      expect(submitted[3]?.action?.action.metadata.extensions.metheus).toMatchObject({ revision: 2, itemKey: "c" });
       return;
     }
     if (vector.name === "build table") {

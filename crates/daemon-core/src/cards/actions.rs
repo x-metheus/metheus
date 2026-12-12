@@ -18,7 +18,7 @@ pub struct ActionSelection {
     pub(crate) component_id: ComponentId,
     pub(crate) group_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) item_key: Option<String>,
+    pub(crate) item_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
