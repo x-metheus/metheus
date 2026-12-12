@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import uuid
 from urllib.parse import urlsplit
 
 
@@ -147,6 +148,9 @@ class Chromium:
         if session:
             message['sessionId'] = session
         reply = self.pending[key] = asyncio.get_running_loop().create_future()
+        human_release = (input_page and input_page.view.releasing_button and not input_page.dialog
+                         and params.get('type') == 'mouseReleased'
+                         and params.get('button') == input_page.view.releasing_button)
         try:
             self.writer.write(json.dumps(message).encode() + b'\0')
             async with asyncio.timeout(4):
@@ -157,7 +161,8 @@ class Chromium:
                     # but let the GTK reader process the user's dialog response.
                     await asyncio.wait((reply, input_page.prompt), return_when=asyncio.FIRST_COMPLETED)
                     if not reply.done():
-                        input_page.view.modal_inputs.add(reply)
+                        view = input_page.view
+                        view.modal_inputs[reply] = input_page.dialog if human_release else None
                         reply.add_done_callback(lambda result: self.finish_modal_input(key, input_page.view, result))
                         return
                 return await reply
@@ -167,7 +172,7 @@ class Chromium:
 
     def finish_modal_input(self, key, view, reply):
         self.pending.pop(key, None)
-        view.modal_inputs.discard(reply)
+        view.modal_inputs.pop(reply, None)
         if reply.cancelled() or reply.exception():
             view.uncertain = True
 
@@ -334,10 +339,10 @@ class Page:
         elif method == 'Runtime.bindingCalled' and params['name'] == 'reportTitle':
             self.view.send(self.target, 'title', title=params['payload'])
         elif method == 'Page.javascriptDialogOpening':
-            self.dialog = True
+            self.dialog = uuid.uuid4().hex
             if not self.prompt.done():
                 self.prompt.set_result(None)
-            self.view.send(self.target, 'dialog', url=params['url'], type=params['type'],
+            self.view.send(self.target, 'dialog', token=self.dialog, url=params['url'], type=params['type'],
                            message=params['message'][:1024], default=params.get('defaultPrompt', '')[:1024])
         elif method == 'Page.javascriptDialogClosed':
             self.dialog = False
@@ -376,7 +381,8 @@ class BrowserView:
         self.desktop = desktop
         self.pages = {}
         self.jobs = set()
-        self.modal_inputs = set()
+        self.modal_inputs = {}
+        self.releasing_button = None
         self.writer = None
         self.lost = False
         self.unavailable = False
@@ -467,7 +473,7 @@ class BrowserView:
         finally:
             self.lost = True
 
-    async def drain(self, revision, *, release=False, retry=False):
+    async def drain(self, revision, *, release=False, retry=False, reenter=False):
         # The GTK/X event loop and the ordered DevTools calls must both pass
         # this barrier. Dropping a socket or a timeout cannot establish that.
         if not self.writer:
@@ -487,7 +493,14 @@ class BrowserView:
             if not reply or reply['revision'] != revision or self.lost != lost or self.uncertain:
                 raise OSError('Browser input uncertain')
             if release and self.modal_inputs:
-                raise OSError('Browser input awaiting dialog response')
+                # Chromium defers the mouse-up reply until the prompt returns.
+                # A human may re-enter that same prompt, but automation must
+                # wait for the actual receipt. Never admit other pending input.
+                token = reply.get('prompt')
+                if (not reenter or not token or list(self.modal_inputs.values()) != [token]
+                        or any(page.held for page in self.pages.values())
+                        or not any(page.dialog == token for page in self.pages.values())):
+                    raise OSError('Browser input awaiting dialog response')
             if self.jobs:
                 await asyncio.wait(tuple(self.jobs))
             for page in list(self.pages.values()):
@@ -523,7 +536,7 @@ class BrowserView:
             self.chrome.bookmark(page.url)
         elif kind == 'bar':
             self.chrome.bookmark(None)
-        elif kind == 'dialog' and page.dialog:
+        elif kind == 'dialog' and page.dialog and page.dialog == message.get('token'):
             await page.call('Page.handleJavaScriptDialog', accept=message['accept'], promptText=message['text'])
         elif kind == 'files' and page.chooser is not None and message['node'] == page.chooser:
             node, page.chooser = page.chooser, None
