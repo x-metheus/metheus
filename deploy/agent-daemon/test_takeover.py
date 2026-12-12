@@ -149,6 +149,9 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         action, _, side = self.path[1:].partition('/')
+        if action == 'browser-visible':
+            record(side, action)
+            return self.reply('ok')
         if action in ('ready', 'work', 'typing', 'popup', 'main', 'chosen', 'done'):
             record(side, action)
             if action == 'ready':
@@ -585,6 +588,23 @@ def run(cert, codes, human):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     a, b = [Client(side, code, tls) for side, code in zip('AB', codes)]
     a.request('/settings', dict(provider='openai', model='gpt-4.1-mini', apiKey='fixture-provider-key'), method='PUT')
+    if human == 'shortcut':
+        a.request(a.bot + '/computer/open', method='POST')
+        a.takeover()
+        assert next(data for kind, data in a.controls if kind == 'frame')['jpeg']
+        # Observe the new window from this terminal without opening it through
+        # an executor shortcut or relying on a fixed startup delay.
+        a.change('input', text='python3 /test.py visible A')
+        a.key('Enter')
+        a.key('ControlLeft', 'AltLeft', 'KeyB')
+        wait('A', 'browser-visible')
+        a.key('ControlLeft', 'KeyL')
+        a.change('input', text=BASE + '/A')
+        a.key('Enter')
+        a.frame(a.controls, 'A')
+        a.handback()
+        print('Cold browser shortcut preserved the controller through navigation and handback')
+        return
     if human == 'verification':
         verification(a)
         verification(b)
@@ -618,12 +638,16 @@ def run(cert, codes, human):
 
 if __name__ == '__main__':
     if sys.argv[0] == '/test.py' and len(sys.argv) == 3:
-        if sys.argv[1] == 'terminal':
+        if sys.argv[1] == 'visible':
+            subprocess.run(['xdotool', 'search', '--sync', '--onlyvisible', '--name', 'Chromium$'],
+                           check=True, timeout=TIMEOUT)
+            get('/browser-visible/' + sys.argv[2])
+        elif sys.argv[1] == 'terminal':
             terminal(sys.argv[2])
         else:
             print(get('/work/' + sys.argv[2], 60))
     elif len(sys.argv) == 3 and __debug__:
-        for scenario in ('verification', 'A', 'B'):
+        for scenario in ('shortcut', 'verification', 'A', 'B'):
             exercise(*sys.argv[1:], scenario)
     elif sys.argv == ['/test.py'] and __debug__:
         run(*json.load(sys.stdin))
