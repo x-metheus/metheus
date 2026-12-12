@@ -14,6 +14,26 @@ use super::{
     open,
 };
 
+#[test]
+fn upgrading_v11_keeps_existing_takeovers_paused() {
+    let file = NamedTempFile::new().unwrap();
+    let mut db = Connection::open(file.path()).unwrap();
+    initialize(&mut db, Some(file.path()), &MIGRATIONS[..11]).unwrap();
+    db.execute_batch(
+        "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
+         INSERT INTO bot_computer_pauses VALUES (zeroblob(16));",
+    )
+    .unwrap();
+    drop(db);
+    let db = open(file.path()).unwrap();
+    let handed_back: bool = db
+        .query_row("SELECT handed_back FROM bot_computer_pauses", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(!handed_back);
+}
+
 const ADD_SETTINGS: Migration = Migration {
     apply: |tx, _| {
         tx.execute_batch(

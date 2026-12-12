@@ -27,6 +27,20 @@ pub(crate) struct Pauses {
 }
 
 impl Pauses {
+    // A crash between explicit handback and writer admission leaves the Bot
+    // free for interactive work, but its Runs still need handback recovery.
+    pub(crate) fn load(db: &rusqlite::Connection) -> Result<Self> {
+        let pauses = Self::default();
+        let mut query =
+            db.prepare("SELECT bot_id FROM bot_computer_pauses WHERE handed_back = 1")?;
+        for bot in query.query_map([], |row| Ok(Uuid::from_bytes(row.get(0)?)))? {
+            let bot = bot?;
+            pauses.restore(bot);
+            pauses.handback(bot, Uuid::new_v4());
+        }
+        Ok(pauses)
+    }
+
     pub(crate) fn restore(&self, bot: Uuid) {
         self.bots
             .lock()
@@ -107,6 +121,10 @@ impl Store {
                         runs.push(run);
                     }
                 }
+                tx.execute(
+                    "DELETE FROM bot_computer_pauses WHERE bot_id = ? AND handed_back = 1",
+                    [bot.as_bytes()],
+                )?;
                 // Roll back if another Takeover won while rechecking the plans.
                 // The Store still owns the SQLite connection through commit.
                 {

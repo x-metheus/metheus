@@ -150,6 +150,8 @@ For protocol 10 and later, authenticated `GET /bots/{bot}/capabilities` includes
 
 ### Take control and hand back
 
+Database schema 12 preserves existing pauses during upgrade. After handback, the daemon retains a recovery marker until it commits the inspection requirements for interrupted Runs and queued Triggers. A restart during that interval resumes those checks without requiring a second handback.
+
 Choose **Take control** in the live viewer. Wait for confirmation and a fresh picture before typing. Click the screen to send keyboard input. Keyboard shortcuts operate on the remote desktop. Closing the viewer, changing Bots, hiding the window or disconnecting leaves the Bot paused. In the drawer, choose **Re-enter** to regain control or **Hand back** to end the pause. If the desktop was lost, **Restart screen** starts a new desktop and requires a new stop confirmation. It cannot recover the original windows.
 
 A browser verification or an account that cannot be confirmed pauses the affected step. The Bot can also request help with a visual step using `bot_computer_request_help`. The Conversation shows the reason and offers **Take control** or **Cancel work**. The request alone opens no viewer and takes no screenshots. Other work can continue until you choose **Take control**. That choice pauses computer work across this Bot and uses the same stop confirmation as the live viewer. **Cancel work** ends the blocked work without repeating the action. A daemon restart expires outstanding requests and preserves any existing control pause. Check the Conversation for interrupted work and the drawer for pending handback.

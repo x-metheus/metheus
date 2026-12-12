@@ -234,7 +234,8 @@ impl BotComputer {
         };
         let paused = store
             .with_connection(|db| {
-                let mut query = db.prepare("SELECT bot_id FROM bot_computer_pauses")?;
+                let mut query =
+                    db.prepare("SELECT bot_id FROM bot_computer_pauses WHERE handed_back = 0")?;
                 Ok(query
                     .query_map([], |row| Ok(Uuid::from_bytes(row.get(0)?)))?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -499,7 +500,7 @@ impl BotComputer {
             .with_connection(move |db| {
                 if paused {
                     db.execute(
-                        "INSERT INTO bot_computer_pauses(bot_id) VALUES (?) ON CONFLICT DO NOTHING",
+                        "INSERT INTO bot_computer_pauses(bot_id) VALUES (?) ON CONFLICT DO UPDATE SET handed_back = 0",
                         [bot.as_bytes()],
                     )?;
                 } else {
@@ -509,7 +510,7 @@ impl BotComputer {
                     let tx = db.transaction()?;
                     crate::store::recovery::protect_computer_receipts(&tx, bot)?;
                     tx.execute(
-                        "DELETE FROM bot_computer_pauses WHERE bot_id = ?",
+                        "UPDATE bot_computer_pauses SET handed_back = 1 WHERE bot_id = ?",
                         [bot.as_bytes()],
                     )?;
                     tx.commit()?;

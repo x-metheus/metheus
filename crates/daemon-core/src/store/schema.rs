@@ -115,6 +115,16 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "ALTER TABLE bot_computer_pauses ADD COLUMN handed_back INTEGER NOT NULL
+                 DEFAULT 0 CHECK (handed_back IN (0, 1))",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]
