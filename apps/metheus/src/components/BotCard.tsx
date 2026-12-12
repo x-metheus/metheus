@@ -1,7 +1,6 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import { A2uiSurface, createComponentImplementation } from "@a2ui/react";
-import { Catalog, ExpressionParser, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
-import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
+import { Catalog, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -11,10 +10,11 @@ import { FieldError } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
+import type definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon.ts";
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
-import { buildCardGraph, forbiddenSegment, instanceKey, readCardSurface, supportsBotCardCatalog, validPointer } from "../lib/botCardGraph.ts";
+import { localFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
+import { buildCardGraph, instanceKey, readCardSurface, supportsBotCardCatalog } from "../lib/botCardGraph.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -30,7 +30,6 @@ import { BotCardIcon } from "./BotCardIcon.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
-const schema = Catalog.fromJson(definition);
 const extensionSchema = Catalog.fromJson(extension);
 
 function component(name: keyof typeof definition.components | keyof typeof extension.components) {
@@ -114,7 +113,8 @@ function CardButton({ id, itemIndex, variant }: { id: string; itemIndex: number 
   const button = controls?.model.buttons.get(instanceKey(id, itemIndex));
   if (!controls || !button) return null;
   if (button.kind === "link") return <>
-    <Button type="button" size="sm" variant={buttonVariants[variant]} className={buttonLayout} onClick={async () => {
+    <Button type="button" size="sm" variant={buttonVariants[variant]} className={buttonLayout} onClick={async event => {
+      if (!event.isTrusted || navigator.userActivation?.isActive === false) return;
       setLinkError(undefined);
       try {
         await resultOf(commands.openBrowser(button.url));
@@ -269,50 +269,8 @@ const implementations = [
       className={cn("rounded-lg", imageVariants[variant], size, imageFits[fit ?? "fill"])} />;
   }),
 ];
-const catalog = schema.withEntries(implementations.filter(entry => schema.components.has(entry.name)),
-  BASIC_FUNCTIONS.filter(fn => Object.hasOwn(definition.functions, fn.name) && fn.name !== "openUrl"));
+const catalog = schema.withEntries(implementations.filter(entry => schema.components.has(entry.name)), localFunctions);
 const metheusCatalog = extensionSchema.withEntries(implementations.filter(entry => extensionSchema.components.has(entry.name)), []);
-
-function validDirectives(value: unknown, relative: boolean, resolve?: ResolveBinding, depth = 0, display = false): boolean {
-  if (depth > 47) return false;
-  if (Array.isArray(value)) return value.every(child => validDirectives(child, relative, resolve, depth + 1, display));
-  if (!value || typeof value !== "object") return true;
-  const fields = Object.entries(value);
-  if ("@path" in value) {
-    const path = value["@path"];
-    return fields.length === 1 && typeof path === "string" && validPointer(path, relative);
-  }
-  if ("@call" in value) {
-    if (fields.length !== ("catalogId" in value ? 3 : 2) || ("catalogId" in value && value.catalogId !== catalog.id)
-      || typeof value["@call"] !== "string" || !catalog.functions.has(value["@call"])
-      || (display && schema.functions.get(value["@call"])?.returnType !== "string")
-      || !schema.functions.get(value["@call"])?.schema.safeParse(record(value)?.args).success
-      || !("args" in value) || !value.args || typeof value.args !== "object" || Array.isArray(value.args)
-      || !validDirectives(value.args, relative, resolve, depth + 1)) return false;
-    return value["@call"] !== "formatString" || ("value" in value.args && validFormatString(value.args.value, resolve));
-  }
-  return fields.every(([key, child]) => (!key.startsWith("@") || key.startsWith("@@"))
-    && validDirectives(child, relative, resolve, depth + 1, display));
-}
-
-function validFormatString(template: unknown, resolve?: ResolveBinding): boolean {
-  if (template && typeof template === "object" && "@path" in template && typeof template["@path"] === "string") {
-    if (!resolve) return true;
-    template = resolve(template["@path"]);
-  }
-  if (typeof template !== "string") return false;
-  try {
-    return new ExpressionParser().parse(template).every(function supported(part: unknown): boolean {
-      if (!part || typeof part !== "object") return true;
-      if ("path" in part) return typeof part.path === "string" && !part.path.split("/").some(segment => forbiddenSegment.test(segment));
-      return "call" in part && typeof part.call === "string" && part.call !== "formatString"
-        && catalog.functions.has(part.call) && "args" in part && !!part.args
-        && typeof part.args === "object" && Object.values(part.args).every(supported);
-    });
-  } catch {
-    return false;
-  }
-}
 
 function withinDataDepth(value: unknown, remaining: number): boolean {
   if (!value || typeof value !== "object") return true;
@@ -326,6 +284,7 @@ function cardSurface(card: BotCardPart) {
   for (const { id, component, "@catalogId": explicit, ...props } of batches.flat()) {
     const source = explicit === extension.catalogId ? extensionSchema : schema;
     if (!isValidUax31Identifier(id) || !source.components.get(component)?.schema.safeParse(props).success) return;
+    if (!validCardFunctions(component, props, true)) return;
     if ((component === "Row" || component === "Column") && !Array.isArray(props.children)) return;
     if (component === "Image" && (typeof props.url !== "string" || !parseHttpsImageUrl(props.url))) return;
     if (component === "Table") {
@@ -345,16 +304,13 @@ function cardSurface(card: BotCardPart) {
       .map((item, index) => ({ index, resolve: bindingResolver(dataModel, item) }));
     if (placement.outside) instances.push({ resolve: bindingResolver(dataModel) });
     const relative = !placement.outside;
-    const { action, "@checks": checks, "@catalogId": _catalog, ...properties } = props;
-    const call = record(record(action)?.functionCall);
-    for (const resolve of instances.length ? instances.map(instance => instance.resolve) : [undefined]) {
-      if (!validDirectives(checks, relative, resolve) || !validDirectives(properties, relative, resolve, 0, true)
-        || !validDirectives(call ? call.args : action, relative, resolve)) return;
+    for (const { resolve } of instances) {
+      if (!validCardFunctions(component, props, relative, resolve)) return;
     }
     if (component === "Button") {
       if (typeof props.child !== "string") return;
       for (const { index, resolve } of instances) {
-        const button = resolveButton({ component, action }, byId.get(props.child), resolve);
+        const button = resolveButton({ component, action: props.action }, byId.get(props.child), resolve);
         if (!button) return;
         buttons.set(instanceKey(id, index), button);
       }

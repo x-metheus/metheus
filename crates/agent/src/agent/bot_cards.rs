@@ -1,5 +1,7 @@
 //! Development tools for composing Bot Cards in a Conversation Turn.
 
+mod functions;
+
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult, Touches, validate};
 use rig_harness::prelude::*;
@@ -66,8 +68,24 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         fields["additionalProperties"] = json!(false);
         schema["$defs"] = catalog.definitions.clone();
     }
-    // openUrl is handled only by the trusted Button gesture path.
-    catalog.functions.remove("openUrl");
+    // Only the trusted Button gesture path can invoke openUrl.
+    let open_url = catalog
+        .functions
+        .remove("openUrl")
+        .expect("registered openUrl");
+    assert_eq!(open_url["returnType"], "void");
+    assert_eq!(open_url["requiresUserActivation"], true);
+    assert!(matches!(
+        open_url["allowedCallers"].as_str(),
+        None | Some("rendererOnly")
+    ));
+    catalog.functions.retain(|_, function| {
+        function["requiresUserActivation"] != true
+            && matches!(
+                function["allowedCallers"].as_str(),
+                None | Some("rendererOnly" | "rendererOrAgent")
+            )
+    });
     for schema in catalog.functions.values_mut() {
         let mut args = schema["properties"]["args"].take();
         args["description"] = schema["description"].take();
@@ -402,7 +420,11 @@ impl ShowCard {
 fn assign_function_catalog(value: &mut Value) {
     match value {
         Value::Object(fields) => {
-            if fields.contains_key("@call") {
+            if fields
+                .get("@call")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !name.starts_with('@'))
+            {
                 fields.insert("catalogId".into(), json!(CATALOG.catalog_id));
             }
             fields.values_mut().for_each(assign_function_catalog);
@@ -469,7 +491,7 @@ fn check_display_function(value: &Value) -> Result<(), String> {
     match value {
         Value::Object(fields) => {
             if let Some(name) = fields.get("@call").and_then(Value::as_str) {
-                if CATALOG.functions[name]["returnType"] != "string" {
+                if name == "@index" || CATALOG.functions[name]["returnType"] != "string" {
                     return Err(format!("Display function '{name}' must return a string."));
                 }
                 return Ok(());
@@ -552,21 +574,8 @@ fn check_directives(
                         "Invalid JSON pointer '{path}'. Use an absolute JSON Pointer or an item-relative path inside a List template. Escape '~' as '~0' and '/' as '~1'."
                     ));
                 }
-            } else if let Some(name) = fields.get("@call") {
-                if fields
-                    .get("catalogId")
-                    .is_some_and(|id| id != &CATALOG.catalog_id)
-                {
-                    return Err("Function catalogId does not declare this function.".into());
-                }
-                check_schema(&CATALOG.definitions["FunctionCall"], value)?;
-                let name = name.as_str().expect("validated function name");
-                let schema = CATALOG.functions.get(name).ok_or_else(|| format!("Unsupported function '{name}'. Use card_components for supported functions."))?;
-                check_schema(schema, &value["args"])
-                    .map_err(|error| format!("Invalid arguments for '{name}': {error}"))?;
-                if name == "formatString" {
-                    check_format_string(&value["args"]["value"], data)?;
-                }
+            } else if fields.contains_key("@call") {
+                functions::validate(value, relative, data, depth)?;
             } else if let Some(key) = fields
                 .keys()
                 .find(|key| key.starts_with('@') && !key.starts_with("@@"))
@@ -583,79 +592,6 @@ fn check_directives(
             }
         }
         _ => {}
-    }
-    Ok(())
-}
-
-fn check_format_string(template: &Value, data: Option<DataScope<'_>>) -> Result<(), String> {
-    if data.is_none() && template.get("@path").is_some() {
-        return Ok(());
-    }
-    let template = template.as_str().or_else(|| data?.pointer(template.get("@path")?.as_str()?)?.as_str())
-        .ok_or("formatString requires a literal template or a binding to a string in the initial data model.")?;
-    if template.encode_utf16().take(10_001).count() > 10_000 {
-        return Err("formatString templates may contain at most 10000 UTF-16 code units.".into());
-    }
-    let mut remaining = template;
-    let mut parts = 0;
-    while let Some((prefix, expression)) = remaining.split_once("${") {
-        parts += 1 + usize::from(!prefix.is_empty());
-        if parts > 1_000 {
-            return Err("formatString has too many interpolation parts.".into());
-        }
-        remaining = expression;
-        if prefix.ends_with('\\') {
-            continue;
-        }
-        let mut braces = 1;
-        let mut quote = None;
-        let mut escaped = false;
-        for (index, character) in expression.char_indices() {
-            if let Some(delimiter) = quote {
-                if escaped {
-                    escaped = false;
-                } else if character == '\\' {
-                    escaped = true;
-                } else if character == delimiter {
-                    quote = None;
-                }
-                continue;
-            }
-            match character {
-                '\'' | '"' => quote = Some(character),
-                '{' => braces += 1,
-                '}' => {
-                    braces -= 1;
-                    if braces == 0 {
-                        remaining = &expression[index + 1..];
-                        break;
-                    }
-                }
-                '(' => {
-                    let head = expression[..index].trim_end();
-                    let name = head
-                        .rsplit(|character: char| {
-                            !(is_xid_continue(character)
-                                || matches!(character, '@' | '/' | '.' | '-'))
-                        })
-                        .next()
-                        .unwrap_or_default();
-                    // Use a separate structured call to format another template.
-                    if name == "formatString" || !CATALOG.functions.contains_key(name) {
-                        return Err(format!(
-                            "Unsupported function '{name}' in formatString interpolation."
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if braces != 0 {
-            return Err("formatString interpolation is missing a closing '}'.".into());
-        }
-    }
-    if parts == 1_000 && !remaining.is_empty() {
-        return Err("formatString has too many interpolation parts.".into());
     }
     Ok(())
 }

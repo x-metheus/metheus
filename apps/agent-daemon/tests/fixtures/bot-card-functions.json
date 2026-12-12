@@ -1,0 +1,94 @@
+[
+  {
+    "name": "nested string in numeric argument",
+    "error": "Invalid arguments",
+    "card": {
+      "summary": "Invalid nested function", "data": {},
+      "components": [{ "id": "root", "component": "Text", "properties": {
+        "text": { "@call": "formatNumber", "args": { "value": { "@call": "formatString", "args": { "value": "3" } } } }
+      } }]
+    }
+  },
+  {
+    "name": "unregistered action with URL arguments",
+    "error": "action",
+    "card": {
+      "summary": "Unregistered action", "data": {},
+      "components": [
+        { "id": "root", "component": "Button", "properties": { "child": "label", "action": {
+          "functionCall": { "@call": "otherAction", "args": { "url": "https://example.org/" } }
+        } } },
+        { "id": "label", "component": "Text", "properties": { "text": "Open" } }
+      ]
+    }
+  },
+  {
+    "name": "invalid interpolation arguments",
+    "error": "Invalid arguments",
+    "card": {
+      "summary": "Invalid interpolation", "data": {},
+      "components": [{ "id": "root", "component": "Text", "properties": {
+        "text": { "@call": "formatString", "args": { "value": "${formatNumber(value: 'wrong')}" } }
+      } }]
+    }
+  },
+  {
+    "name": "wrong bound type",
+    "error": "Invalid arguments",
+    "card": {
+      "summary": "Non-numeric count", "data": { "count": "many" },
+      "components": [{ "id": "root", "component": "Text", "properties": {
+        "text": { "@call": "formatNumber", "args": { "value": { "@path": "/count" } } }
+      } }]
+    }
+  },
+  {
+    "name": "bound directive is data",
+    "error": "Invalid arguments",
+    "card": {
+      "summary": "Invalid numeric binding", "data": { "count": { "@path": "/other" }, "other": 2 },
+      "components": [{ "id": "root", "component": "Text", "properties": {
+        "text": { "@call": "formatNumber", "args": { "value": { "@path": "/count" } } }
+      } }]
+    }
+  },
+  {
+    "name": "catalog on reserved function",
+    "error": "@index",
+    "card": {
+      "summary": "Invalid index", "data": { "items": [1] },
+      "components": [
+        { "id": "root", "component": "List", "properties": { "children": { "componentId": "item", "path": "/items" } } },
+        { "id": "item", "component": "Text", "properties": { "text": { "@call": "formatNumber", "args": {
+          "value": { "@call": "@index", "args": {}, "catalogId": "https://metheus.app/bot-card/v1" }
+        } } } }
+      ]
+    }
+  },
+  {
+    "name": "local list functions",
+    "card": {
+      "summary": "Ranked choices", "data": { "items": ["Tea", "Coffee"], "note": "Hot" },
+      "components": [
+        { "id": "root", "component": "Column", "properties": { "children": ["items", "positions", "note", "preview", "send"] } },
+        { "id": "items", "component": "List", "properties": { "children": { "componentId": "item", "path": "/items" } } },
+        { "id": "item", "component": "Text", "properties": { "text": {
+          "@call": "formatString", "args": { "value": "Choice ${@index(offset: 1)} ${.}" }
+        } } },
+        { "id": "positions", "component": "List", "properties": { "children": { "componentId": "number", "path": "/items" } } },
+        { "id": "number", "component": "Text", "properties": { "text": { "@call": "formatNumber", "args": {
+          "value": { "@call": "@index" }
+        } } } },
+        { "id": "note", "component": "TextField", "properties": {
+          "label": "Note", "value": { "@path": "/note" },
+          "@checks": [{ "condition": { "@call": "length", "args": { "value": { "@path": "/note" }, "min": 3 } }, "message": "Enter three letters." }]
+        } },
+        { "id": "preview", "component": "Text", "properties": { "text": {
+          "@call": "formatString", "catalogId": "https://metheus.app/bot-card/v1", "args": { "value": "Preview ${/note}" }
+        } } },
+        { "id": "send", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "send" } } } },
+        { "id": "label", "component": "Text", "properties": { "text": "Send" } }
+      ]
+    }
+  }
+]

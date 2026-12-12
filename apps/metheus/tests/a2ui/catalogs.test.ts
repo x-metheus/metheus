@@ -1,7 +1,7 @@
 // Unmodified Apache-2.0 schemas from https://github.com/a2ui-project/a2ui/tree/fa271470695c5b585f2e396ed78c5b9f172a5905/specification/v1_0/json
 import { expect, test } from "bun:test";
 import Ajv from "ajv/dist/2020";
-import { Catalog, MessageProcessor } from "@a2ui/web_core";
+import { Catalog, DataContext, DataModel, MessageProcessor } from "@a2ui/web_core";
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
 import { AgentToRendererMessageSchema } from "@a2ui/web_core/v1_0";
 import definition from "./catalog_definition.json";
@@ -12,6 +12,9 @@ import basic from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import metheus from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
 import surface from "../../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import vectors from "../../../agent-daemon/tests/fixtures/bot-cards.json";
+import functionVectors from "../../../agent-daemon/tests/fixtures/bot-card-functions.json";
+import traffic from "../../../agent-daemon/tests/fixtures/card-function-traffic.json";
+import { localFunctions, schema as cardSchema } from "../../src/lib/botCardFunctions.ts";
 
 const ajv = new Ajv({ strict: false, validateFormats: false, inlineRefs: false });
 const catalogs = [basic, metheus];
@@ -64,12 +67,51 @@ test("the official processor resolves the registered catalogs and rejects unknow
   expect(processor().processMessagesWithErrors(wrongCatalog)).not.toHaveLength(0);
 });
 
+test("a list index can be used as a catalogless numeric argument", () => {
+  const validate = ajv.compile({ $ref: `${common.$id}#/$defs/FunctionCall` });
+  const call = { "@call": "formatNumber", catalogId: basic.catalogId, args: { value: { "@call": "@index" } } };
+  expect(validate(call), JSON.stringify(validate.errors)).toBe(true);
+});
+
+test("only a registered call fits the negotiated catalog and every fallback error preserves its ID", () => {
+  const agent = ajv.compile(toRenderer);
+  const renderer = ajv.compile(toAgent);
+  for (const { request, response } of traffic) {
+    expect(renderer(request)).toBe(request.callAgentFunction.functionCallId === "local-only");
+    expect(agent(response), JSON.stringify(agent.errors)).toBe(true);
+    expect(response.agentFunctionResponse.functionCallId).toBe(request.callAgentFunction.functionCallId);
+  }
+});
+
+test("resolved arguments must be data of the declared type, even when they resemble directives", () => {
+  const catalog = cardSchema.withEntries([], localFunctions);
+  const context = new DataContext(new DataModel(), "");
+  expect(catalog.invoker("formatNumber", { value: 42 }, context)).toBe("42");
+  expect(() => catalog.invoker("formatNumber", { value: { "@path": "/amount" } }, context)).toThrow();
+});
+
+test("the registered renderer functions refuse an agent caller", async () => {
+  const catalog = cardSchema.withEntries([...cardSchema.components.values()], localFunctions);
+  const processor = new MessageProcessor([catalog]);
+  processor.processMessages([{ version: "1.0", createSurface: { surfaceId: "card", catalogId: catalog.id } }]);
+  const call = { version: "1.0", callRendererFunction: {
+    functionCallId: "forbidden", surfaceId: "card",
+    callFunction: { "@call": "formatNumber", catalogId: catalog.id, args: { value: 42 } },
+  } };
+  expect(ajv.compile(toRenderer)(call)).toBe(true);
+  const replies = await processor.processMessagesAsync([AgentToRendererMessageSchema.parse(call)]);
+  expect(replies).toMatchObject([{ rendererFunctionResponse: {
+    functionCallId: "forbidden", error: { code: "INVALID_FUNCTION_CALL" },
+  } }]);
+  expect(ajv.compile(toAgent)(replies[0])).toBe(true);
+});
+
 test("the official message schemas accept mixed surfaces, composed forms and standard actions", () => {
   const agent = ajv.compile(toRenderer);
   const renderer = ajv.compile(toAgent);
   for (const message of surface) expect(agent(message), JSON.stringify(agent.errors)).toBe(true);
   const surfaceId = surface[0]!.createSurface!.surfaceId;
-  for (const { card, error } of vectors) {
+  for (const { card, error } of [...vectors, ...functionVectors]) {
     if (error) continue;
     const components = card.components.map(({ id, component, properties }) => ({
       id, component, ...properties, ...(Object.hasOwn(metheus.components, component) && { "@catalogId": metheus.catalogId }),

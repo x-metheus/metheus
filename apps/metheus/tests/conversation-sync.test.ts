@@ -6,6 +6,7 @@ import { act, createElement, Fragment, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import botCardVectors from "../../agent-daemon/tests/fixtures/bot-cards.json";
+import functionVectors from "../../agent-daemon/tests/fixtures/bot-card-functions.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
 import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
@@ -1233,7 +1234,7 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
   ]);
 });
 
-test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
+test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   const browser = new Window();
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
@@ -1313,7 +1314,9 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
     };
     const before = await render();
     if (vector.error) {
-      expect(before).toBeNull();
+      expect(before?.outerHTML).toBeUndefined();
+      expect(opened).toEqual([]);
+      expect(submitted).toEqual([]);
       return;
     }
     expect(before).not.toBeNull();
@@ -1331,7 +1334,9 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       Reflect.deleteProperty(missingValue.messages[3]!.updateDataModel!, "value");
       const fullModel = structuredClone(displayCard);
       fullModel.messages[0]!.createSurface!.sendDataModel = true;
-      for (const invalid of [missingValue, fullModel, { ...displayCard, id: "wrong" }]) {
+      const replaced = structuredClone(displayCard);
+      replaced.messages[0]!.createSurface!.components![1]!.text = { "@call": "formatString", args: { value: "${openUrl()}" } };
+      for (const invalid of [missingValue, fullModel, replaced, { ...displayCard, id: "wrong" }]) {
         reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [invalid] }]));
         expect(Boolean(await render())).toBe(false);
       }
@@ -1343,7 +1348,24 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(before?.querySelector("button")).toBeNull();
       return;
     }
-    if (vector.submission) {
+    if (vector.name === "local list functions") {
+      expect([...before!.querySelectorAll("li")].map(row => row.textContent)).toEqual(["Choice 1 Tea", "Choice 2 Coffee", "0", "1"]);
+      expect(before!.textContent).toContain("Preview Hot");
+      const input = before!.querySelector("input")!;
+      const edit = async (value: string) => act(async () => {
+        input.value = value;
+        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      await edit("Hi");
+      expect(before!.textContent).toContain("Preview Hi");
+      expect(before!.textContent).toContain("Enter three letters.");
+      await edit("Cold");
+      expect(before!.textContent).not.toContain("Enter three letters.");
+      expect(submitted).toEqual([]);
+      expect(opened).toEqual([]);
+      return;
+    }
+    if ("submission" in vector && vector.submission) {
       expect(isInteractiveCard(displayCard)).toBe(true);
       const rows = [...before!.querySelectorAll("ul > li")];
       expect(rows[0]?.textContent).toContain("Invoice in inbox");
@@ -1512,7 +1534,13 @@ test.each([...botCardVectors, { ...botCardVectors[0]!, name: "staged surface" }]
       expect(isInteractiveCard(displayCard)).toBe(vector.interactive);
       expect(opened).toEqual([]);
       const button = (label: string) => [...container.querySelectorAll("button")].find(element => element.textContent === label)!;
-      await act(async () => button("Open docs").click());
+      const docs = button("Open docs");
+      await act(async () => docs.click());
+      expect(opened).toEqual([]);
+      // happy-dom has no trusted input source. Supply the browser's event flag explicitly.
+      const gesture = new browser.MouseEvent("click", { bubbles: true });
+      Object.defineProperty(gesture, "isTrusted", { value: true });
+      await act(async () => { docs.dispatchEvent(gesture as unknown as Event); });
       expect(opened).toEqual([`${vector.interactive ? "https" : "http"}://example.com/docs`]);
       expect(submitted).toEqual([]);
       if (!vector.interactive) {
