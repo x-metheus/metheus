@@ -198,6 +198,9 @@ impl LiveReplies {
     }
 
     pub(super) fn report_consumed(&self, bot: Uuid, finished: &[i64]) {
+        if finished.is_empty() {
+            return;
+        }
         let mut bots = self.bots.lock().expect("live replies lock poisoned");
         if let Some(replies) = bots.get_mut(&bot)
             && let Some(turn) = &mut replies.activity
@@ -538,7 +541,7 @@ mod tests {
     use crate::reply_entry_id::ReplyEntryId;
     use crate::store::{
         Role, timeline,
-        work::{DelegationId, Report, Settlement, SubagentId, UserMessageSource},
+        work::{DelegationId, Report, ReportCoverage, Settlement, SubagentId, UserMessageSource},
     };
 
     #[tokio::test]
@@ -608,12 +611,15 @@ mod tests {
         ));
         assert!(!store.publish_activity_status(bot, first, "Turn already waiting".into()));
 
-        store.begin_activity(
-            bot,
-            report_turn,
-            vec![source.message_id],
-            ActivityStart::DelegatedReport,
-        );
+        let report = ReportCoverage {
+            named: report,
+            additional: vec![],
+        };
+        let started = store
+            .start_work(bot, report_turn, vec![], vec![report.clone()])
+            .await
+            .unwrap();
+        store.begin_activity(bot, report_turn, started, ActivityStart::DelegatedReport);
         expect_status(&mut subscription, report_turn, Some(phrase));
         let joined = store.subscribe_replies(bot).unwrap();
         assert_eq!(

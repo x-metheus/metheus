@@ -152,7 +152,7 @@ mod tests {
             .unwrap()
         };
         let finished = store
-            .finish_scheduled(action.id, findings())
+            .finish_scheduled(action.id, findings(), None)
             .await
             .unwrap()
             .unwrap();
@@ -177,7 +177,7 @@ mod tests {
         );
         assert_eq!(action.task.permission_mode, PermissionMode::ReadOnly);
         let finished = store
-            .finish_scheduled(action.id, findings())
+            .finish_scheduled(action.id, findings(), None)
             .await
             .unwrap()
             .unwrap();
@@ -347,7 +347,7 @@ mod tests {
         assert_ne!(replacement.scope, original.scope);
         assert_ne!(replacement.registration, original.registration);
         let finished = store
-            .finish_scheduled(active.id, Report::Completed("Finished".into()))
+            .finish_scheduled(active.id, Report::Completed("Finished".into()), None)
             .await
             .unwrap()
             .unwrap();

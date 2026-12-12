@@ -188,7 +188,7 @@ async fn failed_one_time_runs_survive_plan_deletion_and_dismissal_is_bot_and_run
         .run
         .unwrap();
     let outcome = store
-        .finish_scheduled(run.id, Report::InvalidFindings)
+        .finish_scheduled(run.id, Report::InvalidFindings, None)
         .await
         .unwrap()
         .unwrap();
@@ -409,7 +409,7 @@ async fn scheduled_receipts_clear_on_both_terminal_outcomes() {
         } else {
             Report::InvalidFindings
         };
-        store.finish_scheduled(run.id, report).await.unwrap();
+        store.finish_scheduled(run.id, report, None).await.unwrap();
         store
             .with_connection(move |db| {
                 assert!(effect_receipts(db, bot, owner)?.is_empty());
