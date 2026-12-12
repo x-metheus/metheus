@@ -188,19 +188,23 @@ PY''')
         assert request('retain', revision=revision, kind='work', lease=lease)['screen'] == 'active'
         other = str(uuid.uuid4())
         other_revision = request('probe', bot=other)['revision']
+        # Only the terminal can use X. Keep a separate command descendant
+        # running too, so both supervisors have to confirm cleanup.
+        graphical = ("setsid bash -ec 'xdotool getactivewindow set_window --name Serving; "
+                     "echo $$ > graphical; sleep 20; xdotool type late' http.server &\n")
+        desktop(*(f'{key}={value}' for key, value in terminal.items()), 'xdotool',
+                'type', '--delay', '1', graphical)
         with ThreadPoolExecutor(1) as jobs:
-            command = (f"DISPLAY={terminal['DISPLAY']} XAUTHORITY={terminal['XAUTHORITY']} "
-                       "setsid bash -ec 'xdotool getactivewindow set_window --name Serving; "
-                       "echo $$ > child; sleep 20; xdotool type late' http.server & wait")
+            command = "echo hidden; setsid sh -c 'echo $$ > child; exec sleep 20' http.server & wait"
             pending = jobs.submit(request, 'shell', revision=revision, command=command)
-            desktop('timeout', '5', 'sh', '-c', 'until test -s child; do sleep .05; done')
+            desktop('timeout', '5', 'sh', '-c', 'until test -s child && test -s graphical; do sleep .05; done')
             assert desktop(*(f'{key}={value}' for key, value in terminal.items()), 'xdotool',
                            'getactivewindow', 'getwindowname') == 'Serving'
             assert request('close', revision=revision)['status'] == 'temporarily_unavailable'
             paused = str(uuid.uuid4())
             assert request('stop', revision=revision, next_revision=paused)['status'] == 'temporarily_unavailable'
             assert 'result' not in pending.result()
-            desktop('sh', '-c', 'test ! -e /proc/$(cat child)')
+            desktop('sh', '-c', 'test ! -e /proc/$(cat child) && test ! -e /proc/$(cat graphical)')
             request('release', revision=paused, lease=lease)
             control = str(uuid.uuid4())
             stopped = request('stop', revision=paused, next_revision=control)
