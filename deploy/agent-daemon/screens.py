@@ -15,6 +15,7 @@ import uuid
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from browser import BrowserView, Chromium
+import browser_actions
 from lifecycle import ScreenPool
 
 CHROMIUM = Chromium()
@@ -114,6 +115,7 @@ class Screen:
         self.desktop = None
         self.state = "idle"
         self.leases = {}
+        self.web_work = set()
         self.paused = False
         self.controlled = False
         self.fencing = False
@@ -180,7 +182,7 @@ class Screen:
             desktop.browser = None
         if not desktop.browser:
             desktop.browser = BrowserView(CHROMIUM, desktop, self.bot, lambda: self.pool.activity(self))
-        await desktop.browser.open(url)
+        return await desktop.browser.open(url)
 
     def status(self, **fields):
         if self.desktop and self.desktop.browser:
@@ -199,8 +201,13 @@ class Screen:
             return UNAVAILABLE
         self.fencing = True
         self.pool.protect(self)
+        for task in self.web_work:
+            task.cancel()
         if self.desktop and self.desktop.browser:
             self.desktop.browser.blocked = True
+            for page in self.desktop.browser.pages.values():
+                page.handle = str(uuid.uuid4())
+                page.selection = None
         try:
             async with self.lock:
                 if message["revision"] != self.revision or (not stopping and self.leases):
@@ -240,7 +247,7 @@ class Screen:
             self.fencing = False
             self.pool.released(self)
 
-    async def dispatch(self, message):
+    async def dispatch(self, message, reader=None):
         op = message["op"]
         if op == "probe":
             return self.status()
@@ -248,6 +255,8 @@ class Screen:
             return UNAVAILABLE
         if op in ("stop", "resume"):
             return await self.transition(message)
+        if op in browser_actions.OPERATIONS:
+            return await browser_actions.dispatch(self, message, reader)
         async with self.lock:
             if self.desktop and any(s.returncode is not None for s in self.desktop.services):
                 await self.close("lost")
@@ -295,7 +304,7 @@ class Screen:
                 self.pool.protect(self)
                 return self.status()
             if op == "close":
-                if self.leases:
+                if self.leases or self.web_work:
                     return UNAVAILABLE
                 await self.close("idle")
                 return self.status()
@@ -333,7 +342,7 @@ async def serve(listener, *, clock=None):
             if bot not in screens:
                 screens[bot] = Screen(pool, bot)
             try:
-                reply = await screens[bot].dispatch(message)
+                reply = await screens[bot].dispatch(message, reader)
             except (OSError, ValueError):
                 reply = UNAVAILABLE
             writer.write(json.dumps(dict(reply, version=1, bot=bot)).encode() + b"\n")

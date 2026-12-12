@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import uuid
 from urllib.parse import urlsplit
 
 
@@ -160,13 +161,18 @@ class Chromium:
         if event == 'Browser.downloadWillBegin':
             owner = next((page for page in self.targets.values() if params['frameId'] in page.frames), None)
             if owner:
-                self.downloads[guid] = owner, Path(params['suggestedFilename']).name
+                ticket = owner.download
+                if ticket and ticket[0] == params['url']:
+                    owner.download = None
+                else:
+                    ticket = None
+                self.downloads[guid] = owner, Path(params['suggestedFilename']).name, ticket
         elif params['state'] != 'inProgress':
             record = self.downloads.pop(guid, None)
             source = STAGING / guid
             try:
                 if record and params['state'] == 'completed':
-                    page, name = record
+                    page, name, ticket = record
                     directory = Path.home() / 'Downloads' / page.view.bot
                     directory.mkdir(parents=True, exist_ok=True)
                     if directory.resolve() != directory or not name or name in ('.', '..'):
@@ -178,6 +184,8 @@ class Chromium:
                         destination = directory / (guid + '-' + name)
                         os.link(source, destination)
                     page.view.send(page.target, 'download', path=str(destination))
+                    if ticket and not ticket[1].done():
+                        ticket[1].set_result(str(destination.relative_to(Path.home())))
             except OSError:
                 if record:
                     record[0].view.send(record[0].target, 'error')
@@ -237,6 +245,12 @@ class Page:
     def __init__(self, view, target):
         self.view = view
         self.target = target
+        self.handle = str(uuid.uuid4())
+        self.actions = asyncio.Lock()
+        self.download = None
+        self.selection = None
+        self.loader = None
+        self.ready = asyncio.Event()
         self.url = 'about:blank'
         self.session = None
         self.chooser = None
@@ -326,7 +340,13 @@ class Page:
         elif method == 'Page.fileChooserOpened' and 'backendNodeId' in params:
             self.chooser = params['backendNodeId']
             self.view.send(self.target, 'choose', node=self.chooser, multiple=params['mode'] == 'selectMultiple')
+        elif method == 'Page.domContentEventFired':
+            self.ready.set()
         elif method == 'Page.frameNavigated' and 'parentId' not in params['frame']:
+            self.selection = None
+            self.ready.clear()
+            self.loader = params['frame']['loaderId']
+            self.url = params['frame']['url']
             self.chooser = None
             self.view.send(self.target, 'dismiss')
         elif method == 'Page.screencastFrame':
@@ -381,6 +401,7 @@ class BrowserView:
         task = asyncio.create_task(work)
         self.jobs.add(task)
         task.add_done_callback(self.done)
+        return task
 
     def done(self, task):
         self.jobs.discard(task)
@@ -419,8 +440,9 @@ class BrowserView:
         target = (await self.chrome.call('Target.createTarget', url='about:blank', newWindow=True))['targetId']
         page = Page(self, target)
         await page.attach()
-        if not self.blocked:
+        if not self.blocked and url != 'about:blank':
             await page.call('Page.navigate', url=url)
+        return page
 
     def send(self, target, kind, **params):
         if self.writer and not self.writer.is_closing():
@@ -466,6 +488,8 @@ class BrowserView:
                 raise OSError('Browser input uncertain')
             if self.jobs:
                 await asyncio.wait(tuple(self.jobs))
+                if self.uncertain:
+                    raise OSError('Browser input uncertain')
             for page in list(self.pages.values()):
                 for method, event in page.held.values():
                     await page.call(method, **event)

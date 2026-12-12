@@ -1,0 +1,274 @@
+"""Bounded structured operations on the requesting Bot Screen's own pages."""
+
+import asyncio
+import base64
+import os
+from pathlib import Path
+import stat
+from urllib.parse import urlsplit
+import uuid
+
+from browser import BrowserView
+
+COMMON = {'version', 'bot', 'revision', 'op'}
+PAGE = {'page', 'url', 'account', 'identity_path'}
+OPERATIONS = {'web_open': {'url'}, 'web_pages': set(), 'web_read': PAGE,
+              'web_download': PAGE | {'element'}, 'web_click': PAGE | {'element'},
+              'web_fill': PAGE | {'element', 'text'}, 'web_upload': PAGE | {'element', 'path'}}
+
+# Only these fixed functions run, in a Chromium isolated world. Neither a page
+# nor a caller supplies code, a selector, a session or a debugging target.
+IDENTITY = '''async function(path, account) {
+    try {
+        const response = await fetch(path, {mode:'same-origin', credentials:'same-origin',
+            cache:'no-store', redirect:'error', signal:AbortSignal.timeout(2200)});
+        return response.ok && response.headers.get('content-type')?.startsWith('text/plain') &&
+            (await response.text()).trim() === account;
+    } catch { return false; }
+}'''
+
+READ = '''function(snapshot) {
+    if (document.querySelector('input[type=password],input[autocomplete=one-time-code],iframe[src*=captcha i]') ||
+        /captcha|verify you are human|人机验证|验证码/i.test(document.body.innerText)) return {effect:'human'};
+    const nodes = Array.from(document.querySelectorAll('input, textarea, button, a[href], select'))
+        .filter(n => n.checkVisibility({visibilityProperty:true,opacityProperty:true}) && !n.disabled &&
+            !n.closest('[inert]') && n.type !== 'hidden').slice(0,64);
+    self.metheus = {snapshot, nodes, html:nodes.map(n => n.outerHTML)};
+    return {text:document.body.innerText.slice(0,8000), elements:nodes.map(n => ({
+        kind:n.type || n.localName, href:n.localName === 'a' ? n.href : '',
+        label:(n.getAttribute('aria-label') || n.labels?.[0]?.innerText || n.innerText || n.placeholder || n.name || n.id || '').slice(0,120)
+    }))};
+}'''
+
+
+ACT = '''function(snapshot, index, op, value) {
+    const state = self.metheus;
+    self.metheus = null;
+    const n = state?.nodes[index];
+    if (!n || state.snapshot !== snapshot || !n.isConnected || n.disabled || n.outerHTML !== state.html[index] ||
+        !n.checkVisibility({visibilityProperty:true,opacityProperty:true})) return 'stale';
+    if (op === 'web_fill' && ['text','email','search','tel','url','number','textarea'].includes(n.type) && !n.readOnly) {
+        n.value = value;
+        n.dispatchEvent(new Event('input', {bubbles:true}));
+        n.dispatchEvent(new Event('change', {bubbles:true}));
+        return n.value === value ? 'verified' : 'uncertain';
+    }
+    if (op === 'web_upload' && n.type === 'file') {
+        const transfer = new DataTransfer();
+        const bytes = Uint8Array.from(atob(value.data), c => c.charCodeAt(0));
+        const file = new File([bytes], value.name);
+        transfer.items.add(file);
+        n.files = transfer.files;
+        n.dispatchEvent(new Event('input', {bubbles:true}));
+        n.dispatchEvent(new Event('change', {bubbles:true}));
+        return n.files[0] === file ? 'verified' : 'uncertain';
+    }
+    if (op === 'web_download' && (n.localName !== 'a' || n.origin !== location.origin)) return 'stale';
+    if (!['web_click','web_download'].includes(op) || n.type === 'file' ||
+        (n.localName === 'a' && !['http:', 'https:'].includes(n.protocol))) return 'stale';
+    n.click();
+    return 'uncertain';
+}'''
+
+
+def upload(bot, path):
+    # Pin the file under this Bot's Downloads directory. Hand Chromium only
+    # bounded bytes so a later symlink swap cannot change the selected file.
+    name = Path(path).name
+    if not name or name in ('.', '..') or path != f'Downloads/{bot}/{name}':
+        raise ValueError('Invalid upload')
+    directory = os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(Path.home(), directory)
+    try:
+        for part in ('Downloads', bot):
+            child = os.open(part, directory, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        file = os.open(name, os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(file, 'rb') as source:
+            info = os.fstat(file)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError('Invalid file')
+            data = source.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                raise ValueError('Upload too large')
+            return dict(name=name, data=base64.b64encode(data).decode())
+    finally:
+        os.close(fd)
+
+
+def describe(page):
+    url = urlsplit(page.url)
+    public = url._replace(query='', fragment='').geturl() if url.scheme in ('http', 'https') and url.username is None else ''
+    return dict(page=page.handle, url=public[:2048])
+
+
+class Attempt:
+    def __init__(self, screen, message, reader):
+        self.screen = screen
+        self.args = message
+        self.reader = reader
+        self.page = None
+        self.context = None
+
+    def check(self):
+        screen = self.screen
+        if (screen.paused or screen.fencing or screen.revision != self.args['revision'] or self.reader.at_eof()
+                or self.reader.exception() or (screen.desktop and any(s.returncode is not None for s in screen.desktop.services))):
+            raise OSError('Screen unavailable')
+        page = self.page
+        if page and (not screen.desktop or screen.desktop.browser is not page.view or page.view.lost
+                     or page.view.blocked or not page.session or page.view.pages.get(page.target) is not page
+                     or (self.context and (page.context != self.context or describe(page)['url'] != self.args['url']))):
+            raise OSError('Page changed')
+
+    async def invoke(self, function, *values):
+        self.check()
+        result = await self.page.call('Runtime.callFunctionOn', executionContextId=self.world,
+                                      functionDeclaration=function, arguments=[dict(value=v) for v in values],
+                                      returnByValue=True, awaitPromise=True)
+        self.check()
+        if 'exceptionDetails' in result:
+            raise OSError('Page action failed')
+        return result['result']['value']
+
+    async def deliver(self, work):
+        # A cancelled caller cannot retract a command already written to the
+        # pipe. Keep it in BrowserView's stop barrier until Chromium answers.
+        async def command():
+            try:
+                return await work
+            except TimeoutError:
+                self.page.view.uncertain = True
+                raise
+
+        return await asyncio.shield(self.page.view.task(command()))
+
+    async def navigate(self):
+        self.check()
+        return await self.page.call('Page.navigate', url=self.args['url'])
+
+    async def identify(self):
+        path, account = self.args['identity_path'], self.args['account']
+        if (not path.startswith('/') or path.startswith('//') or '\\' in path or len(path) > 512
+                or not account.strip() or len(account) > 256 or account.lower() in ('guest', 'anonymous')):
+            return False
+        return await self.invoke(IDENTITY, path, account)
+
+    async def execute(self):
+        page = self.page
+        self.check()
+        if self.args['op'] == 'web_open':
+            page.ready.clear()
+            result = await self.deliver(self.navigate())
+            if result.get('errorText'):
+                raise OSError('Navigation failed')
+            await asyncio.wait_for(page.ready.wait(), 4)
+            if page.loader != result.get('loaderId'):
+                raise OSError('Page changed')
+            return describe(page)
+        if page.dialog or page.chooser or page.permission:
+            return dict(effect='human')
+        self.context = page.context
+        if not self.context or not describe(page)['url']:
+            raise OSError('No active document')
+        self.check()
+        world = await page.call('Page.createIsolatedWorld', frameId=page.target, worldName='metheus-actions')
+        self.world = world['executionContextId']
+        value = self.args.get('text')
+        if value is not None and len(value) > 4096:
+            raise ValueError('Input too long')
+        if self.args['op'] == 'web_upload':
+            value = await asyncio.to_thread(upload, self.screen.bot, self.args['path'])
+        if not await self.identify():
+            page.selection = None
+            return dict(effect='identity_changed')
+        if self.args['op'] != 'web_read':
+            return await self.act(value)
+        snapshot = str(uuid.uuid4())
+        result = await self.invoke(READ, snapshot)
+        if not await self.identify():
+            return dict(effect='identity_changed')
+        elements = {}
+        for index, node in enumerate(result.get('elements', [])):
+            key = node['element'] = str(uuid.uuid4())
+            elements[key] = index, node.pop('href')
+        page.selection = (self.binding(), snapshot, elements)
+        return result
+
+    def binding(self):
+        return self.context, self.world, self.args['revision'], self.args['identity_path'], self.args['account']
+
+    async def act(self, value):
+        page = self.page
+        key = self.args['element']
+        if not page.selection or page.selection[0] != self.binding() or key not in page.selection[2]:
+            return dict(effect='stale')
+        _, snapshot, elements = page.selection
+        page.selection = None
+        index, href = elements[key]
+        future = asyncio.get_running_loop().create_future()
+        op = self.args['op']
+        if op == 'web_download':
+            page.download = (href, future)
+        try:
+            effect = await self.deliver(self.invoke(ACT, snapshot, index, op, value))
+            if effect == 'verified' and not await self.identify():
+                return dict(effect='uncertain')
+            if effect == 'stale' or op != 'web_download':
+                return dict(effect=effect)
+            path = await asyncio.wait_for(future, 3)
+            return dict(path=path) if await self.identify() else dict(effect='uncertain')
+        finally:
+            page.download = None
+
+
+async def dispatch(screen, message, reader):
+    op = message['op']
+    if set(message) != COMMON | OPERATIONS[op] or not all(isinstance(message[k], str) for k in OPERATIONS[op]):
+        raise ValueError('Invalid browser operation')
+    attempt = Attempt(screen, message, reader)
+    async with screen.lock:
+        attempt.check()
+        view = screen.desktop and screen.desktop.browser
+        if view and view.lost:
+            raise OSError('Browser lost')
+        if op == 'web_pages':
+            pages = [describe(p) for p in view.pages.values() if p.session] if view else []
+            return screen.status(web=dict(pages=pages[:64]))
+        if op == 'web_open':
+            url = message['url']
+            BrowserView.check_url(url)
+            parsed = urlsplit(url)
+            if parsed.scheme not in ('http', 'https') or parsed.username is not None or '\\' in url:
+                raise ValueError('Unsupported URL')
+            if not screen.desktop:
+                if screen.state == 'lost' or not await screen.pool.reserve(screen):
+                    raise OSError('Screen not admitted')
+                await screen.open()
+            try:
+                attempt.check()
+                attempt.page = await screen.open_browser('about:blank')
+            finally:
+                screen.pool.activity(screen)
+        elif view:
+            attempt.page = next((p for p in view.pages.values() if p.handle == message['page']), None)
+        if not attempt.page:
+            raise OSError('Unknown page')
+        screen.web_work.add(asyncio.current_task())
+        screen.pool.protect(screen)
+
+    # Only conflicting requests on this page serialize. Recheck after every
+    # wait, including contention with a preceding read or form operation.
+    try:
+        async with attempt.page.actions:
+            result = await attempt.execute()
+            attempt.check()
+            return screen.status(web=result)
+    except asyncio.CancelledError:
+        if screen.fencing or screen.revision != message['revision']:
+            raise OSError('Browser interrupted') from None
+        raise
+    finally:
+        screen.web_work.discard(asyncio.current_task())
+        screen.pool.activity(screen)
