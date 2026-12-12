@@ -26,6 +26,7 @@ use super::AbortOnDrop;
 use super::conversation::{BotAgent, ContinueWork, reply_entry_id};
 use super::redirect::SupersededEntries;
 use super::subagent_reports::CommittedReport;
+use super::tool_discovery::Visibility;
 use budget::{input_limit, message_tokens, output_reserve};
 use context::{Memory, Preparation, ReportSets, RequestHistory, WorkWait, observation_section};
 use job::{Job, JobState};
@@ -142,6 +143,7 @@ struct SnapshotRead {
 struct PrepareMemory<'w, 's> {
     calls: Query<'w, 's, MemoryRequest, RootCalls>,
     turns: Query<'w, 's, (&'static Turn, Option<&'static ContinueWork>)>,
+    visibility: Query<'w, 's, &'static mut Visibility>,
     bots: Query<'w, 's, (&'static BotAgent, &'static mut LiveSources)>,
     pending_reports:
         Query<'w, 's, (&'static ForAgent, &'static CommittedReport), Without<DeliveredAs>>,
@@ -179,6 +181,7 @@ impl PrepareMemory<'_, '_> {
         let Self {
             calls,
             turns,
+            visibility,
             bots,
             pending_reports,
             reads,
@@ -309,17 +312,31 @@ impl PrepareMemory<'_, '_> {
         };
         let fixed_before_tools = base + historical_reports;
         let live_budget = input.saturating_sub(fixed_before_tools);
+        let mut visibility = visibility.get_mut(turn_entity).ok();
+        let protected = tool_context::project_schemas(history, past, visibility.as_deref_mut());
         let mut live = live_tokens(history);
         // Preserve the original request history while an observation or snapshot is pending.
         let compacted = (dispatched_tools && live > live_budget).then(|| {
             let mut projection = history.clone();
-            tool_context::compact(&mut projection, past, live_budget, |id| {
+            tool_context::compact(&mut projection, past, live_budget, &protected, |id| {
                 sources.committed_message(id).is_some()
             });
             live = live_tokens(&projection);
             projection
         });
         let fixed = fixed_before_tools + live;
+        if let Some(visibility) = visibility.as_deref_mut() {
+            visibility.budget(input, fixed, |target| {
+                tool_context::admission_cost(
+                    history,
+                    past,
+                    fixed_before_tools,
+                    target,
+                    &protected,
+                    |id| sources.committed_message(id).is_some(),
+                )
+            });
+        }
         let deadline = read
             .as_ref()
             .map(|read| read.deadline)
@@ -452,6 +469,7 @@ impl PrepareMemory<'_, '_> {
                     prompt,
                     tools.as_deref(),
                     input,
+                    &protected,
                     |id| sources.committed_message(id).is_some(),
                 )
             {
@@ -467,6 +485,10 @@ impl PrepareMemory<'_, '_> {
     }
 }
 
+pub(super) fn definition_tokens(tool: &str) -> u64 {
+    request_tokens((None, Some(tool)), &[] as &[Arc<Message>], None)
+}
+
 fn prompt_tokens(prompt: &rig_core::completion::SystemPrompt, tools: Option<&str>) -> u64 {
     request_tokens((Some(&prompt.text()), tools), &[] as &[Arc<Message>], None)
 }
@@ -477,6 +499,7 @@ fn fit_tool_context(
     prompt: &rig_core::completion::SystemPrompt,
     tools: Option<&str>,
     limit: u64,
+    protected: &[rig_core::message::CallId],
     committed: impl Fn(MessageId) -> bool,
 ) -> bool {
     let fixed = prompt_tokens(prompt, tools)
@@ -486,7 +509,7 @@ fn fit_tool_context(
             .sum::<u64>();
     limit
         .checked_sub(fixed)
-        .is_some_and(|budget| tool_context::compact(history, past, budget, committed))
+        .is_some_and(|budget| tool_context::compact(history, past, budget, protected, committed))
 }
 
 type AdmittedModelCall = (RootCalls, Added<Admitted>);
@@ -494,7 +517,7 @@ type AdmittedModelCall = (RootCalls, Added<Admitted>);
 fn fit_subagent_tool_context(
     mut calls: Query<(Entity, &ForAgent, &CallOf, &Adapted, &mut ModelRequest), AdmittedModelCall>,
     bots: Query<(), With<BotAgent>>,
-    turns: Query<&Turn>,
+    mut turns: Query<(&Turn, Option<&mut Visibility>)>,
     mut commands: Commands,
 ) {
     for (entity, &ForAgent(agent), &CallOf(turn_entity), Adapted(model), mut call) in &mut calls {
@@ -502,43 +525,64 @@ fn fit_subagent_tool_context(
             continue;
         }
         let (
-            Ok(turn),
+            Ok((turn, mut visibility)),
             ModelRequest {
                 request,
                 prompt: Some(prompt),
                 history: Some(history),
                 ..
             },
-        ) = (turns.get(turn_entity), &mut *call)
+        ) = (turns.get_mut(turn_entity), &mut *call)
         else {
             continue;
         };
         let past = history.start_of(turn.start);
-        if !tool_context::has_results(&history.messages()[past..]) {
-            continue;
-        }
         let reserve = output_reserve(&model.spec, request.max_tokens);
-        Arc::make_mut(request).max_tokens = Some(reserve);
+        let limit = input_limit(&model.spec, reserve);
         let tools = (model.spec.tools && !request.tools.is_empty()).then(|| {
             serde_json::to_string(&request.tools).expect("serialize Rig tool definitions")
         });
-        if !fit_tool_context(
-            history,
-            past,
-            prompt,
-            tools.as_deref(),
-            input_limit(&model.spec, reserve),
-            |_| false,
-        ) {
-            refuse_context(
-                &mut commands,
-                entity,
-                turn_entity,
-                ContextRefusal::AfterTools,
-            );
+        let protected = tool_context::project_schemas(history, past, visibility.as_deref_mut());
+        if tool_context::has_results(&history.messages()[past..]) {
+            Arc::make_mut(request).max_tokens = Some(reserve);
+            if !fit_tool_context(
+                history,
+                past,
+                prompt,
+                tools.as_deref(),
+                limit,
+                &protected,
+                |_| false,
+            ) {
+                refuse_context(
+                    &mut commands,
+                    entity,
+                    turn_entity,
+                    ContextRefusal::AfterTools,
+                );
+                continue;
+            }
+        }
+        if let Some(mut visibility) = visibility {
+            let base = prompt_tokens(prompt, tools.as_deref())
+                + history.messages()[..past]
+                    .iter()
+                    .map(message_tokens)
+                    .sum::<u64>();
+            let fixed = base
+                + history.messages()[past..]
+                    .iter()
+                    .map(message_tokens)
+                    .sum::<u64>();
+            visibility.budget(limit, fixed, |target| {
+                tool_context::admission_cost(history, past, base, target, &protected, |_| false)
+            });
         }
     }
 }
+
+pub(super) const AFTER_TOOLS_CODE: &str = "turn_context_after_tools";
+pub(super) const AFTER_TOOLS: &str = "The Turn exceeded the model context after tool execution. Check completed actions before starting a smaller request.";
 
 fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, refusal: ContextRefusal) {
     let before_tools = matches!(refusal, ContextRefusal::BeforeTools);
@@ -552,12 +596,9 @@ fn refuse_context(commands: &mut Commands, call: Entity, turn: Entity, refusal: 
         Outcome::refused(INCOMPLETE_CONTEXT)
     } else {
         use rig_core::error::{ErrorKind, ErrorReport};
-        Outcome(Err(ErrorReport::new(
-            ErrorKind::Denied,
-            "The Turn exceeded the model context after tool execution.",
-        )
-        .refused()
-        .with_code("turn_context_after_tools")))
+        Outcome(Err(ErrorReport::new(ErrorKind::Denied, AFTER_TOOLS)
+            .refused()
+            .with_code(AFTER_TOOLS_CODE)))
     };
     commands.entity(call).try_insert_if_new(outcome);
 }

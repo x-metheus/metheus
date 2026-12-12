@@ -10,6 +10,62 @@ use crate::approvals::Reason as ApprovalReason;
 use crate::credential_requests::{Persistence, RequestDraft, RequestedField};
 use crate::{approvals, credential_requests};
 
+#[tokio::test]
+async fn drain_waits_for_a_cancelled_callers_transaction_and_refuses_queued_work() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let (entered, busy) = oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let worker = store.clone();
+    let operation = tokio::spawn(async move {
+        worker
+            .with_connection(move |db| {
+                let tx = db.transaction()?;
+                tx.execute("CREATE TABLE committed (id INTEGER)", [])?;
+                entered.send(()).unwrap();
+                resume.recv()?;
+                Ok(tx.commit()?)
+            })
+            .await
+    });
+    busy.await.unwrap();
+    operation.abort();
+    assert!(operation.await.unwrap_err().is_cancelled());
+    let mut queued = std::pin::pin!(store.paired_devices());
+    let mut drain = std::pin::pin!(store.drain());
+    tokio::select! {
+        biased;
+        _ = &mut queued => panic!("a second operation entered the busy connection"),
+        () = &mut drain => panic!("drain returned before the blocking worker"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(store.shutdown().storage_closed());
+    release.send(()).unwrap();
+    drain.await;
+    assert_eq!(
+        queued.await.err().unwrap().to_string(),
+        "daemon_shutting_down"
+    );
+    let db = Connection::open(file.path()).unwrap();
+    db.prepare("SELECT id FROM committed").unwrap();
+}
+
+#[tokio::test]
+async fn storage_fails_closed_after_a_worker_panics() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let failure = store
+        .with_connection::<()>(|db| {
+            let _tx = db.transaction()?;
+            panic!("simulate an interrupted Store update");
+        })
+        .await;
+    assert!(failure.is_err());
+    assert!(store.has_mcp_connections().is_err());
+    assert!(store.paired_devices().await.is_err());
+    store.drain().await;
+}
+
 fn release_request(id: Uuid, bot: Uuid) -> RequestDraft {
     RequestDraft {
         id,

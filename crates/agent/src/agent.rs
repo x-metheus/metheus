@@ -28,6 +28,7 @@ pub mod runtime;
 mod scheduled_tasks;
 mod staged_reply;
 mod subagent_reports;
+mod tool_discovery;
 mod tool_errors;
 mod tool_observability;
 mod user_memory;

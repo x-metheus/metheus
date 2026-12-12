@@ -12,14 +12,20 @@ use rig_harness::prelude::{
     Agent, App, AppPerCallExt, CallPlace, Component, Resource, TokioRuntime, ToolOptions,
 };
 
-use super::conversation::ConversationTools;
-use metheus_daemon_core::host_tools::{CredentialFiles, NAMES};
+use super::tool_discovery::{Loading, Native};
+use metheus_daemon_core::host_tools::{CredentialFiles, EDIT, READ, SHELL, WRITE};
 
 pub(super) use credentials::CredentialShell;
 pub(super) use files::FileCall;
 
 #[derive(Debug, Resource)]
 pub(super) struct WorkspaceRoot(pub(super) PathBuf);
+
+impl WorkspaceRoot {
+    pub(super) fn available(&self) -> bool {
+        self.0.is_dir() && self.0.canonicalize().is_ok_and(|root| root == self.0)
+    }
+}
 
 #[derive(Resource)]
 pub(super) struct HostCredentialFiles(pub(super) CredentialFiles);
@@ -45,10 +51,18 @@ pub(super) fn register(
         .add_tool_per_call(files::Edit(files.clone()), ToolOptions::default())
         .add_tool_per_call(files::Write(files), ToolOptions::default())
         .add_tool_per_call(shell::HostShell::default(), ToolOptions::default());
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .extend(NAMES);
+    Native::shared(Loading::Deferred, READ, "Read a workspace file")
+        .aliases(&["file contents", "读取文件", "查看文件"])
+        .register(app);
+    Native::shared(Loading::Deferred, EDIT, "Edit a workspace file")
+        .aliases(&["replace text", "修改文件", "编辑文件"])
+        .register(app);
+    Native::shared(Loading::Deferred, WRITE, "Write a workspace file")
+        .aliases(&["create file", "写入文件", "创建文件"])
+        .register(app);
+    Native::shared(Loading::Deferred, SHELL, "Run a workspace shell command")
+        .aliases(&["run command", "执行命令", "终端"])
+        .register(app);
 }
 
 pub(super) fn resolve(place: &CallPlace, path: &Path) -> Result<PathBuf, ToolExecutionError> {

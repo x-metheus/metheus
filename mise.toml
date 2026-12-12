@@ -19,6 +19,27 @@ run = "cargo test --locked -p metheus-daemon-core --all-features && cargo test -
 description = "Run Agent Daemon unit and integration tests without the local Recall ML engine"
 run = "cargo test --locked -p metheus-agent -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
 
+[tasks.test-daemon-default]
+description = "Run the default-feature Agent Daemon suites used in CI"
+run = "cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging"
+
+[tasks.test-daemon-recovery]
+description = "Run the timed offline backup and restore test in isolation (Unix)"
+shell = "bash -ec"
+run = '''
+set -o pipefail
+name=scheduled_tasks::backup_restore::offline_backup_restores_only_one_active_deployment
+# Cargo also exits successfully when a renamed or disabled test matches nothing.
+cargo test --locked -p metheus-agent-daemon --test conversation "$name" -- --ignored --exact |
+  awk '{ print } /^test result: ok\. 1 passed;/ { passed=1 }
+       END { if (!passed) { print "Expected one successful recovery test"; exit 1 } }'
+'''
+
+[tasks.verify-daemon]
+description = "Verify the Agent Daemon and save per-run logs and summary.json under target/verify-daemon"
+run = "python3 tools/verify-daemon/verify.py"
+run_windows = "python tools/verify-daemon/verify.py"
+
 [tasks.test-rig-acl]
 description = "Check the Rig/Bevy dependency graphs and the metheus-agent public API"
 run = "python3 tools/rig-acl/check.py"
@@ -29,14 +50,20 @@ description = "Check workspace lint inheritance, Specta pinning, crate boundarie
 run = "python3 tools/repo-invariants/check.py"
 run_windows = "python tools/repo-invariants/check.py"
 
+[tasks.check-daemon-clippy]
+description = "Lint Agent Daemon targets with all and minimal features"
+run = [
+  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings",
+  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings",
+]
+
 [tasks.check-rust]
 description = "Check Rust formatting, workspace Clippy lints, and workspace documentation"
 env = { RUSTDOCFLAGS = "-D warnings" }
 run = [
   "cargo fmt --all -- --check",
   "cargo clippy --workspace --locked --all-targets -- -D warnings",
-  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings",
-  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings",
+  "mise run check-daemon-clippy",
   "cargo doc --workspace --no-deps --locked",
 ]
 
@@ -55,6 +82,9 @@ mise run gen-types
 git diff --exit-code HEAD -- apps/metheus/src/lib/generated apps/metheus/tests/helpers/conversation-snapshot-wire.ts
 mise run check-rust
 cargo test --workspace --locked
+if [ "${OS:-}" != Windows_NT ]; then
+  mise run test-daemon-recovery
+fi
 for package in apps/metheus tools/release; do
   (cd "$package" && bun run typecheck && bun test)
 done

@@ -1,5 +1,6 @@
 //! Publish short, ephemeral progress phrases for interactive root turns.
 
+use super::tool_discovery::{Loading, Native};
 use metheus_credential_redaction::Scrubber;
 use rig_core::tool::{ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
@@ -7,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::conversation::{BotAgent, ConversationTools, ReplyTurn};
+use super::conversation::{BotAgent, ReplyTurn};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
@@ -30,10 +31,13 @@ pub(super) struct SetStatusArgs {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .root_only
-        .push(SET_STATUS);
+    Native::root_only(
+        Loading::Deferred,
+        SET_STATUS,
+        "Set the current activity status",
+    )
+    .aliases(&["update progress", "更新进度", "活动状态"])
+    .register(app);
     app.add_open_tool(
         SET_STATUS,
         "Update the short progress phrase shown while the Bot works.",

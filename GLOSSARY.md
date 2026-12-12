@@ -24,6 +24,22 @@ A request from an **Agent** to a **Subagent** to carry out work. The same **Suba
 
 A **Subagent**’s response to the **Agent** that delegated work to it. A single report can resolve several **Delegations** and can indicate success or failure.
 
+**Tool Discovery**
+
+The process by which an **Agent** finds built-in tools and tools from **MCP Connections** and learns how to use the ones it needs for the current turn. Discovery grants no permission to run a tool.
+
+**Tool Visibility**
+
+The set of tools presented to an **Agent** during the current turn. Visibility alone grants no permission to run a tool.
+
+**Tool Discovery History**
+
+An **Agent**’s bounded record of identifiers for tools it recently loaded successfully. The record helps rank search results, grants no **Tool Visibility** and expires with the **Agent**.
+
+**Core Tool**
+
+A tool offered to an eligible **Agent** from the start of each turn without prior **Tool Discovery**.
+
 **Scheduled Task**
 
 A saved plan for a **Bot** that specifies its **Trigger** and what work to do during a **Run**.

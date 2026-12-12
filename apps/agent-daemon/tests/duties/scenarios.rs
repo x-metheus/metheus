@@ -18,14 +18,6 @@ const FIRST_REQUEST: &str = "Your ongoing job is to classify new color samples b
 const NUMBERING_REQUEST: &str = "From now on, number every sample.";
 
 async fn propose_duties(call: ProviderCall, duties: &str, evidence: &str) {
-    assert!(
-        call.body["tools"].as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|tool| tool["function"]["name"] == "set_bot_duties")
-        }),
-        "the Bot can save duties through its Conversation"
-    );
     call.chunk(
         json!({"role": "assistant", "tool_calls": [{
             "index": 0,
@@ -123,7 +115,10 @@ async fn a_named_bot_can_establish_duties_in_its_first_message() {
     assert_eq!(submitted["message"]["role"], "user");
     assert_eq!(submitted["message"]["text"], FIRST_REQUEST);
     assert_eq!(submitted["work"]["status"], "queued");
-    propose_duties(provider.next().await, DUTIES, FIRST_REQUEST).await;
+    let call = provider.next().await;
+    let call =
+        super::tool_discovery_search::load_native(&mut provider, call, "set_bot_duties").await;
+    propose_duties(call, DUTIES, FIRST_REQUEST).await;
     chat_reply(
         provider.next().await,
         &mut reply,
@@ -246,7 +241,7 @@ async fn duties_completion(
 ) -> Response {
     let fail = is_numbering_continuation(&body);
     // Record the request before substituting the failure so capture runs keep the trace.
-    let response = captured_completion(state, uri, headers, body).await;
+    let response = captured_completion(state, uri, headers, body.to_string().into()).await;
     if fail { retry_now_response() } else { response }
 }
 

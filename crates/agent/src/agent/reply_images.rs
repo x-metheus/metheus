@@ -1,5 +1,6 @@
 //! Stage approved Workspace images until their assistant reply commits.
 
+use super::tool_discovery::{Loading, Native};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,7 @@ use uuid::Uuid;
 
 use super::AbortOnDrop;
 use super::approvals::authorize_attempt;
-use super::conversation::{BotAgent, ConversationTools, UserMessageOrigin, owning_bot};
+use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::host_approval::Host;
 use super::host_tools::WorkspaceRoot;
@@ -38,10 +39,9 @@ struct Arguments {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .shared
-        .push(NAME);
+    Native::shared(Loading::Deferred, NAME, "Attach images to the reply")
+        .aliases(&["send a picture", "attach an image", "附上图片", "发送图片"])
+        .register(app);
     app.add_open_tool(
         NAME,
         "Attach images to the reply from relative Agent Workspace paths in display order.",
@@ -50,7 +50,10 @@ pub(crate) fn install(app: &mut App) {
         attach,
     )
     .add_observer(stage_images)
-    .add_systems(AgentPass, restrict_image_tool.in_set(PrepareSystems::Edit));
+    .add_systems(
+        AgentPass,
+        restrict_image_tool.in_set(super::tool_discovery::Eligibility),
+    );
 }
 
 #[derive(SystemParam)]

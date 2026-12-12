@@ -500,7 +500,7 @@ impl Store {
 
     /// Arm confirmation for the completed effects of an Action before its next attempt.
     pub fn prepare_scheduled_action_retry(&self, bot: Uuid, run: Uuid) -> Result<Vec<String>> {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         let owner = ReceiptOwner::ScheduledRun(run);
         let receipts = recovery::effect_receipts(&db.connection, bot, owner)?;
         recovery::require_completed_effect_confirmation(&db.connection, bot, owner)?;
@@ -962,7 +962,7 @@ impl Store {
     }
 
     pub fn scheduled_action_is_active(&self, run: Uuid) -> Result<bool> {
-        let db = self.db.lock().expect("SQLite connection lock poisoned");
+        let db = self.db.checkout()?;
         Ok(db.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM scheduled_tasks WHERE active_run = ?1 AND enabled = 1)",
             [run.as_bytes()],

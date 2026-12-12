@@ -7,7 +7,7 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::conversation::{ConversationTools, ModelUserInput, UserMessageOrigin};
+use super::conversation::{ModelUserInput, UserMessageOrigin};
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::user_memory::{MemoryWrite, Proposal, RelevantMemory};
 
@@ -19,10 +19,35 @@ const FORGET_TOOL: &str = "forget_user_memory";
 struct MemoryStore(Store);
 
 pub(super) fn install(app: &mut App, store: &Store) {
-    app.world_mut()
-        .resource_mut::<ConversationTools>()
-        .root_only
-        .extend([REMEMBER_TOOL, INSPECT_TOOL, FORGET_TOOL]);
+    use super::tool_discovery::{Loading, Native};
+    Native::root_only(
+        Loading::Deferred,
+        REMEMBER_TOOL,
+        "Remember user preferences",
+    )
+    .aliases(&[
+        "save a preference",
+        "remember a fact",
+        "记住偏好",
+        "保存记忆",
+    ])
+    .register(app);
+    Native::root_only(Loading::Deferred, INSPECT_TOOL, "Inspect user memory")
+        .aliases(&[
+            "view saved preferences",
+            "what do you remember",
+            "查看记忆",
+            "记住了什么",
+        ])
+        .register(app);
+    Native::root_only(Loading::Deferred, FORGET_TOOL, "Forget user memory")
+        .aliases(&[
+            "remove a preference",
+            "forget a fact",
+            "删除记忆",
+            "忘记偏好",
+        ])
+        .register(app);
     app.insert_resource(MemoryStore(store.clone()))
         .add_systems(AgentPass, prepare.in_set(PrepareSystems::Edit))
         .add_open_tool(

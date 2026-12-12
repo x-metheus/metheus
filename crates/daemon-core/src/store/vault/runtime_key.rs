@@ -69,7 +69,7 @@ impl Store {
             let purpose = if matches!(purpose, KeyUse::FirstWrite) {
                 // Check immediately before acquisition. Concurrent first writes
                 // share the key published by the source's no-replace creation.
-                let db = db.lock().expect("SQLite connection lock poisoned");
+                let db = db.checkout()?;
                 if has_secret_values(&db.connection)? {
                     KeyUse::Existing
                 } else {

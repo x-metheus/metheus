@@ -198,7 +198,16 @@ impl Configuration {
     }
 }
 
+pub(super) fn configured(db: &Connection) -> bool {
+    Configuration::saved(db).is_ok_and(|config| config.effective().0.default_provider.is_some())
+}
+
 impl Store {
+    /// Discovery needs only provider availability. Resolve keys separately at execution.
+    pub fn has_web_search_provider(&self) -> bool {
+        self.db.checkout().is_ok_and(|db| db.web_search_configured)
+    }
+
     /// Reads the latest effective credentials for a tool invocation.
     pub(crate) async fn web_search_configuration(&self) -> Result<Configuration> {
         self.run(|db| Ok(Configuration::saved(&db.connection)?.effective().0))
@@ -252,6 +261,7 @@ impl Store {
             }
             tx.commit().context("commit Web Search settings")?;
             let (config, source) = config.effective();
+            db.web_search_configured = config.default_provider.is_some();
             Ok(Update::Saved(config.status(source)))
         })
         .await
