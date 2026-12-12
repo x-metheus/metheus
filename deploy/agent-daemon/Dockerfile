@@ -14,6 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
         xvfb openbox xterm xfonts-base fonts-dejavu-core dbus-daemon xdotool python3-xlib python3-tk python3-pil \
         chromium chromium-sandbox gir1.2-gtk-3.0 python3-gi fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
+# Layer export can truncate directory timestamps to seconds. Build the cache
+# at that precision so simultaneous first opens need not rescan system fonts.
+RUN find /usr/share/fonts /usr/local/share/fonts -type d -exec sh -c 'touch -d "@$(stat -c %Y "$1")" "$1"' _ {} \; \
+    && fc-cache -f
 COPY deploy/agent-daemon/runtimes.py /tmp/runtimes.py
 RUN python3 -I /tmp/runtimes.py && rm /tmp/runtimes.py
 RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
