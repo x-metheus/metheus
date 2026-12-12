@@ -31,6 +31,9 @@ mod bot_cards;
 mod bot_computer;
 #[path = "conversation/bot_questions.rs"]
 mod bot_questions;
+#[cfg(unix)]
+#[path = "conversation/computer_control.rs"]
+mod computer_control;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]

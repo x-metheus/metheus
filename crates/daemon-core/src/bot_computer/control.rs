@@ -1,0 +1,434 @@
+//! A connection can disappear at any await. Fence synchronously, then let a detached
+//! transition finish persistence and executor cleanup even if the requester goes away.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use futures::{Stream, stream};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use super::{BotComputer, State, VERSION};
+use crate::{store::Store, stream_event::StreamEvent};
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Takeover,
+    Handback,
+    Input { text: String },
+}
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Running,
+    Stopping,
+    Controlled,
+    Paused,
+    FailedToStop,
+    HandingBack,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Failure {
+    Storage,
+    ExecutorUnavailable,
+    StopUnconfirmed,
+    HandbackUnconfirmed,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Snapshot {
+    status: Status,
+    revision: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<Failure>,
+    #[serde(skip)]
+    owner: Option<Uuid>,
+}
+
+impl Snapshot {
+    fn new(status: Status, owner: Option<Uuid>) -> Self {
+        Self {
+            status,
+            revision: Uuid::new_v4(),
+            reason: None,
+            owner,
+        }
+    }
+}
+
+struct Screen {
+    state: watch::Sender<Snapshot>,
+    connections: HashMap<Uuid, Uuid>,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            state: watch::Sender::new(Snapshot::new(Status::Running, None)),
+            connections: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Controls {
+    screens: Arc<Mutex<HashMap<Uuid, Screen>>>,
+    store: Option<Store>,
+}
+
+impl Controls {
+    fn screen<T>(&self, bot: Uuid, f: impl FnOnce(&mut Screen) -> T) -> T {
+        let mut screens = self.screens.lock().expect("computer controls poisoned");
+        f(screens.entry(bot).or_default())
+    }
+}
+
+struct Connection {
+    computer: BotComputer,
+    bot: Uuid,
+    id: Uuid,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.computer.disconnect(self.bot, self.id);
+    }
+}
+
+pub enum ControlError {
+    Conflict,
+    Unavailable,
+}
+
+impl BotComputer {
+    /// Install all pause fences before recovery starts. Never restore a human grant.
+    /// A surviving executor still needs to release any old input and confirm cleanup.
+    pub async fn restore(mut self, store: &Store) -> anyhow::Result<Self> {
+        let Self::Official { controls, .. } = &mut self else {
+            return Ok(self);
+        };
+        let paused = store
+            .with_connection(|db| {
+                let mut query = db.prepare("SELECT bot_id FROM bot_computer_pauses")?;
+                Ok(query
+                    .query_map([], |row| Ok(Uuid::from_bytes(row.get(0)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await?;
+        controls.store = Some(store.clone());
+        let controls = controls.clone();
+        for bot in paused {
+            let state = controls.screen(bot, |screen| {
+                screen
+                    .state
+                    .send_replace(Snapshot::new(Status::Stopping, None));
+                screen.state.clone()
+            });
+            let computer = self.clone();
+            tokio::spawn(async move { computer.stop(bot, state).await });
+        }
+        Ok(self)
+    }
+
+    fn controls(&self) -> Option<&Controls> {
+        match self {
+            Self::Official {
+                socket: Some(_),
+                controls,
+            } if controls.store.is_some() => Some(controls),
+            _ => None,
+        }
+    }
+
+    fn watch(&self, bot: Uuid) -> Option<watch::Receiver<Snapshot>> {
+        let Self::Official { controls, .. } = self else {
+            return None;
+        };
+        Some(controls.screen(bot, |screen| screen.state.subscribe()))
+    }
+
+    /// Capture before discovery or queueing. This changes even if a restarted
+    /// executor reports the same screen revision after a complete handback.
+    pub fn automation_revision(&self, bot: Uuid) -> Option<Uuid> {
+        let state = *self.watch(bot)?.borrow();
+        (state.status == Status::Running).then_some(state.revision)
+    }
+
+    /// Cancel queued work on takeover and discard results from a past grant.
+    pub async fn while_running<T>(
+        &self,
+        bot: Uuid,
+        revision: Uuid,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
+        let mut state = self.watch(bot)?;
+        let current = *state.borrow();
+        if current.status != Status::Running || current.revision != revision {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = state.changed() => None,
+            result = work => (state.borrow().revision == revision).then_some(result),
+        }
+    }
+
+    /// Preserve the caller's turn while paused. A dropped caller cancels the wait
+    /// without leaving a retry in the executor or retaining an approval.
+    pub async fn wait_for_handback(&self, bot: Uuid) {
+        if let Some(mut state) = self.watch(bot) {
+            let _ = state
+                .wait_for(|snapshot| snapshot.status == Status::Running)
+                .await;
+        }
+    }
+
+    pub fn connect(
+        &self,
+        bot: Uuid,
+        device: Uuid,
+    ) -> Option<impl Stream<Item = StreamEvent> + use<>> {
+        let controls = self.controls()?;
+        let id = Uuid::new_v4();
+        let mut events = controls.screen(bot, |screen| {
+            screen.connections.insert(id, device);
+            screen.state.subscribe()
+        });
+        events.mark_changed();
+        let connection = Connection {
+            computer: self.clone(),
+            bot,
+            id,
+        };
+        Some(stream::unfold(
+            (connection, events),
+            |(connection, mut events)| async move {
+                events.changed().await.ok()?;
+                let state = *events.borrow_and_update();
+                let mut body = json!(state);
+                body["connection"] = json!(connection.id);
+                body["controller"] = json!(state.owner == Some(connection.id));
+                Some((StreamEvent::json("control", body), (connection, events)))
+            },
+        ))
+    }
+
+    pub async fn change(
+        &self,
+        bot: Uuid,
+        device: Uuid,
+        connection: Uuid,
+        revision: Uuid,
+        action: Action,
+    ) -> Result<(), ControlError> {
+        let controls = self.controls().ok_or(ControlError::Unavailable)?;
+        let state = controls.screen(bot, |screen| {
+            let current = *screen.state.borrow();
+            if current.revision != revision || screen.connections.get(&connection) != Some(&device)
+            {
+                return Err(ControlError::Conflict);
+            }
+            let owner = current.owner == Some(connection);
+            match &action {
+                Action::Takeover
+                    if matches!(
+                        current.status,
+                        Status::Running | Status::Paused | Status::FailedToStop
+                    ) =>
+                {
+                    screen
+                        .state
+                        .send_replace(Snapshot::new(Status::Stopping, Some(connection)));
+                }
+                Action::Handback
+                    if current.status == Status::Paused
+                        || (owner && current.status == Status::Controlled) =>
+                {
+                    screen
+                        .state
+                        .send_replace(Snapshot::new(Status::HandingBack, None));
+                }
+                Action::Input { text }
+                    if owner && current.status == Status::Controlled && !text.is_empty() => {}
+                _ => return Err(ControlError::Conflict),
+            }
+            Ok(screen.state.clone())
+        })?;
+        let computer = self.clone();
+        match action {
+            Action::Takeover => tokio::spawn(async move {
+                if computer.persist(bot, true).await.is_err() {
+                    // Storage failure must never leave previously dispatched input running
+                    // unchecked or turn a successful drain into a human grant.
+                    let _ = computer.drain(bot).await;
+                    failed(&state, Failure::Storage);
+                    return Err(ControlError::Unavailable);
+                }
+                tokio::spawn(async move { computer.stop(bot, state).await });
+                Ok(())
+            })
+            .await
+            .map_err(|_| ControlError::Unavailable)?,
+            Action::Handback => {
+                tokio::spawn(async move { computer.resume(bot, revision, state).await });
+                Ok(())
+            }
+            Action::Input { text } => {
+                let mut changed = state.subscribe();
+                if changed.borrow().revision != revision {
+                    return Err(ControlError::Conflict);
+                }
+                let request = json!({"version":VERSION,"op":"input","bot":bot,"revision":revision,"text":text});
+                tokio::select! {
+                    biased;
+                    _ = changed.changed() => Err(ControlError::Conflict),
+                    reply = self.exchange(bot, request) => match reply {
+                        _ if changed.borrow().revision != revision => Err(ControlError::Conflict),
+                        Some(State::Delivered {revision: ack}) if ack == revision => Ok(()),
+                        _ => Err(ControlError::Unavailable),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn persist(&self, bot: Uuid, paused: bool) -> anyhow::Result<()> {
+        let store = self
+            .controls()
+            .and_then(|controls| controls.store.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("unsupported computer"))?;
+        store
+            .with_connection(move |db| {
+                if paused {
+                    db.execute(
+                        "INSERT INTO bot_computer_pauses(bot_id) VALUES (?) ON CONFLICT DO NOTHING",
+                        [bot.as_bytes()],
+                    )?;
+                } else {
+                    db.execute(
+                        "DELETE FROM bot_computer_pauses WHERE bot_id = ?",
+                        [bot.as_bytes()],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn drain(&self, bot: Uuid) -> Result<Uuid, Failure> {
+        let request = json!({"version":VERSION,"op":"probe","bot":bot});
+        let Some(
+            State::Available { revision, .. }
+            | State::Paused {
+                revision: Some(revision),
+            },
+        ) = self.exchange(bot, request).await
+        else {
+            return Err(Failure::ExecutorUnavailable);
+        };
+        let next = Uuid::new_v4();
+        let request = json!({"version":VERSION,"op":"stop","bot":bot,"revision":revision,"next_revision":next});
+        match self.exchange(bot, request).await {
+            Some(State::Stopped {
+                revision,
+                input_idle: true,
+                observation_idle: true,
+                cleanup_complete: true,
+                target_verified: true,
+            }) if revision == next => Ok(next),
+            _ => Err(Failure::StopUnconfirmed),
+        }
+    }
+
+    async fn stop(&self, bot: Uuid, state: watch::Sender<Snapshot>) {
+        match self.drain(bot).await {
+            Ok(next) => state.send_modify(|current| {
+                current.revision = next;
+                current.status = if current.owner.is_some() {
+                    Status::Controlled
+                } else {
+                    Status::Paused
+                };
+            }),
+            Err(reason) => failed(&state, reason),
+        }
+    }
+
+    async fn resume(&self, bot: Uuid, revision: Uuid, state: watch::Sender<Snapshot>) {
+        let next = Uuid::new_v4();
+        let request = json!({"version":VERSION,"op":"resume","bot":bot,"revision":revision,"next_revision":next});
+        match self.exchange(bot, request).await {
+            Some(State::Available { revision, .. }) if revision == next => {
+                if self.persist(bot, false).await.is_err() {
+                    return failed(&state, Failure::Storage);
+                }
+                state.send_replace(Snapshot::new(Status::Running, None));
+            }
+            _ => failed(&state, Failure::HandbackUnconfirmed),
+        }
+    }
+
+    /// A stalled SSE reader might never poll the pairing revocation. Revoke
+    /// control immediately, without waiting for the response body to be dropped.
+    pub fn disconnect_device(&self, device: Uuid) {
+        let Some(controls) = self.controls() else {
+            return;
+        };
+        let mut expired = Vec::new();
+        for (&bot, screen) in controls
+            .screens
+            .lock()
+            .expect("computer controls poisoned")
+            .iter()
+        {
+            for (&id, &owner) in &screen.connections {
+                if owner == device {
+                    expired.push((bot, id));
+                }
+            }
+        }
+        for (bot, id) in expired {
+            self.disconnect(bot, id);
+        }
+    }
+
+    fn disconnect(&self, bot: Uuid, id: Uuid) {
+        let Some(controls) = self.controls() else {
+            return;
+        };
+        controls.screen(bot, |screen| {
+            screen.connections.remove(&id);
+            let mut cleanup = false;
+            screen.state.send_if_modified(|current| {
+                if current.owner != Some(id) {
+                    return false;
+                }
+                cleanup = current.status == Status::Controlled;
+                if cleanup {
+                    *current = Snapshot::new(Status::Stopping, None);
+                } else {
+                    current.owner = None;
+                }
+                true
+            });
+            if cleanup {
+                let state = screen.state.clone();
+                let computer = self.clone();
+                tokio::spawn(async move { computer.stop(bot, state).await });
+            }
+        });
+    }
+}
+
+fn failed(state: &watch::Sender<Snapshot>, reason: Failure) {
+    state.send_replace(Snapshot {
+        reason: Some(reason),
+        ..Snapshot::new(Status::FailedToStop, None)
+    });
+}

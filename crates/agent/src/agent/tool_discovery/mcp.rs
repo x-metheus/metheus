@@ -193,9 +193,12 @@ pub(super) fn search(
     };
     let probe = async move {
         let (computer, bot) = computer?;
-        Some(Access {
+        let control = computer.automation_revision(bot)?;
+        let revision = computer.probe(bot).await.ok()?;
+        (computer.automation_revision(bot) == Some(control)).then_some(Access {
             bot,
-            revision: computer.probe(bot).await.ok()?,
+            revision,
+            control,
         })
     };
     let job = runtime
