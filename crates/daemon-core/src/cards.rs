@@ -179,8 +179,8 @@ impl CardPart {
         match self {
             Self::Withdrawn { .. } => Vec::new(),
             Self::Question { blocking, .. } => vec![decisions::Request {
-                group_id: "",
-                item_key: "",
+                group_id: None,
+                item_key: None,
                 blocking: *blocking,
                 repeatable: false,
             }],
@@ -572,17 +572,17 @@ pub struct CardResponse {
 }
 
 impl CardResponse {
-    pub(crate) fn group_id(&self) -> &str {
+    pub(crate) fn group_id(&self) -> Option<&str> {
         match &self.selection {
-            Selection::Action(action) => &action.group_id,
-            Selection::Single(_) | Selection::Form(_) => "",
+            Selection::Action(action) => Some(&action.group_id),
+            Selection::Single(_) | Selection::Form(_) => None,
         }
     }
 
-    pub(crate) fn item_key(&self) -> &str {
+    pub(crate) fn item_key(&self) -> Option<&str> {
         match &self.selection {
-            Selection::Action(action) => action.item_key.as_deref().unwrap_or_default(),
-            Selection::Single(_) | Selection::Form(_) => "",
+            Selection::Action(action) => action.item_key.as_deref(),
+            Selection::Single(_) | Selection::Form(_) => None,
         }
     }
 

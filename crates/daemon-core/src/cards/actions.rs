@@ -246,7 +246,7 @@ fn decision<'a>(
     let components = messages.components();
     let rule = responses
         .iter()
-        .find(|rule| rule.component_id == id)
+        .find(|rule| rule.component_id.as_str() == id)
         .ok_or_else(changed)?;
     let button = components
         .iter()
@@ -275,7 +275,7 @@ fn decision<'a>(
     for field in &rule.field_ids {
         let component = components
             .iter()
-            .find(|component| component.id.as_str() == field)
+            .find(|component| component.id == *field)
             .ok_or_else(changed)?;
         fields.insert(field.as_str(), component);
         for property in component.properties.values() {

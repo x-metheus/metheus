@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn question_scope_is_absent_and_decision_ids_round_trip_as_strings() {
+    let question: CardPart = serde_json::from_value(json!({
+        "kind":"question", "id":Uuid::nil(), "blocking":true,
+        "question":{"id":"title", "prompt":"Title?", "kind":"text"}
+    }))
+    .unwrap();
+    let requests = question.requests();
+    assert_eq!((requests[0].group_id, requests[0].item_key), (None, None));
+
+    let wire = json!({"componentId":"save", "fieldIds":["title"], "groupId":"edit", "lifetime":"repeatable", "blocking":false});
+    let rule: decisions::ResponseRule = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(rule).unwrap(), wire);
+}
+
+#[test]
 fn choice_meaning_cannot_depend_on_an_editable_value() {
     let validate = |label: Value| {
         let data = json!({"form":{"name":"Atlas"},"title":"Build","template":"${/form/name}"});

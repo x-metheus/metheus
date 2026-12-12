@@ -54,8 +54,8 @@ pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Resul
         insert.execute(params![
             message_id,
             id.as_bytes(),
-            request.group_id,
-            request.item_key,
+            request.group_id.unwrap_or_default(),
+            request.item_key.unwrap_or_default(),
             request.blocking,
             request.repeatable
         ])?;
@@ -185,11 +185,11 @@ impl Store {
                     ensure!(
                         response.card.message_id == message_id
                             && response.card.card_id == card_id
-                            && response.group_id() == request.group_id
+                            && response.group_id() == Some(request.group_id.as_str())
                             && request
                                 .item_key
                                 .as_deref()
-                                .is_none_or(|key| response.item_key() == key)
+                                .is_none_or(|key| response.item_key() == Some(key))
                     );
                     Outcome::Accepted {
                         message_id: id,
@@ -201,7 +201,7 @@ impl Store {
                     Outcome::Pending
                 };
                 let available = request.skipped == 0 && (repeatable || response_id.is_none())
-                    && offered.contains(&(request.group_id.as_str(), request.item_key.as_deref().unwrap_or_default()));
+                    && offered.contains(&(Some(request.group_id.as_str()), request.item_key.as_deref()));
                 evidence.push(ActionEvidence {
                     group_id: request.group_id,
                     item_key: request.item_key,

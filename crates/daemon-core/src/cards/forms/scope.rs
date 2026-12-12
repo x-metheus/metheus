@@ -45,21 +45,21 @@ pub(super) fn fields<'a>(
 ) -> Result<BTreeMap<&'a str, &'a BotCardComponent>, String> {
     let button = components
         .iter()
-        .find(|component| component.id.as_str() == rule.component_id)
+        .find(|component| component.id == rule.component_id)
         .ok_or("Missing response Button.")?;
-    let placement = graph.placement(&rule.component_id);
+    let button_id = rule.component_id.as_str();
+    let placement = graph.placement(button_id);
     let mut selected = BTreeMap::new();
     let mut excluded = Vec::new();
     for component in components {
         let Some(id) = field_id(component) else {
             continue;
         };
-        if rule.field_ids.iter().any(|field| field == id) {
+        if rule.field_ids.contains(&component.id) {
             let field = graph.placement(id);
             if field.list() != placement.list() || field.outside != placement.outside {
                 return Err(format!(
-                    "Input '{id}' in fieldIds must be in the same record as Button '{}'.",
-                    rule.component_id
+                    "Input '{id}' in fieldIds must be in the same record as Button '{button_id}'."
                 ));
             }
             selected.insert(id, component);
@@ -69,8 +69,7 @@ pub(super) fn fields<'a>(
     }
     if selected.len() != rule.field_ids.len() {
         return Err(format!(
-            "Use distinct input component IDs in fieldIds for Button '{}'.",
-            rule.component_id
+            "Use distinct input component IDs in fieldIds for Button '{button_id}'."
         ));
     }
     if excluded.is_empty() {
@@ -98,8 +97,7 @@ pub(super) fn fields<'a>(
             && excluded.iter().any(|other| overlaps(&path, other))
     }) {
         return Err(format!(
-            "Button '{}' references an input outside its fieldIds.",
-            rule.component_id
+            "Button '{button_id}' references an input outside its fieldIds."
         ));
     }
     Ok(selected)

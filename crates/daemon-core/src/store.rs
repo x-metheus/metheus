@@ -1078,8 +1078,8 @@ fn settle_reply(
                 insert.execute(params![
                     id,
                     card.id().as_bytes(),
-                    request.group_id,
-                    request.item_key,
+                    request.group_id.unwrap_or_default(),
+                    request.item_key.unwrap_or_default(),
                     request.blocking,
                     request.repeatable
                 ])?;
