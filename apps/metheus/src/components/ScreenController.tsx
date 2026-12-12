@@ -2,22 +2,25 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, type ScreenControl, type ScreenInput, type ScreenTransition } from "../lib/agentDaemon.ts";
+import { agentDaemon, type ScreenCommand, type ScreenControl, type ScreenInput, type ScreenTransition } from "../lib/agentDaemon.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { ScreenInputSurface } from "./ScreenInputSurface.tsx";
 
 export type Intent = "takeover" | "reenter" | "handback";
-type Props = { botId: string; scope: ConnectionScope; intent: Intent; close: () => void };
+type Props = { botId: string; scope: ConnectionScope; close: () => void } & (
+  | { intent: Intent; request?: never }
+  | { intent: "assist"; request: string }
+);
 type View = {
-  status: ScreenControl["status"] | "checking" | "occupied" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
+  status: ScreenControl["status"] | "checking" | "occupied" | "help_unavailable" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
   jpeg?: string;
 };
 
 // Each mount owns a fresh subscription. Only an explicit gesture can start a
 // transition. A stale drawer or a reconnect must never take a new running Bot.
-export function ScreenController({ botId, scope, intent, close }: Props) {
+export function ScreenController({ botId, scope, intent, request, close }: Props) {
   const { locale } = useDisplayLanguage();
   const [view, setView] = useState<View>({ status: "checking" });
   const [actual, setActual] = useState(false);
@@ -53,7 +56,7 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
       clearTimeout(deadline);
       deadline = setTimeout(disconnect, 10_000);
     }
-    const post = (grant: ScreenControl, command: ScreenInput | { action: ScreenTransition }) =>
+    const post = (grant: ScreenControl, command: ScreenCommand) =>
       agentDaemon.changeScreenControl(botId, AbortSignal.any([signal, AbortSignal.timeout(5000)]), scope, grant, command);
 
     async function dispatch() {
@@ -103,6 +106,19 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
       // Closing a viewer triggers a second stop to release held input. A
       // drawer gesture can arrive during that cleanup. Wait for its result
       // without ever applying this gesture to a later running session.
+      if (first && intent === "assist") {
+        first = false;
+        const unavailable = () => {
+          if (signal.aborted) return;
+          disconnect();
+          setView({ status: "help_unavailable" });
+        };
+        if (status !== "running") return unavailable();
+        setView({ status: "stopping" });
+        expectUpdate();
+        void post(update, { action: "assist", request }).catch(unavailable);
+        return;
+      }
       if (first && (intent === "takeover" || status !== "stopping")) {
         first = false;
         if ((intent === "takeover" && status === "running") ||
@@ -126,7 +142,7 @@ export function ScreenController({ botId, scope, intent, close }: Props) {
       discard();
       stream.abort();
     };
-  }, [botId, scope, intent]);
+  }, [botId, scope, intent, request]);
 
   const retry = ["paused", "failed_to_stop", "storage", "executor_unavailable", "handback_unconfirmed"].includes(view.status);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
