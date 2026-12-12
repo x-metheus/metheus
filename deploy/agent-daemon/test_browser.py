@@ -221,6 +221,21 @@ def exercise(mode):
     a.static()
     b.static()
     assert listeners() == before, 'Browser added a TCP listener'
+    # Run as an ordinary Bot task while the real profile is live. Neither the
+    # private peer nor the browser's local command socket may be used directly.
+    denied = a.call('shell', command='''python3 - <<'PY'
+import socket
+for path in ('/home/daemon/bot-computer.sock', '.local/share/metheus/chromium/SingletonSocket'):
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect(path)
+    except PermissionError:
+        print('denied')
+    else:
+        raise SystemExit('unexpected access')
+PY''')
+    assert denied['result'] == dict(kind='shell', exit_code=0, output='denied\ndenied\n'), denied
+    print('Verified no debugging listener or direct command access to the peer or browser')
     assert b.call('browser', url='file:///home/desktop/')['status'] == 'temporarily_unavailable'
     assert a.call('close')['screen'] == 'idle'
     a = Screen('A')

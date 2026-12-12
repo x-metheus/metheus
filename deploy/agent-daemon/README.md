@@ -85,7 +85,9 @@ Bot Approval Rules apply to ordinary file reads and changes inside an existing `
 
 For a new Python dependency directory use `uv pip install --target .packages idna==3.10` with `cwd` set to `projects/demo`. This exact form accepts one package name, an exact version or a local wheel filename. The executor uses the image's uv and Python directly, ignores user configuration and installs only binary wheels into a fresh directory. Local wheels up to 64 MiB install without an index. A pre-existing `.packages` directory or symlink blocks the install. The Bot can then request `PYTHONPATH=.packages python job.py` in the same directory. Running the script requires confirmation.
 
-Other commands run in a fresh Bash process with the requested working directory, no display and no sudo. Review the command, directory and shared-account impact before approving. Never put secrets in a command or print credentials. The command and its output can be visible in approval history and model requests respectively. Closing the client leaves approved work on the daemon. Short commands have 30 seconds and 32 KiB of combined output. Check the exit code and inspect the result before repeating interrupted work. Background children are cleaned up when a command ends.
+Other commands run in a fresh Bash process with the requested working directory, no display and no sudo. Review the command, directory and shared-account impact before approving. Never put secrets in a command or print credentials. The command and its output can be visible in approval history and model requests respectively. Closing the client leaves approved work on the daemon. Short commands have 30 seconds and 32 KiB of combined output. Check the exit code and inspect the result before repeating interrupted work. Background children are cleaned up when a command ends. Cancelling the running tool closes its private request and stops its descendants, including detached sessions.
+
+Non-graphical commands and project installs inherit a Linux seccomp filter. They can use TCP, including loopback, and local socket pairs. They cannot create Unix-domain sockets, including X11, D-Bus and browser profile connections. Tools that require a Unix socket, such as a local SSH agent, may fail in these commands. Graphical terminal programs can use the display and are supervised for the lifetime of the terminal. The shared Linux account still requires trust between Bots and their programs.
 
 The image pins mise 2026.3.10, uv 0.11.1 and uv-managed CPython 3.13.12 for Linux arm64 and amd64. Image builds require access to the upstream releases. Terminals and commands share the same offline interpreter in `/opt/desktop`. Try `mise exec -- uv run --offline --no-project python -V`. New tools and dependencies may require connectivity. Use `uv venv` in the project, `mise install` for additional runtimes and `~/.local/bin` for persistent user tools. To install additional Python versions, set `UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python"` for the relevant uv commands. The baked inventory is read-only. Account-wide settings such as `mise use -g` affect other Bots and require explicit approval. Leave system packages and administration to the deployer.
 
@@ -111,7 +113,9 @@ The private streaming exception to the single-request rule is `retain` with `kin
 
 For protocol 10 and later, authenticated `GET /bots/{bot}/capabilities` includes `screen` when the graphical executor reports its state. Earlier builds may omit this field. Only paired devices can call `POST /bots/{bot}/computer/open` or `GET /bots/{bot}/computer/thumbnail`. Both use the current Bot and accept no display selector. A thumbnail response includes `jpeg` only on success. Screen revisions stay private to the daemon and executor.
 
-The executor implements the daemon's `stop`, `input` and `resume` handshake for its own observations and text input. It rejects a stop without a verifiable active target, preserves the pause and requires a fresh control transition. An explicit open may recreate a missing target without resuming automation. The browser waits for the owning GTK input queue, releases held page input and verifies its Chromium targets before acknowledging a stop. The executor also stops that Bot's bounded commands and waits for their descendants. If cleanup cannot be confirmed, control stays unavailable.
+The executor implements the daemon's `stop`, `input` and `resume` handshake for its own observations and text input. It rejects a stop without a verifiable active target, preserves the pause and requires a fresh control transition. An explicit open may recreate a missing target without resuming automation. The browser waits for the owning GTK input queue, releases held page input and verifies its Chromium targets before acknowledging a stop. Takeover stops the Bot's bounded commands and resets its interactive shell, including scripts, coding agents and detached descendants. Each command and terminal has its own Linux child subreaper. The executor waits for confirmation that no children remain before checking input and focus. The terminal window stays open with a fresh Bash prompt in the shared home. Save work first when possible. Unsaved shell state and running programs launched from that terminal can be lost. Handback preserves text already delivered to the terminal.
+
+If cleanup cannot be confirmed, `stop_unconfirmed` leaves the Bot paused and refuses human input. Retry Takeover once the executor responds. If a supervisor died before confirming cleanup, restart the container and open the screen again. Verify any uncertain effects before repeating a command.
 
 ### Chromium on a Bot Screen
 
@@ -153,6 +157,18 @@ Inspect again after input. An `uncertain` result can mean a button already submi
 ## Verify a build
 
 Run `python3 deploy/agent-daemon/test_work.py IMAGE` for the offline terminal and non-graphical executor test. It starts a disposable instance of the image with networking disabled and checks user privileges, file operations, persistent tools, Python, control revisions and child cleanup. Append `--conversation` on a Unix development host to run the paired Conversation fixture through that Linux executor over a private test socket. It verifies approval, execution after disconnect and download of the generated artifact.
+
+Exercise Takeover with two real interactive terminals, a detached coding task, command cancellation, an independent loopback service and a stalled terminal in a disposable container.
+
+```sh
+docker run --rm --init --network none --user desktop --cap-drop ALL \
+  --security-opt no-new-privileges -w /home/desktop \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_automation.py,dst=/tests/test_automation.py,readonly" \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_lifecycle.py,dst=/tests/test_lifecycle.py,readonly" \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_screens.py,dst=/tests/test_screens.py,readonly" \
+  --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
+  PYTHONPATH=/usr/local/lib/metheus python3 -B /tests/test_automation.py -v
+```
 
 Run the application fixture in a disposable image with no personal data. It checks two real GTK sessions, screenshots, stale and obscured controls, a modal, interrupted typing and a lost input acknowledgement.
 

@@ -1,6 +1,7 @@
 """Private v1 Bot Computer peer. Each Bot owns one independent X session."""
 
 import asyncio
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -38,6 +39,8 @@ class Desktop:
         self.env = dict(os.environ, XDG_RUNTIME_DIR=self.runtime.name, TMPDIR=self.runtime.name,
                         XAUTHORITY=self.runtime.name + "/Xauthority")
         self.services = []
+        self.terminal = None
+        self.emulator = None
         self.capture = None
         self.application_worker = None
         self.input_unsettled = False
@@ -158,15 +161,51 @@ class Desktop:
         self.services.append(bus)
         self.env["DBUS_SESSION_BUS_ADDRESS"] = (await bus.stdout.readline()).strip().decode()
         # Openbox publishes its EWMH support before it is ready to manage
-        # windows. Starting xterm from its startup hook avoids an unfocused client.
-        self.services.append(await self.launch(
-            "openbox", "--startup", f"xterm -title Terminal -geometry 96x32 -e env PATH={USER_PATH} /bin/bash"))
+        # windows. Wait for its startup hook before mapping the terminal.
+        manager = await self.launch('openbox', '--startup', '/usr/bin/echo ready', output=True)
+        self.services.append(manager)
+        while (line := await manager.stdout.readline()) != b'ready\n':
+            if not line:
+                raise OSError('Window manager unavailable')
+        # Keep the emulator and its window alive across a shell fence. The
+        # supervisor owns the slave and its own private control pipes only.
+        master, slave = os.openpty()
+        try:
+            self.emulator = await asyncio.create_subprocess_exec(
+                'xterm', '-title', 'Terminal', '-geometry', '96x32', f'-S{os.ttyname(slave)}/{master}',
+                env=self.env, start_new_session=True, pass_fds=(master,))
+            self.terminal = await asyncio.create_subprocess_exec(
+                sys.executable, '-I', str(Path(__file__).with_name('work.py')), str(slave),
+                pass_fds=(slave,), env=dict(self.env, PATH=USER_PATH), start_new_session=True,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        finally:
+            os.close(master)
+            os.close(slave)
+        if await self.terminal.stdout.readline() != b'ready\n':
+            raise OSError('Shell unavailable')
         self.shortcuts = await self.launch(sys.executable, '-I', DISPLAY_HELPER, 'terminal', output=True)
         self.services.append(self.shortcuts)
         if await self.shortcuts.stdout.readline() != b'ready\n':
             raise OSError('Terminal unavailable')
 
+    async def stop_terminal(self):
+        # A normal shell exit has already reaped its descendants. Closing the
+        # terminal does not invalidate other windows on this desktop.
+        if self.terminal.returncode == 0:
+            return
+        # A late acknowledgement after a timeout cannot satisfy a retry.
+        challenge = secrets.token_hex(16).encode() + b'\n'
+        self.terminal.stdin.write(challenge)
+        await self.terminal.stdin.drain()
+        while (reply := await self.terminal.stdout.readline()) != challenge:
+            if not reply:
+                raise OSError('Terminal cleanup unconfirmed')
+
     async def close(self):
+        if self.terminal:
+            self.terminal.stdin.close()
+        if self.emulator:
+            self.services.append(self.emulator)
         if self.browser:
             await self.browser.close()
         # Disconnect only this display's clients. Independent services on the
@@ -181,6 +220,8 @@ class Desktop:
                 except ProcessLookupError:
                     pass
             await service.wait()
+        if self.terminal:
+            await self.terminal.wait()
         self.runtime.cleanup()
 
 
@@ -199,7 +240,7 @@ class Screen:
         self.jobs = set()
         self.cleanup_uncertain = False
 
-    async def work(self, message):
+    async def work(self, message, reader):
         async with self.lock:
             if self.fencing or self.paused or message['revision'] != self.revision:
                 return UNAVAILABLE
@@ -207,36 +248,52 @@ class Screen:
                 sys.executable, '-I', str(Path(__file__).with_name('work.py')),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, env=dict(os.environ, PATH=USER_PATH))
-            # A stop can arrive during process creation. No work has been sent.
-            if self.fencing or self.paused or message['revision'] != self.revision:
+            # A disconnect or a stop during process creation must not launch
+            # even a short command. No work has been sent yet.
+            if reader.at_eof() or self.fencing or self.paused or message['revision'] != self.revision:
                 worker.kill()
                 await worker.wait()
                 return UNAVAILABLE
             self.jobs.add(worker)
-            worker.stdin.write(json.dumps(message).encode())
-            worker.stdin.close()
+            worker.stdin.write(json.dumps(message).encode() + b'\n')
+        disconnected = asyncio.create_task(reader.read(1))
+        completed = asyncio.create_task(worker.stdout.read())
         try:
-            output, _ = await worker.communicate()
-            if worker.returncode != 0:
-                self.cleanup_uncertain = True
+            done, _ = await asyncio.wait((completed, disconnected), return_when=asyncio.FIRST_COMPLETED)
+            if disconnected in done:
+                worker.stdin.close()
+            output = await completed
+            if await worker.wait() != 0:
                 return UNAVAILABLE
-            if self.fencing or self.paused or message['revision'] != self.revision:
+            if disconnected.done() or self.fencing or self.paused or message['revision'] != self.revision:
                 return UNAVAILABLE
             result = json.loads(output)
             return self.status(result=result) if result else UNAVAILABLE
         finally:
+            disconnected.cancel()
+            worker.stdin.close()
+            if worker.returncode is None:
+                await worker.wait()
+            if worker.returncode != 0:
+                self.cleanup_uncertain = True
             self.jobs.discard(worker)
 
-    async def stop_work(self):
-        for worker in list(self.jobs):
-            if worker.returncode is None:
-                try:
-                    worker.terminate()
-                except ProcessLookupError:
-                    pass
-        for worker in list(self.jobs):
-            if await worker.wait() != 0:
-                self.cleanup_uncertain = True
+    async def stop_work(self, *, reset_terminal):
+        # EOF is idempotent if cancellation and takeover race. A second signal
+        # during interpreter shutdown could destroy a valid cleanup receipt.
+        for worker in self.jobs:
+            worker.stdin.close()
+        try:
+            # Leave time for the focus and input checks within the daemon's
+            # stop deadline. The supervisors continue cleanup after timeout.
+            async with asyncio.timeout(.65):
+                if self.desktop and reset_terminal:
+                    await self.desktop.stop_terminal()
+                for worker in list(self.jobs):
+                    if await worker.wait() != 0:
+                        self.cleanup_uncertain = True
+        except OSError:
+            return False
         return not self.cleanup_uncertain
 
     async def revoke_viewers(self):
@@ -260,6 +317,10 @@ class Screen:
         self.pool.cancel(self)
         if desktop:
             await self.pool.dispose(self, desktop)
+            if desktop.terminal and desktop.terminal.returncode != 0:
+                # Losing the supervisor can orphan a detached descendant.
+                # Reopening the display cannot prove that it has exited.
+                self.cleanup_uncertain = True
 
     async def watch(self, desktop, service):
         await service.wait()
@@ -343,7 +404,11 @@ class Screen:
                 self.controlled = False
                 self.revision = revision
                 # A work lease needs independent confirmation from its owner.
-                if not await self.stop_work() or not self.desktop or self.desktop.input_unsettled:
+                # Handback preserves the user's committed terminal input.
+                # Only a verified stop permits this fast path.
+                if not await self.stop_work(reset_terminal=stopping or not retry):
+                    return dict(UNAVAILABLE, reason='stop_unconfirmed')
+                if not self.desktop or self.desktop.input_unsettled:
                     return UNAVAILABLE
                 browser = self.desktop.browser
                 if browser and browser.writer:
@@ -380,7 +445,7 @@ class Screen:
         if op in ("stop", "resume"):
             return await self.transition(message)
         if op in ('shell', 'install', 'read', 'write', 'edit', 'attach'):
-            return await self.work(message)
+            return await self.work(message, reader)
         async with self.lock:
             if self.desktop and any(s.returncode is not None for s in self.desktop.services):
                 await self.close("lost")
@@ -527,5 +592,8 @@ async def serve(listener, *, clock=None):
 
 
 if __name__ == "__main__":
+    # Do not expose the executor's inherited descriptors via same-UID /proc.
+    if ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+        sys.exit(1)
     os.chdir(Path.home())
     asyncio.run(serve(socket.socket(fileno=int(sys.argv[1]))))

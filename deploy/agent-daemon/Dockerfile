@@ -10,7 +10,7 @@ RUN cargo build --locked --release --no-default-features -p metheus-agent-daemon
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates haproxy python3 \
-        python3-pyatspi at-spi2-core \
+        python3-pyatspi at-spi2-core libseccomp2 \
         xvfb openbox xterm xfonts-base fonts-dejavu-core dbus-daemon xdotool python3-xlib python3-tk python3-pil \
         chromium chromium-sandbox gir1.2-gtk-3.0 python3-gi fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
