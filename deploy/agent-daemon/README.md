@@ -97,6 +97,8 @@ Put only public files under a dedicated project directory, for example `projects
 
 Verify from a separate approved command such as `python -c 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:18080/", timeout=2).status)'`. The listener stays up when viewers disconnect, the screen is reclaimed or the user takes control. During Takeover the paused Bot must wait for handback before issuing commands. Ask the same Bot to run `http.server stop 18080` and confirm the stop in Chat. Start again if needed after a container restart.
 
+Use a native Linux image for your CPU architecture. Emulation can prevent processes from loading seccomp filters. If the kernel rejects a required filter, the executor refuses to run the dynamic service. Do not disable isolation to work around this error.
+
 For a dynamic service, put a single `wsgi.py` in a dedicated directory such as `projects/counter`. Ask the Bot to run `http.server wsgi 18080` there. Approve the application and port in Chat. For example, this WSGI application returns a different count on each request.
 
 ```python
