@@ -89,6 +89,7 @@ pub fn validate_for_rendering(
     graph: &Graph<'_>,
 ) -> Result<(), RenderError> {
     let mut paths = BTreeSet::new();
+    let mut option_paths = BTreeSet::new();
     let mut has_fields = false;
     for component in components {
         let result = (|| -> Result<(), Cow<'static, str>> {
@@ -127,6 +128,17 @@ pub fn validate_for_rendering(
                 }
             }
             for scope in scopes {
+                // Option text defines the meaning recorded at submission. Relative
+                // reads inside a template are already frozen to the original row.
+                for option in choice_options(component) {
+                    let mut reads = BTreeSet::new();
+                    collect_bindings(&option["label"], scope, &mut reads)?;
+                    option_paths.extend(
+                        reads
+                            .into_iter()
+                            .filter(|path| scope.item.is_none() || path.starts_with('/')),
+                    );
+                }
                 for label in component
                     .properties
                     .get("label")
@@ -146,6 +158,16 @@ pub fn validate_for_rendering(
                 format!("{:?}: {reason}", component.id.as_str()),
             )
         })?;
+    }
+    if option_paths.iter().any(|read| {
+        paths
+            .iter()
+            .any(|write| super::graph::overlaps(read, write))
+    }) {
+        return Err(RenderError::for_component(
+            "ChoicePicker",
+            "Option labels cannot depend on writable form values.",
+        ));
     }
     for path in &paths {
         let mut parent = *path;
@@ -288,7 +310,7 @@ pub(super) fn submit(
 
 // Decision evidence must be reproducible from the displayed revision alone.
 // Renderer-only locale formatting and non-scalar substitutions are unverifiable.
-fn field_label(value: &Value, data: DataScope<'_>) -> Option<String> {
+pub(super) fn field_label(value: &Value, data: DataScope<'_>) -> Option<String> {
     if value["@call"] != "formatString" {
         return resolve_text(value, data).map(str::to_owned);
     }

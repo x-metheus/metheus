@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use metheus_protocol::bot_card::BotCardMessages;
+use metheus_protocol::bot_card::{BotCardMessages, ComponentId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,20 +21,24 @@ pub enum ActionLifetime {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResponseRule {
-    pub component_id: String,
+    #[schemars(with = "String")]
+    #[cfg_attr(feature = "specta", specta(type = String))]
+    pub component_id: ComponentId,
     /// Alternatives share this decision.
     pub group_id: String,
     /// Input component IDs to submit. Omit for none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub field_ids: Vec<String>,
+    #[schemars(with = "Vec<String>")]
+    #[cfg_attr(feature = "specta", specta(type = Vec<String>))]
+    pub field_ids: Vec<ComponentId>,
     /// Work needs this answer. Single use only.
     pub blocking: bool,
     pub lifetime: ActionLifetime,
 }
 
 pub(crate) struct Request<'a> {
-    pub group_id: &'a str,
-    pub item_key: &'a str,
+    pub group_id: Option<&'a str>,
+    pub item_key: Option<&'a str>,
     pub blocking: bool,
     pub repeatable: bool,
 }
@@ -53,20 +57,20 @@ pub(super) fn available<'a>(
     let mut seen = HashSet::new();
     let mut requests = Vec::new();
     for rule in rules {
-        if !graph.renders_button(&rule.component_id) || !seen.insert(&rule.group_id) {
+        if !graph.renders_button(rule.component_id.as_str()) || !seen.insert(&rule.group_id) {
             continue;
         }
-        let placement = graph.placement(&rule.component_id);
+        let placement = graph.placement(rule.component_id.as_str());
         let request = |item_key| Request {
-            group_id: &rule.group_id,
+            group_id: Some(&rule.group_id),
             item_key,
             blocking: rule.blocking,
             repeatable: rule.lifetime == ActionLifetime::Repeatable,
         };
         if rule.lifetime == ActionLifetime::SingleUse || placement.outside {
-            requests.push(request(""));
+            requests.push(request(None));
         } else {
-            requests.extend(placement.keyed_items().map(|(key, _)| request(key)));
+            requests.extend(placement.keyed_items().map(|(key, _)| request(Some(key))));
         }
     }
     requests
@@ -85,7 +89,7 @@ pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<()
         if !buttons.remove(rule.component_id.as_str()) {
             return Err(format!(
                 "Declare exactly one response per event Button. '{}' is local, missing or duplicated.",
-                rule.component_id
+                rule.component_id.as_str()
             ));
         }
         if rule.group_id.trim().is_empty() || rule.group_id.len() > super::MAX_ID {
@@ -94,10 +98,10 @@ pub fn validate(messages: &BotCardMessages, rules: &[ResponseRule]) -> Result<()
         if rule.blocking && rule.lifetime == ActionLifetime::Repeatable {
             return Err(format!(
                 "A repeatable action cannot block work: '{}'.",
-                rule.component_id
+                rule.component_id.as_str()
             ));
         }
-        let template = graph.placement(&rule.component_id).list();
+        let template = graph.placement(rule.component_id.as_str()).list();
         if rule.lifetime == ActionLifetime::SingleUsePerItem && template.is_none() {
             return Err("single_use_per_item requires a repeated Button with rowKey.".into());
         }

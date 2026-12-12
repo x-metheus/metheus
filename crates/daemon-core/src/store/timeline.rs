@@ -220,8 +220,8 @@ pub(super) fn answer_card(
             card.message_id,
             card.card_id.as_bytes(),
             response,
-            answer.response.group_id(),
-            answer.request_key
+            answer.response.group_id().unwrap_or_default(),
+            answer.request_key.as_deref().unwrap_or_default()
         ])?;
     anyhow::ensure!(updated == 1, "selected card request was no longer open");
     publish_card_states(db, bot, card.message_id)

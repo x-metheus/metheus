@@ -16,6 +16,7 @@ import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
+import { removeCardDrafts } from "../src/lib/botCardDrafts.ts";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
 import {
@@ -1247,8 +1248,10 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "local draft recovery" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft submission during navigation" },
+  { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "repeatable submission after restart" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "dynamic draft labels" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "localized functions" },
+  { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "localized slider edits" },
   { ...botCardVectors.find(vector => vector.name === "batch form")!, name: "accessible form" }])("Bot Card catalog classifies $name in the Conversation", async vector => {
   // Register A2UI's custom elements in the same realm as HTMLElement at SDK import.
   const browser = document.defaultView as unknown as Window;
@@ -1341,7 +1344,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const stored = JSON.stringify(displayCard).replace("100000000000000000000", "1e+20");
       dataModel.padding = "x".repeat(64 * 1024 - stored.length);
     }
-    const feed = createConversationFeed();
+    let feed = createConversationFeed({ scope: daemonScope, botId: bot.id });
     reconcileConversationSnapshot(feed, messageSnapshot([message]));
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
@@ -1378,8 +1381,10 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       ["staged surface", checkStagedSurface],
       ["accessible form", checkAccessibleForm],
       ["localized functions", checkLocalizedFunctions],
+      ["localized slider edits", checkSliderEdits],
       ["dynamic draft labels", checkDraftLabels],
       ["draft submission during navigation", checkNavigationDuringSubmission],
+      ["repeatable submission after restart", checkRepeatRestart],
       ["draft invalidation", checkDraftInvalidation],
       ["local draft recovery", checkLocalRecovery],
       ["independent forms", checkIndependentForms],
@@ -1509,6 +1514,31 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.textContent).toContain("Singular");
       expect(submitted).toHaveLength(0);
     }
+    async function checkSliderEdits() {
+      const revised = structuredClone(displayCard);
+      const components = revised.messages[1]!.updateComponents!.components;
+      const slider = components.find(component => component.id === "priority")!;
+      Object.assign(slider, { min: 0, max: 10000, steps: 10, value: 5000 });
+      const refresh = async () => {
+        revised.revision++;
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [structuredClone(revised)] }]));
+        await render(daemonScope, bot.id, "ja");
+      };
+      await refresh();
+      expect(container.textContent).toContain("Priority (5,000)");
+      const thumb = container.querySelector('input[type="range"]')!;
+      await act(async () => thumb.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }) as unknown as Event));
+      expect(container.textContent).toContain("Priority (6,000)");
+      Object.assign(slider, { component: "Text", text: "Priority removed" });
+      delete slider.value;
+      delete slider.min;
+      delete slider.max;
+      delete slider.steps;
+      delete slider.label;
+      for (const rule of revised.responses!) rule.fieldIds = rule.fieldIds!.filter(id => id !== "priority");
+      await refresh();
+      expect(container.querySelector("textarea")?.value).toBe("6,000");
+    }
     async function checkDraftLabels() {
       const revised = structuredClone(displayCard);
       const components = revised.messages[1]!.updateComponents!.components;
@@ -1542,6 +1572,86 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(warnings()).toHaveLength(2);
       expect(note().value).toBe("Local edit");
       expect(submitted).toHaveLength(0);
+    }
+    async function checkRepeatRestart() {
+      const description = () => container.querySelectorAll("input")[1]!;
+      const submit = () => container.querySelectorAll("button")[1]!.click();
+      const edit = async (text: string) => act(async () => {
+        description().value = text;
+        description().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      const restart = async (requestId?: string, scope = daemonScope) => {
+        await act(async () => root.render(null));
+        feed = createConversationFeed({ scope, botId: bot.id });
+        const snapshot = messageSnapshot([message]);
+        if (requestId) snapshot.items[0] = { ...snapshot.items[0]!, kind: "message", message, settled: false, cardStates: [
+          { cardId: surfaceId, groupId: "title", outcome: "pending" },
+          { cardId: surfaceId, groupId: "details", repeatRequestId: requestId, outcome: {
+            card: { messageId: message.id, cardId: surfaceId }, selection: { componentId: "saveDescription", groupId: "details" },
+            enteredValues: { description: { text: "Submitted description" } }, botAuthored: { actionName: "describe", label: "Save description" },
+          } },
+        ] };
+        reconcileConversationSnapshot(feed, snapshot);
+        await render(scope);
+      };
+      const anotherView = createConversationFeed({ scope: daemonScope, botId: bot.id });
+      reconcileConversationSnapshot(anotherView, messageSnapshot([message]));
+      await edit("Submitted description");
+      await act(async () => submit());
+      // Simulate termination with the HTTP request still in flight.
+      await restart(undefined, { ...daemonScope, connectionGeneration: "different" });
+      expect(description().value).toBe("");
+      expect(description().disabled).toBe(false);
+      await restart(crypto.randomUUID());
+      expect(submitted).toHaveLength(1);
+      expect(description().value).toBe("Submitted description");
+      expect(description().disabled).toBe(true);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      expect(submitted[1]).toEqual(submitted[0]!);
+      await act(async () => receipt.reject(new Error("lost acknowledgment")));
+      await restart(submitted[0]!.requestId);
+      expect(description().value).toBe("");
+      expect(description().disabled).toBe(false);
+      expect(submitted).toHaveLength(2);
+      await edit("Submitted description");
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      expect(submitted[2]!.requestId).not.toBe(submitted[0]!.requestId);
+      await act(async () => receipt.reject(new DaemonError(400, { code: "card_check_failed", field: "action.values.description" })));
+      await restart();
+      expect(description().value).toBe("Submitted description");
+      expect(description().disabled).toBe(false);
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      await act(async () => root.render(null));
+      feed = anotherView;
+      await render();
+      await edit("A newer local description");
+      await restart(submitted[3]!.requestId);
+      expect(description().value).toBe("A newer local description");
+      expect(description().disabled).toBe(false);
+      expect(submitted).toHaveLength(4);
+
+      // The native generation resets at bootstrap. A refresh can also replace
+      // the button while retaining its decision and original receipt.
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => submit());
+      await act(async () => root.render(null));
+      const paired = { ...daemonScope, connectionGeneration: "after-launch" };
+      removeCardDrafts(origin => origin !== paired.expectedOrigin, paired.connectionGeneration);
+      await restart(undefined, paired);
+      expect(description().disabled).toBe(true);
+      expect(description().value).toBe("A newer local description");
+      displayCard.revision++;
+      const components = displayCard.messages[1]!.updateComponents!.components;
+      components.find(component => component.id === "saveDescription")!.id = "replaceDescription";
+      components.find(component => component.id === "root")!.children = ["name", "saveName", "description", "replaceDescription"];
+      displayCard.responses = displayCard.responses!.map(rule => rule.groupId === "details" ? { ...rule, componentId: "replaceDescription" } : rule);
+      await restart(submitted[4]!.requestId, paired);
+      expect(description().value).toBe("");
+      expect(description().disabled).toBe(false);
+      expect(submitted).toHaveLength(5);
     }
     async function checkNavigationDuringSubmission() {
       const input = () => container.querySelectorAll("input")[1]!;
@@ -2087,10 +2197,10 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const opened = snapshot.items[0]!;
       const storedResponse: CardResponse = {
         card: { messageId: message.id, cardId: displayCard.id }, selection,
-        enteredValues: { ...enteredValues, recipients: { added: ["ops"], removed: ["eng"] } },
+        enteredValues: { ...enteredValues, amount: { value: 12345.6789 }, recipients: { added: ["ops"], removed: ["eng"] } },
         botAuthored: {
           ...botAuthored,
-          prefilledValues: { folder: "Shared inbox", recipients: ["fin", "eng"] },
+          prefilledValues: { folder: "Shared inbox", count: 5000, code: "005000", recipients: ["fin", "eng"] },
           fields: {
             ...botAuthored.fields,
             folder: { label: "Destination" },
@@ -2104,6 +2214,9 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(history.match(/aria-label="User message"/g)).toHaveLength(1);
       expect(history).toContain(label);
       expect(history).toContain("Kept Shared inbox");
+      expect(history).toContain("12,345.6789");
+      expect(history).toContain("Kept 5,000");
+      expect(history).toContain("Kept 005000");
       expect(history).toContain("Kept Finance, Added Operations, Removed Engineering");
       expect(history).not.toContain(answer.text);
       for (const [outcome, state] of [

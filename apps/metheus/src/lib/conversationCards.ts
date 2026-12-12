@@ -1,4 +1,6 @@
 import type { AgentMessage, BotCardPart, CardOutcome, CardResponse, CardResponseInput, CardState, ReplyCard } from "./agentDaemon.ts";
+import { actionMetadata } from "./botCardActions.ts";
+import { draftKey, onDraftAccepted, pendingActions } from "./botCardDrafts.ts";
 import { buildCardGraph, readCardSurface } from "./botCardGraph.ts";
 import type { CardResponseFeedback, ConversationCard, ConversationFeed } from "./conversationSession.ts";
 
@@ -31,7 +33,7 @@ function responseKey({ card, selection }: CardResponse, rule?: Rule) {
 }
 
 function submissionId(input: CardResponseInput, rule?: Rule) {
-  return key(input.card.cardId, rule?.groupId, scope(rule, input.action?.action.metadata.extensions.metheus.itemKey));
+  return key(input.card.cardId, rule?.groupId, scope(rule, actionMetadata(input.action?.action)?.itemKey));
 }
 
 function ruleFor(feed: ConversationFeed, input: CardResponseInput) {
@@ -77,6 +79,53 @@ export function submissionKey(feed: ConversationFeed, input: CardResponseInput) 
   return id;
 }
 
+function localKey(feed: ConversationFeed, messageId: number, cardId: string) {
+  const drafts = feed.drafts;
+  return drafts && draftKey(drafts.scope, drafts.botId, messageId, cardId);
+}
+
+// Restore before reconciling the first receipt, including when the card is
+// loaded by paging. Restoration never sends a request.
+export function restoreCardSubmissions(feed: ConversationFeed, message: AgentMessage, states?: CardState[]) {
+  for (const card of message.cards ?? []) {
+    const storageKey = localKey(feed, message.id, card.id);
+    if (!storageKey || card.kind === "question") continue;
+    const pending = pendingActions(storageKey);
+    if (card.kind === "withdrawn") {
+      pending.clear();
+      continue;
+    }
+    for (const { id, request, editIds } of pending.read()) {
+      if (feed.cardSubmissions.has(id) || request.card.messageId !== message.id || request.card.cardId !== card.id) continue;
+      // A receipt describes the original scope even if a refresh has since
+      // replaced the button. Only a still-matching live rule can offer a retry.
+      const accepted = states?.some(state => state.outcome !== "pending" && state.repeatRequestId === request.requestId
+        && key(state.cardId, state.groupId, state.itemKey) === id);
+      const rule = ruleFor(feed, request);
+      if (!accepted && (!rule || submissionId(request, rule) !== id)) continue;
+      feed.cardSubmissions.set(id, { request, submitting: false, onAccepted: onDraftAccepted(storageKey, editIds) });
+      feed.cardResponseFeedback.set(id, { input: request, problem: { code: "desktop_card_response_unconfirmed" } });
+    }
+  }
+}
+
+export function rememberCardSubmission(feed: ConversationFeed, id: string) {
+  const attempt = feed.cardSubmissions.get(id);
+  if (!attempt?.request.action) return;
+  const { request, onAccepted } = attempt;
+  const storageKey = localKey(feed, request.card.messageId, request.card.cardId);
+  if (storageKey) pendingActions(storageKey).add({ id, request, editIds: onAccepted?.editIds ?? [] });
+}
+
+export function forgetCardSubmission(feed: ConversationFeed, id: string) {
+  const request = feed.cardSubmissions.get(id)?.request;
+  if (request?.action) {
+    const storageKey = localKey(feed, request.card.messageId, request.card.cardId);
+    if (storageKey) pendingActions(storageKey).remove(request.requestId);
+  }
+  feed.cardSubmissions.delete(id);
+}
+
 export function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage) {
   if (message.role !== "user") {
     for (const card of message.cards ?? []) {
@@ -85,7 +134,7 @@ export function reconcileCardSubmission(feed: ConversationFeed, message: AgentMe
       for (const [id, attempt] of feed.cardSubmissions) {
         if (!removed(attempt.request)) continue;
         attempt.onAccepted = undefined;
-        feed.cardSubmissions.delete(id);
+        forgetCardSubmission(feed, id);
       }
       for (const [id, { input }] of feed.cardResponseFeedback) {
         if (removed(input)) feed.cardResponseFeedback.delete(id);
@@ -94,7 +143,7 @@ export function reconcileCardSubmission(feed: ConversationFeed, message: AgentMe
     return;
   }
   for (const [id, { request }] of feed.cardSubmissions) {
-    if (closes(feed, message, request, ruleFor(feed, request))) feed.cardSubmissions.delete(id);
+    if (closes(feed, message, request, ruleFor(feed, request))) forgetCardSubmission(feed, id);
   }
   for (const [id, { input }] of feed.cardResponseFeedback) {
     if (closes(feed, message, input, ruleFor(feed, input))) feed.cardResponseFeedback.delete(id);
@@ -112,7 +161,7 @@ export function reconcileDecisions(feed: ConversationFeed, states: CardState[]) 
       attempt.onAccepted?.();
       attempt.onAccepted = undefined;
     }
-    feed.cardSubmissions.delete(id);
+    forgetCardSubmission(feed, id);
     feed.cardResponseFeedback.delete(id);
   }
 }
@@ -175,7 +224,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
     for (const feedback of rejected) {
       if (groups.some(group => group.feedback === feedback)) continue;
       const event = feedback.input.action?.action;
-      const id = JSON.stringify(["removed", event?.sourceComponentId, event?.metadata.extensions.metheus.itemKey]);
+      const id = JSON.stringify(["removed", event?.sourceComponentId, actionMetadata(event)?.itemKey]);
       decisions.set(id, { outcome: "pending", available: false, blocking: false, submitting: false, attempt: undefined, feedback });
     }
     return { card, messageId, outcome: status, decisions };

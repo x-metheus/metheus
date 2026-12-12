@@ -190,7 +190,7 @@ pub(super) fn work_is_current(db: &Connection, bot: Uuid, turn: Uuid) -> anyhow:
 pub(super) struct Resolved {
     pub response: CardResponse,
     // A group-wide choice can still carry a selected record in the receipt.
-    pub request_key: String,
+    pub request_key: Option<String>,
 }
 
 pub(super) fn resolve(
@@ -218,7 +218,7 @@ pub(super) fn resolve(
     // The committed button selects the decision. A client cannot nominate another group.
     let (rule, request_key) = match &card {
         CardPart::Withdrawn { .. } => return Ok(Err(Rejection::Closed)),
-        CardPart::Question { .. } => (None, String::new()),
+        CardPart::Question { .. } => (None, None),
         CardPart::BotCard { responses, .. } => {
             let offered = card.requests();
             if offered.is_empty() {
@@ -242,14 +242,13 @@ pub(super) fn resolve(
                 _ => action.and_then(actions::ActionSubmission::item_key),
             };
             let Some(request) = offered.iter().find(|request| {
-                request.group_id == rule.group_id
-                    && (!request.item_key.is_empty()).then_some(request.item_key) == key
+                request.group_id == Some(rule.group_id.as_str()) && request.item_key == key
             }) else {
                 return Ok(Err(
                     Rejection::InvalidSelection(actions::unavailable_item()),
                 ));
             };
-            (Some(rule.clone()), request.item_key.to_owned())
+            (Some(rule.clone()), request.item_key.map(str::to_owned))
         }
     };
     // Admission serializes this check with settling the selected request and recording work.
@@ -264,7 +263,7 @@ pub(super) fn resolve(
                 submitted.card.message_id,
                 submitted.card.card_id.as_bytes(),
                 rule.as_ref().map_or("", |rule| rule.group_id.as_str()),
-                request_key
+                request_key.as_deref().unwrap_or_default()
             ],
             |row| row.get(0),
         )

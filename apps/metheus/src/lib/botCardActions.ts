@@ -1,3 +1,9 @@
+import type { CardResponseInput } from "./agentDaemon.ts";
+
+export function actionMetadata(event: NonNullable<CardResponseInput["action"]>["action"] | undefined) {
+  return event?.metadata.extensions.metheus;
+}
+
 export function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
