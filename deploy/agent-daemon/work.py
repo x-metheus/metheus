@@ -89,9 +89,16 @@ def terminal(fd):
                     if selector.select(.05):
                         # A retry may arrive before the preceding reset has
                         # completed. Read exactly one fixed-size challenge.
-                        token = os.read(0, 33)
-                        if len(token) != 33:
+                        token = os.read(0, 34)
+                        if not token:
                             return
+                        if len(token) != 34 or token[:1] not in (b'R', b'?'):
+                            raise OSError('Invalid terminal challenge')
+                        if token.startswith(b'?'):
+                            # On handback prove supervision is still live
+                            # without destroying the user's current line.
+                            os.write(1, token)
+                            continue
                         break
                 else:
                     return
