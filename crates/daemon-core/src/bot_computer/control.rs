@@ -385,11 +385,9 @@ impl BotComputer {
                     if !target.is_some_and(|target| pending.matches(revision, target)) {
                         return Err(ControlError::Conflict);
                     }
-                    let pending = screen.help.remove(request).expect("checked live request");
                     screen
                         .state
                         .send_replace(Snapshot::new(Status::Stopping, Some(connection)));
-                    pending.takeover();
                 }
                 Action::Takeover | Action::Reopen
                     if matches!(
@@ -418,6 +416,18 @@ impl BotComputer {
                 Action::Event { event }
                     if owner && current.status == Status::Controlled && event.valid() => {}
                 _ => return Err(ControlError::Conflict),
+            }
+            if matches!(
+                action,
+                Action::Assist { .. } | Action::Takeover | Action::Reopen
+            ) {
+                // Both the drawer and a Conversation action invalidate the
+                // whole Bot's control revision. No old request can grant input
+                // again. Wake its caller only after explicit handback so it
+                // can recheck what the user did, including unfinished steps.
+                for (_, pending) in screen.help.drain() {
+                    pending.takeover();
+                }
             }
             Ok(screen.state.clone())
         })?;
