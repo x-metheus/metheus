@@ -44,6 +44,7 @@ pub(crate) fn register(app: &mut App, store: &Store) -> Result<()> {
         called,
     );
     super::tool_discovery::Native::shared(NAME, "Search the web")
+        .aliases(&["internet", "搜索网页", "网页搜索", "网页"])
         .legacy()
         .register(app);
     Ok(())

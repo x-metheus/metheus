@@ -38,6 +38,7 @@ struct FetchArgs {
 
 pub(super) fn register(app: &mut App) {
     super::tool_discovery::Native::shared(NAME, "Fetch a web page by URL")
+        .aliases(&["open URL", "读取网页", "抓取网页", "网页"])
         .legacy()
         .register(app);
     app.add_open_tool(
