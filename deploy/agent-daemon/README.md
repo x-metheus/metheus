@@ -97,7 +97,21 @@ Put only public files under a dedicated project directory, for example `projects
 
 Verify from a separate approved command such as `python -c 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:18080/", timeout=2).status)'`. The listener stays up when viewers disconnect, the screen is reclaimed or the user takes control. During Takeover the paused Bot must wait for handback before issuing commands. Ask the same Bot to run `http.server stop 18080` and confirm the stop in Chat. Start again if needed after a container restart.
 
-These two commands are built into `bot_computer_shell` and accept a port from 1024 to 65535. The image's isolated HTTP server reads regular files under an existing `projects/<name>` tree. It serves `index.html` for a trailing slash, skips hidden paths and links, and runs no project code. Ordinary Bash commands, including programs named `http.server`, remain subject to command cleanup and Takeover.
+For a dynamic service, put a single `wsgi.py` in a dedicated directory such as `projects/counter`. Ask the Bot to run `http.server wsgi 18080` there. Approve the application and port in Chat. For example, this WSGI application returns a different count on each request.
+
+```python
+visits = 0
+
+def application(environ, start_response):
+    global visits
+    visits += 1
+    start_response('200 OK', [('Content-Type', 'text/plain')])
+    return [f"{environ['PATH_INFO']} visit {visits}".encode()]
+```
+
+Open `http://127.0.0.1:18080/demo` in the container browser or use the same verification and stop commands as for static files. Other Bots can make requests too. Use only public data. The application runs one request at a time in system Python with in-memory state. Stop and start again to pick up edits. The worker reads a regular `wsgi.py` of at most 1 MiB (no symlinks or hard links), binds loopback and installs a Linux seccomp allowlist before compiling or running the source. Only preloaded modules such as `json` and `urllib.parse` are available. There is no filesystem access, outbound connection, subprocess or desktop access. The process has a 128 MiB address space limit. If isolation is unavailable, startup fails and static serving remains available.
+
+All three commands are built into `bot_computer_shell` and accept a port from 1024 to 65535. `http.server start` serves regular files under an existing `projects/<name>` tree. It serves `index.html` for a trailing slash, skips hidden paths and links, and runs no project code. Ordinary Bash commands, including programs named `http.server`, remain subject to command cleanup and Takeover.
 
 ## Bot Screens
 

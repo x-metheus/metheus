@@ -114,6 +114,14 @@ while True:
         if '--conversation' in sys.argv:
             desktop('sh', '-ec', 'printf "Invoice 14" > statement.txt; mkdir -p projects/public; '
                     'printf "Friday report" > projects/public/index.html')
+            desktop('sh', '-ec', 'cat > projects/public/wsgi.py <<\'PY\'\n' + '''
+visits = 0
+def application(environ, start_response):
+    global visits
+    visits += 1
+    start_response('200 OK', [('Content-Type', 'text/plain')])
+    return [f'visit {visits}'.encode()]
+PY''')
             conversation(name)
             conversation(name, 'bot_computer::official::work::linux_executor_loopback')
             assert desktop('cat', 'result.txt') == 'Friday'

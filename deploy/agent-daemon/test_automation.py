@@ -41,17 +41,12 @@ def terminals():
 
 
 SERVICE = '''
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
-class Service(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b'still serving')
-
-with HTTPServer(('127.0.0.1', 0), Service) as server:
-    print(server.server_port, flush=True)
-    server.serve_forever()
+visits = 0
+def application(environ, start_response):
+    global visits
+    visits += 1
+    start_response('200 OK', [('Content-Type', 'text/plain')])
+    return [f'still serving {visits}'.encode()]
 '''
 
 
@@ -252,22 +247,25 @@ PY'''
                 await asyncio.sleep(.01)
             self.assertEqual(path.read_text(), 'done\n')
 
-        service = await asyncio.create_subprocess_exec(sys.executable, '-I', '-c', SERVICE,
-                                                       stdout=asyncio.subprocess.PIPE)
-        self.addAsyncCleanup(service.wait)
-        self.addCleanup(service.terminate)
-        http_port = int(await asyncio.wait_for(service.stdout.readline(), 5))
+        project = Path('projects/counter')
+        project.mkdir(parents=True)
+        self.addCleanup(project.rmdir)
+        (project / 'wsgi.py').write_text(SERVICE)
+        self.addCleanup((project / 'wsgi.py').unlink)
+        http_port = 18085
 
-        async def check_service(revision):
+        async def check_service(revision, expected):
             command = ("python3 -c 'from urllib.request import urlopen; "
                        f"print(urlopen(\"http://127.0.0.1:{http_port}\", timeout=2).read().decode())'")
             result = await self.request(b, 'shell', revision, command=command)
-            self.assertEqual(result['result']['output'], 'still serving\n')
+            self.assertEqual(result['result']['output'], f'still serving {expected}\n')
 
         async with asyncio.timeout(30):
             ra, left, wa, first = await launch(a)
             rb, right, wb, _ = await launch(b)
-            await check_service(rb)
+            service = await self.request(a, 'wsgi', ra, cwd=str(project), port=http_port)
+            self.assertEqual(service['result']['exit_code'], 0, service)
+            await check_service(rb, 1)
             await asyncio.gather(prompt(left, wa, 'left'), prompt(right, wb, 'right'))
             wa.write(b'stream\n')
             for _ in range(2):
@@ -276,7 +274,8 @@ PY'''
             stopped = await self.request(a, 'stop', ra, next_revision=control)
             self.assertEqual(stopped['status'], 'stopped', stopped)
             await prompt(right, wb, 'again')
-            await check_service(rb)
+            self.assertNotIn('result', await self.request(a, 'unserve', control, port=http_port))
+            await check_service(rb, 2)
             # Drain any in-flight replies. A surviving agent keeps the stream open.
             await asyncio.wait_for(left.read(), 1)
             result = await self.request(a, 'input', control, text='echo human > confirmed\n')
@@ -290,6 +289,8 @@ PY'''
             await self.request(a, 'input', control, text='echo kept > confirmed')
             resumed = await self.request(a, 'resume', control, next_revision=identifier())
             self.assertEqual(resumed['status'], 'available')
+            stop = await self.request(a, 'unserve', resumed['revision'], port=http_port)
+            self.assertEqual(stop['result']['exit_code'], 0, stop)
             process = await asyncio.create_subprocess_exec('xdotool', 'key', 'Return', env=os.environ | first)
             self.assertEqual(await process.wait(), 0)
             async with asyncio.timeout(2):
