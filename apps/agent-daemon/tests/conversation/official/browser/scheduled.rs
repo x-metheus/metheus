@@ -290,7 +290,14 @@ async fn a_read_only_run_explains_its_limits_and_stops_for_human_verification() 
         "approval_operation_without_matching_rule"
     );
     let help = pending_verification(&mut events, &mut provider).await;
-    assert_eq!(executor.actions.lock().unwrap().len(), 1);
+    {
+        let actions = executor.actions.lock().unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["op"], "web_read");
+        assert_eq!(actions[1]["op"], "retain");
+        assert_eq!(actions[1]["kind"], "help");
+        assert_eq!(actions[1]["revision"], actions[0]["revision"]);
+    }
     let token = crate::host_tools::pair(&daemon, &client, "helper").await;
     let cancelled = client
         .post(format!("{}/bots/{id}/computer/cancel", daemon.url))
