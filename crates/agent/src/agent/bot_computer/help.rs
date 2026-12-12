@@ -37,7 +37,7 @@ fn called(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, _)) = origin.resolve(called.call, called.agent, NAME) else {
+    let Ok((access, _)) = origin.resolve(called.call, called.agent, NAME) else {
         call.insert(Outcome::refused(UNAVAILABLE));
         return;
     };

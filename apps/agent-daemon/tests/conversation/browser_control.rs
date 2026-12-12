@@ -78,6 +78,34 @@ async fn handback_protects_completed_uploads_even_with_new_handles_in_the_same_t
         .await
         .tools(&[("again", UPLOAD, args())])
         .await;
+    let call = tokio::select! {
+        _ = pending(&mut events) => panic!("a fresh inspection is required before asking to repeat an upload"),
+        call = provider.next() => call,
+    };
+    assert!(call.last_message().to_string().contains("Inspect"));
+    let mut document = args();
+    document.as_object_mut().unwrap().remove("path");
+    document.as_object_mut().unwrap().remove("element");
+    load_native(&mut provider, call, READ)
+        .await
+        .tools(&[("inspect", READ, document.clone())])
+        .await;
+    let check = pending(&mut events).await;
+    assert_eq!(check["tool"], READ);
+    decide(&daemon, id, &check, "approve").await;
+    let read = executor.expect(id, "web_read").await;
+    let revision = read.0["revision"].clone();
+    let element = Uuid::new_v4();
+    read.reply(json!({"status":"available","revision":revision,"screen":"active","browser_actions":true,"web":{"text":"Invoice already received","elements":[{"kind":"file","label":"Invoice","element":element}]}})).await;
+    let call = provider.next().await;
+    assert!(
+        call.last_message()
+            .to_string()
+            .contains("Invoice already received")
+    );
+    document["element"] = json!(element);
+    document["path"] = json!("projects/demo/bill.txt");
+    call.tools(&[("repeat", UPLOAD, document)]).await;
     let repeat = pending(&mut events).await;
     assert_eq!(repeat["outcomeUnknown"], true, "{repeat}");
     decide(&daemon, id, &repeat, "deny").await;
@@ -116,7 +144,21 @@ async fn takeover_drops_late_browser_reads_and_fences_pending_and_dispatched_cli
     for (step, name) in [("read", READ), ("pending", CLICK), ("sent", CLICK)] {
         let mut args = json!({"page":Uuid::new_v4(),"url":"https://supplier.test/form", "account":"demo","identity_path":"/account"});
         if name == CLICK {
-            args["element"] = json!(Uuid::new_v4());
+            // A restored tool definition alone cannot make the old form current.
+            load_native(&mut provider, call, READ)
+                .await
+                .tools(&[(&format!("inspect_{step}"), READ, args.clone())])
+                .await;
+            let inspection = pending(&mut events).await;
+            assert_eq!(inspection["tool"], READ);
+            decide(&daemon, id, &inspection, "approve").await;
+            let read = executor.expect(id, "web_read").await;
+            let revision = read.0["revision"].clone();
+            let element = Uuid::new_v4();
+            read.reply(json!({"status":"available","revision":revision,"screen":"active","browser_actions":true,"web":{"text":"Submit once","elements":[{"kind":"button","label":"Submit","element":element}]}})).await;
+            call = provider.next().await;
+            assert!(call.last_message().to_string().contains("Submit once"));
+            args["element"] = json!(element);
         }
         call = load_native(&mut provider, call, name).await;
         call.tools(&[(step, name, args)]).await;

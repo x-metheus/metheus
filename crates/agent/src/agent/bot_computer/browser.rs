@@ -264,9 +264,12 @@ fn called<T: Operation>(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, source)) = origin.resolve(called.call, called.agent, T::NAME) else {
-        call.insert(Outcome::refused(UNAVAILABLE));
-        return;
+    let (access, source) = match origin.resolve(called.call, called.agent, T::NAME) {
+        Ok(origin) => origin,
+        Err(reason) => {
+            call.insert(Outcome::refused(reason));
+            return;
+        }
     };
     let Some(action) = called.args.clone().prepare(access.bot) else {
         call.insert(Outcome::refused(

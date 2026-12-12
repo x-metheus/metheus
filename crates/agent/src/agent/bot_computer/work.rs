@@ -200,9 +200,12 @@ fn called<A: Operation>(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, source)) = origin.resolve(called.call, called.agent, A::NAME) else {
-        call.insert(Outcome::refused(UNAVAILABLE));
-        return;
+    let (access, source) = match origin.resolve(called.call, called.agent, A::NAME) {
+        Ok(origin) => origin,
+        Err(reason) => {
+            call.insert(Outcome::refused(reason));
+            return;
+        }
     };
     if A::NAME == ATTACH && !replies.allows(called.agent) {
         call.insert(Outcome::refused(
