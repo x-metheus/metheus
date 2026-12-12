@@ -196,6 +196,10 @@ class Events:
             data = self.read()
             if data.get('status') == status:
                 return data
+            # A new subscriber can see the old owner until ingress propagates
+            # its disconnect. Wait for the actual pause before doing anything.
+            if status == 'paused' and data.get('status') == 'controlled' and data['controller'] is False:
+                continue
             if 'status' in data:
                 assert data['status'] in ('stopping', 'handing_back'), (self.side, data['status'], data.get('reason'))
         raise AssertionError(f'Screen {self.side} did not reach {status}')
@@ -315,8 +319,21 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
                 assert state.get('screen') == 'queued' and time.monotonic() < deadline, state
                 time.sleep(0.05)
             assert first.capabilities()['screen'] == 'idle'
-            with extra.stream('watch') as stream:
+            # A thumbnail verifies delivery without introducing another lease
+            # whose asynchronous disconnect could change eviction order.
+            assert extra.request(extra.path + 'thumbnail')['jpeg']
+
+        # Keep every other desktop protected until the replacement is evicted.
+        with measure('warm desktop', sample):
+            start = time.monotonic()
+            first.open()
+            opened = elapsed(start)
+            with first.stream('watch') as stream:
                 stream.frame(page=False)
+            report('warm', open_ms=opened, first_ms=elapsed(start))
+        assert extra.capabilities()['screen'] == 'idle'
+        with measure('warm browser', sample):
+            browser(name, first.bot, first.side)
 
         def reenter(c):
             controlled = takeover(c, streams[c], paused[c])
@@ -334,16 +351,6 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
 
         parallel(others, handback)
 
-    with measure('warm desktop', sample):
-        start = time.monotonic()
-        first.open()
-        opened = elapsed(start)
-        with first.stream('watch') as stream:
-            stream.frame(page=False)
-        report('warm', open_ms=opened, first_ms=elapsed(start))
-    with measure('warm browser', sample):
-        browser(name, first.bot, first.side)
-    assert extra.capabilities()['screen'] == 'idle'
     for client in clients:
         assert client.capabilities() == {'botComputer': 'available', 'screen': 'active'}
 

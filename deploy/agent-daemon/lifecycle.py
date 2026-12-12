@@ -28,7 +28,7 @@ class ScreenPool:
     def __init__(self, clock):
         self.clock = clock
         self.idle_seconds = setting("METHEUS_BOT_SCREEN_IDLE_SECONDS", 900)
-        self.limit = setting("METHEUS_BOT_SCREEN_LIMIT", None)
+        self.limit = setting("METHEUS_BOT_SCREEN_LIMIT", 2)
         self.slots = set()
         self.closing = 0
         self.idle = {}
@@ -89,7 +89,7 @@ class ScreenPool:
         # input queue or hold a global lock through teardown or startup.
         if screen in self.waiting:
             return False
-        if not self.limit or len(self.slots) < self.limit:
+        if len(self.slots) < self.limit:
             self.slots.add(screen)
             return True
         victim = next((s for s in self.idle if not s.lock.locked()), None)
