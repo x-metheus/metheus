@@ -177,6 +177,40 @@ async fn cancel(daemon: &Daemon, bot: &str, token: &str, request: &Value) -> Sta
 }
 
 #[tokio::test]
+async fn drawer_takeover_also_releases_the_blocked_step_only_after_handback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let bot = bot_id(&a);
+    let token = pair(&daemon, &client, "helper").await;
+    let (mut stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
+    let mut control = Control::open(&daemon, bot, &token).await;
+    control.takeover(&mut executor, bot).await;
+    assert!(provider.calls.try_recv().is_err());
+    control.handback(&mut executor, bot).await;
+    let call = provider.next().await;
+    assert_eq!(assist(&control, &request).await, StatusCode::CONFLICT);
+    assert!(call.last_message().to_string().contains("handback"));
+    assert_eq!(
+        cancel(&daemon, bot, &token, &request).await,
+        StatusCode::CONFLICT
+    );
+    chat_reply(call, &mut stream, "I will check what changed.").await;
+    let snapshot = daemon.snapshot(&client, bot).await;
+    assert!(
+        timeline_items(&snapshot)
+            .iter()
+            .any(|item| item["help"]["id"] == request
+                && item["help"]["status"] == "handed_back"
+                && item["settled"] == true)
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));

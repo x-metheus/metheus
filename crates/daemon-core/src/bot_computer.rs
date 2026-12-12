@@ -267,6 +267,7 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
         Some("shell" | "install") => (35, 256 * 1024),
         Some("attach") => (5, 2 * 1024 * 1024),
         Some("read" | "write" | "edit") => (5, 512 * 1024),
+        Some("wsgi") => (5, 64 * 1024),
         Some("screenshot") => (10, 5 * 1024 * 1024),
         Some("controls" | "type_text" | "click") => (10, 1024 * 1024),
         Some("open") => (6, 64 * 1024),
