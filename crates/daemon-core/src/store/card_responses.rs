@@ -116,30 +116,30 @@ pub(super) fn resolve(
     let Some(cards) = card.flatten() else {
         return Ok(Err(Rejection::NotFound));
     };
-    let Some(card) = cards
+    let Some(mut card) = cards
         .into_iter()
         .find(|card| card.id() == submitted.card.card_id && card.is_interactive())
     else {
         return Ok(Err(Rejection::NotFound));
     };
     // The committed button selects the decision. A client cannot nominate another group.
-    let group_id = match &card {
-        CardPart::Question { .. } => String::new(),
+    let rule = match &mut card {
+        CardPart::Question { .. } => None,
         CardPart::BotCard { responses, .. } => {
             let component = submitted
                 .action
                 .as_deref()
                 .map(actions::ActionSubmission::component_id);
-            let Some(rule) = responses
+            let Some(index) = responses
                 .iter()
-                .find(|rule| Some(rule.component_id.as_str()) == component)
+                .position(|rule| Some(rule.component_id.as_str()) == component)
             else {
                 return Ok(Err(Rejection::InvalidSelection(ValidationError::new(
                     Problem::CardActionUnavailable,
                     "Provide the action offered by the Bot Card.",
                 ))));
             };
-            rule.group_id.clone()
+            Some(responses.swap_remove(index))
         }
     };
     // Admission serializes this check with settling the selected request and recording work.
@@ -158,7 +158,7 @@ pub(super) fn resolve(
             params![
                 submitted.card.message_id,
                 submitted.card.card_id.as_bytes(),
-                group_id,
+                rule.as_ref().map_or("", |rule| rule.group_id.as_str()),
                 item_key
             ],
             |row| row.get(0),
@@ -174,24 +174,26 @@ pub(super) fn resolve(
     }
     let response = match (
         card,
+        rule,
         submitted.selection,
         submitted.answers,
         submitted.action,
     ) {
-        (CardPart::Question { form, .. }, Some(selection), None, None) => {
+        (CardPart::Question { form, .. }, None, Some(selection), None, None) => {
             form.respond_to_single(submitted.card, selection)
         }
-        (CardPart::Question { form, .. }, None, Some(answers), None) => {
+        (CardPart::Question { form, .. }, None, None, Some(answers), None) => {
             form.respond(submitted.card, answers)
         }
         (
             CardPart::BotCard {
                 messages, revision, ..
             },
+            Some(rule),
             None,
             None,
             Some(action),
-        ) => actions::respond(submitted.card, *action, group_id, revision, &messages),
+        ) => actions::respond(submitted.card, *action, &rule, revision, &messages),
         (CardPart::Question { .. }, ..) => Err(ValidationError::new(
             Problem::QuestionResponseMismatch,
             "Provide an answer in the format offered by the Bot Question.",

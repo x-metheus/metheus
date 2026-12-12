@@ -4,7 +4,7 @@ import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json"
 import definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, ReplyCard } from "./agentDaemon.ts";
 import type { BotCardComponent } from "./generated/daemonApi.ts";
-import { isResponseButton, record, resolveA2uiPointer } from "./botCardActions.ts";
+import { isFormField, isResponseButton, record, resolveA2uiPointer } from "./botCardActions.ts";
 
 const maxItems = 100;
 const maxInstances = 2_000;
@@ -114,6 +114,41 @@ export function buildCardGraph(components: BotCardComponent[], data: Record<stri
       return (placement.outside || placement.template?.items.length) && isResponseButton(component);
     }),
   };
+}
+
+// Check the same immutable component graph as the daemon before enabling controls.
+export function fieldOwners(rules: BotCardPart["responses"], byId: Map<string, BotCardComponent>, placements: Map<string, Placement>) {
+  const owners = new Map<string, NonNullable<BotCardPart["responses"]>[number]>();
+  const fields = [...byId.values()].filter(entry => isFormField(entry.component));
+  for (const rule of rules ?? []) {
+    const { componentId, groupId, fieldIds = [] } = rule;
+    const button = byId.get(componentId);
+    const placement = placements.get(componentId);
+    if (!button || !isResponseButton(button) || !placement || new Set(fieldIds).size !== fieldIds.length) return;
+    const inputs = fields.filter(field => fieldIds.includes(field.id));
+    if (inputs.length !== fieldIds.length) return;
+    for (const { id } of inputs) {
+      const field = placements.get(id)!;
+      if (field.template !== placement.template || field.outside !== placement.outside
+        || (owners.has(id) && owners.get(id)?.groupId !== groupId)) return;
+      owners.set(id, rule);
+    }
+    const excluded = fields.flatMap(field => {
+      const path = record(field.value)?.["@path"];
+      return typeof path === "string" && !fieldIds.includes(field.id) ? [path] : [];
+    });
+    function crosses(value: unknown): boolean {
+      if (!value || typeof value !== "object") return false;
+      const path = record(value)?.["@path"];
+      if (typeof path === "string") {
+        // Relative bindings read a frozen list item, outside all writable slots.
+        return (Boolean(placement?.outside) || path.startsWith("/")) && excluded.some(other => overlaps(path, other));
+      }
+      return Object.values(value).some(crosses);
+    }
+    if (excluded.length && [button, byId.get(String(button.child)), ...inputs].some(crosses)) return;
+  }
+  return owners.size === fields.length ? owners : undefined;
 }
 
 export function supportsBotCardCatalog(card: BotCardPart): boolean {

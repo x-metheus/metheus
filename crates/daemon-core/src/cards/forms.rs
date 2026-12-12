@@ -1,6 +1,9 @@
 //! Form admission against the stored Bot Card and its initial data model.
 
 mod checks;
+mod scope;
+
+pub(super) use scope::validate_scopes;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -140,21 +143,13 @@ pub fn validate_card(
 pub(super) fn submit(
     components: &[BotCardComponent],
     button: &BotCardComponent,
-    data: &Value,
+    rule: &super::decisions::ResponseRule,
+    scope: DataScope<'_>,
     graph: &Graph<'_>,
-    item: Option<&Value>,
     submitted: &BTreeMap<String, Value>,
 ) -> Result<Provenance, ValidationError> {
-    let button_placement = graph.placement(button.id.as_str());
-    let fields: BTreeMap<_, _> = components
-        .iter()
-        .filter_map(|component| {
-            let id = field_id(component)?;
-            let placement = graph.placement(id);
-            let item = item.filter(|_| placement.list() == button_placement.list());
-            (placement.outside || item.is_some()).then_some((id, (component, item)))
-        })
-        .collect();
+    let fields = scope::fields(components, rule, graph)
+        .map_err(|reason| ValidationError::new(Problem::CardDefinitionInvalid, reason))?;
     if submitted.keys().any(|id| !fields.contains_key(id.as_str())) {
         return Err(ValidationError::new(
             Problem::CardFieldUnknown,
@@ -163,10 +158,9 @@ pub(super) fn submit(
         .at("action.values"));
     }
     let mut provenance = Provenance::default();
-    let mut filled = data.clone();
-    for (&id, &(component, item)) in &fields {
-        let scope = DataScope::new(data, item);
-        let stored = initial_value(component, data);
+    let mut filled = scope.root.clone();
+    for (&id, &component) in &fields {
+        let stored = initial_value(component, scope.root);
         let default = if stored.is_none() {
             match component.component.as_str() {
                 "CheckBox" => Some(Value::Bool(false)),
@@ -233,10 +227,10 @@ pub(super) fn submit(
         record_provenance(&mut provenance, id, component, initial, edit, scope);
     }
     if let Some((check, path)) =
-        checks::failed_response_check(button, DataScope::new(&filled, item))
+        checks::failed_response_check(button, DataScope::new(&filled, scope.item))
     {
         let field = path.and_then(|path| {
-            fields.iter().find_map(|(&id, &(component, _))| {
+            fields.iter().find_map(|(&id, &component)| {
                 let binding = binding(component)?;
                 (path == binding
                     || path

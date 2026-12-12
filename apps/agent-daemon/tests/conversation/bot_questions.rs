@@ -497,6 +497,95 @@ async fn free_text_and_an_optional_answer_race_in_commit_order_after_restart() {
 }
 
 #[tokio::test]
+async fn independent_forms_deliver_only_the_submitted_decision_to_the_bot_and_paired_client() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("forms/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let laptop = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Edit project.").await);
+    let form = super::bot_cards::fixture("independent forms");
+    provider
+        .next()
+        .await
+        .tools(&[("project", "show_card", form)])
+        .await;
+    let call = provider.next().await;
+    assert!(
+        call.last_message()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Bot Card staged")
+    );
+    call.finish().await;
+    let reply = event(&mut stream, "committed").await;
+    let surface = &reply["cards"][0]["id"];
+    let mut action = super::bot_cards::action_message(
+        surface,
+        "saveName",
+        "rename",
+        json!({"id":"p1"}),
+        json!({"values":{"name":"Orion"}}),
+    );
+    action["action"]["userMessage"] = json!("Save name");
+    let body = json!({"requestId":Uuid::new_v4(),"card":{"messageId":reply["id"],"cardId":surface},"action":action});
+    let submit = |body: &Value| answer(&client, &daemon, id, SETTINGS_TOKEN, body).send();
+    for (parent, key) in [
+        ("/metadata/extensions/metheus/values", "description"),
+        ("/context", "id"),
+        ("", "userMessage"),
+    ] {
+        let mut injected = body.clone();
+        injected["action"]["action"].pointer_mut(parent).unwrap()[key] = json!("private draft");
+        let rejected = submit(&injected).await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert!(!rejected.text().await.unwrap().contains("private draft"));
+    }
+    let receipt = accepted(submit(&body).await.unwrap()).await;
+    let response = &receipt["cardResponse"];
+    assert_eq!(response["enteredValues"], json!({"name":{"value":"Orion"}}));
+    assert_eq!(
+        response["botAuthored"],
+        json!({
+            "actionName":"rename", "label":"Save name", "userMessage":"Save name", "context":{"id":"p1"},
+            "prefilledValues":{"name":"Atlas"}, "fields":{"name":{"label":"Project name","path":"/project/name"}}
+        })
+    );
+    let call = provider.next().await;
+    assert_delivered(&call, &receipt);
+    assert!(!call.body.to_string().contains("private draft"));
+    let snapshot: Value = client
+        .get(format!("{}/bots/{id}", daemon.url))
+        .bearer_auth(&laptop)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!snapshot.to_string().contains("private draft"));
+    let items = timeline_items(&snapshot);
+    let source = items
+        .iter()
+        .find(|item| item["message"]["id"] == reply["id"])
+        .unwrap();
+    assert_eq!(source["cardStates"][0]["outcome"], *response);
+    assert_eq!(source["cardStates"][1]["outcome"], "pending");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["message"]["cardResponse"] == *response)
+    );
+    call.text("Saved.").await;
+    call.finish().await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn mixed_decisions_settle_in_either_order_across_devices() {
     use super::bot_cards::{action_message, decisions};
     let mut provider = Provider::start().await;

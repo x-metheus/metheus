@@ -16,7 +16,7 @@ type FormState = {
   data: Record<string, unknown>;
   value: (id: string, itemKey?: string) => BotCardValue | undefined;
   setValue: (id: string, itemKey: string | undefined, value: BotCardValue) => void;
-  disabled: boolean;
+  disabled: (id: string, itemKey?: string) => boolean;
 };
 export const BotCardForm = createContext<FormState | null>(null);
 
@@ -49,7 +49,7 @@ export function BotCardField({ id, itemKey, kind, props, properties, accessibili
   if (!form) return null;
   const value = form.value(id, itemKey) ?? initialFieldValue(properties, form.data);
   const change = (value: BotCardValue) => form.setValue(id, itemKey, value);
-  const disabled = form.disabled;
+  const disabled = form.disabled(id, itemKey);
   const label = typeof props.label === "string" && props.label.trim() ? props.label : undefined;
   const text = typeof value === "string" ? value : "";
   const describedBy = [helpId, errorId].filter(Boolean).join(" ") || undefined;

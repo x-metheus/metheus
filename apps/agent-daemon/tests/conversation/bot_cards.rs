@@ -31,8 +31,14 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     let tools = call.body["tools"].as_array().unwrap();
     let tool = |name| tools.iter().find(|tool| tool["function"]["name"] == name);
     assert!(tool("card_components").is_some());
-    let component = &tool("show_card").unwrap()["function"]["parameters"]["properties"]["components"]
-        ["items"]["properties"];
+    let properties = &tool("show_card").unwrap()["function"]["parameters"]["properties"];
+    assert!(
+        properties["responses"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("fieldIds")
+    );
+    let component = &properties["components"]["items"]["properties"];
     let names = component["component"]["enum"].as_array().unwrap();
     assert_eq!(names.len(), 20);
     for name in [
@@ -56,7 +62,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
     call.tools(&[(
         "reference",
         "card_components",
-        json!({"components": ["Divider", "Icon", "TextField", "List", "Chart", "Progress"]}),
+        json!({"components": ["Divider", "Icon", "TextField", "List", "Chart", "Progress", "Button"]}),
     )])
     .await;
     let call = provider.next().await;
@@ -67,6 +73,8 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         "example",
         "paired with a Text component",
         "writable data binding",
+        "fieldIds",
+        "same record",
         "@checks",
         "componentId",
         "/emails",
@@ -566,13 +574,85 @@ fn text_card(text: &str) -> Value {
 }
 
 pub(super) fn decisions() -> Value {
+    fixture("independent actions")
+}
+
+pub(super) fn fixture(name: &str) -> Value {
     let vectors: Vec<Value> =
         serde_json::from_str(include_str!("../fixtures/bot-cards.json")).unwrap();
-    vectors
-        .iter()
-        .find(|v| v["name"] == "independent actions")
-        .unwrap()["card"]
-        .clone()
+    vectors.iter().find(|v| v["name"] == name).unwrap()["card"].clone()
+}
+
+#[tokio::test]
+async fn response_scopes_reject_cross_form_bindings_and_ambiguous_fields_before_staging() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let db = directory.path().join("scopes/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot_id(&bot), "Edit the project.")
+            .await,
+    );
+    let form = fixture("independent forms");
+    let mut cases = Vec::new();
+    for (key, path, value) in [
+        (
+            "nested",
+            "/components/2/properties/action/event/context",
+            json!({"copy":[{"@path":"/project/description"}]}),
+        ),
+        (
+            "ancestor",
+            "/components/2/properties/action/event/context",
+            json!({"all":{"@path":"/project"}}),
+        ),
+        (
+            "message",
+            "/components/2/properties/action/event/userMessage",
+            json!({"@path":"/project/description"}),
+        ),
+        (
+            "gate",
+            "/components/2/properties/@checks/0/condition/args/value",
+            json!({"@path":"/project/description"}),
+        ),
+        (
+            "shared",
+            "/responses/0/fieldIds",
+            json!(["name", "description"]),
+        ),
+        ("unknown", "/responses/0/fieldIds", json!(["nameLabel"])),
+        (
+            "duplicate",
+            "/responses/0/fieldIds",
+            json!(["name", "name"]),
+        ),
+        ("missing", "/responses/0/fieldIds", json!([])),
+    ] {
+        let mut invalid = form.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        cases.push((key, "show_card", invalid));
+    }
+    let mut field = form.clone();
+    field["components"][1]["properties"]["@checks"] =
+        form["components"][5]["properties"]["@checks"].clone();
+    cases.push(("feedback", "show_card", field));
+    let mut row = fixture("templated item action");
+    row["responses"][1]["fieldIds"] = json!(["note"]);
+    cases.push(("row", "show_card", row));
+    provider.next().await.tools(&cases).await;
+    let call = provider.next().await;
+    for (key, _, _) in cases {
+        expect_tool_result(&call, key, "fieldIds");
+    }
+    call.text("Please specify the project.").await;
+    call.finish().await;
+    let reply = stream.until("committed").await;
+    assert!(reply.get("cards").is_none());
+    daemon.stop().await;
 }
 
 #[tokio::test]

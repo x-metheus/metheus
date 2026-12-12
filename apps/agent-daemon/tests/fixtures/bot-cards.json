@@ -380,7 +380,7 @@
       "enteredValues": { "note": { "text": "Save a copy" } }
     },
     "card": { "summary": "Archive an email", "responses": [
-      { "componentId": "archive", "groupId": "archive", "blocking": true, "lifetime": "single_use" },
+      { "componentId": "archive", "groupId": "archive", "fieldIds": ["note"], "blocking": true, "lifetime": "single_use" },
       { "componentId": "done", "groupId": "archive", "blocking": true, "lifetime": "single_use" }
     ], "data": { "mailbox": "inbox", "mail/items": [
       { "id": "msg-1", "label": "Archive invoice", "subject": "Invoice", "heading": "${subject} in ${/mailbox}" },
@@ -460,7 +460,7 @@
       { "id": "edit", "component": "TextField", "properties": { "label": "Note", "value": { "@path": "/note" } } },
       { "id": "save", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "save" } } } },
       { "id": "label", "component": "Text", "properties": { "text": "Save" } }
-    ], "responses": [{ "componentId": "save", "groupId": "save", "blocking": false, "lifetime": "single_use_per_item" }] }
+    ], "responses": [{ "componentId": "save", "groupId": "save", "blocking": false, "lifetime": "single_use_per_item", "fieldIds": ["edit"] }] }
   },
   {
     "name": "writable template item",
@@ -481,11 +481,27 @@
     ] }
   },
   {
+    "name": "independent forms",
+    "interactive": true,
+    "card": { "summary": "Edit project", "responses": [
+      { "componentId": "saveName", "groupId": "title", "fieldIds": ["name"], "blocking": true, "lifetime": "single_use" },
+      { "componentId": "saveDescription", "groupId": "details", "fieldIds": ["description"], "blocking": false, "lifetime": "repeatable" }
+    ], "data": { "project": { "name": "Atlas", "description": "" }, "id": "p1" }, "components": [
+      { "id": "root", "component": "Column", "properties": { "children": ["name", "saveName", "description", "saveDescription"] } },
+      { "id": "name", "component": "TextField", "properties": { "label": "Project name", "value": { "@path": "/project/name" } } },
+      { "id": "saveName", "component": "Button", "properties": { "child": "nameLabel", "action": { "event": { "name": "rename", "context": { "id": { "@path": "/id" } }, "userMessage": "Save name" } }, "@checks": [{ "condition": { "@call": "required", "args": { "value": { "@path": "/project/name" } } } }] } },
+      { "id": "nameLabel", "component": "Text", "properties": { "text": "Save name" } },
+      { "id": "description", "component": "TextField", "properties": { "label": "Description", "value": { "@path": "/project/description" } } },
+      { "id": "saveDescription", "component": "Button", "properties": { "child": "descriptionLabel", "action": { "event": { "name": "describe" } }, "@checks": [{ "condition": { "@call": "length", "args": { "value": { "@path": "/project/description" }, "min": 20 } } }] } },
+      { "id": "descriptionLabel", "component": "Text", "properties": { "text": "Save description" } }
+    ] }
+  },
+  {
     "name": "batch form",
     "interactive": true,
     "card": { "summary": "Review inventory changes", "responses": [
-      { "componentId": "confirm", "groupId": "inventory", "blocking": true, "lifetime": "single_use" },
-      { "componentId": "cancel", "groupId": "inventory", "blocking": true, "lifetime": "single_use" }
+      { "componentId": "confirm", "groupId": "inventory", "fieldIds": ["note", "notify", "items", "priority", "date"], "blocking": true, "lifetime": "single_use" },
+      { "componentId": "cancel", "groupId": "inventory", "fieldIds": ["note", "notify", "items", "priority", "date"], "blocking": true, "lifetime": "single_use" }
     ], "data": { "form": { "note": "Quarterly review", "notify": true, "items": ["washers", "bolts"], "priority": 3, "date": "2027-03-15" } }, "components": [
       { "id": "root", "component": "Column", "properties": { "children": ["note", "notify", "items", "priority", "date", "confirm", "cancel"] } },
       { "id": "note", "component": "TextField", "properties": { "label": "Note", "value": { "@path": "/form/note" }, "@checks": [{ "condition": { "@call": "required", "args": { "value": { "@path": "/form/note" } } }, "message": "Enter a note." }] } },

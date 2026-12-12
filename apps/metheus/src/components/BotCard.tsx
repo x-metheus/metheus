@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
 import { A2uiSurface, createComponentImplementation, type ReactA2uiComponentProps } from "@a2ui/react";
 import { Catalog, MessageProcessor, isValidUax31Identifier } from "@a2ui/web_core";
 import extension from "../../../../crates/daemon-core/src/cards/metheus-v1.json";
@@ -14,7 +14,7 @@ import type { BotCardPart, BotCardValue, CardResponse } from "../lib/agentDaemon
 import { bindingResolver, initialFieldValue, isFormField, record, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { validCardContent } from "../lib/botCardContent.ts";
 import { localFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
-import { buildCardGraph, instanceKey, readCardSurface, supportsBotCardCatalog } from "../lib/botCardGraph.ts";
+import { buildCardGraph, fieldOwners, instanceKey, readCardSurface, supportsBotCardCatalog } from "../lib/botCardGraph.ts";
 import { decisionKey } from "../lib/conversationCards.ts";
 import type { CardControls, ConversationCard } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -106,10 +106,8 @@ type BotCardProps = ConversationCard<BotCardPart> & Pick<CardControls, "disabled
 type CardModel = NonNullable<ReturnType<typeof cardSurface>>;
 const CardActions = createContext<(BotCardProps & {
   model: CardModel;
-  feedback: CardControls["feedback"];
   noticeId: string | undefined;
-  invalidField: { id: string; itemKey: string | undefined } | undefined;
-  reportVisibleProblem: (problem: DisplayProblem | undefined) => void;
+  reportVisibleProblem: (problem: DisplayProblem, visible: boolean) => void;
 }) | null>(null);
 const ItemKey = createContext<string | undefined>(undefined);
 const buttonVariants = { default: "outline", primary: "default", borderless: "link" } as const;
@@ -153,7 +151,7 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
     {linkError && <ProblemDisplay problem={linkError} variant="inline" className="text-sm text-destructive" />}
   </>;
 
-  const { card, messageId, respond, model } = controls;
+  const { card, messageId, respond } = controls;
   const rule = card.responses?.find(rule => rule.componentId === id);
   const decision = rule && controls.decisions?.get(decisionKey(rule, itemKey));
   const attempt = decision?.attempt;
@@ -165,7 +163,7 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
   const selection = typeof decision?.outcome === "object" ? decision.outcome.selection : undefined;
   const answered = itemKey && selection && "componentId" in selection
     && selection.componentId === id && selection.itemKey === itemKey;
-  const errors = !form?.disabled && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
+  const errors = pending && !disabled && !attempt && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
   // The Bot may name the action, but only the client can identify a retry.
   const retrying = retry && !disabled;
   const describedBy = [controls.noticeId, retrying ? undefined : visibleLabelId, help?.id, errors.length ? errorId : undefined]
@@ -175,13 +173,9 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
     aria-labelledby={retrying ? labelId : undefined} aria-describedby={describedBy || undefined}
     onClick={() => {
       if (retry) return respond({ card: { messageId, cardId: card.id }, action: retry });
-      const template = model.graph.placements.get(id)?.template;
       const values = new Map<string, BotCardValue>();
-      for (const fieldId of model.fields.keys()) {
-        const placement = model.graph.placements.get(fieldId)!;
-        const sameItem = itemKey !== undefined && placement.template === template;
-        if (!placement.outside && !sameItem) continue;
-        const value = form?.value(fieldId, sameItem ? itemKey : undefined);
+      for (const fieldId of rule?.fieldIds ?? []) {
+        const value = form?.value(fieldId, itemKey);
         if (value !== undefined) values.set(fieldId, value);
       }
       return respond({ card: { messageId, cardId: card.id }, action: {
@@ -218,14 +212,16 @@ function ValidatedField({ id, itemKey, kind, props, properties, accessibilityRef
   const form = useContext(BotCardForm);
   const controls = useContext(CardActions);
   const errorId = useId();
-  const errors = !form?.disabled && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
-  const problem = controls?.invalidField?.id === id && controls.invalidField.itemKey === itemKey
-    ? controls.feedback?.problem : undefined;
+  const errors = !form?.disabled(id, itemKey) && Array.isArray(props.validationErrors) ? props.validationErrors as string[] : [];
+  const owner = controls?.model.owners.get(id);
+  const feedback = owner && controls?.decisions?.get(decisionKey(owner, itemKey))?.feedback;
+  const problem = feedback && "code" in feedback.problem && feedback.problem.field === `action.values.${id}`
+    && feedback.input.action?.action.metadata.extensions.metheus.itemKey === itemKey ? feedback.problem : undefined;
   const reportVisibleProblem = controls?.reportVisibleProblem;
   useLayoutEffect(() => {
     if (!problem || !reportVisibleProblem) return;
-    reportVisibleProblem(problem);
-    return () => reportVisibleProblem(undefined);
+    reportVisibleProblem(problem, true);
+    return () => reportVisibleProblem(problem, false);
   }, [problem, reportVisibleProblem]);
   const invalid = errors.length > 0 || Boolean(problem);
   return <div className="flex flex-col gap-1">
@@ -385,6 +381,8 @@ function cardSurface(card: BotCardPart) {
       fields.set(id, { kind: component, path: typeof path === "string" ? path : undefined, fallback });
     }
   }
+  const owners = fieldOwners(card.responses, byId, graph.placements);
+  if (!owners) return;
   // This catalog checks v1.0 directives explicitly. The processor's legacy path scan
   // also treats ordinary fields named path as bindings, including inside literal arguments.
   const processor = new MessageProcessor([catalog, metheusCatalog]);
@@ -392,7 +390,7 @@ function cardSurface(card: BotCardPart) {
   const surface = processor.model.surfacesMap.get(surfaceId);
   if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
 
-  return { surface, buttons, data: dataModel, fields, graph, errors: trackRendererErrors(surface) };
+  return { surface, buttons, data: dataModel, fields, graph, owners, errors: trackRendererErrors(surface) };
 }
 
 type ActionResponse = CardResponse & { botAuthored: Extract<CardResponse["botAuthored"], { actionName: string }> };
@@ -492,7 +490,15 @@ function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode }) {
   const failed = useRendererFailed(model?.errors);
   const descriptionId = useId();
   const [values, setValues] = useState<ReadonlyMap<string, BotCardValue>>(() => new Map());
-  const [visibleFieldProblem, reportVisibleProblem] = useState<DisplayProblem>();
+  const [visibleProblems, setVisibleProblems] = useState(() => new Set<DisplayProblem>());
+  const reportVisibleProblem = useCallback((problem: DisplayProblem, visible: boolean) => {
+    setVisibleProblems(previous => {
+      const next = new Set(previous);
+      if (visible) next.add(problem);
+      else next.delete(problem);
+      return next;
+    });
+  }, []);
   useEffect(() => {
     if (!model || failed || model.fields.size === 0) return;
     const filled = structuredClone(model.data);
@@ -516,26 +522,31 @@ function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode }) {
   if (!model || failed) return props.fallback;
   const skipped = outcome === "skipped" && groups.every(([, group]) => group.outcome === "skipped");
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;
-  const feedback = groups.find(([, group]) => group.feedback)?.[1].feedback;
-  const problem = feedback?.problem;
-  const fieldId = problem && "code" in problem ? problem.field?.match(/^action\.values\.(.+)$/)?.[1] : undefined;
-  const action = feedback?.input.action?.action;
-  const placement = fieldId && model.graph.placements.get(fieldId);
-  const invalidField = fieldId && model.fields.has(fieldId) && placement ? {
-    id: fieldId,
-    itemKey: action && placement.template === model.graph.placements.get(action.sourceComponentId)?.template
-      ? action.metadata.extensions.metheus.itemKey : undefined,
-  } : undefined;
-  // Bound fields share their root data slot. Literal fields have a separate value per row.
-  const fieldKey = (id: string, key?: string) => instanceKey(id, model.fields.get(id)?.path === undefined ? key : undefined);
+  const respond: CardControls["respond"] = input => props.respond(input, () => {
+    const action = input.action?.action;
+    const fields = action?.metadata.extensions.metheus.values;
+    if (!fields) return;
+    setValues(previous => {
+      const next = new Map(previous);
+      for (const [id, submitted] of Object.entries(fields)) {
+        const key = instanceKey(id, action.metadata.extensions.metheus.itemKey);
+        if (previous.get(key) === submitted) next.delete(key);
+      }
+      return next;
+    });
+  });
   return <section aria-label={card.summary} data-skipped={skipped ? "" : undefined}
     className="flex w-full max-w-full min-w-0 flex-col gap-2 wrap-anywhere data-[skipped]:opacity-60">
     {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
-    <CardActions.Provider value={{ ...props, feedback, model, noticeId, invalidField, reportVisibleProblem }}>
+    <CardActions.Provider value={{ ...props, respond, model, noticeId, reportVisibleProblem }}>
       <BotCardForm.Provider value={{ data: model.data,
-        value: (id, key) => skipped ? undefined : values.get(fieldKey(id, key)),
-        disabled: props.disabled || !groups.some(([, group]) => group.available && !group.attempt),
-        setValue: (id, key, value) => setValues(previous => new Map(previous).set(fieldKey(id, key), value)),
+        value: (id, key) => skipped ? undefined : values.get(instanceKey(id, key)),
+        disabled: (id, itemKey) => {
+          const owner = model.owners.get(id);
+          const group = owner ? props.decisions?.get(decisionKey(owner, itemKey)) : undefined;
+          return props.disabled || !group?.available || Boolean(group.attempt);
+        },
+        setValue: (id, key, value) => setValues(previous => new Map(previous).set(instanceKey(id, key), value)),
       }}>
         <A2uiSurface surface={model.surface} />
       </BotCardForm.Provider>
@@ -547,10 +558,10 @@ function CurrentBotCard(props: BotCardProps & { fallback: React.ReactNode }) {
       const label = actionLabel && itemKey ? `${actionLabel} · ${itemKey}` : actionLabel;
       return <Fragment key={id}>
         {isActionResponse(outcome) && <ActionAnswer answer={outcome} />}
-        {feedback && feedback.problem !== visibleFieldProblem && <div role="group" aria-label={label}>
+        {feedback && !visibleProblems.has(feedback.problem) && <div role="group" aria-label={label}>
           {groups.length > 1 && <CardDescription>{label}</CardDescription>}
           <ProblemDisplay problem={feedback.problem} busy={props.disabled || submitting}
-            actions={{ ...(props.reload && { reload: props.reload }), retry: () => void props.respond(feedback.input) }} />
+            actions={{ ...(props.reload && { reload: props.reload }), retry: () => void respond(feedback.input) }} />
         </div>}
       </Fragment>;
     })}
