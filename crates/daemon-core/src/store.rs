@@ -1,5 +1,6 @@
 mod approvals;
 pub mod autonomous_tasks;
+mod card_history;
 mod card_responses;
 mod credential_requests;
 mod devices;

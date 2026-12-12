@@ -90,6 +90,30 @@ impl CardPart {
             .chain(questions.iter().map(|question| question.prompt.as_str()))
     }
 
+    /// Preserve the original order for ordinal references. Large cards can be read by ID.
+    pub(crate) fn model_context(&self) -> Value {
+        let Self::BotCard {
+            id,
+            revision,
+            summary,
+            messages,
+            ..
+        } = self
+        else {
+            return json!(self);
+        };
+        let mut context = json!({
+            "kind": "bot_card", "id": id, "revision": revision,
+            "summary": summary.chars().take(512).collect::<String>(),
+        });
+        match graph::Graph::ordered_choices(messages.components(), messages.data()) {
+            Some(choices) if choices.is_empty() => {}
+            Some(choices) => context["choices"] = Value::Array(choices),
+            None => context["choices_omitted"] = json!(true),
+        }
+        context
+    }
+
     pub(crate) fn is_blocking(&self) -> bool {
         self.requests().iter().any(|request| request.blocking)
     }
