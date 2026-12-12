@@ -138,6 +138,35 @@ PY'''
         await self.wait_screen(waiting, 'active')
         self.assertEqual((await self.request(bot))['screen'], 'idle')
 
+    async def test_busy_terminal_receives_committed_text_before_enter(self):
+        await self.start()
+        bot, control = identifier(), identifier()
+        revision = await self.open(bot)
+        stopped = await self.request(bot, 'stop', revision, next_revision=control)
+        self.assertEqual(stopped['status'], 'stopped')
+        receipt = Path('webkit-result')
+        self.addCleanup(receipt.unlink, missing_ok=True)
+        terminal = int(subprocess.check_output(['xdotool', 'getactivewindow', 'getwindowpid'],
+                                               env=os.environ | terminals()[0]))
+        for char in 'printf %s metheus-测试 > ~/webkit-result':
+            if char == '测':
+                # Simulate a busy terminal while the X server continues processing input.
+                os.kill(terminal, signal.SIGSTOP)
+                wake = asyncio.get_running_loop().call_later(.25, os.kill, terminal, signal.SIGCONT)
+                self.addCleanup(wake.cancel)
+            result = await self.request(bot, 'input', control, text=char)
+            self.assertEqual(result['status'], 'delivered', result)
+        for pressed in (True, False):
+            event = dict(kind='key', code='Enter', pressed=pressed)
+            result = await self.request(bot, 'input', control, event=event)
+            self.assertEqual(result['status'], 'delivered', result)
+        resumed = await self.request(bot, 'resume', control, next_revision=identifier())
+        self.assertEqual(resumed['status'], 'available')
+        async with asyncio.timeout(2):
+            while not receipt.exists() or not receipt.stat().st_size:
+                await asyncio.sleep(.01)
+        self.assertEqual(receipt.read_bytes(), 'metheus-测试'.encode())
+
     async def test_exiting_the_terminal_does_not_lose_the_desktop(self):
         await self.start()
         before = terminals()
