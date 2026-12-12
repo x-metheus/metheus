@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use metheus_daemon_instance::DaemonHome;
-use metheus_protocol::{PROTOCOL_VERSION, SERVICE};
+use metheus_protocol::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION, SERVICE};
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::MockRuntime;
@@ -568,7 +568,7 @@ fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
         .try_clone()
         .expect("share fixture listener");
     let instance_id = fixture.id;
-    let old_protocol = PROTOCOL_VERSION - 1;
+    let old_protocol = MIN_DAEMON_PROTOCOL_VERSION - 1;
     let server = thread::spawn(move || {
         let mut request = accept_request(&listener);
         assert_eq!(request.request, "GET /health HTTP/1.1");
@@ -610,6 +610,8 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "POST", "path": "/update/install?force=true"}),
         json!({"method": "POST", "path": "/api/pairing/exchange"}),
         json!({"method": "GET", "path": "/bots/abc/events"}),
+        json!({"method": "POST", "path": "/bots/abc/capabilities"}),
+        json!({"method": "GET", "path": "/bots/abc/capabilities?open=true"}),
         json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
         json!({"method": "GET", "path": "/bots/%2e%2e"}),
         json!({"method": "GET", "path": "/bots/%2Finternal"}),
@@ -647,6 +649,25 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
         json!({"connectionGeneration": "0", "status": 200, "outcome": {"kind": "json", "body": []}})
     );
     server.join().expect("daemon served request");
+}
+
+#[test]
+fn bot_capabilities_use_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.reply(
+        "GET /bots/abc/capabilities HTTP/1.1",
+        "200 OK",
+        r#"{"botComputer":"paused"}"#,
+    );
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"GET", "path":"/bots/abc/capabilities"}),
+    )
+    .unwrap();
+    assert_eq!(response["outcome"]["body"]["botComputer"], "paused");
+    server.join().unwrap();
 }
 
 #[test]
@@ -821,13 +842,13 @@ fn an_unverified_or_outdated_loopback_instance_never_receives_the_device_bearer(
         ),
         (
             uuid::Uuid::new_v4(),
-            PROTOCOL_VERSION - 1,
+            MIN_DAEMON_PROTOCOL_VERSION - 1,
             "/update",
             "shell_local_daemon_unverified",
         ),
         (
             fixture.id,
-            PROTOCOL_VERSION - 1,
+            MIN_DAEMON_PROTOCOL_VERSION - 1,
             "/bots",
             "protocol_version_mismatch",
         ),
@@ -874,19 +895,18 @@ fn a_verified_outdated_loopback_instance_receives_paired_update_requests() {
             .try_clone()
             .expect("share fixture listener");
         let id = fixture.id;
-        let server =
-            thread::spawn(move || {
-                let mut health = accept_request(&listener);
-                assert_eq!(health.request, "GET /health HTTP/1.1");
-                assert!(!health.headers.contains_key("authorization"));
-                write_response(&mut health.wire, "200 OK", &json!({
-                "service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION - 1,
+        let server = thread::spawn(move || {
+            let mut health = accept_request(&listener);
+            assert_eq!(health.request, "GET /health HTTP/1.1");
+            assert!(!health.headers.contains_key("authorization"));
+            write_response(&mut health.wire, "200 OK", &json!({
+                "service": SERVICE, "instanceId": id, "protocolVersion": MIN_DAEMON_PROTOCOL_VERSION - 1,
             }).to_string());
-                let mut request = accept_request(&listener);
-                assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
-                assert_eq!(request.headers["authorization"], "Bearer fixture");
-                write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
-            });
+            let mut request = accept_request(&listener);
+            assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
+            assert_eq!(request.headers["authorization"], "Bearer fixture");
+            write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
+        });
         let response = json_request(
             &window,
             &fixture.origin,

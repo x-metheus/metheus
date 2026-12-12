@@ -79,6 +79,10 @@ export type BotApproval = {
 
 export type BotAuthored = { prompt: string; optionLabel: string } | QuestionContext[] | ActionContext;
 
+export type BotCapabilities = {
+	botComputer: BotComputerStatus,
+};
+
 /**  A catalog component with its catalog-specific properties at the same level. */
 export type BotCardComponent = {
 	id: ComponentId,
@@ -87,6 +91,8 @@ export type BotCardComponent = {
 
 /**  A complete surface in renderer order. A Bot Card always initializes its data at the root. */
 export type BotCardMessages = [CreateSurfaceMessage, UpdateComponentsMessage, UpdateDataModelMessage];
+
+export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "paused" | "available";
 
 export type BotPermissionMode = "automatic_review" | "run_all";
 

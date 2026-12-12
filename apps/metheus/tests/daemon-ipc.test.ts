@@ -140,6 +140,29 @@ test("JSON callers use a scoped native request without WebView fetch", async () 
   }
 });
 
+test("Bot capabilities require a compatible health observation on this connection", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValueOnce({ status: "ok", data: daemonHealth })
+    .mockResolvedValue({ status: "ok", data: { ...daemonHealth, protocolVersion: 10 } });
+  const request = spyOn(commands, "daemonJsonRequest").mockResolvedValue({
+    status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "json", body: { botComputer: "paused" } } },
+  });
+  try {
+    await expect(agentDaemon.capabilities(botId, undefined, scope)).resolves.toEqual({ botComputer: "unsupported" });
+    expect(request).not.toHaveBeenCalled();
+    await probeDaemonProtocol(baseUrl, { pairedScope: scope });
+    await expect(agentDaemon.capabilities(botId, undefined, scope)).resolves.toEqual({ botComputer: "paused" });
+    expect(request).toHaveBeenCalledWith(scope, expect.objectContaining({ method: "GET", path: `/bots/${botId}/capabilities` }), null);
+    expect(probe).toHaveBeenCalledTimes(2);
+    bootstrap.mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
+    await expect(agentDaemon.capabilities(botId, undefined, scope)).rejects.toMatchObject({ code: "desktop_connection_changed" });
+  } finally {
+    bootstrap.mockRestore();
+    probe.mockRestore();
+    request.mockRestore();
+  }
+});
+
 test("an aborted JSON query cancels its original native request", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const controller = new AbortController();

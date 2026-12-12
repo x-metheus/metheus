@@ -411,7 +411,7 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("GET", ["bots", _, "credential-requests"], Some("status=pending"))
         | ("GET", ["diagnostics"], None)
         | ("POST", ["credential-requests", "host-bindings"], None)
-        | ("GET", ["bots", _, "scheduled-tasks"], None)
+        | ("GET", ["bots", _, "scheduled-tasks" | "capabilities"], None)
         | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)
         | ("GET", ["bots", _, "scheduled-tasks", _, "webhook"], None)
         | ("DELETE", ["bots", _, "scheduled-tasks", "failures", _], None)
