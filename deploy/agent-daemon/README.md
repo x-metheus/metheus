@@ -247,6 +247,8 @@ If Vault access fails, verify the separate key volume and ownership first. Resto
 
 The executor uses the screen's own AT-SPI bus and X11 connection. In Linux GTK tests, direct AT-SPI editing worked for Chinese text without the delayed focus restoration observed when cancelling a driver that changes focus. The image ships no Cua artifacts. `bot_computer_type_text` uses `type_text` with `element` and `text` to append up to 1,024 characters, checking each character against the field. `bot_computer_click` uses `click` with `element` for a single foreground button click. It checks the target under an X server grab, waits for the application's `_NET_WM_PING` response and checks for a changed toggle state. A covered window, ambiguous window identity, modal blocker or missing protocol can prevent input. Applications without accessible controls need human assistance.
 
+Native control handles are opaque. The executor checks the entire handle against the current screen. To recognize a repeat after fresh inspection, the daemon uses a stable fingerprint of the application, role and accessible name, scoped to the Bot. Text input also includes the exact text in the effect fingerprint. Controls with the same label and role in one application can therefore require an extra confirmation.
+
 Inspect again after input. An `uncertain` result can mean a button already submitted the form. Check the application and ask before repeating the operation. On cancellation the executor stops issuing characters, waits for pending input and checks held keys, buttons and focus. A lost acknowledgement leaves control paused. If the screen cannot confirm cleanup, preserve any work before restarting the container and reopening the desktop.
 
 ## Verify a build

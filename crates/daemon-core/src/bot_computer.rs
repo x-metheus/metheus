@@ -1,7 +1,7 @@
 //! Private, local Bot Computer executor. A deployment declaration enables probing only.
 //! With `METHEUS_BOT_COMPUTER=official`, `METHEUS_BOT_COMPUTER_SOCKET` names an
 //! absolute Unix socket in a daemon-owned directory inaccessible to desktop processes.
-//! Except for a socket-bound live viewer, each connection exchanges one
+//! Except for socket-bound viewers and help requests, each connection exchanges one
 //! newline-delimited JSON request and reply. Both carry
 //! `version: 1` and the daemon-selected `bot` UUID. `op: "probe"` must never start or
 //! observe a desktop. Reply with `status: "paused"`, `"temporarily_unavailable"` or
