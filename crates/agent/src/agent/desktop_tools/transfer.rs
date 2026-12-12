@@ -9,7 +9,9 @@ use rig_harness::prelude::*;
 use rig_harness::rig_tools::{Edit, Read, Shell, Write};
 use uuid::Uuid;
 
-use super::{AbortOnDrop, Desktops, Target, UserMessageOrigin, WINDOWS, native_tool};
+use super::{
+    AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, WINDOWS, native_tool,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
@@ -19,6 +21,14 @@ enum Location {
 }
 
 impl Location {
+    fn environment(&self) -> Environment {
+        match self {
+            Self::Computer => Environment::Computer,
+            Self::Workspace => Environment::Workspace,
+            Self::Desktop(..) => Environment::Desktop,
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Computer => "Bot Computer".into(),
@@ -112,6 +122,7 @@ fn gate(
     mut calls: Sinks,
     turns: Query<&Sources>,
     desktops: Res<Desktops>,
+    computer: Option<Res<super::Computer>>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
     mut commands: Commands,
@@ -139,7 +150,11 @@ fn gate(
                 .arguments
                 .get("content")
                 .and_then(|value| value.as_str())
-                .is_some_and(|content| input.0.contains(&content.to_lowercase()))
+                .is_some_and(|content| {
+                    let literal = content.to_lowercase();
+                    input.0.contains(&format!("\"{literal}\""))
+                        || input.0.contains(&format!("“{literal}”"))
+                })
         {
             continue;
         }
@@ -155,6 +170,17 @@ fn gate(
             .filter(|source| **source != destination)
             .collect();
         if from.is_empty() {
+            // In particular, a restarted turn cannot supply the previous turn's
+            // data by guessing, or reuse its previous approval.
+            if computer.is_some()
+                && let Some(input) = input
+                && Selection::new(&input.0, &desktops.store.desktop_device_snapshot())
+                    .requires_source(destination.environment())
+            {
+                decision.decide(Decider::plugin("transfer"), Outcome::refused(
+                    "Verify the requested source before transferring data to another environment."
+                ));
+            }
             continue;
         }
         let devices = from

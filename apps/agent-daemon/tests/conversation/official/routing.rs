@@ -165,6 +165,16 @@ async fn transfer_is_a_separate_decision_even_when_workspace_permissions_allow_e
     let mut reply = send(&daemon,id,&sender,"Read Documents/order.txt on this computer, then write copy.txt in the Agent Workspace with those contents.").await;
     tool(
         provider.next().await,
+        0,
+        "write",
+        json!({"path":"copy.txt","content":"guessed"}),
+    )
+    .await;
+    let premature = provider.next().await;
+    assert!(latest_result(&premature).contains("source"));
+    assert!(!dir.path().join("workspace/copy.txt").exists());
+    tool(
+        premature,
         1,
         "desktop_read",
         json!({"device":"this computer","path":"Documents/order.txt"}),
@@ -368,45 +378,79 @@ async fn mixed_steps_never_substitute_a_different_computer_or_file() {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let url = format!("{}/api/desktop-tools", daemon.url);
-    for (index, text) in [
+    let requests = [
         "Read Documents/order.txt on this computer, then read private.txt in the Agent Workspace, then show windows on the Bot Computer.",
         "在这台电脑上读取 Documents/order.txt，然后在 Agent Workspace 里读取 private.txt，然后在 Bot 电脑上查看窗口。",
-    ].into_iter().enumerate() {
-        let mut desktop = ReplyStream::new(client.get(&url).bearer_auth(&sender).send().await.unwrap());
+    ];
+    for (index, text) in requests.into_iter().enumerate() {
+        let mut desktop =
+            ReplyStream::new(client.get(&url).bearer_auth(&sender).send().await.unwrap());
         let session = desktop.expect("ready").await;
-        let mut reply = send(&daemon,id,&sender,text).await;
+        let mut reply = send(&daemon, id, &sender, text).await;
         let first = provider.next().await;
         let call = load_native(&mut provider, first, "desktop_read").await;
-        tool(call, 1,"desktop_read",json!({"device":"this computer","path":"Documents/order.txt"})).await;
+        tool(
+            call,
+            1,
+            "desktop_read",
+            json!({"device":"this computer","path":"Documents/order.txt"}),
+        )
+        .await;
         let request = tokio::select! {
             request = desktop.expect("request") => request,
             call = provider.next() => panic!("{}",latest_result(&call)),
         };
         assert_eq!(request["arguments"]["path"], "Documents/order.txt");
         if index == 0 {
-            client.post(format!("{url}/{}/{}",session["session"].as_str().unwrap(),request["id"].as_str().unwrap())).bearer_auth(&sender).json(&metheus_protocol::target_device::Execution::Denied {}).send().await.unwrap().error_for_status().unwrap();
+            client
+                .post(format!(
+                    "{url}/{}/{}",
+                    session["session"].as_str().unwrap(),
+                    request["id"].as_str().unwrap()
+                ))
+                .bearer_auth(&sender)
+                .json(&metheus_protocol::target_device::Execution::Denied {})
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
         } else {
             drop(desktop);
         }
         let call = provider.next().await;
         let result = latest_result(&call);
-        assert!(result.contains("Laptop") && result.contains(if index == 0 {"denied"} else {"disconnected"}),"{result}");
-        tool(call, 2, "desktop_read",json!({"device":"Mac mini","path":"Documents/order.txt"})).await;
+        assert!(
+            result.contains("Laptop")
+                && result.contains(if index == 0 { "denied" } else { "disconnected" }),
+            "{result}"
+        );
+        tool(
+            call,
+            2,
+            "desktop_read",
+            json!({"device":"Mac mini","path":"Documents/order.txt"}),
+        )
+        .await;
         let call = provider.next().await;
         assert!(latest_result(&call).contains("Ask in Chat"));
-        tool(call, 3, "read",json!({"path":"Documents/order.txt"})).await;
+        tool(call, 3, "read", json!({"path":"Documents/order.txt"})).await;
         let call = provider.next().await;
         assert!(latest_result(&call).contains("requested desktop"));
-        let call = load_native(&mut provider,call,"read").await;
-        tool(call, 4, "read",json!({"path":"private.txt"})).await;
+        let call = load_native(&mut provider, call, "read").await;
+        tool(call, 4, "read", json!({"path":"private.txt"})).await;
         let call = provider.next().await;
         assert!(latest_result(&call).contains("workspace only"));
-        let call = load_native(&mut provider,call,TOOL).await;
-        tool(call,5,TOOL,json!({})).await;
-        review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#).await;
+        let call = load_native(&mut provider, call, TOOL).await;
+        tool(call, 5, TOOL, json!({})).await;
+        review(
+            &mut provider,
+            r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
+        )
+        .await;
         let call = provider.next().await;
         assert!(latest_result(&call).contains("Synthetic billing window"));
-        chat_reply(call,&mut reply,"Only the separate steps succeeded.").await;
+        chat_reply(call, &mut reply, "Only the separate steps succeeded.").await;
     }
     assert_eq!(executor.actions.lock().unwrap().len(), 2);
     daemon.stop().await;

@@ -128,6 +128,21 @@ pub(super) struct DesktopSource(pub(super) Uuid);
 #[derive(Component, Clone)]
 pub(super) struct RoutingInput(pub(super) std::sync::Arc<str>);
 
+impl RoutingInput {
+    // Subagents do not receive the paired desktop directory. Keep the
+    // parent's restriction even if their generated task omits the target.
+    pub(super) fn delegated_tools(&self) -> impl Fn(&&str) -> bool {
+        let destination = Selection::new(&self.0, &[]).single_environment();
+        move |&name| match name {
+            WINDOWS => destination == Some(Environment::Computer),
+            _ if NAMES.contains(&name) || name == ATTACH_IMAGES => {
+                destination == Some(Environment::Workspace)
+            }
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Component)]
 pub(super) struct Target {
     pub(super) destination: Destination,
@@ -261,6 +276,10 @@ fn guide(
         if let (Some(selected), Some(prompt)) = (&selection, &mut request.prompt) {
             let guidance = if selected.allows(Environment::Computer) {
                 COMPUTER_GUIDANCE
+            } else if selected.allows(Environment::Workspace)
+                && selected.allows(Environment::Desktop)
+            {
+                "Keep each paired device and Agent Workspace operation on its own target. Transferring data requires separate approval."
             } else {
                 selected.refusal()
             };
@@ -298,7 +317,11 @@ fn guide(
                         || source.is_none()
                         || workspace_operation_allowed(text, &devices, operation, None));
             }
-            !desktop_request || !matches!(name, TASK | MESSAGE)
+            !matches!(name, TASK | MESSAGE)
+                || (!desktop_request
+                    && selection
+                        .as_ref()
+                        .is_none_or(|s| s.single_environment().is_some()))
         });
         let (Some(prompt), Some(DesktopSource(sender))) = (&mut request.prompt, source) else {
             continue;
@@ -941,6 +964,15 @@ fn route(
             && let Some(text) = text
         {
             let selection = Selection::new(text, &devices);
+            if matches!(name, TASK | MESSAGE) {
+                if !matches!(
+                    selection.single_environment(),
+                    Some(Environment::Workspace | Environment::Computer)
+                ) {
+                    call.insert(Outcome::refused("Keep separate destinations in the original Conversation. Ask in Chat if the target is unclear."));
+                }
+                continue;
+            }
             let destination = if desktop_tool.is_some() {
                 Environment::Desktop
             } else if name == WINDOWS {

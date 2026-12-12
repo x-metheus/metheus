@@ -777,21 +777,28 @@ impl Conversations {
 
 fn limit_subagent_tools(
     added: On<Add<SpawnedAgent>>,
-    spawned: Query<&SpawnedAgent>,
+    spawned: Query<(&SpawnedAgent, Option<&RoutingInput>)>,
     access: Query<&ToolAccess>,
-    tools: Res<ConversationTools>,
+    (tools, computer): (
+        Res<ConversationTools>,
+        Option<Res<super::bot_computer::Computer>>,
+    ),
     scopes: ExecutionScopes,
     parents: Query<&ForAgent>,
     mut commands: Commands,
 ) {
-    let Ok(&SpawnedAgent(child)) = spawned.get(added.entity) else {
+    let Ok((&SpawnedAgent(child), input)) = spawned.get(added.entity) else {
         return;
     };
     if let Ok(access) = access.get(child) {
         let scheduled = parents
             .get(added.entity)
             .is_ok_and(|parent| scopes.for_call(added.entity, parent.0).is_some());
-        let allowed = tools.shared().chain(scheduled.then_some(DESKTOP_SHELL));
+        let routing = computer.and(input).map(RoutingInput::delegated_tools);
+        let allowed = tools
+            .shared()
+            .filter(|name| routing.as_ref().is_none_or(|permits| permits(name)))
+            .chain(scheduled.then_some(DESKTOP_SHELL));
         commands.entity(child).insert(access.narrow(allowed));
     }
 }

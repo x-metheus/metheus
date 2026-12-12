@@ -101,6 +101,24 @@ impl<'a> Selection<'a> {
         self.steps.iter().any(|(target, _)| *target == environment)
     }
 
+    pub(super) fn single_environment(&self) -> Option<Environment> {
+        let target = self.steps.first()?.0;
+        self.steps
+            .iter()
+            .all(|(other, _)| *other == target)
+            .then_some(target)
+    }
+
+    pub(super) fn requires_source(&self, destination: Environment) -> bool {
+        self.steps.iter().any(|&(target, clause)| {
+            target != destination
+                && (operation_tool(clause) == Some(Read::NAME)
+                    || chinese_workspace_clause(clause).is_some_and(|(tool, _)| tool == Read::NAME)
+                    || clause.contains("读取")
+                    || clause.contains("查看"))
+        })
+    }
+
     // A workspace step must not make a different computer's file or command
     // eligible. Device identity and the existing workspace policy still apply.
     pub(super) fn allows_scope(
@@ -109,7 +127,7 @@ impl<'a> Selection<'a> {
         function: &ToolFunction,
         devices: &[Device],
     ) -> bool {
-        if destination == Environment::Computer || !self.allows(Environment::Computer) {
+        if destination == Environment::Computer || self.single_environment().is_some() {
             return true;
         }
         let matches = |scope: &str| {
@@ -118,7 +136,7 @@ impl<'a> Selection<'a> {
             for &(target, clause) in &self.steps {
                 let clause = clause.replace('\\', "/");
                 if !chinese_mentions_scope(&clause, devices, scope)
-                    && !mentions_scope(&clause, basename)
+                    && !(target == Environment::Desktop && mentions_scope(&clause, basename))
                 {
                     continue;
                 }
@@ -160,14 +178,14 @@ impl<'a> Selection<'a> {
     }
 
     pub(super) fn refusal(&self) -> &'static str {
-        match self.steps.as_slice() {
-            [(Environment::Computer, _)] => {
+        match self.single_environment() {
+            Some(Environment::Computer) => {
                 "The selected target is the Bot Computer. Do not switch to the Agent Workspace or a paired device."
             }
-            [(Environment::Workspace, _)] => {
+            Some(Environment::Workspace) => {
                 "Use only the requested Agent Workspace. Ask in Chat before changing targets."
             }
-            [(Environment::Desktop, _)] => {
+            Some(Environment::Desktop) => {
                 "Use only the requested desktop. Ask in Chat which paired desktop, file or account to use."
             }
             _ => {
