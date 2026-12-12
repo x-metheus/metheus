@@ -287,20 +287,23 @@ impl<'a> Graph<'a> {
                 }
                 _ => {
                     let start = pending.len();
-                    pending.extend(static_children(component).map(|child| (child, data)));
                     if let Some(template) = graph.templates.get(id) {
-                        pending.extend(
-                            template
-                                .items
-                                .iter()
-                                .map(|item| (template.child, DataScope::new(root, Some(item)))),
-                        );
+                        for item in template.items {
+                            let scope = DataScope::new(root, Some(item));
+                            pending.extend(graph.edges(id).map(|(child, _)| (child, scope)));
+                        }
+                    } else {
+                        pending.extend(static_children(component).map(|child| (child, data)));
                     }
                     pending[start..].reverse();
                     continue;
                 }
             }
-            let choice = serde_json::json!({"id": id, "labels": labels});
+            let mut choice = serde_json::json!({"id": id, "labels": labels});
+            if let Some(item) = data.item {
+                let field = graph.placement(id).template?.row_key?;
+                choice["itemKey"] = item.get(field)?.clone();
+            }
             remaining = remaining.checked_sub(choice.to_string().len())?;
             choices.push(choice);
         }

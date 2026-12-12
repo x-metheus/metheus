@@ -1855,6 +1855,13 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(button("Ignore").disabled).toBe(true);
       await search("Gamma");
       expect(button("Ignore").disabled).toBe(false);
+      await act(async () => receipt.reject(new Error("Lost acknowledgment")));
+      await render();
+      expect(button("Retry").disabled).toBe(false);
+      expect(button("Try again").closest('[role="group"]')?.getAttribute("aria-label")).toContain("b");
+      receipt = Promise.withResolvers<AgentMessage>();
+      await act(async () => button("Try again").click());
+      expect(submitted[1]).toEqual(submitted[0]!);
       const response: AgentMessage = { ...answer, cardResponse: {
         card: { messageId: message.id, cardId: displayCard.id }, selection: { componentId: "retry", groupId: "build", itemKey: "b" },
         enteredValues: {}, botAuthored: { actionName: "retry", label: "Retry", context: { job: "second" } },

@@ -592,8 +592,8 @@ mod tests {
                         params![id, cards],
                     )?;
                     tx.execute(
-                        "INSERT INTO card_requests (message_id, card_id, group_id, blocking, repeatable)
-                         VALUES (?1, ?2, 'confirm', 1, 0)",
+                        "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
+                         VALUES (?1, ?2, 'confirm', '', 1, 0)",
                         params![id, card_id.as_bytes()],
                     )?;
                 }

@@ -19,7 +19,8 @@ END;
 CREATE VIEW bot_card_actions AS
 SELECT message_id, lower(hex(card_id)) AS card_key,
        json_group_array(json_object(
-           'group_id', group_id, 'blocking', blocking, 'repeatable', repeatable,
+           'group_id', group_id, 'item_key', NULLIF(item_key, ''),
+           'blocking', blocking, 'repeatable', repeatable,
            'skipped', skipped, 'response_id', response_id
        ) ORDER BY rowid) AS actions
 FROM card_requests GROUP BY message_id, card_id;

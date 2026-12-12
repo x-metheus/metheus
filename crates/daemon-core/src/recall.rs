@@ -57,6 +57,8 @@ pub struct CardEvidence {
 #[derive(Debug, Serialize)]
 pub(crate) struct ActionEvidence {
     pub(crate) group_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) item_key: Option<String>,
     pub(crate) blocking: bool,
     pub(crate) repeatable: bool,
     pub(crate) available: bool,

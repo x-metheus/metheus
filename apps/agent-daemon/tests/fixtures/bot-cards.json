@@ -183,6 +183,26 @@
     "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }, { "id": "a" }] }, "components": [{ "id": "root", "component": "Table", "properties": { "rowKey": "id", "columns": [{ "field": "id", "label": "ID" }], "rows": { "@path": "/items" } } }] }
   },
   {
+    "name": "unkeyed table action",
+    "error": "require rowKey",
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }] }, "components": [
+      { "id": "root", "component": "Table", "properties": { "rowActions": ["retry"], "rows": { "@path": "/items" }, "columns": [{ "field": "id", "label": "ID" }] } },
+      { "id": "retry", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "retry" } } } },
+      { "id": "label", "component": "Text", "properties": { "text": "Retry" } }
+    ] }
+  },
+  {
+    "name": "editable table identity",
+    "error": "frozen",
+    "card": { "summary": "Invalid", "data": { "items": [{ "id": "a" }] }, "components": [
+      { "id": "root", "component": "Column", "properties": { "children": ["table", "edit"] } },
+      { "id": "table", "component": "Table", "properties": { "rowKey": "id", "rowActions": ["retry"], "rows": { "@path": "/items" }, "columns": [{ "field": "id", "label": "ID" }] } },
+      { "id": "retry", "component": "Button", "properties": { "child": "label", "action": { "event": { "name": "retry" } } } },
+      { "id": "label", "component": "Text", "properties": { "text": "Retry" } },
+      { "id": "edit", "component": "TextField", "properties": { "label": "ID", "value": { "@path": "/items/0/id" } } }
+    ] }
+  },
+  {
     "name": "build row decisions",
     "interactive": true,
     "card": { "summary": "Retry builds", "data": { "builds": [
