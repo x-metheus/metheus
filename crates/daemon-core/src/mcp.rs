@@ -13,6 +13,7 @@ pub mod tools;
 
 pub use authorization::{AuthorizationStart, AuthorizationStatus};
 pub use catalog::{AuthorizationUnavailable, Identity};
+pub(crate) use registry::ReadReviews;
 pub use registry::{
     AppDetail, Authentication, Binding, Configuration, ConnectionMetadata, Entry, Metadata,
     Permission, Registry, SaveInput, SettingsError, Status,
@@ -31,6 +32,7 @@ pub struct DirectoryEntry {
     /// A complete listing with negotiated hints that are still valid locally.
     /// Targeted discovery also verifies the live account and grant before reuse.
     pub fresh: bool,
+    pub(crate) expires: Option<tokio::time::Instant>,
     pub tools: Option<Vec<ToolSummary>>,
 }
 
@@ -38,6 +40,9 @@ pub struct DirectoryEntry {
 pub struct ToolSummary {
     pub name: String,
     pub description: Option<String>,
+    // Legacy summaries have no evidence until the next complete listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

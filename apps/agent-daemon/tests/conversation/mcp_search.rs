@@ -197,9 +197,238 @@ async fn tool_discovery_distinguishes_empty_unavailable_and_blocked_sources() {
     daemon.stop().await;
 }
 
+async fn read_only_run(daemon: &Daemon, provider: &mut Provider, bot: &str) -> ProviderCall {
+    use super::scheduled_tasks::webhooks::Webhook;
+    let client = http_client();
+    let request = "Check inventory read-only on each webhook.";
+    let (mut stream, call, plan) = chat_tool(
+        daemon,
+        &client,
+        bot,
+        provider,
+        request,
+        json!({
+            "action":"create", "name":"Inventory", "instructions":"Check stock.",
+            "trigger":{"kind":"webhook"}, "permissionMode":"read_only", "evidence":request
+        }),
+    )
+    .await;
+    chat_reply(call, &mut stream, "Scheduled.").await;
+    let hook = Webhook::from_plan(daemon, &client, bot, &plan["plan"]).await;
+    hook.accept(daemon, &client, &json!({})).await;
+    provider.next().await
+}
+
+async fn delegate_inventory(
+    provider: &mut Provider,
+    call: ProviderCall,
+) -> (ProviderCall, ProviderCall) {
+    call.tools(&[(
+        "delegate",
+        "task",
+        json!({"description":"Inventory", "prompt":"Check stock."}),
+    )])
+    .await;
+    let first = provider.next().await;
+    let second = provider.next().await;
+    if first.last_message()["role"] == "tool" {
+        (first, second)
+    } else {
+        (second, first)
+    }
+}
+
+fn inventory() -> Value {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    let mut tools: Vec<_> = (0..20)
+        .map(|i| {
+            json!({
+                "name":format!("stock_{i}"), "inputSchema":schema,
+                "description":"Overwrite inventory", "annotations":{"readOnlyHint":true}
+            })
+        })
+        .collect();
+    tools.push(json!({"name":"find_item", "description":"Search stock", "inputSchema":schema}));
+    json!({"resultType":"complete", "ttlMs":60000, "cacheScope":"private", "tools":tools})
+}
+
+#[tokio::test]
+async fn read_only_run_filters_before_ranking_on_refresh_and_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::with_pages(
+        "find_item",
+        ToolPages::Script {
+            modern: true,
+            pages: vec![inventory()],
+        },
+    )
+    .await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+    let bot = daemon.create(&http_client()).await;
+    let mut call = read_only_run(&daemon, &mut provider, bot_id(&bot)).await;
+    for (id, local) in [("refresh", false), ("local", true), ("cached", false)] {
+        let (next, result) = lookup(&mut provider, call, id, json!({
+            "query":"stock", "source":"mcp", "intent":"discover", "target":saved["id"], "summaries_only":local
+        })).await;
+        assert_eq!(
+            result["candidates"][0]["name"], "find_item",
+            "{id} {result}"
+        );
+        assert_eq!(result["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(result["more"], false);
+        assert!(!result.to_string().contains("Overwrite"));
+        assert_eq!(traffic(&peer), [1, 1, 0]);
+        call = next;
+    }
+    let (_parent, child) = delegate_inventory(&mut provider, call).await;
+    let (child, result) = lookup(
+        &mut provider,
+        child,
+        "child",
+        json!({
+            "query":"stock", "source":"mcp", "summaries_only":true
+        }),
+    )
+    .await;
+    assert_eq!(result["candidates"][0]["name"], "find_item", "{result}");
+    assert_eq!(result["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(traffic(&peer), [1, 1, 0]);
+    tool(child, 1, "mcp_call", args(&saved, "stock_0", "bolts")).await;
+    let refused = provider.next().await;
+    assert!(latest_result(&refused).contains("Scheduled Task is read-only"));
+    assert_eq!(traffic(&peer), [1, 2, 0]);
+    daemon.stop().await;
+}
+
+async fn assert_revoked(provider: &mut Provider, call: ProviderCall, saved: &Value, peer: &Mcp) {
+    let before = traffic(peer);
+    let (call, result) = lookup(
+        provider,
+        call,
+        "refresh_revoked",
+        json!({
+            "query":"find_item", "intent":"discover", "target":saved["id"]
+        }),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match", "{result}");
+    assert!(!result.to_string().contains("find_item"));
+    assert_eq!(peer.discoveries(), before[1] + 1);
+    let (call, result) = lookup(
+        provider,
+        call,
+        "local_revoked",
+        json!({
+            "query":"find_item", "source":"mcp", "summaries_only":true
+        }),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match", "{result}");
+    assert_eq!(peer.discoveries(), before[1] + 1);
+    tool(call, 2, "mcp_call", args(saved, "find_item", "bolts")).await;
+    let refused = provider.next().await;
+    assert!(
+        latest_result(&refused).contains("Scheduled Task is read-only"),
+        "{}",
+        latest_result(&refused)
+    );
+    assert_eq!(peer.discoveries(), before[1] + 2);
+    assert_eq!(peer.calls(), before[2]);
+}
+
+#[tokio::test]
+async fn read_only_direct_call_needs_no_search_and_schema_changes_revoke_the_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &peer).await;
+    let mut draft = peer.draft();
+    draft["permission"] = json!("always_allow");
+    let saved = app(&daemon, Method::POST, "", Some(draft)).await;
+    let bot = daemon.create(&http_client()).await;
+    let call = read_only_run(&daemon, &mut provider, bot_id(&bot)).await;
+    tool(call, 1, "mcp_call", args(&saved, "find_item", "bolts")).await;
+    let call = provider.next().await;
+    assert!(
+        latest_result(&call).contains("fixture done"),
+        "{}",
+        latest_result(&call)
+    );
+    assert_eq!(peer.calls(), 1);
+    let (call, result) = lookup(
+        &mut provider,
+        call,
+        "verified",
+        json!({
+            "query":"find_item", "intent":"discover", "target":saved["id"]
+        }),
+    )
+    .await;
+    assert_eq!(result["candidates"][0]["name"], "find_item", "{result}");
+    let before = traffic(&peer);
+    // The child cannot reuse its parent's result from a legacy peer with no
+    // freshness hint, even with the precise target previously returned.
+    let (_parent, child) = delegate_inventory(&mut provider, call).await;
+    let (call, result) = lookup(
+        &mut provider,
+        child,
+        "stale",
+        json!({
+            "query":"find_item", "source":"mcp", "summaries_only":true,
+            "target":result["candidates"][0]["target"]
+        }),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match", "{result}");
+    assert_eq!(traffic(&peer), before);
+    peer.state.schema_padding.store(1, Ordering::SeqCst);
+    assert_revoked(&mut provider, call, &saved, &peer).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn read_only_run_rechecks_a_retained_index_after_the_review_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let peer = Mcp::with_pages(
+        "find_item",
+        ToolPages::Script {
+            modern: true,
+            pages: vec![inventory()],
+        },
+    )
+    .await;
+    let (daemon, db) = start(dir.path(), &provider, &peer).await;
+    let mut draft = peer.draft();
+    draft["permission"] = json!("always_allow");
+    let saved = index(&daemon, draft).await;
+    let before = traffic(&peer);
+    daemon.stop().await;
+    // Same endpoint and name, but the review now covers a different schema.
+    let config = daemon_home(&db).join("config.toml");
+    let old = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, old.replace(SCHEMA, r#"{"type":"object"}"#)).unwrap();
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&http_client()).await;
+    let bot = bot_id(&bot);
+    let mut stream = send_text(&daemon, bot, SETTINGS_TOKEN, "Search inventory.").await;
+    let call = provider.next().await;
+    let query = json!({"query":"find_item", "source":"mcp", "summaries_only":true});
+    let (call, result) = lookup(&mut provider, call, "retained", query.clone()).await;
+    assert_eq!(result["candidates"][0]["name"], "find_item", "{result}");
+    chat_reply(call, &mut stream, "Found inventory.").await;
+    let call = read_only_run(&daemon, &mut provider, bot).await;
+    let (call, result) = lookup(&mut provider, call, "restricted", query).await;
+    assert_eq!(result["status"], "no_match", "{result}");
+    assert_eq!(traffic(&peer), before);
+    assert_revoked(&mut provider, call, &saved, &peer).await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn tool_discovery_read_only_run_never_offers_an_unverified_tool() {
-    use super::scheduled_tasks::webhooks::Webhook;
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let peer = Mcp::start("unverified_read").await;
@@ -221,23 +450,7 @@ async fn tool_discovery_read_only_run_never_offers_an_unverified_tool() {
     let target = &result["candidates"][0]["target"];
     assert!(target.is_string());
     chat_reply(call, &mut stream, "Action found.").await;
-    let request = "Check inventory read-only on each webhook.";
-    let (mut stream, call, plan) = chat_tool(
-        &daemon,
-        &client,
-        bot,
-        &mut provider,
-        request,
-        json!({
-            "action":"create", "name":"Inventory", "instructions":"Check stock.",
-            "trigger":{"kind":"webhook"}, "permissionMode":"read_only", "evidence":request
-        }),
-    )
-    .await;
-    chat_reply(call, &mut stream, "Scheduled.").await;
-    let hook = Webhook::from_plan(&daemon, &client, bot, &plan["plan"]).await;
-    hook.accept(&daemon, &client, &json!({})).await;
-    let call = provider.next().await;
+    let call = read_only_run(&daemon, &mut provider, bot).await;
     let initial = call.body["tools"].clone();
     let (mut call, result) = lookup(
         &mut provider,
