@@ -268,6 +268,66 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
 }
 
 #[tokio::test]
+async fn renderer_errors_are_diagnostics_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("renderer/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .arg("--file-logs")
+        .env("METHEUS_AGENT_MODEL", super::FULL_CONTEXT_MODEL)
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Show a card.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("card", "show_card", text_card("Example"))])
+        .await;
+    provider.next().await.finish().await;
+    let committed = stream.expect("committed").await;
+    let before = daemon.snapshot(&client, id).await;
+    let mut report: Value =
+        serde_json::from_str(include_str!("../fixtures/bot-card-error.json")).unwrap();
+    report["error"]["surfaceId"] = committed["cards"][0]["id"].clone();
+    let send = |body: &Value| {
+        client
+            .post(format!("{}/bots/{id}/card-errors", daemon.url))
+            .json(body)
+            .send()
+    };
+    for key in ["message", "code", "dataModel", "action"] {
+        let mut invalid = report.clone();
+        invalid["error"][key] = json!("a private local draft");
+        let response = send(&invalid).await.unwrap();
+        assert!(response.status().is_client_error());
+        assert!(
+            !response
+                .text()
+                .await
+                .unwrap()
+                .contains("a private local draft")
+        );
+    }
+    assert_eq!(
+        send(&report).await.unwrap().status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
+    let after = daemon.snapshot(&client, id).await;
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["work"], before["work"]);
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+    let logs =
+        std::fs::read_to_string(super::daemon_home(&db).join("logs/agent-daemon.log")).unwrap();
+    assert!(logs.contains("bot_card_render_failed"));
+    assert!(!logs.contains("a private local draft"));
+}
+
+#[tokio::test]
 async fn staged_surface_is_atomic_and_replays_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("surface/.metheus/metheus.sqlite3");
@@ -286,7 +346,8 @@ async fn staged_surface_is_atomic_and_replays_after_restart() {
         "updates":[
             {"components":[
                 {"component":"Text","id":"title","properties":{"text":{"@call":"formatString","args":{"value":"Build ${/build/name}"}}}},
-                {"component":"Badge","id":"state","properties":{"label":{"@path":"/build/status"}}}
+                {"component":"Badge","id":"state","properties":{"label":{"@path":"/build/status"},
+                    "@accessibility":{"label":"Build status","description":{"@path":"/build/name"},"live":"polite","hidden":false}}}
             ]},
             {"path":"/build/name","value":"Atlas"},
             {"path":"/build/status","value":"Ready"}
@@ -294,13 +355,31 @@ async fn staged_surface_is_atomic_and_replays_after_restart() {
     });
     let mut invalid = input.clone();
     invalid["updates"][2]["path"] = json!("/missing/status");
+    let mut invalid_live = input.clone();
+    invalid_live["updates"][0]["components"][1]["properties"]["@accessibility"]["live"] =
+        json!(true);
+    let mut invalid_hidden = input.clone();
+    invalid_hidden["updates"][0]["components"][1]["properties"]["@accessibility"]["hidden"] =
+        json!({"@call":"formatString","args":{"value":"no"}});
+    let mut null_label = input.clone();
+    null_label["updates"][0]["components"][1]["properties"]["@accessibility"]["label"] =
+        Value::Null;
     provider
         .next()
         .await
-        .tools(&[("bad", "show_card", invalid), ("good", "show_card", input)])
+        .tools(&[
+            ("bad", "show_card", invalid),
+            ("bad_live", "show_card", invalid_live),
+            ("bad_hidden", "show_card", invalid_hidden),
+            ("null_label", "show_card", null_label),
+            ("good", "show_card", input),
+        ])
         .await;
     let call = provider.next().await;
     expect_tool_result(&call, "bad", "existing parent");
+    expect_tool_result(&call, "bad_live", "/@accessibility/live");
+    expect_tool_result(&call, "bad_hidden", "@accessibility.hidden");
+    expect_tool_result(&call, "null_label", "attributes cannot be null");
     expect_tool_result(&call, "good", "staged");
     call.finish().await;
     let committed = stream.expect("committed").await;
@@ -675,7 +754,7 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
     daemon.stop().await;
 }
 
-fn expect_tool_result(call: &super::ProviderCall, id: &str, expected: &str) {
+pub(super) fn expect_tool_result(call: &super::ProviderCall, id: &str, expected: &str) {
     let result = call
         .chat_messages()
         .iter()

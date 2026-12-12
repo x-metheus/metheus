@@ -57,6 +57,7 @@ async fn small_card_gets_only_the_requested_schemas_and_their_dependencies() {
     assert_eq!(
         keys(&result["$defs"]),
         BTreeSet::from([
+            "AccessibilityAttributes",
             "Action",
             "Align",
             "Child",
@@ -65,6 +66,7 @@ async fn small_card_gets_only_the_requested_schemas_and_their_dependencies() {
             "Checks",
             "CheckRule",
             "DataBinding",
+            "DynamicBoolean",
             "DynamicString",
             "FixedString",
             "FunctionCall",
@@ -129,9 +131,11 @@ async fn bound_form_can_extend_a_lookup_without_repeating_visible_definitions() 
     assert_eq!(
         keys(&result["$defs"]),
         BTreeSet::from([
+            "AccessibilityAttributes",
             "Checks",
             "CheckRule",
             "DataBinding",
+            "DynamicBoolean",
             "DynamicNumber",
             "DynamicString",
             "FieldString",
@@ -154,16 +158,16 @@ async fn bound_form_can_extend_a_lookup_without_repeating_visible_definitions() 
     call.tools(&[(
         "more",
         "card_components",
-        json!({"functions":["formatNumber"]}),
+        json!({"functions":["formatDate"]}),
     )])
     .await;
     let call = provider.next().await;
     let more = lookup_result(&call);
     assert_eq!(
         keys(&more["functionArguments"]),
-        BTreeSet::from(["formatNumber"])
+        BTreeSet::from(["formatDate"])
     );
-    assert_eq!(keys(&more["$defs"]), BTreeSet::from(["DynamicBoolean"]));
+    assert_eq!(keys(&more["$defs"]), BTreeSet::from(["DynamicValue"]));
     call.tools(&[("again", "card_components", form)]).await;
     let call = provider.next().await;
     let repeated = lookup_result(&call);
