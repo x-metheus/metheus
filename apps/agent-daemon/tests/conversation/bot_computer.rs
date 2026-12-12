@@ -81,6 +81,8 @@ async fn ordinary_and_marker_only_deployments_never_offer_tools_or_instructions(
 
 #[cfg(unix)]
 mod official {
+    mod routing;
+
     use super::*;
     use crate::{BOOTSTRAP_KEY, MODEL, host_tools::review, tool_discovery_search::load_native};
     use std::path::Path;

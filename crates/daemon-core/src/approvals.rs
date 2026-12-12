@@ -446,6 +446,52 @@ pub async fn settle_review(
     }
 }
 
+/// A read, Run All or a destination approval does not grant permission to move
+/// data. Ask once for this exact transfer, without sending its contents for review.
+pub async fn authorize_transfer(
+    store: &Store,
+    bot: Uuid,
+    target: String,
+    operation: String,
+    devices: Vec<Uuid>,
+) -> Result<bool> {
+    let (revision, _, bot_name, _, _) = store.approval_context(bot, None).await?;
+    let check = Check::database(move |db| {
+        if !crate::store::bot_exists(db, bot)? {
+            return Ok(false);
+        }
+        for device in &devices {
+            let paired: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                [device.as_bytes()],
+                |row| row.get(0),
+            )?;
+            if !paired {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    });
+    let event = Event {
+        id: Uuid::new_v4(),
+        bot,
+        bot_name,
+        target: target.into(),
+        tool: "transfer".into(),
+        operation,
+        status: Status::Pending,
+        reason: activity_problems::problem(
+            Problem::ApprovalRequestUnverified,
+            "Moving data between environments requires separate approval.",
+        )
+        .into(),
+        resolution: None,
+        credential_detail: None,
+        outcome_unknown: None,
+    };
+    ask(store, event, Some(revision), check).await
+}
+
 /// Ask the user to authorize a potentially duplicated effect without consulting Bot rules.
 pub async fn authorize_repeat(
     store: &Store,

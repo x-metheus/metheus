@@ -77,7 +77,13 @@ Start with empty named volumes so Docker copies the image's initial permissions 
 
 Creating a Bot or checking capabilities starts no display. Each screen has a dedicated X server with TCP disabled, a fresh authorization cookie, a window manager, a session bus and a terminal. The terminal starts in the shared home. This separates focus, clipboard, pointer and windows during normal use. Programs running as the same Linux user can still interfere with one another. No browser debugging service, remote display listener or unauthenticated input route is started.
 
-The daemon passes a listening descriptor to the executor. Only the daemon can connect through the private path. Use one newline-delimited JSON request per connection with `version` 1, the daemon-selected `bot` UUID and `op`. `probe` returns `screen` (`idle`, `active` or `lost`) and an opaque `revision`. Every other operation requires that Bot's current revision. `open` starts or reuses the screen. `windows` also starts an idle screen for graphical work. `close` releases one screen. A failed display or window manager invalidates the revision. Observations then fail until explicit reopen. Re-probe after each lifecycle or control change and discard stale work. The paired capability response remains about executor availability. Screen details stay on the private protocol.
+Each desktop is reclaimed after 900 continuous idle seconds. Set `-e METHEUS_BOT_SCREEN_IDLE_SECONDS=300` on `docker run` for a five-minute timeout. Set `-e METHEUS_BOT_SCREEN_LIMIT=2` to cap concurrent desktops at two. Both settings take positive 32-bit integers. Invalid values disable the executor. The limit is unset by default pending measurements. At capacity the executor reclaims the oldest eligible idle desktop before its deadline or queues an open if all screens are busy. Closing a display disconnects its graphical clients. Keep independent services outside the graphical session.
+
+The daemon passes a listening descriptor to the executor. Only the daemon can connect through the private path. Use one newline-delimited JSON request per connection with `version` 1, the daemon-selected `bot` UUID and `op`. `probe` returns `screen` (`idle`, `active`, `queued` or `lost`) and an opaque `revision`. Every other operation requires that Bot's current revision. `open` starts or reuses the screen. `windows` also starts an idle screen for graphical work. `close` releases one screen. A failed display or window manager invalidates the revision. Observations then fail until explicit reopen. Re-probe after each lifecycle or control change and discard stale work. The paired capability response remains about executor availability. Screen details stay on the private protocol.
+
+An open requested by `open` or `windows` can return `screen: queued` with `reason: screen_limit`. The executor keeps one pending open per Bot in arrival order. Poll `probe` for `active` with the same revision. Only desktop startup is deferred. Recheck authorization and request any observation afresh. `cancel` withdraws a pending open and rotates the revision. If admission already completed it fails without closing anything. Probes never start a desktop or refresh its idle deadline.
+
+Before watching or running longer graphical work, send `retain` on an active screen with `kind` equal to `viewer` or `work` and a fresh `lease` UUID per user of the screen. Require `status: available` and `screen: active` at the expected revision. A lease protects against closure and grants no observation or input rights. Send `release` with the same lease and current revision when finished, including on disconnect. Releasing it twice is harmless. The final release starts a new idle interval. A stop revokes viewers and cancels queued opens. A retained task must confirm it has stopped and release its lease before a fresh stop can succeed. Takeover and pending handback protect the screen until successful resume.
 
 The executor implements the daemon's `stop`, `input` and `resume` handshake for its own observations and text input. It rejects a stop without a verifiable active target, preserves the pause and requires a fresh control transition. An explicit open may recreate a missing target without resuming automation. No automated shell, browser, capture stream or general input tool is provided here. Future executors must drain their own work before acknowledging a stop.
 
@@ -108,6 +114,12 @@ From the repository root, use a local Docker engine with host loopback port forw
 
 ```sh
 python3 deploy/agent-daemon/test.py "$image" "$next"
+
+# Exercise the private session socket with real displays and a controlled clock.
+docker run --rm --init --network none --user desktop -w /home/desktop \
+  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_lifecycle.py,dst=/tests/test_lifecycle.py,readonly" \
+  --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
+  PYTHONPATH=/usr/local/lib/metheus python3 -B /tests/test_lifecycle.py -v
 ```
 
 This checks the desktop protocol directly. It does not drive a native desktop UI or verify a production VPN, certificate issuer or model provider.

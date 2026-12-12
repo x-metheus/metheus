@@ -26,13 +26,15 @@ def start_executor():
         listener.listen()
         os.seteuid(0)
         desktop = "/home/desktop"
+        settings = ("METHEUS_BOT_SCREEN_IDLE_SECONDS", "METHEUS_BOT_SCREEN_LIMIT")
         worker = subprocess.Popen(
             [sys.executable, "-I", str(Path(__file__).with_name("screens.py")), str(listener.fileno()),
              '--shutdown-on-eof'],
             user=12001, group=12001, extra_groups=[], pass_fds=(listener.fileno(),),
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             env={"HOME": desktop, "USER": "desktop", "LOGNAME": "desktop", "LANG": "C.UTF-8",
-                 "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash"},
+                 "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash",
+                 **{key: os.environ[key] for key in settings if key in os.environ}},
         )
     os.setuid(12000)
     return worker
