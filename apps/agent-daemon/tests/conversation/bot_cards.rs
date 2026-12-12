@@ -623,7 +623,7 @@ async fn bot_card_limits_apply_before_the_reply_commits() {
     daemon.stop().await;
 }
 
-fn expect_tool_result(call: &super::ProviderCall, id: &str, expected: &str) {
+pub(super) fn expect_tool_result(call: &super::ProviderCall, id: &str, expected: &str) {
     let result = call
         .chat_messages()
         .iter()
