@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLButtonElement as BrowserButton } from "happy-dom";
 import { act, type ReactNode } from "react";
@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { ScheduledTasks } from "../src/components/ScheduledTasks.tsx";
 import type { ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScheduleRecurrence } from "../src/lib/agentDaemon.ts";
 import { daemonQueries } from "../src/lib/daemonQueries.ts";
+import { recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
 import { closeSettings, useAppUi } from "../src/lib/appUiStore.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
@@ -21,7 +22,10 @@ function ChooseJapanese() {
 
 const scope = { expectedOrigin: baseUrl, connectionGeneration: "0" };
 
-async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined, run: (browser: Window) => Promise<void>, content?: ReactNode, language = "en") {
+type SwitchPanel = (id: string, connection: typeof scope) => Promise<void>;
+
+async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined, run: (browser: Window, switchPanel: SwitchPanel) => Promise<void>, content?: ReactNode, language = "en", protocol = 9) {
+  recordDaemonHealthProtocol(scope, protocol);
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
@@ -39,15 +43,20 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
   if (tasks) query.setQueryData(daemonQueries.scheduledTasks(scope, botId).queryKey, Array.isArray(tasks) ? { plans: tasks, failures: [] } : tasks);
   const root = createRoot(element as unknown as HTMLElement);
   try {
-    await act(async () => root.render(
+    const render = async (id: string, connection: typeof scope) => act(async () => root.render(
       <QueryClientProvider client={query}>
         <DisplayLanguageProvider preferredLanguages={[language]}>
           <ChooseJapanese />
-          {content ?? <ScheduledTasks scope={scope} botId={botId} close={() => {}} />}
+          {content ?? <ScheduledTasks scope={connection} botId={id} close={() => {}} />}
         </DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
-    await run(browser);
+    await render(botId, scope);
+    await run(browser, async (id, connection) => {
+      recordDaemonHealthProtocol(connection, protocol);
+      query.setQueryData(daemonQueries.scheduledTasks(connection, id).queryKey, { plans: [], failures: [] });
+      await render(id, connection);
+    });
   } finally {
     await act(async () => root.unmount());
     query.clear();
@@ -56,15 +65,205 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
   }
 }
 
+test("the drawer probes without opening an idle Bot Screen and explains older or ordinary daemons", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "unsupported" }));
+  try {
+    for (const [version, reason, disabled] of [
+      [9, "Update the Agent Daemon", true],
+      [10, "Screen is idle", false],
+      [10, "Update the Agent Daemon", true],
+      [10, "This Agent Daemon does not provide a Bot Computer", true],
+    ] as const) {
+      await withPanel([], async browser => {
+        const panel = browser.document.querySelector("aside")!;
+        await waitForText(() => panel.textContent, reason);
+        expect([...panel.querySelectorAll("button")].find(button => button.textContent === "Open screen")?.disabled).toBe(disabled);
+        expect(panel.querySelector("img")).toBeNull();
+      }, undefined, "en", version);
+    }
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(3).fill(`${baseUrl}/bots/${botId}/capabilities`));
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
+test("opening starts a preview on demand and stopping leaves the desktop running", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", jpeg: "/9j/QQ==" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }));
+  try {
+    await withPanel([], async browser => {
+      const panel = browser.document.querySelector("aside")!;
+      const click = async (text: string) => act(async () => [...panel.querySelectorAll("button")].find(button => button.textContent === text)!.click());
+      await waitForText(() => panel.textContent, "Screen is idle");
+      await click("Open screen");
+      await waitForText(() => panel.textContent, "Stop preview");
+      expect(panel.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/QQ==");
+      await click("Stop preview");
+      expect(panel.querySelector("img")).toBeNull();
+      expect(panel.textContent).toContain("Screen is active");
+      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"))
+        .map(([url, options]) => [url, options?.method ?? "GET"])).toEqual([
+        [`${baseUrl}/bots/${botId}/computer/open`, "POST"],
+        [`${baseUrl}/bots/${botId}/computer/thumbnail`, "GET"],
+      ]);
+    }, undefined, "en", 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
+test("preview samples changing frames only while visible, without opening for background activity", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  const active = () => Response.json({ botComputer: "available", screen: "active" });
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
+    .mockResolvedValueOnce(active()).mockResolvedValueOnce(active())
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", jpeg: "/9j/QQ==" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", jpeg: "/9j/Qg==" }))
+    .mockResolvedValueOnce(active());
+  try {
+    jest.useFakeTimers();
+    await withPanel([], async browser => {
+      const panel = browser.document.querySelector("aside")!;
+      const advance = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+      await advance(5000);
+      expect(panel.textContent).toContain("Screen is active");
+      expect(fetcher.mock.calls.every(([url]) => String(url).endsWith("/capabilities"))).toBe(true);
+      await act(async () => [...panel.querySelectorAll("button")].find(button => button.textContent === "Open screen")!.click());
+      await advance(1000);
+      expect(panel.querySelector("img")?.getAttribute("src")).toEndWith("/9j/QQ==");
+      await advance(1000);
+      expect(panel.querySelector("img")?.getAttribute("src")).toEndWith("/9j/Qg==");
+      await act(async () => {
+        Object.defineProperty(browser.document, "hidden", { value: true });
+        browser.document.dispatchEvent(new browser.Event("visibilitychange"));
+      });
+      expect(panel.querySelector("img")).toBeNull();
+      await advance(20_000);
+      expect(fetcher.mock.calls).toHaveLength(5);
+    }, undefined, "en", 10);
+  } finally {
+    jest.useRealTimers();
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
+test.each(["bot", "connection"])("a %s change clears the preview and rejects an in-flight frame", async change => {
+  const restore = installNativeFixture({ baseUrl });
+  const active = () => Response.json({ botComputer: "available", screen: "active" });
+  const late = Promise.withResolvers<Response>();
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(active()).mockResolvedValueOnce(active())
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", jpeg: "/9j/QQ==" }))
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce(Response.json({ botComputer: "unsupported" }));
+  try {
+    jest.useFakeTimers();
+    await withPanel([], async (browser, switchPanel) => {
+      const panel = browser.document.querySelector("aside")!;
+      await act(async () => [...panel.querySelectorAll("button")].find(button => button.textContent === "Open screen")!.click());
+      expect(panel.querySelector("img")?.getAttribute("src")).toEndWith("/9j/QQ==");
+      await act(async () => { jest.advanceTimersByTime(2000); });
+      const signal = fetcher.mock.calls.at(-1)?.[1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      const next = change === "bot" ? scope : { ...scope, connectionGeneration: "1" };
+      const reset = installNativeFixture({ baseUrl, bootstrap: { connectionGeneration: next.connectionGeneration } });
+      try {
+        await switchPanel(change === "bot" ? "other" : botId, next);
+        expect(signal?.aborted).toBe(true);
+        expect(panel.querySelector("img") === null).toBe(true);
+        await act(async () => late.resolve(Response.json({ botComputer: "available", jpeg: "/9j/Qg==" })));
+        expect(panel.querySelector("img") === null).toBe(true);
+        expect(panel.textContent).toContain("does not provide a Bot Computer");
+      } finally { reset(); }
+    }, undefined, "en", 10);
+  } finally {
+    jest.useRealTimers();
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
+test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a previously displayed frame when the next response is %s", async result => {
+  const restore = installNativeFixture({ baseUrl });
+  const active = () => Response.json({ botComputer: "available", screen: "active" });
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(active()).mockResolvedValueOnce(active())
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", jpeg: "/9j/QQ==" }))
+    .mockResolvedValueOnce(result === "revoked" ? new Response(null, { status: 401 }) : Response.json({
+      botComputer: result === "paused" ? "paused" : "available", jpeg: result === "invalid" ? "invalid" : "/9j/Qg==",
+    }));
+  try {
+    jest.useFakeTimers();
+    await withPanel([], async browser => {
+      const panel = browser.document.querySelector("aside")!;
+      await act(async () => [...panel.querySelectorAll("button")].find(button => button.textContent === "Open screen")!.click());
+      expect(panel.querySelector("img")?.getAttribute("src")).toEndWith("/9j/QQ==");
+      await act(async () => { jest.advanceTimersByTime(2000); });
+      if (result === "undecodable") await act(async () => { panel.querySelector("img")!.dispatchEvent(new browser.Event("error")); });
+      expect(panel.querySelector("img") === null).toBe(true);
+      expect(panel.textContent).toContain(result === "paused" ? "paused during takeover" : "temporarily unavailable");
+      await act(async () => { jest.advanceTimersByTime(10_000); });
+      expect(fetcher.mock.calls).toHaveLength(4);
+    }, undefined, "en", 10);
+  } finally {
+    jest.useRealTimers();
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
+test("failed and paused screens allow a fresh check, never an automatic retry of open", async () => {
+  const restore = installNativeFixture({ baseUrl });
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "lost" }))
+    .mockRejectedValueOnce(new Error("private diagnostic"))
+    .mockResolvedValueOnce(Response.json({ botComputer: "paused" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "queued" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }));
+  try {
+    await withPanel([], async browser => {
+      const panel = browser.document.querySelector("aside")!;
+      const button = (text: string) => [...panel.querySelectorAll("button")].find(button => button.textContent === text)!;
+      expect(panel.textContent).toContain("desktop stopped");
+      await act(async () => button("Open screen").click());
+      for (const message of ["temporarily unavailable", "paused during takeover", "Waiting for a screen"]) {
+        expect(panel.textContent).toContain(message);
+        expect(panel.textContent).not.toContain("private diagnostic");
+        expect(button("Open screen").disabled).toBe(true);
+        await act(async () => button("Check again").click());
+      }
+      expect(button("Open screen").disabled).toBe(false);
+      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"))).toHaveLength(1);
+    }, undefined, "en", 10);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
 test("the open Scheduled Tasks panel updates its text and accessible names when Display Language changes", async () => {
   await withPanel([], async browser => {
     const panel = browser.document.querySelector("aside")!;
-    expect(panel.querySelector("h2")?.textContent).toBe("Scheduled Tasks");
+    expect(panel.querySelector("#scheduled-tasks-title")?.textContent).toBe("Scheduled Tasks");
+    expect(panel.querySelector("h2")?.textContent).toBe("Bot Screen");
     expect(panel.textContent).toContain("No scheduled tasks.");
 
     await act(async () => browser.document.querySelector("button")!.click());
-    expect(panel.querySelector("h2")?.textContent).toBe("スケジュールタスク");
-    expect(panel.querySelector("button")?.getAttribute("aria-label")).toBe("スケジュールタスクを閉じる");
+    expect(panel.querySelector("#scheduled-tasks-title")?.textContent).toBe("スケジュールタスク");
+    expect(panel.querySelector("h2")?.textContent).toBe("Bot の画面");
+    expect(panel.querySelector("button")?.getAttribute("aria-label")).toBe("サイドパネルを閉じる");
     expect(panel.textContent).toContain("スケジュールタスクはありません。");
   });
 });

@@ -275,6 +275,13 @@ class Screen:
                 if op == "open" and not self.desktop and await self.pool.reserve(self):
                     await self.open()
                 return self.status()
+            if op == "thumbnail":
+                if not self.desktop or self.state != "active":
+                    return UNAVAILABLE
+                jpeg = await self.desktop.display("thumbnail")
+                if self.fencing or any(s.returncode is not None for s in self.desktop.services):
+                    return UNAVAILABLE
+                return self.status(jpeg=jpeg)
             if op == "retain":
                 lease = str(uuid.UUID(message["lease"]))
                 kind = message.get("kind")

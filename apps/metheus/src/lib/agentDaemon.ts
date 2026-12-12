@@ -8,7 +8,7 @@ import {
 import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActionSelection, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotPermissionSettings, CardLink, CardPart as ReplyCard,
+  ActionSelection, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
@@ -202,6 +202,10 @@ const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?co
 const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
+export function supportsBotCapabilities(scope: ConnectionScope) {
+  return daemonSupportsProtocol(scope, 10);
+}
+
 export const agentDaemon = {
   async updateStatus(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonUpdateStatus> {
     const status = await json<DaemonUpdateStatus>(updatePath, { signal }, scope);
@@ -226,9 +230,13 @@ export const agentDaemon = {
     signal?.throwIfAborted();
     await assertActiveScope(scope);
     if (daemonHealthProtocol(scope) === undefined) await probeDaemonProtocol(scope.expectedOrigin, { pairedScope: scope, signal });
-    if (!daemonSupportsProtocol(scope, 10)) return { botComputer: "unsupported" };
+    if (!supportsBotCapabilities(scope)) return { botComputer: "unsupported" };
     return json<BotCapabilities>(`${botPath(id)}/capabilities`, signal ? { signal } : {}, scope);
   },
+  openScreen: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope),
+  screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
   create: (name: string, scope: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {

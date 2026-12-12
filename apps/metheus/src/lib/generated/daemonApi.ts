@@ -81,6 +81,7 @@ export type BotAuthored = { prompt: string; optionLabel: string } | QuestionCont
 
 export type BotCapabilities = {
 	botComputer: BotComputerStatus,
+	screen?: ScreenState,
 };
 
 /**  A catalog component with its catalog-specific properties at the same level. */
@@ -100,6 +101,11 @@ export type BotPermissionSettings = {
 	mode: BotPermissionMode,
 	alwaysAsk: string[],
 	allowWithoutAsking: string[],
+};
+
+export type BotScreenPreview = {
+	botComputer: BotComputerStatus,
+	jpeg?: string,
 };
 
 export type CardLink = {
@@ -549,6 +555,9 @@ export type ScheduledTasksList = {
 	plans: ScheduledTask[],
 	failures: ScheduledRunFailure[],
 };
+
+/**  Lifecycle of one Bot Screen reported by the graphical executor. */
+export type ScreenState = "idle" | "active" | "lost" | "queued";
 
 export type Script = {
 	/**  One to four workspace files of up to 64 KiB each. */
