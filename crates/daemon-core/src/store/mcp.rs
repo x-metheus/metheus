@@ -11,7 +11,7 @@ use crate::ephemeral_credentials::SecretValue;
 use crate::mcp::resources::Authorization;
 use crate::mcp::{
     Authentication, Binding, Configuration, ConnectionMetadata, Definition, DirectoryEntry, Entry,
-    Identity, Metadata, Permission, Status, ToolSummary,
+    Identity, Metadata, Permission, ReadReviews, Status, ToolSummary,
 };
 
 const COLUMNS: &str =
@@ -120,7 +120,7 @@ pub(super) fn migrate_directory(tx: &Transaction<'_>) -> Result<()> {
         if entry.metadata.status == Status::Connected
             || (entry.metadata.status == Status::Unavailable && !entry.metadata.tools.is_empty())
         {
-            index_tools(tx, &entry)?;
+            index_tools(tx, &entry, &ReadReviews::default())?;
         }
     }
     Ok(())
@@ -140,27 +140,32 @@ fn reset_summary(tx: &Transaction<'_>, entry: &Entry) -> Result<()> {
     Ok(())
 }
 
-fn index_tools(tx: &Transaction<'_>, entry: &Entry) -> Result<()> {
+fn index_tools(tx: &Transaction<'_>, entry: &Entry, reviews: &ReadReviews) -> Result<()> {
     if entry.configuration.permission == Permission::Blocked {
         return Ok(());
     }
-    let summaries: Vec<_> = entry
-        .metadata
-        .tools
+    let summaries = tool_summaries(
+        &entry.configuration.endpoint,
+        &entry.metadata.tools,
+        reviews,
+    )?;
+    tx.execute(
+        "UPDATE mcp_directory SET tools = ?2 WHERE id = ?1",
+        params![entry.binding.connection.as_bytes(), summaries],
+    )?;
+    Ok(())
+}
+
+fn tool_summaries(endpoint: &str, tools: &[Definition], reviews: &ReadReviews) -> Result<String> {
+    let summaries: Vec<_> = tools
         .iter()
         .map(|tool| ToolSummary {
             name: tool.name.clone(),
             description: tool.description.clone(),
+            review: reviews.evidence(endpoint, tool).map(str::to_owned),
         })
         .collect();
-    tx.execute(
-        "UPDATE mcp_directory SET tools = ?2 WHERE id = ?1",
-        params![
-            entry.binding.connection.as_bytes(),
-            serde_json::to_string(&summaries)?
-        ],
-    )?;
-    Ok(())
+    Ok(serde_json::to_string(&summaries)?)
 }
 
 fn write_entry(tx: &Transaction<'_>, entry: &Entry, credential: Option<&str>) -> Result<()> {
@@ -218,10 +223,9 @@ pub(crate) struct DirectoryScope {
 }
 
 impl IndexState {
-    fn fresh(&self, authorization: Uuid) -> bool {
-        self.fresh.is_some_and(|(scope, expiry)| {
-            scope == authorization && expiry > tokio::time::Instant::now()
-        })
+    fn expires(&self, authorization: Uuid) -> Option<tokio::time::Instant> {
+        let (scope, expiry) = self.fresh?;
+        (scope == authorization && expiry > tokio::time::Instant::now()).then_some(expiry)
     }
 }
 
@@ -299,15 +303,16 @@ impl Store {
                     let (raw, authorization, tools) = result?;
                     let connection: Entry<ConnectionMetadata> = entry(raw)?;
                     let authorization = Uuid::from_bytes(authorization);
-                    let fresh = tools.is_some()
-                        && db
-                            .mcp_indexes
-                            .get(&connection.binding.connection)
-                            .is_some_and(|state| state.fresh(authorization));
+                    let expires = tools.as_ref().and_then(|_| {
+                        db.mcp_indexes
+                            .get(&connection.binding.connection)?
+                            .expires(authorization)
+                    });
                     Ok(DirectoryEntry {
                         connection,
                         authorization,
-                        fresh,
+                        fresh: expires.is_some(),
+                        expires,
                         tools: tools.as_deref().map(serde_json::from_str).transpose()?,
                     })
                 })
@@ -469,6 +474,7 @@ impl Store {
         expected: Option<(Binding, i64)>,
         device: Uuid,
         credential: SecretValue,
+        reviews: ReadReviews,
     ) -> Result<GrantSave> {
         let (result, notify) = self
             .run(move |db| {
@@ -506,7 +512,7 @@ impl Store {
                 }
                 let commit = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, Some(credential.expose()))?;
-                    index_tools(tx, &entry)
+                    index_tools(tx, &entry, &reviews)
                 })?;
                 Ok((GrantSave::Saved, commit.expired_approvals))
             })
@@ -692,7 +698,7 @@ impl Store {
                         let indexed = row.get::<_, bool>(1)?;
                         let state = db.mcp_indexes.get(&binding.connection);
                         let generation = state.map_or(0, |state| state.generation);
-                        let fresh = indexed && state.is_some_and(|state| state.fresh(authorization));
+                        let fresh = indexed && state.and_then(|state| state.expires(authorization)).is_some();
                         Ok(DirectoryScope { authorization, generation, fresh })
                     },
                 ).optional()?)
@@ -724,7 +730,7 @@ impl Store {
             binding,
             authorization,
             status,
-            tools,
+            tools.map(|tools| (tools, ReadReviews::default())),
             ListingTime::default(),
             token_rejected,
         )
@@ -736,7 +742,7 @@ impl Store {
         binding: Binding,
         authorization: Uuid,
         status: Status,
-        definitions: Option<Vec<Definition>>,
+        definitions: Option<(Vec<Definition>, ReadReviews)>,
         timing: ListingTime,
         token_rejected: bool,
     ) -> Result<Option<Entry>> {
@@ -747,12 +753,17 @@ impl Store {
                 else {
                     return Ok((None, false));
                 };
-                let discovered = definitions.is_some();
+                // A retained index may have missing or revoked evidence even when
+                // the peer returns byte-for-byte identical definitions.
+                let summaries = definitions.as_ref()
+                    .filter(|_| entry.configuration.permission != Permission::Blocked)
+                    .map(|(tools, reviews)| tool_summaries(&entry.configuration.endpoint, tools, reviews))
+                    .transpose()?;
                 // Failures are scoped too. A late rejection must not mark a new
                 // credential unavailable or clear its directory.
-                let Some(indexed) = db.connection.query_row(
-                        "SELECT tools IS NOT NULL FROM mcp_directory WHERE id = ?1 AND authorization = ?2",
-                        params![binding.connection.as_bytes(), authorization.as_bytes()],
+                let Some(same_index) = db.connection.query_row(
+                        "SELECT tools IS ?3 FROM mcp_directory WHERE id = ?1 AND authorization = ?2",
+                        params![binding.connection.as_bytes(), authorization.as_bytes(), summaries],
                         |row| row.get::<_, bool>(0),
                     ).optional()? else {
                         return Ok((None, false));
@@ -761,10 +772,15 @@ impl Store {
                 if timing.generation.is_some_and(|expected| expected != state.generation) {
                     return Ok((None, false));
                 }
+                // Shortening a lease must invalidate queued read-only results via
+                // the directory update hook, even when no definition changed.
+                let shortened = state.expires(authorization).is_some_and(|old| {
+                    timing.expires.is_none_or(|expiry| expiry < old)
+                });
                 state.fresh = None;
                 let fresh = timing.expires.map(|expires| (authorization, expires));
-                let unchanged = definitions.as_ref().is_none_or(|tools| {
-                    (indexed || entry.configuration.permission == Permission::Blocked) && tools == &entry.metadata.tools
+                let unchanged = !shortened && definitions.as_ref().is_none_or(|(tools, _)| {
+                    same_index && tools == &entry.metadata.tools
                 });
                 if entry.metadata.status == status
                     && entry.metadata.oauth_token_rejected == token_rejected
@@ -775,7 +791,7 @@ impl Store {
                 }
                 entry.metadata.status = status;
                 entry.metadata.oauth_token_rejected = token_rejected;
-                if let Some(tools) = definitions {
+                if let Some((tools, _)) = definitions {
                     entry.metadata.tools = tools;
                 }
                 let commit = db.commit_expiring_approvals(|tx| {
@@ -789,11 +805,10 @@ impl Store {
                     if status == Status::AuthorizationRequired {
                         return reset_summary(tx, &entry);
                     }
-                    tx.execute("UPDATE mcp_directory SET summary = ?2 WHERE id = ?1",
-                        params![binding.connection.as_bytes(), serde_json::to_string(&ConnectionMetadata::from(&entry.metadata))?])?;
-                    if discovered {
-                        index_tools(tx, &entry)?;
-                    }
+                    tx.execute(
+                        "UPDATE mcp_directory SET summary = ?2, tools = COALESCE(?3, tools) WHERE id = ?1",
+                        params![binding.connection.as_bytes(), serde_json::to_string(&ConnectionMetadata::from(&entry.metadata))?, summaries],
+                    )?;
                     Ok(())
                 })?;
                 db.mcp_indexes.entry(binding.connection).or_default().fresh = fresh;

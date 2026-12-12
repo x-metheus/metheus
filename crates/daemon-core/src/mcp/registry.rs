@@ -15,10 +15,10 @@ use crate::config::{McpOAuthConfig, McpReadTool};
 use crate::ephemeral_credentials::SecretValue;
 use crate::store::{Store, mcp::ListingTime};
 
-use super::Definition;
 use super::authorization::{AuthorizationAttempts, OAuthSettings, Refreshes};
 use super::catalog::{AuthorizationUnavailable, CatalogEntry, CatalogInfo, Identity, Official};
 use super::client::{Error as HttpError, Session, Sessions, endpoint};
+use super::{Definition, ToolSummary};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -371,17 +371,45 @@ pub struct Registry(Arc<Connections>);
 struct Connections {
     store: Store,
     sessions: Sessions,
-    reads: Vec<ReviewedRead>,
+    reads: ReadReviews,
     official: Official,
     oauth: OAuthSettings,
     authorization: AuthorizationAttempts,
     refreshes: Refreshes,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct ReadReviews(Arc<[ReviewedRead]>);
+
 struct ReviewedRead {
     endpoint: String,
     name: String,
     input_schema: Value,
+    fingerprint: String,
+}
+
+impl ReadReviews {
+    // Only a complete definition can establish a match, including at execution.
+    pub(crate) fn evidence(&self, endpoint: &str, tool: &Definition) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|read| {
+                read.endpoint == endpoint
+                    && read.name == tool.name
+                    && read.input_schema == tool.input_schema
+            })
+            .map(|read| read.fingerprint.as_str())
+    }
+
+    pub(super) fn verifies(&self, endpoint: &str, tool: &ToolSummary) -> bool {
+        tool.review.as_ref().is_some_and(|fingerprint| {
+            self.0.iter().any(|read| {
+                read.endpoint == endpoint
+                    && read.name == tool.name
+                    && read.fingerprint == *fingerprint
+            })
+        })
+    }
 }
 
 impl Registry {
@@ -406,7 +434,14 @@ impl Registry {
                     input_schema["type"] == "object" && !read.name.is_empty(),
                     "invalid reviewed MCP definition"
                 );
+                // Bind persisted evidence to this exact review across daemon upgrades.
+                let fingerprint = crate::precheck::sha256_hex(&serde_json::to_vec(&(
+                    endpoint.as_str(),
+                    &read.name,
+                    &input_schema,
+                ))?);
                 Ok(ReviewedRead {
+                    fingerprint,
                     endpoint: endpoint.into(),
                     name: read.name,
                     input_schema,
@@ -416,7 +451,7 @@ impl Registry {
         Ok(Self(Arc::new(Connections {
             store,
             sessions: Sessions::default(),
-            reads,
+            reads: ReadReviews(reads.into()),
             official,
             oauth,
             authorization: AuthorizationAttempts::default(),
@@ -554,12 +589,12 @@ impl Registry {
         Ok(())
     }
 
+    pub(super) fn reviews(&self) -> &ReadReviews {
+        &self.0.reads
+    }
+
     pub(super) fn is_read(&self, endpoint: &str, tool: &Definition) -> bool {
-        self.0.reads.iter().any(|read| {
-            read.endpoint == endpoint
-                && read.name == tool.name
-                && read.input_schema == tool.input_schema
-        })
+        self.reviews().evidence(endpoint, tool).is_some()
     }
 
     fn tool_summaries(&self, endpoint: &str, tools: Vec<Definition>) -> Vec<ToolInfo> {
@@ -749,7 +784,7 @@ impl Registry {
                 binding,
                 authorization,
                 status,
-                tools,
+                tools.map(|tools| (tools, self.reviews().clone())),
                 ListingTime {
                     generation: Some(scope.generation),
                     expires,
@@ -993,6 +1028,12 @@ pub(super) struct Listing {
     pub(super) authorization: Option<Uuid>,
     session: Option<Arc<Session>>,
     credential: Option<SecretValue>,
+}
+
+impl Listing {
+    pub(super) fn is_cached(&self) -> bool {
+        self.authorization.is_some() && self.session.is_none()
+    }
 }
 
 type ToolDiscovery =

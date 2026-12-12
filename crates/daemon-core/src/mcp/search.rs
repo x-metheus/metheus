@@ -8,6 +8,7 @@ use crate::execution_scope::PermissionMode;
 use anyhow::Result;
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Serialize)]
@@ -68,6 +69,8 @@ impl From<SelectionError> for DiscoveryError {
 /// A snapshot that expires when the underlying directory changes.
 pub struct Directory {
     changes: tokio::sync::watch::Receiver<()>,
+    // Time can invalidate a cached read even without a directory write.
+    expires: Option<Instant>,
     applications: Vec<Application>,
     // Only a targeted traversal can supply definitions. Offline searches
     // neither decode them nor treat a cached summary as authority to load.
@@ -77,7 +80,12 @@ pub struct Directory {
 impl Directory {
     /// Check again when accepting the result in the originating Agent's turn.
     pub fn current(&self) -> Option<&[Application]> {
-        (!self.changes.has_changed().ok()?).then_some(&self.applications)
+        if self.changes.has_changed().ok()?
+            || self.expires.is_some_and(|expiry| expiry <= Instant::now())
+        {
+            return None;
+        }
+        Some(&self.applications)
     }
 
     /// The complete input schema of an eligible selection in this snapshot.
@@ -101,15 +109,20 @@ impl Registry {
     /// Returns an error if reading local account or tool summaries failed.
     pub async fn search_directory(&self, mode: PermissionMode) -> Result<Directory> {
         let changes = self.store().mcp_directory_changes.subscribe();
-        let applications = self
-            .store()
-            .mcp_directory()
-            .await?
-            .into_iter()
-            .filter_map(|entry| self.application(entry, mode))
-            .collect();
+        let mut expires = None;
+        let mut applications = Vec::new();
+        for entry in self.store().mcp_directory().await? {
+            let deadline = entry.expires;
+            if let Some(app) = self.application(entry, mode) {
+                if mode == PermissionMode::ReadOnly && !app.tools.is_empty() {
+                    expires = expires.into_iter().chain(deadline).min();
+                }
+                applications.push(app);
+            }
+        }
         Ok(Directory {
             changes,
+            expires,
             applications,
             definitions: Vec::new(),
         })
@@ -170,10 +183,19 @@ impl Registry {
         }
         // A successful traversal is current for this request even if it can't
         // be reused by a later search. Keep eligibility identical to local reads.
+        let expires = if mode == PermissionMode::ReadOnly {
+            if listed.is_cached() && !row.fresh {
+                return Err(DiscoveryError::Changed);
+            }
+            row.expires
+        } else {
+            None
+        };
         row.fresh = true;
         let application = self.application(row, mode).ok_or(DiscoveryError::Changed)?;
         Ok(Directory {
             changes,
+            expires,
             applications: vec![application],
             definitions: listed.entry.metadata.tools,
         })
@@ -224,14 +246,17 @@ impl Registry {
                 Some(_) => Index::Stale,
             }
         };
-        // No current review evidence is available on legacy summaries. Do not
-        // infer eligibility from the remote description or readOnlyHint.
-        let tools =
-            if mode == PermissionMode::Normal && matches!(index, Index::Stale | Index::Current) {
+        let tools = match (mode, index) {
+            (PermissionMode::Normal, Index::Stale | Index::Current) => {
                 row.tools.unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            }
+            (PermissionMode::ReadOnly, Index::Current) => {
+                let mut tools = row.tools.unwrap_or_default();
+                tools.retain(|tool| self.reviews().verifies(&config.endpoint, tool));
+                tools
+            }
+            _ => Vec::new(),
+        };
         let account = if matches!(index, Index::Unavailable) {
             None
         } else {
