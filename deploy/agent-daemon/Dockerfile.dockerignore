@@ -1,4 +1,7 @@
 **
+!LICENSE
+!deploy/agent-daemon/notices/**
+!deploy/agent-daemon/rust_notices.py
 !Cargo.toml
 !Cargo.lock
 !crates/**

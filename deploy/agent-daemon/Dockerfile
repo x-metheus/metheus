@@ -7,6 +7,9 @@ COPY apps/metheus/src-tauri/Cargo.toml apps/metheus/src-tauri/Cargo.toml
 # Cargo resolves the desktop workspace member, but does not build it.
 RUN mkdir apps/metheus/src-tauri/src && touch apps/metheus/src-tauri/src/main.rs
 RUN cargo build --locked --release --no-default-features -p metheus-agent-daemon
+COPY deploy/agent-daemon/rust_notices.py deploy/agent-daemon/
+COPY deploy/agent-daemon/notices/*.LICENSE deploy/agent-daemon/notices/
+RUN python3 -I deploy/agent-daemon/rust_notices.py
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates haproxy python3 \
@@ -35,6 +38,10 @@ COPY deploy/agent-daemon/serve.py deploy/agent-daemon/screens.py deploy/agent-da
 COPY deploy/agent-daemon/browser.py deploy/agent-daemon/browser_view.py deploy/agent-daemon/browser_actions.py /usr/local/lib/metheus/
 COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/
 COPY deploy/agent-daemon/pair-device /usr/local/bin/
+COPY LICENSE /usr/share/doc/metheus/
+COPY --from=build /notices/ /usr/share/doc/metheus/
+COPY deploy/agent-daemon/notices/ /usr/share/doc/metheus/
+RUN dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Version}\n' > /usr/share/doc/metheus/debian.tsv
 # Preserve daemon-only deployments. The documented graphical bootstrap starts
 # as UID 0 with SETUID/SETGID only and drops both before serving requests.
 USER metheus
