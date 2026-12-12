@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::{Role, Store};
 use crate::cards::{CardPart, CardResponse};
-use crate::recall::{ActionEvidence, CardEvidence, Outcome, RecallScope};
+use crate::recall::{ActionEvidence, CardEvidence, CardRead, Outcome, RecallScope};
 
 /// Compare again under the writer transaction. A revision staged by an earlier
 /// Turn cannot replace a newer surface, even if both read the same head.
@@ -22,7 +22,7 @@ pub(super) fn replace(tx: &Transaction<'_>, bot: Uuid, card: &CardPart) -> Resul
          JOIN conversation_timeline t ON t.message_id = s.message_id
          JOIN message_cards m ON m.message_id = s.message_id, json_each(m.cards) c
          WHERE s.card_id = ?1 AND t.bot_id = ?2 AND c.value ->> 'id' = s.card_id
-           AND c.value ->> 'revision' = ?3",
+           AND c.value ->> 'revision' = ?3 AND s.reread_required = 0",
         )?
         .query_row(
             params![id.to_string(), bot.as_bytes(), revision - 1],
@@ -73,29 +73,47 @@ struct Request {
 }
 
 impl Store {
+    pub(crate) async fn require_card_reread(
+        &self,
+        scope: RecallScope,
+        card_id: Uuid,
+    ) -> Result<()> {
+        self.with_connection(move |db| {
+            let changed = db.execute(
+                "UPDATE bot_card_sources SET reread_required = 1 WHERE card_id = ?1
+                 AND EXISTS (SELECT 1 FROM conversation_messages m WHERE m.id = bot_card_sources.message_id
+                 AND m.bot_id = ?2 AND m.id <= ?3 AND m.role = ?4)",
+                params![card_id.to_string(), scope.bot_id.as_bytes(), scope.through, Role::Assistant as i64],
+            )?;
+            ensure!(changed == 1);
+            Ok(())
+        }).await
+    }
+
     pub(crate) async fn recall_card(
         &self,
         scope: RecallScope,
         card_id: Uuid,
         revision: Option<u32>,
+        purpose: CardRead,
     ) -> Result<Option<CardEvidence>> {
         self.with_connection(move |db| {
             let bot = scope.bot_id.as_bytes();
             let found = db
                 .prepare_cached(
                     "WITH source AS (
-                    SELECT s.message_id, s.card_id FROM bot_card_sources s
+                    SELECT s.message_id, s.card_id, s.reread_required FROM bot_card_sources s
                     JOIN conversation_messages m ON m.id = s.message_id
                     WHERE s.card_id = ?1 AND m.bot_id = ?2 AND m.id <= ?3 AND m.role = ?4
                  )
                  SELECT s.message_id, c.value, coalesce((
                      SELECT actions FROM bot_card_actions WHERE message_id = s.message_id
                          AND card_key = replace(s.card_id, '-', '')
-                 ), '[]') FROM source s JOIN message_cards m ON s.message_id = m.message_id,
+                 ), '[]'), s.reread_required FROM source s JOIN message_cards m ON s.message_id = m.message_id,
                      json_each(m.cards) c
                  WHERE c.value ->> 'id' = s.card_id AND (?5 IS NULL OR c.value ->> 'revision' = ?5)
                  UNION ALL
-                 SELECT s.message_id, r.card, r.actions FROM source s
+                 SELECT s.message_id, r.card, r.actions, 0 FROM source s
                  JOIN bot_card_revisions r ON r.card_id = s.card_id WHERE r.revision = ?5",
                 )?
                 .query_row(
@@ -111,11 +129,12 @@ impl Store {
                             row.get(0)?,
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
+                            row.get::<_, bool>(3)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((message_id, content, actions)) = found else {
+            let Some((message_id, content, actions, reread_required)) = found else {
                 return Ok(None);
             };
             let card: CardPart = serde_json::from_str(&content)?;
@@ -184,7 +203,16 @@ impl Store {
                     outcome,
                 });
             }
+            // Only the live branch of the query can return a set flag. A historical
+            // revision or an internal validation read must leave the conflict intact.
+            if reread_required && matches!(purpose, CardRead::Recall) {
+                db.execute(
+                    "UPDATE bot_card_sources SET reread_required = 0 WHERE card_id = ?1",
+                    [card_id.to_string()],
+                )?;
+            }
             Ok(Some(CardEvidence {
+                reread_required: reread_required && matches!(purpose, CardRead::Refresh),
                 bot_id: scope.bot_id,
                 message_id,
                 card,
