@@ -259,9 +259,16 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
     provider.next().await.tools(&tool_call).await;
     provider.next().await.finish().await;
     let answered = stream.expect("committed").await;
-    let mut events = daemon
-        .events(&client, id, cursor(&daemon.snapshot(&client, id).await))
-        .await;
+    daemon.stop().await;
+
+    // Resolve the list item and its bindings from the committed card after a restart.
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let recovered = daemon.snapshot(&client, id).await;
+    assert_eq!(
+        message_item(&recovered, &answered)["message"]["cards"],
+        answered["cards"]
+    );
+    let mut events = daemon.events(&client, id, cursor(&recovered)).await;
     let submit = |daemon: &Daemon, message: &Value| {
         client
             .post(format!("{}/bots/{id}/card-responses", daemon.url))
@@ -280,9 +287,23 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
         response["enteredValues"],
         fixture["submission"]["enteredValues"]
     );
+    assert_eq!(
+        response["botAuthored"],
+        fixture["submission"]["botAuthored"]
+    );
+    assert_eq!(
+        response["selection"],
+        json!({"componentId": "archive", "itemIndex": 1})
+    );
     provider.next().await.tools(&tool_call).await;
     provider.next().await.finish().await;
     let pending = events.until("committed").await;
+    let repeated = submit(&daemon, &answered).send().await.unwrap();
+    assert_eq!(repeated.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        repeated.json::<Value>().await.unwrap()["code"],
+        "card_closed"
+    );
 
     let before_restart = daemon.snapshot(&client, id).await;
     let pending_item = message_item(&before_restart, &pending);
@@ -305,7 +326,8 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
     // The older catalog's action need not be recognizable to replay an existing answer.
     connection
         .execute(
-            "UPDATE message_cards SET cards = json_set(cards, '$[0].messages[1]', NULL)
+            "UPDATE message_cards SET cards = json_set(cards, '$[0].messages[1].updateComponents.components',
+                json('[{\"id\":\"root\",\"component\":\"OldButton\"}]'))
              WHERE message_id = ?1",
             [answered["id"].as_i64().unwrap()],
         )
