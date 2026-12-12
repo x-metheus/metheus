@@ -2087,10 +2087,10 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const opened = snapshot.items[0]!;
       const storedResponse: CardResponse = {
         card: { messageId: message.id, cardId: displayCard.id }, selection,
-        enteredValues: { ...enteredValues, recipients: { added: ["ops"], removed: ["eng"] } },
+        enteredValues: { ...enteredValues, amount: { value: 12345.6789 }, recipients: { added: ["ops"], removed: ["eng"] } },
         botAuthored: {
           ...botAuthored,
-          prefilledValues: { folder: "Shared inbox", recipients: ["fin", "eng"] },
+          prefilledValues: { folder: "Shared inbox", count: 5000, code: "005000", recipients: ["fin", "eng"] },
           fields: {
             ...botAuthored.fields,
             folder: { label: "Destination" },
@@ -2104,6 +2104,9 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(history.match(/aria-label="User message"/g)).toHaveLength(1);
       expect(history).toContain(label);
       expect(history).toContain("Kept Shared inbox");
+      expect(history).toContain("12,345.6789");
+      expect(history).toContain("Kept 5,000");
+      expect(history).toContain("Kept 005000");
       expect(history).toContain("Kept Finance, Added Operations, Removed Engineering");
       expect(history).not.toContain(answer.text);
       for (const [outcome, state] of [

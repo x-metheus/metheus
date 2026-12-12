@@ -1,4 +1,5 @@
 import type { AgentMessage, BotCardPart, CardOutcome, CardResponse, CardResponseInput, CardState, ReplyCard } from "./agentDaemon.ts";
+import { actionMetadata } from "./botCardActions.ts";
 import { buildCardGraph, readCardSurface } from "./botCardGraph.ts";
 import type { CardResponseFeedback, ConversationCard, ConversationFeed } from "./conversationSession.ts";
 
@@ -31,7 +32,7 @@ function responseKey({ card, selection }: CardResponse, rule?: Rule) {
 }
 
 function submissionId(input: CardResponseInput, rule?: Rule) {
-  return key(input.card.cardId, rule?.groupId, scope(rule, input.action?.action.metadata.extensions.metheus.itemKey));
+  return key(input.card.cardId, rule?.groupId, scope(rule, actionMetadata(input.action?.action)?.itemKey));
 }
 
 function ruleFor(feed: ConversationFeed, input: CardResponseInput) {
@@ -175,7 +176,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
     for (const feedback of rejected) {
       if (groups.some(group => group.feedback === feedback)) continue;
       const event = feedback.input.action?.action;
-      const id = JSON.stringify(["removed", event?.sourceComponentId, event?.metadata.extensions.metheus.itemKey]);
+      const id = JSON.stringify(["removed", event?.sourceComponentId, actionMetadata(event)?.itemKey]);
       decisions.set(id, { outcome: "pending", available: false, blocking: false, submitting: false, attempt: undefined, feedback });
     }
     return { card, messageId, outcome: status, decisions };

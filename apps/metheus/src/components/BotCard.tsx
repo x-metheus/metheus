@@ -12,7 +12,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type definition from "../../../../crates/daemon-core/src/cards/bot-card-v1.json";
 import type { BotCardPart, BotCardValue, CardResponse, ReplyCard } from "../lib/agentDaemon.ts";
-import { bindingResolver, initialFieldValue, isFormField, record, resolveA2uiPointer, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
+import { actionMetadata, bindingResolver, initialFieldValue, isFormField, record, resolveA2uiPointer, resolveButton, resolvePointer, validFormComponent, type BotCardButton, type BotCardFieldKind, type ResolveBinding } from "../lib/botCardActions.ts";
 import { clearCardDraft, draftKey, onDraftAccepted, useCardDraft, type DraftField } from "../lib/botCardDrafts.ts";
 import { validCardContent } from "../lib/botCardContent.ts";
 import { localizedFunctions, schema, validCardFunctions } from "../lib/botCardFunctions.ts";
@@ -160,7 +160,7 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
   const disabled = controls.disabled || decision?.submitting;
   const retry = attempt?.card.cardId === card.id && attempt.card.messageId === messageId
     && attempt.action?.action.sourceComponentId === id
-    && attempt.action.action.metadata.extensions.metheus.itemKey === itemKey ? attempt.action : undefined;
+    && actionMetadata(attempt.action.action)?.itemKey === itemKey ? attempt.action : undefined;
   const pending = decision?.available;
   const selection = typeof decision?.outcome === "object" ? decision.outcome.selection : undefined;
   const answered = itemKey && selection && "componentId" in selection
@@ -221,7 +221,7 @@ function ValidatedField({ id, itemKey, kind, props, properties, accessibilityRef
   const owner = controls?.model.owners.get(id);
   const feedback = owner && controls?.decisions?.get(decisionKey(owner, itemKey))?.feedback;
   const problem = feedback && "code" in feedback.problem && feedback.problem.field === `action.values.${id}`
-    && feedback.input.action?.action.metadata.extensions.metheus.itemKey === itemKey ? feedback.problem : undefined;
+    && actionMetadata(feedback.input.action?.action)?.itemKey === itemKey ? feedback.problem : undefined;
   const reportVisibleProblem = controls?.reportVisibleProblem;
   useLayoutEffect(() => {
     if (!problem || !reportVisibleProblem) return;
@@ -441,6 +441,10 @@ function isActionResponse(outcome: BotCardProps["outcome"]): outcome is ActionRe
   return typeof outcome === "object" && "actionName" in outcome.botAuthored;
 }
 
+function displayFieldValue(locale: Locale, value: unknown) {
+  return typeof value === "number" ? new Intl.NumberFormat(locale, { maximumSignificantDigits: 17 }).format(value) : String(value);
+}
+
 function storedFieldValue(
   locale: Locale,
   value: unknown,
@@ -451,14 +455,14 @@ function storedFieldValue(
     .map(option => labels && Object.hasOwn(labels, option) ? labels[option] : option).join(", ");
   const entered = record(value);
   if (typeof entered?.text === "string") return entered.text;
-  if (entered && "value" in entered) return Array.isArray(entered.value) ? names(entered.value) : String(entered.value);
+  if (entered && "value" in entered) return Array.isArray(entered.value) ? names(entered.value) : displayFieldValue(locale, entered.value);
   const parts = [];
   if (Array.isArray(prefilled)) {
     const removed = new Set(Array.isArray(entered?.removed) ? entered.removed : []);
     const kept = prefilled.filter(value => !removed.has(value));
     if (kept.length) parts.push(translate(locale, "conversation.card.kept", { values: names(kept) }));
   } else if (prefilled !== undefined) {
-    parts.push(translate(locale, "conversation.card.kept", { values: String(prefilled) }));
+    parts.push(translate(locale, "conversation.card.kept", { values: displayFieldValue(locale, prefilled) }));
   }
   if (Array.isArray(entered?.added) && entered.added.length) {
     parts.push(translate(locale, "conversation.card.added", { values: names(entered.added) }));
@@ -588,7 +592,7 @@ function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: Re
   const skipped = outcome === "skipped" && groups.every(([, group]) => group.outcome === "skipped");
   const noticeId = outcome === "pending" && model.graph.interactive ? descriptionId : undefined;
   const respond: CardControls["respond"] = input => {
-    const metadata = input.action?.action.metadata.extensions.metheus;
+    const metadata = actionMetadata(input.action?.action);
     const submitted = Object.keys(metadata?.values ?? {}).flatMap(id => {
       const edit = active.get(instanceKey(id, metadata?.itemKey));
       return edit ? [edit.id] : [];
@@ -614,7 +618,7 @@ function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: Re
     {[...active.values(), ...removed].map(edit => <div key={edit.id} className="flex flex-wrap items-center gap-2">
       {edit.removed && <>
         <CardDescription role="status">{translate(locale, "conversation.card.removedField")}</CardDescription>
-        <Textarea readOnly aria-label={edit.label} value={Array.isArray(edit.value) ? edit.value.join(", ") : String(edit.value)} />
+        <Textarea readOnly aria-label={edit.label} value={Array.isArray(edit.value) ? edit.value.join(", ") : displayFieldValue(locale, edit.value)} />
       </>}
       <CardDescription>{edit.label}</CardDescription>
       <Button type="button" size="sm" variant="outline" disabled={Boolean(props.decisions?.get(edit.decision)?.attempt)}
@@ -623,7 +627,7 @@ function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: Re
     </div>)}
     {groups.map(([id, { feedback, outcome, submitting, available }]) => {
       const event = feedback?.input.action?.action;
-      const itemKey = event?.metadata.extensions.metheus.itemKey;
+      const itemKey = actionMetadata(event)?.itemKey;
       const actionLabel = event && model.buttons.get(instanceKey(event.sourceComponentId, itemKey))?.label;
       const label = actionLabel && itemKey ? `${actionLabel} · ${itemKey}` : actionLabel ?? itemKey;
       return <Fragment key={id}>
