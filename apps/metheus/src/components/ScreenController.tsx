@@ -8,24 +8,26 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { ScreenInputSurface } from "./ScreenInputSurface.tsx";
 
-export type Intent = "takeover" | "reenter" | "handback";
-type Props = { botId: string; scope: ConnectionScope; close: () => void } & (
-  | { intent: Intent; request?: never }
-  | { intent: "assist"; request: string }
+export type Intent = "takeover" | "reenter";
+type Props = { botId: string; scope: ConnectionScope } & (
+  | { intent: Intent; close: () => void; reenter?: never; request?: never }
+  | { intent: "drawer"; reenter: () => void; close?: never; request?: never }
+  | { intent: "assist"; request: string; close: () => void; reenter?: never }
 );
 type View = {
   status: ScreenControl["status"] | "checking" | "occupied" | "help_unavailable" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
   jpeg?: string;
+  revision?: string;
 };
 
 // Each mount owns a fresh subscription. Only an explicit gesture can start a
 // transition. A stale drawer or a reconnect must never take a new running Bot.
-export function ScreenController({ botId, scope, intent, request, close }: Props) {
+export function ScreenController({ botId, scope, intent, request, close, reenter }: Props) {
   const { locale } = useDisplayLanguage();
   const [view, setView] = useState<View>({ status: "checking" });
   const [actual, setActual] = useState(false);
   const actions = useRef<{
-    change: (action: ScreenTransition) => void;
+    change: (action: ScreenTransition, revision?: string) => void;
     send: (event: ScreenInput) => void;
     disconnect: () => void;
   } | null>(null);
@@ -80,8 +82,9 @@ export function ScreenController({ botId, scope, intent, request, close }: Props
       pending.push(input);
       void dispatch();
     }
-    function change(action: ScreenTransition) {
+    function change(action: ScreenTransition, revision?: string) {
       if (signal.aborted || !current) return;
+      if (action === "handback" && (leaving || revision !== current.revision)) return;
       discard();
       leaving = action === "handback";
       setView({ status: leaving ? "handing_back" : "stopping" });
@@ -95,7 +98,7 @@ export function ScreenController({ botId, scope, intent, request, close }: Props
         expectUpdate();
         if (update) {
           accepting = true;
-          setView({ status: "controlled", jpeg: update });
+          setView({ status: "controlled", jpeg: update, revision: current.revision });
         }
         return;
       }
@@ -123,12 +126,14 @@ export function ScreenController({ botId, scope, intent, request, close }: Props
         first = false;
         if ((intent === "takeover" && status === "running") ||
           (intent === "reenter" && (status === "paused" || (status === "failed_to_stop" && reason !== "screen_lost")))) return change("takeover");
-        if (intent === "handback" && status === "paused") return change("handback");
+      }
+      if (status === "failed_to_stop" || status === "running" || status === "paused") {
+        leaving = false;
       }
       if (status === "stopping" || status === "handing_back" || (status === "controlled" && controller)) expectUpdate();
       if (status === "controlled" && !controller) setView({ status: "occupied" });
       else if (status === "failed_to_stop" && (reason === "screen_lost" || reason === "storage" || reason === "executor_unavailable" || reason === "handback_unconfirmed")) setView({ status: reason });
-      else setView({ status });
+      else setView({ status, revision: update.revision });
     }
     const visibility = () => { if (document.hidden) disconnect(); };
     document.addEventListener("visibilitychange", visibility);
@@ -144,6 +149,15 @@ export function ScreenController({ botId, scope, intent, request, close }: Props
     };
   }, [botId, scope, intent, request]);
 
+  const handback = () => actions.current?.change("handback", view.revision);
+  // Bind the drawer gesture to the pause the user sees. Opening another stream
+  // on click could silently apply it to a subsequent controller's pause.
+  if (intent === "drawer") return <>
+    <p role="status" className="w-full text-sm text-muted-foreground">{translate(locale,
+      view.status === "paused" || view.status === "checking" ? "botScreen.paused" : `botScreen.control.${view.status}`)}</p>
+    {view.status !== "running" && <Button size="sm" disabled={view.status === "occupied" || view.status === "handing_back"} onClick={reenter}>{translate(locale, "botScreen.reenter")}</Button>}
+    <Button size="sm" variant="outline" disabled={view.status !== "paused"} onClick={handback}>{translate(locale, "botScreen.handback")}</Button>
+  </>;
   const retry = ["paused", "failed_to_stop", "storage", "executor_unavailable", "handback_unconfirmed"].includes(view.status);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
@@ -156,7 +170,7 @@ export function ScreenController({ botId, scope, intent, request, close }: Props
         {view.status === "screen_lost" && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
         {retry && <Button size="sm" onClick={() => actions.current?.change("takeover")}>{translate(locale, "botScreen.reenter")}</Button>}
         {(view.status === "controlled" || view.status === "paused") &&
-          <Button size="sm" onClick={() => actions.current?.change("handback")}>{translate(locale, "botScreen.handback")}</Button>}
+          <Button size="sm" onClick={handback}>{translate(locale, "botScreen.handback")}</Button>}
       </div>
       <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
         {view.jpeg ? <ScreenInputSurface jpeg={view.jpeg} actual={actual} send={input => actions.current?.send(input)}

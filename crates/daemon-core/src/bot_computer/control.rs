@@ -494,10 +494,16 @@ impl BotComputer {
                         [bot.as_bytes()],
                     )?;
                 } else {
-                    db.execute(
+                    // A continuing Turn or Run keeps its owner across Takeover.
+                    // Protect its completed work just like a recovered attempt,
+                    // before making the handback visible to any waiting caller.
+                    let tx = db.transaction()?;
+                    crate::store::recovery::protect_computer_receipts(&tx, bot)?;
+                    tx.execute(
                         "DELETE FROM bot_computer_pauses WHERE bot_id = ?",
                         [bot.as_bytes()],
                     )?;
+                    tx.commit()?;
                 }
                 Ok(())
             })
@@ -581,7 +587,15 @@ impl BotComputer {
         let next = Uuid::new_v4();
         let request = json!({"version":VERSION,"op":"resume","bot":bot,"revision":revision,"next_revision":next});
         match self.exchange(bot, request).await {
-            Some(State::Available { revision, .. }) if revision == next => {
+            Some(State::TemporarilyUnavailable {
+                screen: Some(ScreenState::Idle | ScreenState::Lost),
+            }) => failed(&state, Failure::ScreenLost),
+            Some(State::Available {
+                revision,
+                observation,
+            }) if revision == next
+                && matches!(observation.screen, None | Some(ScreenState::Active)) =>
+            {
                 if self.persist(bot, false).await.is_err() {
                     return failed(&state, Failure::Storage);
                 }

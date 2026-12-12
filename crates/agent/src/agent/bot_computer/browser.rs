@@ -25,8 +25,12 @@ pub(in crate::agent) fn is_read(name: &str) -> bool {
     matches!(name, PAGES | READ)
 }
 
+pub(super) fn changes_state(name: &str) -> bool {
+    matches!(name, OPEN | CLICK | FILL | UPLOAD | DOWNLOAD)
+}
+
 pub(in crate::agent) fn sends(name: &str) -> bool {
-    matches!(name, OPEN | CLICK | FILL | UPLOAD | DOWNLOAD | READ)
+    name == READ || changes_state(name)
 }
 
 pub(in crate::agent) fn contains(name: &str) -> bool {
@@ -159,6 +163,41 @@ fn valid_url(value: &str) -> bool {
         })
 }
 
+// A page inventory or anonymous fetch cannot confirm a signed-in destination.
+// Retain only the successful read's binding for this Turn, never its contents.
+#[derive(Default)]
+pub(super) struct Inspections(std::collections::HashMap<String, Read>);
+
+impl Inspections {
+    pub(super) fn record(&mut self, request: &ToolRequest) {
+        let function = &request.call.function;
+        if function.name.as_str() != READ {
+            return;
+        }
+        if let Some(page) = function.arguments.get("page").and_then(|v| v.as_str()) {
+            self.0.remove(page);
+            if let Ok(read) = serde_json::from_value::<Read>(function.arguments.clone().into()) {
+                self.0.insert(page.to_owned(), read);
+            }
+        }
+    }
+
+    pub(super) fn allows(&self, request: &ToolRequest) -> bool {
+        let function = &request.call.function;
+        if !matches!(function.name.as_str(), CLICK | FILL | UPLOAD | DOWNLOAD) {
+            return true;
+        }
+        let field = |key: &str| function.arguments.get(key).and_then(|v| v.as_str());
+        field("page")
+            .and_then(|page| self.0.get(page))
+            .is_some_and(|read| {
+                field("url") == Some(&read.url)
+                    && field("account") == Some(&read.account)
+                    && field("identity_path") == Some(&read.identity_path)
+            })
+    }
+}
+
 impl Read {
     fn document(self) -> Option<Document> {
         let page = self.page.parse().ok()?;
@@ -264,9 +303,12 @@ fn called<T: Operation>(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, source)) = origin.resolve(called.call, called.agent, T::NAME) else {
-        call.insert(Outcome::refused(UNAVAILABLE));
-        return;
+    let (access, source) = match origin.resolve(called.call, called.agent, T::NAME) {
+        Ok(origin) => origin,
+        Err(reason) => {
+            call.insert(Outcome::refused(reason));
+            return;
+        }
     };
     let Some(action) = called.args.clone().prepare(access.bot) else {
         call.insert(Outcome::refused(

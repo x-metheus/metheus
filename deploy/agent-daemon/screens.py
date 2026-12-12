@@ -607,7 +607,7 @@ class Screen:
                     await self.desktop.display('drain')
                 if any(s.returncode is not None for s in self.desktop.services):
                     await self.close("lost")
-                    return UNAVAILABLE
+                    return dict(UNAVAILABLE, screen=self.state)
                 if self.leases:
                     return UNAVAILABLE
                 if stopping and (not original_target or original_target != await self.desktop.display('foreground')):
@@ -663,6 +663,10 @@ class Screen:
         if op == "probe":
             return self.status()
         if self.fencing or message.get("revision") != self.revision:
+            # Loss rotates the revision before the old controller can hand
+            # back. Report the loss without releasing the pause or a new grant.
+            if op == "resume" and self.paused and self.state == "lost":
+                return dict(UNAVAILABLE, screen=self.state)
             return UNAVAILABLE
         if op in ("stop", "resume"):
             return await self.transition(message)

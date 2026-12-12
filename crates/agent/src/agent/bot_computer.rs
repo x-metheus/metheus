@@ -108,29 +108,73 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
 pub(super) const PAUSED: &str = "Bot Computer paused for Takeover. Report the blocked step. Do not change targets or assume completion.";
 pub(super) const UNAVAILABLE: &str =
     "Bot Computer unavailable or session changed. Do not retry on another computer.";
-const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. For an uncertain submission, ask before repeating. Do not retry on another computer.";
+const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. After handback, list pages again and inspect the current page or application. Verify the original destination, account, permissions, approvals and receipts. Skip completed steps, including the user's work. For an uncertain submission, ask before repeating. Do not retry on another computer.";
+
+fn changes_state(name: &str) -> bool {
+    browser::changes_state(name) || work::changes_state(name) || matches!(name, CLICK | TYPE_TEXT)
+}
+
+// Only successful calls enter Observations. Keep the fact of delivery without
+// replaying old screen data or implying that a site accepted a submission.
+fn redacted_result(name: &str) -> &'static str {
+    if changes_state(name) {
+        "This tool action completed before Takeover. Do not repeat it. Inspect the current page or application and verify the account, destination and business receipt before continuing. Ask before repeating any uncertain submission."
+    } else {
+        INTERRUPTED
+    }
+}
 const DENIED: &str = "Bot Computer observation refused. Do not retry on another computer.";
 
 #[derive(SystemParam)]
 struct Origin<'w, 's> {
     agents: Query<'w, 's, (Option<&'static BotAgent>, Option<&'static SpawnedBy>)>,
-    calls: Query<'w, 's, (&'static CallOf, Option<&'static UserMessageOrigin>)>,
-    turns: Query<'w, 's, (&'static TurnOf, &'static Visibility), Without<TurnOutcome>>,
+    calls: Query<
+        'w,
+        's,
+        (
+            &'static CallOf,
+            Option<&'static UserMessageOrigin>,
+            &'static ToolRequest,
+        ),
+    >,
+    turns: Query<
+        'w,
+        's,
+        (&'static TurnOf, &'static Visibility, &'static Observations),
+        Without<TurnOutcome>,
+    >,
     scopes: ExecutionScopes<'w, 's>,
 }
 
 impl Origin<'_, '_> {
-    fn resolve(&self, call: Entity, agent: Entity, name: &str) -> Option<(Access, Option<Source>)> {
-        let (&CallOf(turn), origin) = self.calls.get(call).ok()?;
-        let (&TurnOf(owner), visibility) = self.turns.get(turn).ok()?;
-        let access = visibility.computer_access(name)?;
+    fn resolve(
+        &self,
+        call: Entity,
+        agent: Entity,
+        name: &str,
+    ) -> Result<(Access, Option<Source>), &'static str> {
+        let (&CallOf(turn), origin, request) = self.calls.get(call).map_err(|_| UNAVAILABLE)?;
+        let (&TurnOf(owner), visibility, observations) =
+            self.turns.get(turn).map_err(|_| UNAVAILABLE)?;
+        let access = visibility.computer_access(name).ok_or(UNAVAILABLE)?;
         if owner != agent
-            || owning_bot(owner, &self.agents)? != access.bot
+            || owning_bot(owner, &self.agents) != Some(access.bot)
             || access.scope != self.scopes.for_call(call, owner)
         {
-            return None;
+            return Err(UNAVAILABLE);
         }
-        Some((
+        if changes_state(name)
+            && (observations.needs_inspection(access)
+                || observations
+                    .after_handback
+                    .as_ref()
+                    .is_some_and(|pages| !pages.allows(request)))
+        {
+            return Err(
+                "Inspect the current page, application or file after handback before acting. Check the original destination, account and receipts. Skip completed steps and ask before repeating uncertain submissions.",
+            );
+        }
+        Ok((
             access,
             self.scopes.approval_source(call, owner, access.bot, origin),
         ))
@@ -146,9 +190,12 @@ fn called<T: application::Operation>(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, source)) = origin.resolve(called.call, called.agent, T::NAME) else {
-        call.insert(Outcome::refused(UNAVAILABLE));
-        return;
+    let (access, source) = match origin.resolve(called.call, called.agent, T::NAME) {
+        Ok(origin) => origin,
+        Err(reason) => {
+            call.insert(Outcome::refused(reason));
+            return;
+        }
     };
     let computer = computer.0.clone();
     let store = journal.store.clone();
@@ -220,15 +267,22 @@ fn observed(
     let (access, result) = match &mut done.0 {
         Observation::Tool { access, result } => (*access, result),
         Observation::Help(status) => {
+            if *status == HelpStatus::HandedBack {
+                observations.interrupted = true;
+            }
             visibility.update_computer(None);
             help::answered(*status, agent, turn, ready.entity, &mut commands);
             return;
         }
     };
+    let interrupted = computer.0.automation_revision(access.bot) != Some(access.control);
+    if interrupted {
+        observations.interrupted = true;
+    }
     let outcome = if visibility.computer_access(request.call.function.name.as_str()) != Some(access)
     {
         Outcome::refused(UNAVAILABLE)
-    } else if computer.0.automation_revision(access.bot) != Some(access.control) {
+    } else if interrupted {
         visibility.update_computer(None);
         Outcome::refused(INTERRUPTED)
     } else {
@@ -253,7 +307,16 @@ fn observed(
                         return;
                     }
                 }
-                observations.0.push((request.call.id.clone(), access));
+                if !changes_state(request.call.function.name.as_str()) {
+                    if observations.needs_inspection(access) {
+                        observations.after_handback = Some(browser::Inspections::default());
+                        observations.interrupted = false;
+                    }
+                    if let Some(pages) = &mut observations.after_handback {
+                        pages.record(request);
+                    }
+                }
+                observations.calls.push((request.call.id.clone(), access));
                 ToolResult::success(result.content.clone().into()).into()
             }
             Err(message) => {
@@ -272,7 +335,23 @@ fn observed(
 // Rig builds a fresh outbound history on every model call, so redact the copy
 // again at the final gate even after handback or another successful observation.
 #[derive(Component, Default)]
-struct Observations(Vec<(CallId, Access)>);
+struct Observations {
+    calls: Vec<(CallId, Access)>,
+    interrupted: bool,
+    after_handback: Option<browser::Inspections>,
+}
+
+impl Observations {
+    // A takeover can happen between calls without interrupting a running
+    // tool. Rediscovering a tool alone provides no new observation.
+    fn needs_inspection(&self, access: Access) -> bool {
+        self.interrupted
+            || self
+                .calls
+                .last()
+                .is_some_and(|(_, previous)| previous.control != access.control)
+    }
+}
 
 fn protect_results(
     computer: Res<Computer>,
@@ -284,7 +363,7 @@ fn protect_results(
             continue;
         };
         let stale: Vec<_> = observations
-            .0
+            .calls
             .iter()
             .filter_map(|(id, access)| {
                 (computer.0.automation_revision(access.bot) != Some(access.control)).then_some(id)
@@ -304,7 +383,7 @@ fn protect_results(
                                 .iter()
                                 .any(|part| matches!(part, ToolResultContent::Image(_)))
                             && (!connection.spec.input.image
-                                || !observations.0.iter().any(|(id, _)| id == &result.call)))
+                                || !observations.calls.iter().any(|(id, _)| id == &result.call)))
                 })
             };
             if !content.iter().any(expired) {
@@ -318,7 +397,9 @@ fn protect_results(
                     if expired(part)
                         && let UserContent::ToolResult(result) = part
                     {
-                        result.content = vec![ToolResultContent::text(INTERRUPTED)];
+                        result.content = vec![ToolResultContent::text(redacted_result(
+                            result.name.as_str(),
+                        ))];
                     }
                 }
             }

@@ -62,6 +62,7 @@ async fn assist(control: &Control, request: &Value) -> StatusCode {
 
 pub(crate) async fn complete_linux_verification(daemon: &Daemon, bot: &str, request: &Value) {
     let token = pair(daemon, &http_client(), "helper").await;
+    super::browser_control::wait_for_form(daemon, bot, &token).await;
     let mut control = Control::subscribe(daemon, bot, &token, "controller").await;
     assert_eq!(control.state["status"], "running");
     assert_eq!(assist(&control, request).await, StatusCode::ACCEPTED);

@@ -25,6 +25,10 @@ const SHELL: &str = "bot_computer_shell";
 const REJECTED: &str = "Bot Computer operation denied or approval expired. Do not change targets.";
 const FAILED: &str = "Bot Computer operation failed or its result could not be verified. Check for effects before retrying. Do not change targets.";
 
+pub(super) fn changes_state(name: &str) -> bool {
+    matches!(name, WRITE | EDIT | SHELL)
+}
+
 pub(in crate::agent) fn operation(name: &str) -> Option<&'static str> {
     match name {
         SHELL => Some(rig_tools::Shell::NAME),
@@ -241,9 +245,12 @@ fn called<A: Operation>(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((access, source)) = origin.resolve(called.call, called.agent, A::NAME) else {
-        call.insert(Outcome::refused(UNAVAILABLE));
-        return;
+    let (access, source) = match origin.resolve(called.call, called.agent, A::NAME) {
+        Ok(origin) => origin,
+        Err(reason) => {
+            call.insert(Outcome::refused(reason));
+            return;
+        }
     };
     if A::NAME == ATTACH && !replies.allows(called.agent) {
         call.insert(Outcome::refused(
