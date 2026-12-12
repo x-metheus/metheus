@@ -89,7 +89,7 @@ impl Store {
     pub async fn authenticate_update_device(&self, digest: Digest) -> Result<Option<Uuid>> {
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || {
-            let db = db.lock().expect("SQLite connection lock poisoned");
+            let db = db.checkout()?;
             authenticated_device(&db.connection, digest)
         })
         .await?

@@ -298,7 +298,7 @@ fn active_device(db: &Connection, device: Uuid) -> Result<bool> {
 impl Store {
     pub fn has_mcp_connections(&self) -> Result<bool> {
         crate::logging::agent_wait("has_mcp_connections", || {
-            let db = self.db.lock().expect("SQLite connection lock poisoned");
+            let db = self.db.checkout()?;
             Ok(db.connection.query_row(
                 "SELECT EXISTS (SELECT 1 FROM mcp_connections
                  WHERE json_extract(configuration, '$.authentication') != 'oauth'

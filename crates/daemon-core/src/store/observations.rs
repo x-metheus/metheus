@@ -122,7 +122,7 @@ impl Store {
         if let Some(before) = &self.before_memory_snapshot {
             before(bot);
         }
-        let mut db = self.db.lock().expect("SQLite connection lock poisoned");
+        let mut db = self.db.checkout()?;
         let tx = db.connection.transaction()?;
         let key = bot.as_bytes().as_slice();
         for id in superseded {
