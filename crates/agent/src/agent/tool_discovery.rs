@@ -7,7 +7,10 @@ mod search;
 
 use metheus_daemon_core::{
     execution_scope::ExecutionScope,
-    mcp::{CALL, search::DefinitionScope},
+    mcp::{
+        CALL,
+        search::{DefinitionScope, SummaryScope},
+    },
 };
 use rig_core::completion::ToolDefinition;
 use rig_core::message::CallId;
@@ -81,6 +84,7 @@ struct Loaded {
 pub(super) struct Visibility {
     eligible: Vec<Definition>,
     loaded: BTreeMap<ToolId, Loaded>,
+    summaries: Vec<(CallId, SummaryScope)>,
     remaining: u64,
     scope: Option<ExecutionScope>,
     // Each request starts from Rig's unedited conversation. Remember which
@@ -169,6 +173,13 @@ impl Visibility {
     fn reconcile(&mut self, available: impl Fn(&str) -> bool) {
         let eligible =
             |name: &str| available(name) && self.eligible.iter().any(|d| d.native.name == name);
+        self.summaries.retain(|(call, scope)| {
+            if eligible(CALL) && scope.current() {
+                return true;
+            }
+            self.revoked.push(call.clone());
+            false
+        });
         self.loaded.retain(|(_, name), loaded| {
             let keep = match &loaded.schema {
                 Some((call, scope)) if !eligible(CALL) || !scope.current() => {
@@ -245,6 +256,11 @@ impl Visibility {
                 .and_then(|target| mcp::index_status(target, &entries))
                 .unwrap_or_else(|| json!({"status":"no_match", "hint":"Try another name or remove a selector."})),
             Selection::Reply(reply) => reply,
+            Selection::McpSummaries(reply) => {
+                let Some((directory, call)) = lookup else { return changed() };
+                self.summaries.push((call.clone(), directory.summary_scope()));
+                reply
+            }
             Selection::Load(candidate) => {
                 let status = if let Some(entry) = candidate.mcp {
                     let Some((directory, call)) = lookup else { return changed() };

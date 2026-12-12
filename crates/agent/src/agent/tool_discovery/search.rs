@@ -52,6 +52,7 @@ pub(super) enum Selection<'a> {
     NoMatch,
     Load(Candidate<'a>),
     Reply(Value),
+    McpSummaries(Value),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,14 +181,14 @@ impl Search {
         matches.sort_unstable_by_key(|(kind, c)| {
             (*kind, history.rank(c.source, c.target), c.source, c.target)
         });
-        let candidates: Vec<_> = matches
-            .iter()
-            .take(MAX_RESULTS)
-            .map(|(_, c)| c.summary())
-            .collect();
-        Selection::Reply(
-            json!({"status": status, "candidates": candidates, "more":matches.len() > MAX_RESULTS,
-            "hint":"Refine the query or specify source and target."}),
-        )
+        let shown = &matches[..matches.len().min(MAX_RESULTS)];
+        let candidates: Vec<_> = shown.iter().map(|(_, c)| c.summary()).collect();
+        let reply = json!({"status": status, "candidates": candidates, "more":matches.len() > MAX_RESULTS,
+            "hint":"Refine the query or specify source and target."});
+        if shown.iter().any(|(_, c)| c.mcp.is_some()) {
+            Selection::McpSummaries(reply)
+        } else {
+            Selection::Reply(reply)
+        }
     }
 }

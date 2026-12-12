@@ -424,6 +424,66 @@ async fn a_refresh_revokes_only_changed_definitions_on_the_same_connection() {
 }
 
 #[tokio::test]
+async fn private_summaries_expire_without_pressure_on_revocation_or_rotation() {
+    for change in ["revoke", "rotate"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut provider = Provider::start().await;
+        let peer = Mcp::start("private_sku_lookup").await;
+        let (daemon, _) = start(dir.path(), &provider, &peer).await;
+        let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
+        let bot = daemon.create(&http_client()).await;
+        let mut stream = send(&daemon, bot_id(&bot), SETTINGS_TOKEN).await;
+        let mut call = provider.next().await;
+        for (id, local) in [("remote", false), ("offline", true)] {
+            let (next, _) = search(
+                &mut provider,
+                call,
+                id,
+                json!({
+                    "query":"sku", "target":saved["id"], "intent":"discover", "summaries_only":local
+                }),
+            )
+            .await;
+            assert_eq!(
+                result(&next, id)["candidates"][0]["name"],
+                "private_sku_lookup"
+            );
+            call = next;
+        }
+        let mut draft = peer.draft();
+        if change == "revoke" {
+            draft["permission"] = json!("blocked");
+        } else {
+            draft["credential"] = json!(REFRESHED);
+        }
+        app(
+            &daemon,
+            Method::PUT,
+            &format!("/{}", saved["id"].as_str().unwrap()),
+            Some(draft),
+        )
+        .await;
+        let (next, _) = search(
+            &mut provider,
+            call,
+            "other",
+            json!({"query":"read", "source":"builtin"}),
+        )
+        .await;
+        assert!(
+            !next.body.to_string().contains("private_sku_lookup"),
+            "{change}"
+        );
+        for id in ["remote", "offline"] {
+            assert_eq!(result(&next, id)["status"], "changed");
+        }
+        assert_eq!(traffic(&peer), [1, 1, 0]);
+        chat_reply(next, &mut stream, "Done.").await;
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn revocation_removes_only_the_affected_schema_even_without_pressure() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
