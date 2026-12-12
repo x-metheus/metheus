@@ -11,6 +11,11 @@ import sys
 import tempfile
 import uuid
 
+# Isolated mode (-I) excludes even the image's read-only script directory.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lifecycle import ScreenPool
+
 
 UNAVAILABLE = {"status": "temporarily_unavailable"}
 DISPLAY_HELPER = str(Path(__file__).with_name("display.py"))
@@ -46,7 +51,9 @@ class Desktop:
         else:
             helper = await self.launch(sys.executable, "-I", DISPLAY_HELPER, op, output=True)
         try:
-            async with asyncio.timeout(2 if op == "terminal" else 0.8):
+            # Concurrent cold desktops can both be populating font caches.
+            # Terminal readiness already runs inside the bounded startup.
+            async with asyncio.timeout(None if op == "terminal" else 0.8):
                 output, _ = await helper.communicate(text)
             if helper.returncode:
                 raise OSError("Cannot query display")
@@ -135,22 +142,30 @@ class Desktop:
 
 
 class Screen:
-    def __init__(self):
+    def __init__(self, pool):
+        self.pool = pool
         self.lock = asyncio.Lock()
         self.revision = str(uuid.uuid4())
         self.desktop = None
         self.state = "idle"
+        self.leases = {}
         self.paused = False
         self.controlled = False
         self.fencing = False
 
+    def revoke_viewers(self):
+        self.leases = {key: kind for key, kind in self.leases.items() if kind == "work"}
+
     async def close(self, state):
+        self.pool.protect(self)
+        self.revoke_viewers()
         desktop, self.desktop = self.desktop, None
         self.revision = str(uuid.uuid4())
         self.state = state
         self.controlled = False
+        self.pool.cancel(self)
         if desktop:
-            await desktop.close()
+            await self.pool.dispose(self, desktop)
 
     async def watch(self, desktop, service):
         await service.wait()
@@ -159,12 +174,16 @@ class Screen:
                 await self.close("lost")
 
     async def open(self):
-        desktop = Desktop()
+        desktop = None
         try:
+            desktop = Desktop()
             async with asyncio.timeout(5):
+                await self.pool.prepare()
                 await desktop.start()
         except (OSError, TimeoutError, ValueError):
-            await desktop.close()
+            if desktop:
+                await desktop.close()
+            self.pool.free(self)
             self.state = "lost"
             raise
         self.desktop = desktop
@@ -173,8 +192,11 @@ class Screen:
             asyncio.create_task(self.watch(desktop, service))
 
     def status(self, **fields):
-        return dict(fields, status="paused" if self.paused else "available",
-                    revision=self.revision, screen=self.state)
+        result = dict(fields, status="paused" if self.paused else "available",
+                      revision=self.revision, screen=self.state, application=True)
+        if self in self.pool.waiting:
+            result.update(screen="queued", reason="screen_limit")
+        return result
 
     async def transition(self, message):
         # Fence queued work before waiting for this Bot's current operation.
@@ -183,22 +205,27 @@ class Screen:
         if revision == self.revision or (not stopping and not self.paused):
             return UNAVAILABLE
         self.fencing = True
+        self.pool.protect(self)
         if self.desktop:
             self.desktop.cancel_application()
         try:
             async with self.lock:
-                if message["revision"] != self.revision:
+                if message["revision"] != self.revision or (not stopping and self.leases):
                     return UNAVAILABLE
                 self.paused = True
+                self.pool.cancel(self)
+                self.revoke_viewers()
                 self.controlled = False
                 self.revision = revision
-                # All work on this peer is synchronous with the per-Bot lock.
-                # No input helper or observation may survive its release.
+                # The lock drains this peer's input and observation helpers.
+                # A work lease needs independent confirmation from its owner.
                 if not self.desktop or self.desktop.input_unsettled:
                     return UNAVAILABLE
                 await self.desktop.display("drain")
                 if any(s.returncode is not None for s in self.desktop.services):
                     await self.close("lost")
+                    return UNAVAILABLE
+                if self.leases:
                     return UNAVAILABLE
                 if stopping:
                     self.controlled = True
@@ -209,11 +236,12 @@ class Screen:
                 return self.status()
         finally:
             self.fencing = False
+            self.pool.released(self)
 
     async def dispatch(self, message, reader):
         op = message["op"]
         if op == "probe":
-            return self.status(application=True)
+            return self.status()
         if self.fencing or message.get("revision") != self.revision:
             return UNAVAILABLE
         if op in ("stop", "resume"):
@@ -229,34 +257,60 @@ class Screen:
                     return UNAVAILABLE
                 await self.desktop.display("input", text.encode())
                 return dict(status="delivered", revision=self.revision)
+            if op == "release":
+                lease = str(uuid.UUID(message["lease"]))
+                if self.leases.pop(lease, None):
+                    self.pool.released(self)
+                return self.status()
+            if op == "cancel":
+                if not self.pool.cancel(self):
+                    return UNAVAILABLE
+                self.revision = str(uuid.uuid4())
+                return self.status()
             if self.paused:
                 # After loss, an explicit open may restore the human's target.
                 # It never clears a pause or grants input on its own.
-                if op == "open" and not self.desktop:
+                if op == "open" and not self.desktop and await self.pool.reserve(self):
                     await self.open()
                 return self.status()
+            if op == "retain":
+                lease = str(uuid.UUID(message["lease"]))
+                kind = message.get("kind")
+                if not self.desktop or kind not in ("viewer", "work") or self.leases.get(lease, kind) != kind:
+                    return UNAVAILABLE
+                self.leases[lease] = kind
+                self.pool.protect(self)
+                return self.status()
             if op == "close":
+                if self.leases:
+                    return UNAVAILABLE
                 await self.close("idle")
                 return self.status()
             application = op in ('controls', 'type_text', 'click', 'screenshot')
             if (not application and op not in ('open', 'windows')) or (op != 'open' and self.state == 'lost'):
                 return UNAVAILABLE
             if not self.desktop:
+                if not await self.pool.reserve(self):
+                    return UNAVAILABLE if self.fencing else self.status()
                 await self.open()
-            if application and not self.fencing:
-                if self.desktop.input_unsettled:
-                    return UNAVAILABLE
-                result = await self.desktop.application(message, reader, lambda: self.fencing)
-                if self.fencing or result == UNAVAILABLE:
-                    return UNAVAILABLE
-                return self.status(**result)
-            if op == "windows" and not self.fencing:
-                titles = await self.desktop.display("windows")
-                return UNAVAILABLE if self.fencing else self.status(windows=titles)
-            return UNAVAILABLE if self.fencing else self.status()
+            try:
+                if application and not self.fencing:
+                    if self.desktop.input_unsettled:
+                        return UNAVAILABLE
+                    result = await self.desktop.application(message, reader, lambda: self.fencing)
+                    if self.fencing or result == UNAVAILABLE:
+                        return UNAVAILABLE
+                    return self.status(**result)
+                if op == "windows" and not self.fencing:
+                    titles = await self.desktop.display("windows")
+                    return UNAVAILABLE if self.fencing else self.status(windows=titles)
+                return UNAVAILABLE if self.fencing else self.status()
+            finally:
+                self.pool.activity(self)
 
 
-async def serve(listener):
+async def serve(listener, *, clock=None):
+    pool = ScreenPool(clock or asyncio.get_running_loop())
     screens = {}
 
     async def handle(reader, writer):
@@ -267,7 +321,7 @@ async def serve(listener):
             if message["version"] != 1 or not isinstance(message["op"], str):
                 return
             if bot not in screens:
-                screens[bot] = Screen()
+                screens[bot] = Screen(pool)
             try:
                 reply = await screens[bot].dispatch(message, reader)
             except (OSError, ValueError):
