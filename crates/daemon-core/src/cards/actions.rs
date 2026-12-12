@@ -100,11 +100,15 @@ fn resolve_context(value: &Value, data: DataScope<'_>) -> Result<Value, &'static
     Ok(match value {
         Value::Object(fields) => {
             if let Some(path) = fields.get("@path") {
-                return path
+                let value = path
                     .as_str()
                     .and_then(|path| data.pointer(path))
-                    .cloned()
-                    .ok_or("Action context binding is missing from the data model.");
+                    .ok_or("Action context binding is missing from the data model.")?;
+                // Compare identity so a template's current record remains valid.
+                if std::ptr::eq(value, data.root) {
+                    return Err("Action context cannot include the entire data model.");
+                }
+                return Ok(value.clone());
             }
             if fields.contains_key("@call") {
                 return Err("Action context accepts literals and data bindings.");
