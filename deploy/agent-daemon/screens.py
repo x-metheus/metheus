@@ -323,6 +323,7 @@ class Screen:
         self.desktop = None
         self.state = "idle"
         self.leases = {}
+        self.help_writers = {}
         self.web_work = set()
         self.upload_reads = set()
         self.application_lock = asyncio.Lock()
@@ -462,13 +463,19 @@ class Screen:
         return not self.cleanup_uncertain
 
     async def revoke_viewers(self):
+        for writer in self.help_writers.values():
+            writer.close()
+        self.help_writers.clear()
         self.leases = {key: kind for key, kind in self.leases.items() if kind == "work"}
         if self.desktop:
             await self.desktop.stop_capture()
 
     async def release(self, lease):
-        if self.leases.pop(lease, None):
-            if self.desktop and "viewer" not in self.leases.values():
+        kind = self.leases.pop(lease, None)
+        if kind:
+            if writer := self.help_writers.pop(lease, None):
+                writer.close()
+            if kind == 'viewer' and self.desktop and "viewer" not in self.leases.values():
                 await self.desktop.stop_capture()
             self.pool.released(self)
 
@@ -778,9 +785,11 @@ class Screen:
             if op == "retain":
                 lease = str(uuid.UUID(message["lease"]))
                 kind = message.get("kind")
-                if not self.desktop or kind not in ("viewer", "work") or self.leases.get(lease, kind) != kind:
+                if not self.desktop or kind not in ("viewer", "work", "help") or self.leases.get(lease, kind) != kind:
                     return UNAVAILABLE
-                if message.get("stream") and (kind != "viewer" or lease in self.leases):
+                if kind == 'help' and message.get('stream') is not True:
+                    return UNAVAILABLE
+                if message.get("stream") and (kind == "work" or lease in self.leases):
                     return UNAVAILABLE
                 self.leases[lease] = kind
                 self.pool.protect(self)
@@ -820,6 +829,14 @@ async def watch_screen(screen, message, reader, writer):
         writer.write(json.dumps(dict(reply, version=1, bot=message["bot"])).encode() + b"\n")
         return
     try:
+        if message['kind'] == 'help':
+            # A help request pins this revision without any frame traffic.
+            # Stop and desktop loss close the peer even if the caller is idle.
+            screen.help_writers[lease] = writer
+            writer.write(json.dumps(dict(reply, version=1, bot=message['bot'])).encode() + b'\n')
+            await writer.drain()
+            await reader.read(1)
+            return
         while True:
             async with asyncio.timeout(5):
                 writer.write(json.dumps(dict(reply, version=1, bot=message["bot"])).encode() + b"\n")
@@ -829,7 +846,7 @@ async def watch_screen(screen, message, reader, writer):
             reply = await screen.dispatch(frame, reader)
     finally:
         async with screen.lock:
-            if screen.leases.get(lease) == "viewer":
+            if screen.leases.get(lease) == message['kind']:
                 await screen.release(lease)
 
 

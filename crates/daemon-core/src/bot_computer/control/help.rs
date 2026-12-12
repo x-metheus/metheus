@@ -1,5 +1,5 @@
-//! Waiting for a person owns no viewer, control connection or screen lease.
-use super::{BotComputer, ControlError, Controls, ScreenState, Status};
+//! Waiting for a person retains the active screen without watching or controlling it.
+use super::{BotComputer, ControlError, Controls, Status};
 use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -64,9 +64,10 @@ impl BotComputer {
         let Some(store) = &controls.store else {
             return HelpStatus::Stale;
         };
-        if self.screen_state(bot).await != Ok((revision, Some(ScreenState::Active))) {
+        let Some(lost) = self.retain_help(bot, revision).await else {
             return HelpStatus::Stale;
-        }
+        };
+        tokio::pin!(lost);
         let id = Uuid::new_v4();
         let (answer, receive) = oneshot::channel();
         let admitted = controls.screen(bot, |screen| {
@@ -103,7 +104,14 @@ impl BotComputer {
         {
             return HelpStatus::Stale;
         }
-        match receive.await {
+        let decision = tokio::select! {
+            biased;
+            // Takeover invalidates the lease itself. Honor an already accepted
+            // decision even when the executor closes the socket in the same poll.
+            decision = receive => decision,
+            () = &mut lost => return HelpStatus::Stale,
+        };
+        match decision {
             Ok(Decision::Takeover) => {
                 waiting.help.status = HelpStatus::WaitingForHandback;
                 let _ = store.computer_help(bot, waiting.help.clone()).await;

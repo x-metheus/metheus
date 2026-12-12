@@ -81,6 +81,7 @@ impl Request {
 struct Executor {
     screens: Screens,
     incoming: mpsc::Receiver<Request>,
+    help_leases: mpsc::Receiver<UnixStream>,
     submissions: Arc<Mutex<Vec<Value>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -95,6 +96,7 @@ impl Executor {
     fn start(path: &Path) -> Self {
         let listener = UnixListener::bind(path).unwrap();
         let (tx, incoming) = mpsc::channel(32);
+        let (leases, help_leases) = mpsc::channel(8);
         let registry = Screens::default();
         let screens = registry.clone();
         let submissions = Arc::new(Mutex::new(Vec::new()));
@@ -119,7 +121,19 @@ impl Executor {
                     .entry(bot)
                     .or_insert_with(|| json!({"status":"available","revision":Uuid::new_v4(),"screen":"active"}))
                     .clone();
-                if request.0["op"] == "probe" {
+                if request.0["op"] == "retain" && request.0["kind"] == "help" {
+                    assert_eq!(request.0["stream"], true);
+                    assert_eq!(request.0["revision"], current["revision"]);
+                    let mut reply = current;
+                    reply["version"] = json!(1);
+                    reply["bot"] = request.0["bot"].clone();
+                    let mut socket = request.1;
+                    socket
+                        .write_all(format!("{reply}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    leases.send(socket).await.unwrap();
+                } else if request.0["op"] == "probe" {
                     let mut capabilities = current;
                     capabilities["application"] = json!(true);
                     capabilities["browser_actions"] = json!(true);
@@ -137,6 +151,7 @@ impl Executor {
             screens: registry,
             submissions,
             incoming,
+            help_leases,
             task,
         }
     }

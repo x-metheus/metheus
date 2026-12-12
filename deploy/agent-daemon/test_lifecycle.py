@@ -446,6 +446,34 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
             stop = await self.request(bot, 'unserve', fresh, port=18082)
             self.assertEqual(stop['result']['exit_code'], 0)
 
+    async def test_help_holds_only_the_original_screen_until_disconnect_or_stop(self):
+        await self.start(limit=1)
+        a, b = identifier(), identifier()
+        revision = await self.open(a)
+        for bot in (a, b):
+            reader, writer = await asyncio.open_unix_connection(self.path)
+            self.addCleanup(writer.close)
+            lease = identifier()
+            message = dict(version=1, bot=bot, op='retain', kind='help', stream=True,
+                           lease=lease, revision=revision)
+            writer.write(json.dumps(message).encode() + b'\n')
+            await writer.drain()
+            self.assertEqual(json.loads(await reader.readline())['status'], 'available')
+            self.assertNotIn('jpeg', await self.request(bot, 'frame', revision, lease=lease))
+            if bot == a:
+                rb = (await self.request(b))['revision']
+                self.assertEqual((await self.request(b, 'open', rb))['screen'], 'queued')
+                self.clock.advance(3600)
+                self.assertEqual((await self.request(a))['screen'], 'active')
+                writer.close()
+                await writer.wait_closed()
+                revision = (await self.wait_screen(b, 'active'))['revision']
+                self.assertEqual((await self.request(a))['screen'], 'idle')
+            else:
+                stopped = await self.request(b, 'stop', revision, next_revision=identifier())
+                self.assertEqual(stopped['status'], 'stopped')
+                self.assertEqual(await asyncio.wait_for(reader.read(1), 1), b'')
+
     async def test_retained_activity(self):
         await self.start(idle_seconds=12)
         bot = identifier()
