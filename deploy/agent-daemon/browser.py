@@ -283,6 +283,7 @@ class Page:
         self.download = None
         self.selection = None
         self.identity = None
+        self.navigation_stamp = None
         self.action_world = None
         self.identity_probe = None
         self.loader = None
@@ -386,7 +387,7 @@ class Page:
         elif method == 'Page.domContentEventFired':
             self.ready.set()
         elif method == 'Page.frameNavigated' and 'parentId' not in params['frame']:
-            self.selection = self.identity = None
+            self.selection = self.identity = self.navigation_stamp = None
             self.ready.clear()
             self.loader = params['frame']['loaderId']
             self.url = params['frame']['url']
