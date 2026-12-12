@@ -191,7 +191,7 @@ async fn credential_requests_sync_across_paired_clients() {
     let _reply = owning_chat.send("Set up a credential for reports.").await;
     let mut input = login();
     input["allowed_hosts"] = json!(["https://API.example.test:443"]);
-    input["fields"] = json!([{"name":"username", "label":"Email", "secret":true}]);
+    input["fields"] = json!([{"name":"username", "label":"Username", "secret":true}]);
     provider
         .next()
         .await
@@ -207,8 +207,8 @@ async fn credential_requests_sync_across_paired_clients() {
             "url":"https://accounts.example.test/setup", "suggestedName":"Reports",
             "allowedHosts":["api.example.test"],
             "fields":[
-                {"name":"username", "label":"Email", "secret":false},
-                {"name":"password", "label":"Password", "secret":true}
+                {"name":"username", "label":"Username", "secret":false},
+                {"name":"password", "secret":true}
             ]
         })
     );
@@ -280,6 +280,14 @@ async fn credential_requests_sync_across_paired_clients() {
         .iter()
         .find(|field| field["name"] == "username")
         .unwrap();
+    assert_eq!(username["label"], "Username");
+    let password = entries[0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "password")
+        .unwrap();
+    assert!(password.get("label").is_none());
     assert_eq!(
         username["value"],
         if first_won {

@@ -66,7 +66,8 @@ pub struct ResolvedCredential {
 #[derive(Serialize)]
 struct BotField<'a> {
     name: &'a str,
-    label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
     secret: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<&'a str>,
@@ -114,7 +115,7 @@ impl Credential {
                 .iter()
                 .map(|field| BotField {
                     name: &field.name,
-                    label: &field.label,
+                    label: field.label.as_deref(),
                     secret: field.secret,
                     value: field.value.as_deref(),
                 })

@@ -31,7 +31,7 @@ pub(in crate::store) fn encrypt_legacy_values(
         "CREATE TABLE vault_fields_encrypted (
             handle TEXT NOT NULL REFERENCES vault_credentials(handle) ON DELETE CASCADE,
             name TEXT NOT NULL,
-            label TEXT NOT NULL,
+            label TEXT,
             secret INTEGER NOT NULL,
             public_value TEXT,
             secret_ciphertext BLOB,

@@ -66,7 +66,7 @@ export type VaultCredentialUpdate = Pick<VaultCredential,
 > & {
   kind?: VaultCredentialKind;
   revision?: number;
-  fields: { name: string; label: string; value: string | null }[];
+  fields: { name: string; label?: string; value: string | null }[];
 };
 
 export { DaemonError } from "./daemonIpc.ts";
