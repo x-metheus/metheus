@@ -12,7 +12,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{
-    CARD_COMPONENTS, CATALOG, Catalog, ComponentReference, property_reference, unknown_component,
+    CARD_COMPONENTS, CATALOG, Catalog, ComponentReference, SHOW_CARD, property_reference,
+    unknown_component,
 };
 
 // A name is shareable only if its entire dependency graph agrees. For example,
@@ -217,8 +218,12 @@ pub(super) fn reuse_visible_definitions(
 }
 
 fn is_lookup(part: &UserContent) -> bool {
-    part.as_tool_result()
-        .is_some_and(|result| result.name.as_str() == CARD_COMPONENTS && !result.is_error)
+    part.as_tool_result().is_some_and(|result| {
+        matches!(
+            (result.name.as_str(), result.is_error),
+            (CARD_COMPONENTS, false) | (SHOW_CARD, true)
+        )
+    })
 }
 
 fn omit_seen(value: &mut Value, seen: &mut HashSet<(&'static str, String)>) -> bool {
@@ -239,7 +244,7 @@ fn omit_seen(value: &mut Value, seen: &mut HashSet<(&'static str, String)>) -> b
     if reused {
         schema.insert(
             "reuse".into(),
-            json!("See earlier card_components results for omitted definitions."),
+            json!("See earlier tool results for omitted definitions."),
         );
     }
     reused

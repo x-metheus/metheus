@@ -7,7 +7,7 @@ use rig_harness::prelude::*;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{ComponentInput, ShowCard, StagedReply, SurfaceUpdate, stage, tool_outcome};
+use super::{ComponentInput, ComponentReference, ShowCard, StagedReply, SurfaceUpdate, stage};
 
 pub(super) struct Refresh {
     id: Uuid,
@@ -110,7 +110,11 @@ impl SurfaceUpdate {
 }
 
 impl Refresh {
-    fn apply(mut self, staged: Option<&CardPart>) -> Result<(CardPart, usize), String> {
+    fn apply(
+        mut self,
+        staged: Option<&CardPart>,
+        references: &mut ComponentReference,
+    ) -> Result<(CardPart, usize), String> {
         let revision = self
             .revision
             .checked_add(1)
@@ -154,7 +158,7 @@ impl Refresh {
             .as_object()
             .ok_or("Invalid Bot Card data.")?
             .clone();
-        self.input.build(self.id, revision)
+        self.input.build(self.id, revision, references)
     }
 }
 
@@ -195,11 +199,12 @@ pub(super) fn stage_refresh(
         {
             return;
         }
-        let outcome = tool_outcome(result.and_then(|change| {
+        let mut references = ComponentReference::default();
+        let result = result.and_then(|change| {
             let staged = StagedReply::update(world, agent, index, change.id);
-            let card = change.apply(staged)?;
+            let card = change.apply(staged, &mut references)?;
             stage(world, turn, agent, index, card)
-        }));
-        world.entity_mut(call).insert(outcome);
+        });
+        world.entity_mut(call).insert(references.outcome(result));
     });
 }
