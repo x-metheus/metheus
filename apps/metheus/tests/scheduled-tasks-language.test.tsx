@@ -145,18 +145,33 @@ test("watching shows changing read-only frames, scales, reconnects and closes wi
       await send("/9j/Qg==");
       expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qg==");
       await click("Fit to window");
+      await act(async () => frames.enqueue(new TextEncoder().encode("event: unchanged\ndata: {}\n\n")));
+      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qg==");
       await act(async () => frames.close());
       expect(image()).toBeNull();
       await click("Reconnect");
       await send("/9j/Qw==");
       expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qw==");
+      await act(async () => {
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new browser.Event("visibilitychange"));
+      });
+      expect(image()).toBeNull();
+      expect(fetcher.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
+      await act(async () => {
+        Object.defineProperty(document, "hidden", { value: false });
+        document.dispatchEvent(new browser.Event("visibilitychange"));
+      });
+      expect(image()).toBeNull();
+      await send("/9j/RA==");
+      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/RA==");
       await click("日本語");
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain("読み取り専用");
       await click("ビューアーを閉じる");
       expect(document.querySelector("img")).toBeNull();
       const streams = fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"));
-      expect(streams.map(([url]) => url)).toEqual(Array(2).fill(`${baseUrl}/bots/${botId}/computer/watch`));
-      expect(streams[1]![1]?.signal?.aborted).toBe(true);
+      expect(streams.map(([url]) => url)).toEqual(Array(3).fill(`${baseUrl}/bots/${botId}/computer/watch`));
+      expect(streams[2]![1]?.signal?.aborted).toBe(true);
     }, undefined, "en", 10);
   } finally {
     fetcher.mockRestore();

@@ -240,7 +240,11 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
 
     // Bound the entire exchange, including connect and partial or unterminated responses.
     // Desktop startup has its own five-second deadline. Keep short observations bounded.
-    let seconds = if request["op"] == "open" { 6 } else { 1 };
+    let seconds = match request["op"].as_str() {
+        Some("open") => 6,
+        Some("thumbnail") => 2,
+        _ => 1,
+    };
     tokio::time::timeout(Duration::from_secs(seconds), async {
         let mut stream = UnixStream::connect(socket).await.ok()?;
         stream

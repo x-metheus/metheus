@@ -198,6 +198,7 @@ assert pixel[int(sys.argv[1])] > 220 and sum(pixel) < 300, pixel
                     frames = []
                     size = 0
                     first = None
+                    first_bytes = 0
                     while len(frames) < 12:
                         line = events.readline()
                         assert line and time.monotonic() - started < 20, "Live stream stalled"
@@ -206,12 +207,13 @@ assert pixel[int(sys.argv[1])] > 220 and sum(pixel) < 300, pixel
                             data = json.loads(line[6:])
                             if "jpeg" in data:
                                 frames.append(data["jpeg"])
-                                first = first or time.monotonic()
+                                if first is None:
+                                    first, first_bytes = time.monotonic(), size
                     duration = time.monotonic() - first
                     assert len(set(frames)) >= 3, "Task did not visibly progress"
                     print(f"Live channel {channel}: first frame {(first - started)*1000:.0f} ms, "
                           f"{len(frames)} frames, {size} SSE bytes, {11/duration:.2f} fps, "
-                          f"{size*11/(12*duration*1024):.1f} KiB/s")
+                          f"{(size-first_bytes)/(duration*1024):.1f} KiB/s")
                     return frames
 
                 frames = paired_watch(bot, sample)
