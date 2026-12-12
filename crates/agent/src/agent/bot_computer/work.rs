@@ -25,6 +25,10 @@ const SHELL: &str = "bot_computer_shell";
 const REJECTED: &str = "Bot Computer operation denied or approval expired. Do not change targets.";
 const FAILED: &str = "Bot Computer operation failed or its result could not be verified. Check for effects before retrying. Do not change targets.";
 
+pub(super) fn changes_state(name: &str) -> bool {
+    matches!(name, WRITE | EDIT | SHELL)
+}
+
 pub(in crate::agent) fn operation(name: &str) -> Option<&'static str> {
     match name {
         SHELL => Some(rig_tools::Shell::NAME),

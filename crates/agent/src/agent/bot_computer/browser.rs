@@ -21,8 +21,12 @@ const UPLOAD: &str = "bot_computer_browser_upload";
 const UNKNOWN: &str = "Browser effect uncertain. Inspect the page and verify the account and previous effects. Ask before repeating a submission. Do not change targets.";
 const DENIED: &str = "Browser operation denied or approval expired. Do not change targets.";
 
+pub(super) fn changes_state(name: &str) -> bool {
+    matches!(name, OPEN | CLICK | FILL | UPLOAD | DOWNLOAD)
+}
+
 pub(in crate::agent) fn sends(name: &str) -> bool {
-    matches!(name, OPEN | CLICK | FILL | UPLOAD | DOWNLOAD | READ)
+    name == READ || changes_state(name)
 }
 
 pub(in crate::agent) fn contains(name: &str) -> bool {

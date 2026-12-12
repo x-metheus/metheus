@@ -67,6 +67,13 @@ async fn handback_protects_completed_uploads_even_with_new_handles_in_the_same_t
     call.tools(&[("stale", UPLOAD, args())]).await;
     let call = provider.next().await;
     assert!(call.last_message().to_string().contains("interrupted"));
+    assert!(call.body.to_string().contains("completed before Takeover"));
+    assert!(!call.chat_messages().iter().any(|message| {
+        message["role"] == "tool"
+            && message["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("verified"))
+    }));
     load_native(&mut provider, call, UPLOAD)
         .await
         .tools(&[("again", UPLOAD, args())])

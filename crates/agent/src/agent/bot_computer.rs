@@ -100,7 +100,20 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
 
 const UNAVAILABLE: &str =
     "Bot Computer unavailable or session changed. Do not retry on another computer.";
-const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. Inspect current state and check previous effects before continuing. For an uncertain submission, ask before repeating. Do not retry on another computer.";
+const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. After handback, list pages again and inspect the current page or application. Verify the original destination, account, permissions, approvals and receipts. Skip completed steps, including the user's work. For an uncertain submission, ask before repeating. Do not retry on another computer.";
+
+// Only successful calls enter Observations. Keep the fact of delivery without
+// replaying old screen data or implying that a site accepted a submission.
+fn redacted_result(name: &str) -> &'static str {
+    if browser::changes_state(name)
+        || work::changes_state(name)
+        || matches!(name, CLICK | TYPE_TEXT)
+    {
+        "This tool action completed before Takeover. Do not repeat it. Inspect the current page or application and verify the account, destination and business receipt before continuing. Ask before repeating any uncertain submission."
+    } else {
+        INTERRUPTED
+    }
+}
 const DENIED: &str = "Bot Computer observation refused. Do not retry on another computer.";
 
 #[derive(SystemParam)]
@@ -300,7 +313,9 @@ fn protect_results(
                     if expired(part)
                         && let UserContent::ToolResult(result) = part
                     {
-                        result.content = vec![ToolResultContent::text(INTERRUPTED)];
+                        result.content = vec![ToolResultContent::text(redacted_result(
+                            result.name.as_str(),
+                        ))];
                     }
                 }
             }
