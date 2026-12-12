@@ -551,10 +551,10 @@ mod tests {
         let store = Store::open(file.path())?;
         let bot = store.create_bot("Test".into()).await?.id;
         let version = crate::cards::catalog_version();
-        let card = |version, component| {
-            let id = Uuid::new_v4();
+        let card = |id: Uuid, version, component| {
             json!([{
                 "kind": "bot_card", "id": id, "summary": "Fixture",
+                "responses": [{"componentId": "root", "groupId": "confirm", "blocking": true, "lifetime": "single_use"}],
                 "catalogVersion": version, "revision": 1, "messages": [
                     {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
                     {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
@@ -567,20 +567,30 @@ mod tests {
             .to_string()
         };
         let cases = [
-            ("Unknown card shape", "[{\"kind\":\"unknown\"}]".to_owned()),
-            ("Old response component", card(0, "OldButton")),
-            ("Newer catalog", card(version + 1, "Button")),
-            ("Current catalog", card(version, "Button")),
+            ("Unknown card shape", None),
+            ("Old response component", Some((0, "OldButton"))),
+            ("Newer catalog", Some((version + 1, "Button"))),
+            ("Current catalog", Some((version, "Button"))),
         ];
         store
             .run(move |db| {
                 let tx = db.connection.transaction()?;
-                for (text, cards) in cases {
+                for (text, definition) in cases {
+                    let card_id = Uuid::new_v4();
+                    let cards = match definition {
+                        Some((version, component)) => card(card_id, version, component),
+                        None => json!([{"kind": "unknown"}]).to_string(),
+                    };
                     let id = super::super::insert_message(&tx, bot, Role::Assistant, text)?;
                     super::insert_message(&tx, bot, id, false)?;
                     tx.execute(
-                        "INSERT INTO message_cards VALUES (?1, ?2)",
+                        "INSERT INTO message_cards (message_id, cards) VALUES (?1, ?2)",
                         params![id, cards],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO card_requests (message_id, card_id, group_id, blocking, repeatable)
+                         VALUES (?1, ?2, 'confirm', 1, 0)",
+                        params![id, card_id.as_bytes()],
                     )?;
                 }
                 tx.commit()?;
@@ -595,10 +605,15 @@ mod tests {
         assert_eq!(items.len(), 4);
         assert_eq!(items[0]["message"]["text"], "Unknown card shape");
         assert!(items[0]["message"].get("cards").is_none());
+        assert!(items[0].get("cardStates").is_none());
         for item in &items[..3] {
             assert_eq!(item["settled"], true, "{}", item["message"]["text"]);
         }
+        for item in &items[1..3] {
+            assert_eq!(item["cardStates"][0]["outcome"], "skipped");
+        }
         assert_eq!(items[3]["settled"], false);
+        assert_eq!(items[3]["cardStates"][0]["outcome"], "pending");
         Ok(())
     }
 
