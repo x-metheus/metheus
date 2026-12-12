@@ -23,6 +23,8 @@ COPY deploy/agent-daemon/serve.py /usr/local/lib/metheus/serve.py
 COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/
 COPY deploy/agent-daemon/pair-device /usr/local/bin/
 USER metheus
-ENV HOME=/home/daemon TMPDIR=/home/daemon/tmp
+ENV HOME=/home/daemon TMPDIR=/home/daemon/tmp \
+    METHEUS_BOT_COMPUTER=official \
+    METHEUS_BOT_COMPUTER_SOCKET=/home/daemon/bot-computer.sock
 EXPOSE 8443
 ENTRYPOINT ["python3", "-I", "/usr/local/lib/metheus/serve.py"]

@@ -89,14 +89,14 @@ def exercise(image, replacement, directory):
             "-p", "127.0.0.1::8443", "-v", f"{mount}:/home/daemon/tls:ro",
             "-e", "OPENAI_BASE_URL=http://127.0.0.1:5800/v1"]
 
-    def request(path, status=200, *, method="GET", body=None, token=None):
+    def request(path, status=200, *, method="GET", body=None, token=None, protocol=None):
         port = int(docker("port", name, "8443/tcp").split(":")[-1])
         conn = http.client.HTTPSConnection("127.0.0.1", port, context=tls, timeout=10)
         try:
             headers = {"Content-Type": "application/json"}
             if token:
                 headers["Authorization"] = "Bearer " + token
-                headers["X-Metheus-Protocol-Version"] = str(health["protocolVersion"])
+                headers["X-Metheus-Protocol-Version"] = str(protocol or health["protocolVersion"])
             conn.request(method, path, json.dumps(body) if body else None, headers)
             response = conn.getresponse()
             assert response.status == status, (path, response.status)
@@ -117,15 +117,22 @@ def exercise(image, replacement, directory):
                     raise
                 time.sleep(0.2)
 
+    def verify_health(health):
+        assert set(health) == {"service", "instanceId", "protocolVersion"}
+        assert health["service"] == "metheus-agent-daemon"
+        assert str(uuid.UUID(health["instanceId"])) == health["instanceId"]
+        assert health["protocolVersion"] >= 9
+
     try:
         docker("run", "--pull=never", "-d", *args, image)
         health = ready()
-        assert health == {"service": "metheus-agent-daemon", "instanceId": str(uuid.UUID(health["instanceId"])),
-                          "protocolVersion": 9}
+        verify_health(health)
         assert request("/bots", 401)["code"] == "device_pairing_required"
         print("Verified HTTPS, health and required authentication")
-        for path in ("/api/pairing/codes", "/api/devices/paired", "/internal/shutdown",
-                     "/api/credential-vault/clear-secret-values", "/update/install", "/json/version"):
+        for path in ("/api/devices/paired", "/json/version"):
+            request(path, 404)
+        for path in ("/api/pairing/codes", "/internal/shutdown", "/update/install",
+                     "/api/credential-vault/clear-secret-values"):
             request(path, 404, method="POST")
         code = docker("exec", name, "pair-device", "Fixture desktop")
         exchange = "/api/pairing/exchange"
@@ -145,6 +152,7 @@ def exercise(image, replacement, directory):
         events = request(path + "/messages", method="POST", body={"text": "Hello fixture"}, token=token)
         assert provider.wait(timeout=10) == 0
         assert "event: fragment" in events and "event: committed" in events
+
         def verify_conversation():
             items = request(path, token=token)["items"]
             assert [item["message"]["text"] for item in items if item["kind"] == "message"] == [
@@ -171,8 +179,14 @@ def exercise(image, replacement, directory):
         assert duplicate.returncode != 0 and "daemon_already_running" in duplicate.stderr
 
         def verify_restored():
-            assert ready() == health
+            current = ready()
+            verify_health(current)
+            assert current["instanceId"] == health["instanceId"]
             verify_conversation()
+            if current["protocolVersion"] >= 10:
+                assert request(path + "/capabilities", token=token, protocol=10) == {
+                    "botComputer": "temporarily_unavailable",
+                }
             assert request(vault, token=token) == [saved]
             assert docker("exec", name, "sha256sum", key_path) == fingerprint
 
@@ -189,5 +203,9 @@ def exercise(image, replacement, directory):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3) or not __debug__:
+        sys.exit("Usage: python3 test.py IMAGE [REPLACEMENT]")
+    for image in sys.argv[1:]:
+        docker("image", "inspect", "-f", "{{.Id}}", image)
     with tempfile.TemporaryDirectory(prefix="metheus394-") as tmp:
         exercise(sys.argv[1], sys.argv[-1], pathlib.Path(tmp))

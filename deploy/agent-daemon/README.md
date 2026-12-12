@@ -65,6 +65,8 @@ In desktop Settings, configure a model provider. Open a Bot, send a message and 
 | `metheus` | The daemon and TLS frontend run as UID 12000. Keep `/home/daemon` private and do not delegate this identity to a desktop process. |
 | `desktop` | UID 12001 owns `/home/desktop`. Use a clean environment with that home and its own temporary directory. This account has no sudo or daemon credentials. |
 
+The image declares `METHEUS_BOT_COMPUTER=official` and reserves `METHEUS_BOT_COMPUTER_SOCKET=/home/daemon/bot-computer.sock` for the [private executor protocol](../../crates/daemon-core/src/bot_computer.rs). The declaration only enables probing. Without a responding executor, paired clients on protocol 10 or newer see `temporarily_unavailable` on `GET /bots/{bot}/capabilities`. Chat remains usable. Keep the socket outside persistent storage and inaccessible to `desktop`.
+
 Start with empty named volumes so Docker copies the image's initial permissions and configuration. Keep `self_update = false`, the default listener port and the default Linux Vault key location. Do not pass secrets in Docker environment variables or command arguments. Keep Agent Workspace host tools off unless you explicitly trust commands with daemon-account access. Loopback is shared within the container. Future control services must authenticate callers or use private Unix sockets. Do not publish management, display or browser debugging ports.
 
 ## Restart, replace and recover
