@@ -37,6 +37,8 @@ class Paired(Client):
             state['bot'] = '/bots/' + self.request('/bots', dict(name='Restore'), status=201)['id']
             state['entry'] = self.request(VAULT, dict(kind='api_token', name='Offline fixture', allowedHosts=[BASE],
                 fields=[dict(name='token', value=state['secret']), dict(name='header_name', value='X-Private-Token')]), status=201)
+        active = self.request('/settings')['active']
+        assert active['provider'] == 'openai' and active['model'] == 'gpt-4.1-mini'
         self.bot = state['bot']
         assert self.request(self.bot)['bot']['name'] == 'Restore'
 
@@ -64,6 +66,7 @@ def check_vault(cert, state, code, phase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with client.request(client.bot + '/messages', dict(text='Check the fixture with http_request.'), stream=True) as reply:
             request, response = model()
+            assert request['model'] == 'gpt-4.1-mini'
             if 'http_request' not in [t['function']['name'] for t in request['tools']]:
                 response.put([('tool_search', dict(query='http_request', source='builtin'))])
                 request, response = model()

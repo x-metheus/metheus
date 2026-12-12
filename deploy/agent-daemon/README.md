@@ -200,7 +200,15 @@ Record the previous image ID, the three actual volume names, TLS location, image
 
 ```sh
 previous=$(docker inspect --format '{{.Image}}' metheus)
-docker inspect --format '{{range .Mounts}}{{println .Name .Destination}}{{end}}' metheus
+home_volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/daemon/.metheus"}}{{.Name}}{{end}}{{end}}' metheus)
+vault_volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/daemon/.config/metheus"}}{{.Name}}{{end}}{{end}}' metheus)
+desktop_volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/desktop"}}{{.Name}}{{end}}{{end}}' metheus)
+docker volume inspect "${home_volume:?}" "${vault_volume:?}" "${desktop_volume:?}" --format '{{.Name}}'
+```
+
+Verify the three names against the current deployment, especially after a rollback. Stop here if any lookup fails. Keep the variables in the same shell for the replacement.
+
+```sh
 next="metheus-agent-daemon:$(git rev-parse --short HEAD)"
 docker build -f deploy/agent-daemon/Dockerfile -t "$next" .
 docker stop -t 30 metheus
@@ -210,8 +218,9 @@ docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' metheus
 Confirm shutdown and investigate a forced termination. With the service stopped, take and verify all three encrypted backups as one recovery point. Include hidden files, extended attributes, symlinks and journal sidecars. Test restoration to isolated storage with no network access. Retain the certificate and key separately. Continue only after recording the backup identifiers and verifying access to the old image.
 
 ```sh
-docker rm metheus
-start_metheus "$next"
+docker volume inspect "${home_volume:?}" "${vault_volume:?}" "${desktop_volume:?}" >/dev/null &&
+  docker rm metheus &&
+  start_metheus "$next" "${home_volume:?}" "${vault_volume:?}" "${desktop_volume:?}"
 curl --fail https://daemon.example.net:8443/health
 ```
 
