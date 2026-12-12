@@ -5,7 +5,7 @@ use super::super::{effect_owners::EffectOwners, staged_reply::ReplyAccess};
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use metheus_daemon_core::{
-    approvals::authorize_repeat,
+    approvals::{ApprovalDisplay, authorize_repeat},
     attachments::{Input, Stored, Submission},
     bot_computer::work::{Edit, File, Output, Shell, Work, Write},
     store::recovery::{
@@ -86,7 +86,7 @@ pub(super) fn install(app: &mut App) {
 
 trait Operation: Clone + Send + Sync + 'static {
     const NAME: &'static str;
-    fn prepare(self) -> Option<(Work, String)>;
+    fn prepare(self) -> Option<Prepared>;
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -95,47 +95,63 @@ struct Attachment {
     path: String,
 }
 
+// Retain the existing description for reviewers and older paired clients.
+type Prepared = (Work, String, ApprovalDisplay);
+
 impl Operation for File {
     const NAME: &'static str = READ;
-    fn prepare(self) -> Option<(Work, String)> {
+    fn prepare(self) -> Option<Prepared> {
         workspace_path::validate(&self.path).ok()?;
         let description = format!("Read {:?} on the shared desktop account", self.path);
-        Some((Work::Read(self), description))
+        let display = ApprovalDisplay::Read {
+            path: self.path.clone(),
+        };
+        Some((Work::Read(self), description, display))
     }
 }
 
 impl Operation for Attachment {
     const NAME: &'static str = ATTACH;
-    fn prepare(self) -> Option<(Work, String)> {
+    fn prepare(self) -> Option<Prepared> {
         workspace_path::validate(&self.path).ok()?;
         let description = format!(
             "Send {:?} from the Bot Computer to this Conversation",
             self.path
         );
-        Some((Work::Attach(File { path: self.path }), description))
+        let display = ApprovalDisplay::Attach {
+            path: self.path.clone(),
+        };
+        Some((Work::Attach(File { path: self.path }), description, display))
     }
 }
 
 impl Operation for Write {
     const NAME: &'static str = WRITE;
-    fn prepare(self) -> Option<(Work, String)> {
+    fn prepare(self) -> Option<Prepared> {
         workspace_path::validate(&self.path).ok()?;
         let description = format!(
             "Replace {:?} ({} bytes) on the shared desktop account",
             self.path,
             self.content.len()
         );
-        (self.content.len() <= 65536).then_some((Work::Write(self), description))
+        let display = ApprovalDisplay::Write {
+            path: self.path.clone(),
+            bytes: u32::try_from(self.content.len()).ok()?,
+        };
+        (self.content.len() <= 65536).then_some((Work::Write(self), description, display))
     }
 }
 
 impl Operation for Edit {
     const NAME: &'static str = EDIT;
-    fn prepare(self) -> Option<(Work, String)> {
+    fn prepare(self) -> Option<Prepared> {
         workspace_path::validate(&self.path).ok()?;
         let description = format!("Edit {:?} on the shared desktop account", self.path);
+        let display = ApprovalDisplay::Edit {
+            path: self.path.clone(),
+        };
         (!self.old_text.is_empty() && self.old_text.len() + self.new_text.len() <= 65536)
-            .then_some((Work::Edit(self), description))
+            .then_some((Work::Edit(self), description, display))
     }
 }
 
@@ -163,7 +179,7 @@ fn package_spec(command: &str) -> Option<&str> {
 impl Operation for Shell {
     const NAME: &'static str = SHELL;
 
-    fn prepare(self) -> Option<(Work, String)> {
+    fn prepare(self) -> Option<Prepared> {
         let cwd = self.cwd.as_deref().unwrap_or(".");
         if self.command.trim().is_empty()
             || self.command.len() > 8192
@@ -191,6 +207,11 @@ impl Operation for Shell {
                         "Serve files in {cwd:?} on 127.0.0.1:{port} to the shared desktop account until stopped ({})",
                         self.command
                     ),
+                    ApprovalDisplay::Serve {
+                        cwd: cwd.to_owned(),
+                        port,
+                        command: self.command,
+                    },
                 )),
                 "wsgi" if project_directory(cwd) => Some((
                     Work::Wsgi {
@@ -201,6 +222,11 @@ impl Operation for Shell {
                         "Run wsgi.py in {cwd:?} on 127.0.0.1:{port} for the shared desktop account until stopped ({})",
                         self.command
                     ),
+                    ApprovalDisplay::Wsgi {
+                        cwd: cwd.to_owned(),
+                        port,
+                        command: self.command,
+                    },
                 )),
                 "stop" => Some((
                     Work::Unserve { port },
@@ -208,6 +234,10 @@ impl Operation for Shell {
                         "Stop this Bot's HTTP server on 127.0.0.1:{port} ({})",
                         self.command
                     ),
+                    ApprovalDisplay::Unserve {
+                        port,
+                        command: self.command,
+                    },
                 )),
                 _ => None,
             };
@@ -225,13 +255,21 @@ impl Operation for Shell {
                     package: package.to_owned(),
                 },
                 description,
+                ApprovalDisplay::Install {
+                    cwd: cwd.to_owned(),
+                    command: self.command,
+                },
             ));
         }
         let description = format!(
             "Shared desktop account (may change runtime defaults), cwd {cwd:?}: {:?}",
             self.command
         );
-        Some((Work::Shell(self), description))
+        let display = ApprovalDisplay::Shell {
+            cwd: cwd.to_owned(),
+            command: self.command.clone(),
+        };
+        Some((Work::Shell(self), description, display))
     }
 }
 
@@ -258,7 +296,7 @@ fn called<A: Operation>(
         ));
         return;
     }
-    let Some((work, description)) = called.args.clone().prepare() else {
+    let Some((work, description, display)) = called.args.clone().prepare() else {
         call.insert(Outcome::refused("Invalid Bot Computer operation. Use a specific home-relative path and a bounded command."));
         return;
     };
@@ -270,6 +308,7 @@ fn called<A: Operation>(
         target: "bot_computer".into(),
         tool: A::NAME.into(),
         operation: description,
+        display: Some(display),
         arguments: review_arguments(&work),
     };
     let computer = computer.0.clone();

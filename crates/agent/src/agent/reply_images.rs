@@ -223,6 +223,7 @@ async fn load_images(
     let mut reviewed_revision = None;
     for path in &paths {
         let proposal = Proposal {
+            display: None,
             bot,
             source,
             target: approvals::Target::daemon_host(host),

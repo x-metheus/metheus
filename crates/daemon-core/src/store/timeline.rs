@@ -656,6 +656,7 @@ mod tests {
                         status: Status::Pending,
                         reason: ApprovalReason::Legacy("Ask before writing".to_owned()),
                         resolution: None,
+                        display: None,
                         credential_detail: None,
                         outcome_unknown: None,
                     },

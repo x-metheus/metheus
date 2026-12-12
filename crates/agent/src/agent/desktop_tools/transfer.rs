@@ -2,7 +2,7 @@
 //! the destination call before its own approval and dispatch. A grant belongs
 //! only to that call, never the turn or a subsequent attempt.
 use bevy_tasks::AsyncComputeTaskPool;
-use metheus_daemon_core::approvals::authorize_transfer;
+use metheus_daemon_core::approvals::{TransferLocation, authorize_transfer};
 use rig_core::effect::Answered;
 use rig_core::tool::Tool;
 use rig_harness::prelude::*;
@@ -27,6 +27,14 @@ impl Location {
             Self::Computer => Environment::Computer,
             Self::Workspace => Environment::Workspace,
             Self::Desktop(..) => Environment::Desktop,
+        }
+    }
+
+    fn display(&self) -> TransferLocation {
+        match self {
+            Self::Computer => TransferLocation::Computer,
+            Self::Workspace => TransferLocation::Workspace,
+            Self::Desktop(_, name) => TransferLocation::Device { name: name.clone() },
         }
     }
 
@@ -318,6 +326,8 @@ fn gate(
                 _ => None,
             })
             .collect();
+        let sources = from.iter().map(|source| source.display()).collect();
+        let target = destination.display();
         let destination = destination.label();
         let labels = from.iter().map(|source| source.label()).collect::<Vec<_>>();
         let route = format!("{} → {destination}", labels.join(", "));
@@ -353,7 +363,7 @@ fn gate(
         };
         let store = desktops.store.clone();
         let job = runtime.0.spawn(async move {
-            authorize_transfer(&store, bot, route, description, devices)
+            authorize_transfer(&store, bot, route, description, devices, sources, target)
                 .await
                 .unwrap_or(false)
         });

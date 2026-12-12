@@ -375,6 +375,10 @@ async fn mixed_transfer(request: &str) {
     tool(run, 4, SHELL, json!({"command":"python job.py"})).await;
     let pending = decide(&daemon, id, &mut events, "transfer", "deny").await;
     assert_eq!(pending["target"], "Agent Workspace → Bot Computer");
+    assert_eq!(
+        pending["display"],
+        json!({"kind":"transfer","sources":[{"kind":"workspace"}],"destination":{"kind":"computer"}})
+    );
     assert!(!pending.to_string().contains("workspace only"));
     let end = provider.next().await;
     assert!(latest_result(&end).contains("denied"));
@@ -637,6 +641,22 @@ async fn shared_defaults_and_arbitrary_project_scripts_need_explicit_consent_eve
         assert_eq!(pending["target"], "bot_computer");
         assert_eq!(pending["reason"]["code"], "approval_request_unverified");
         assert!(pending["operation"].as_str().unwrap().contains(operation));
+        match name {
+            WRITE => assert_eq!(
+                pending["display"],
+                json!({"kind":"write","path":operation,"bytes":7})
+            ),
+            SHELL => {
+                assert_eq!(pending["display"]["kind"], "shell");
+                assert!(
+                    pending["display"]["command"]
+                        .as_str()
+                        .unwrap()
+                        .contains(operation)
+                );
+            }
+            _ => assert_eq!(pending["display"]["path"], operation),
+        }
         let call = provider.next().await;
         assert!(latest_result(&call).contains("denied"));
         assert!(executor.actions.lock().unwrap().is_empty());

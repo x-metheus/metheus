@@ -40,6 +40,9 @@ export type AgentSettings = {
 	writable: boolean,
 };
 
+/**  Only arguments already disclosed by the approval may appear here. */
+export type ApprovalDisplay = { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
+
 export type ApprovalHostTarget = { kind: "daemon_host"; id: string };
 
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
@@ -70,6 +73,11 @@ export type BotApproval = {
 	target: ApprovalTarget,
 	tool: string,
 	operation: string,
+	/**
+	 *  Localizable details for current clients. Older clients still consume
+	 *  the original operation and target strings.
+	 */
+	display?: ApprovalDisplay,
 	status: ApprovalStatus,
 	reason: Reason,
 	resolution?: ProblemBody,
@@ -603,6 +611,8 @@ export type StoredCredentials = {
 	openai: boolean,
 	anthropic: boolean,
 };
+
+export type TransferLocation = { kind: "computer" } | { kind: "workspace" } | { kind: "device"; name: string };
 
 export type UpdateComponents = {
 	surfaceId: string,

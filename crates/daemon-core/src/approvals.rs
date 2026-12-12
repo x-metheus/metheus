@@ -82,6 +82,10 @@ pub struct Event {
     pub target: Target,
     pub tool: String,
     pub operation: String,
+    /// Localizable details for current clients. Older clients still consume
+    /// the original operation and target strings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<ApprovalDisplay>,
     pub status: Status,
     pub reason: Reason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +94,61 @@ pub struct Event {
     pub credential_detail: Option<CredentialDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_unknown: Option<OutcomeUnknown>,
+}
+
+/// Only arguments already disclosed by the approval may appear here.
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApprovalDisplay {
+    Read {
+        path: String,
+    },
+    Attach {
+        path: String,
+    },
+    Write {
+        path: String,
+        bytes: u32,
+    },
+    Edit {
+        path: String,
+    },
+    Shell {
+        cwd: String,
+        command: String,
+    },
+    Install {
+        cwd: String,
+        command: String,
+    },
+    Serve {
+        cwd: String,
+        port: u16,
+        command: String,
+    },
+    Wsgi {
+        cwd: String,
+        port: u16,
+        command: String,
+    },
+    Unserve {
+        port: u16,
+        command: String,
+    },
+    Transfer {
+        sources: Vec<TransferLocation>,
+        destination: TransferLocation,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransferLocation {
+    Computer,
+    Workspace,
+    Device { name: String },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -209,6 +268,7 @@ pub struct Proposal {
     pub target: Target,
     pub tool: String,
     pub operation: String,
+    pub display: Option<ApprovalDisplay>,
     pub arguments: ReviewArguments,
 }
 
@@ -454,6 +514,7 @@ pub async fn settle_review(
         target: proposal.target,
         tool: proposal.tool,
         operation: proposal.operation,
+        display: proposal.display,
         status,
         reason: reason.into(),
         resolution: None,
@@ -480,6 +541,8 @@ pub async fn authorize_transfer(
     target: String,
     operation: String,
     devices: Vec<Uuid>,
+    sources: Vec<TransferLocation>,
+    destination: TransferLocation,
 ) -> Result<bool> {
     let (revision, _, bot_name, _, _) = store.approval_context(bot, None).await?;
     let check = Check::database(move |db| {
@@ -505,6 +568,10 @@ pub async fn authorize_transfer(
         target: target.into(),
         tool: "transfer".into(),
         operation,
+        display: Some(ApprovalDisplay::Transfer {
+            sources,
+            destination,
+        }),
         status: Status::Pending,
         reason: activity_problems::problem(
             Problem::ApprovalRequestUnverified,
@@ -532,6 +599,7 @@ pub async fn authorize_repeat(
         target: proposal.target,
         tool: proposal.tool,
         operation: proposal.operation,
+        display: proposal.display,
         status: Status::Pending,
         reason: activity_problems::problem(
             Problem::ApprovalOutcomeUnknown,
@@ -633,6 +701,7 @@ mod tests {
             target: Target::daemon_host(Uuid::new_v4()),
             tool: "write".into(),
             operation: "report.txt".into(),
+            display: None,
             arguments: ReviewArguments::DaemonHost(json!({"content":"private review text"})),
         };
         let matches = Matches {

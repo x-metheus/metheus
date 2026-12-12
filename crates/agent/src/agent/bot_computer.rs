@@ -462,6 +462,7 @@ async fn observe(
     }
     let check = Check::bot_computer(bot, access.scope);
     let proposal = Proposal {
+        display: None,
         bot,
         source,
         target: "bot_computer".into(),

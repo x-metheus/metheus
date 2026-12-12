@@ -66,6 +66,7 @@ pub async fn execute<F: Future<Output = Result<Vec<u8>, AttemptFailure>>>(
         return Err(Failure::InvalidQuery);
     }
     let proposal = Proposal {
+        display: None,
         bot,
         source,
         target: format!("Public Web · {}", kind.id()).into(),

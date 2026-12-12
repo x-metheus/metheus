@@ -23,6 +23,7 @@ async fn run_all_bypasses_unavailable_review_for_daemon_host_only() {
         .await
         .unwrap();
     let host = Proposal {
+        display: None,
         bot,
         source: None,
         target: approvals::Target::daemon_host(Uuid::new_v4()),
@@ -42,6 +43,7 @@ async fn run_all_bypasses_unavailable_review_for_daemon_host_only() {
     ));
 
     let web = Proposal {
+        display: None,
         bot,
         source: None,
         target: "Public Web · tavily".into(),
