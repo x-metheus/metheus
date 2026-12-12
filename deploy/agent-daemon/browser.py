@@ -79,9 +79,17 @@ class Chromium:
         async with self.lock:
             if self.writer:
                 return
+            # Chromium also takes its native profile lock. Never relaunch while
+            # the previous writer could still be alive after transport loss.
+            if self.process and self.process.returncode is None:
+                raise OSError('Previous browser still running')
             PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
             if PREFERENCES.is_file():
-                self.preferences = json.loads(PREFERENCES.read_text())
+                data = json.loads(PREFERENCES.read_text())
+                if (not isinstance(data, dict) or not isinstance(data.get('bookmarks'), list)
+                        or not all(isinstance(url, str) for url in data['bookmarks'])):
+                    raise OSError('Invalid browser preferences')
+                self.preferences = dict(bookmarks=data['bookmarks'], show=data.get('show') is True)
             local, child = socket.socketpair()
             with child:
                 self.process = await asyncio.create_subprocess_exec(
@@ -203,6 +211,9 @@ class Chromium:
                     if tab := self.targets.get(info['targetId']):
                         tab.url = info['url']
                         tab.view.send(tab.target, 'info', url=tab.url)
+                elif message['method'] == 'Target.targetCrashed':
+                    if crashed := self.targets.get(params['targetId']):
+                        crashed.view.fail()
                 elif message['method'] == 'Target.targetDestroyed':
                     if closed := self.targets.get(params['targetId']):
                         closed.detach()
@@ -216,8 +227,9 @@ class Chromium:
             for reply in self.pending.values():
                 if not reply.done():
                     reply.set_exception(OSError('Chromium disconnected'))
+            self.downloads.clear()
             for page in list(self.targets.values()):
-                page.view.lost = True
+                page.view.fail()
                 page.detach()
 
 
@@ -240,17 +252,20 @@ class Page:
         self.view.chrome.targets.pop(self.target, None)
         self.view.pages.pop(self.target, None)
         self.view.chrome.sessions.pop(self.session, None)
-        self.view.send(self.target, 'close')
+        if not self.view.lost:
+            self.view.send(self.target, 'close')
         self.session = None
 
     async def call(self, method, **params):
-        if not self.session:
+        if not self.session or self.view.lost:
             raise OSError('Page closed')
         return await self.view.chrome.call(method, self.session, **params)
 
     async def attach(self):
         chrome = self.view.chrome
         reply = await chrome.call('Target.attachToTarget', targetId=self.target, flatten=True)
+        if self.target not in self.view.pages:
+            return
         self.session = reply['sessionId']
         chrome.sessions[self.session] = self
         self.view.send(self.target, 'open')
@@ -316,9 +331,14 @@ class Page:
             self.view.send(self.target, 'dismiss')
         elif method == 'Page.screencastFrame':
             self.view.send(self.target, 'frame', data=params['data'])
-            self.view.task(self.call('Page.screencastFrameAck', sessionId=params['sessionId']))
+            self.view.task(self.ack(params['sessionId']))
         elif method == 'Page.loadEventFired':
             self.view.task(self.snapshot())
+
+    async def ack(self, number):
+        # Bound the producer when one GTK process is slow or suspended.
+        await self.view.writer.drain()
+        await self.call('Page.screencastFrameAck', sessionId=number)
 
     async def snapshot(self):
         # A static document may produce no damage after screencast attaches.
@@ -337,9 +357,24 @@ class BrowserView:
         self.jobs = set()
         self.writer = None
         self.lost = False
+        self.unavailable = False
         self.blocked = False
         self.barrier = None
         self.uncertain = False
+
+    @property
+    def status(self):
+        if self.lost:
+            return 'lost'
+        if self.unavailable:
+            return 'unavailable'
+        return 'active' if self.pages else 'idle'
+
+    def fail(self):
+        if not self.lost:
+            self.send(None, 'lost')
+            self.lost = True
+            self.blocked = True
 
     def task(self, work):
         task = asyncio.create_task(work)
@@ -353,13 +388,20 @@ class BrowserView:
 
     @staticmethod
     def check_url(url):
+        if not isinstance(url, str) or len(url) > 8192:
+            raise ValueError('Unsupported URL')
         parsed = urlsplit(url)
         if url != 'about:blank' and (parsed.scheme not in ('http', 'https') or not parsed.hostname):
             raise ValueError('Unsupported URL')
 
     async def open(self, url):
         self.check_url(url)
-        await self.chrome.start()
+        try:
+            await self.chrome.start()
+        except (OSError, ValueError) as error:
+            self.unavailable = True
+            raise OSError('Browser unavailable') from error
+        self.unavailable = False
         if self.blocked:
             raise OSError('Browser input stopped')
         if not self.writer:
@@ -388,7 +430,7 @@ class BrowserView:
                 message = json.loads(line)
                 if message['kind'] == 'drain':
                     if self.barrier and not self.barrier.done():
-                        self.barrier.set_result(message['revision'])
+                        self.barrier.set_result(message['revision'] if message['verified'] else None)
                     continue
                 page = self.pages.get(message['target'])
                 if page and not self.blocked:
@@ -402,18 +444,20 @@ class BrowserView:
         finally:
             self.lost = True
 
-    async def drain(self, revision):
+    async def drain(self, revision, *, release=False):
         # The GTK/X event loop and the ordered DevTools calls must both pass
         # this barrier. Dropping a socket or a timeout cannot establish that.
         if not self.writer:
             return
+        if self.lost:
+            raise OSError('Browser lost')
         async with asyncio.timeout(1.5):
             self.barrier = asyncio.get_running_loop().create_future()
-            self.send(None, 'drain', revision=revision)
+            self.send(None, 'drain', revision=revision, release=release)
             if await self.barrier != revision or self.lost or self.uncertain:
                 raise OSError('Browser input uncertain')
-            while self.jobs:
-                await asyncio.wait(self.jobs)
+            if self.jobs:
+                await asyncio.wait(tuple(self.jobs))
             for page in list(self.pages.values()):
                 for method, event in page.held.values():
                     await page.call(method, **event)

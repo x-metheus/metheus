@@ -184,8 +184,7 @@ class Screen:
 
     def status(self, **fields):
         if self.desktop and self.desktop.browser:
-            view = self.desktop.browser
-            fields['browser'] = 'lost' if view.lost else ('active' if view.pages else 'idle')
+            fields['browser'] = self.desktop.browser.status
         result = dict(fields, status="paused" if self.paused else "available",
                       revision=self.revision, screen=self.state)
         if self in self.pool.waiting:
@@ -214,11 +213,13 @@ class Screen:
                 # A work lease needs independent confirmation from its owner.
                 if not self.desktop:
                     return UNAVAILABLE
-                await self.desktop.display("drain")
                 browser = self.desktop.browser
-                if browser:
+                if browser and browser.writer:
+                    # The live GTK process runs the same X release and focus
+                    # check in order with UI delivery, within the stop deadline.
                     browser.blocked = True
-                    await browser.drain(revision)
+                    await browser.drain(revision, release=True)
+                else:
                     await self.desktop.display('drain')
                 if any(s.returncode is not None for s in self.desktop.services):
                     await self.close("lost")
@@ -254,6 +255,8 @@ class Screen:
             if op == "input":
                 text = message.get("text")
                 if not self.controlled or not isinstance(text, str) or not text or "\0" in text:
+                    return UNAVAILABLE
+                if self.desktop.browser and self.desktop.browser.lost:
                     return UNAVAILABLE
                 await self.desktop.display("input", text.encode())
                 if self.desktop.browser:

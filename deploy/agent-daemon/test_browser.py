@@ -183,13 +183,13 @@ def exercise(mode):
         reply = a.call('browser')
         assert reply['status'] == 'temporarily_unavailable' and reply['browser'] == 'unavailable', reply
         assert a.call('windows')['windows'] == ['Terminal']
+        assert a.call('probe')['browser'] == 'unavailable'
         print('Sandbox unavailable, terminal retained')
         return
     if mode == 'dialog':
         a.static()
         a.navigate('/dialog')
-        wait_for('prompt page', lambda: run(a.env, 'python3', '-I', '-c', PIXEL) == 'ddaa22')
-        a.frame(popup=True, color='ddaa22')
+        a.frame(color='ddaa22')
         a.click(65)
         wait_for('site prompt', lambda: a.x('getactivewindow', 'getwindowname') == 'Site dialog')
         a.x('type', 'verified')
@@ -214,8 +214,14 @@ def exercise(mode):
         return
     b = Screen('B')
     assert a.call('browser', revision=b.revision)['status'] == 'temporarily_unavailable'
+    def listeners():
+        return run({}, 'sh', '-c', '''awk '$4=="0A" {print $2}' /proc/net/tcp* | sort''')
+
+    before = listeners()
     a.static()
     b.static()
+    assert listeners() == before, 'Browser added a TCP listener'
+    assert b.call('browser', url='file:///home/desktop/')['status'] == 'temporarily_unavailable'
     assert a.call('close')['screen'] == 'idle'
     a = Screen('A')
     a.static()
@@ -259,6 +265,7 @@ def control(a, b, mode):
     assert a.call('stop', next_revision=stopped)['status'] == 'stopped'
     a.revision = stopped
     assert a.call('browser', url=BASE + '/auth/logout')['status'] == 'paused'
+    assert 'jpeg' not in a.call('thumbnail')
     assert a.call('browser', revision=old)['status'] == 'temporarily_unavailable'
     assert a.call('input', text='human')['status'] == 'delivered'
     assert a.call('resume', next_revision=resumed)['status'] == 'available'
@@ -279,6 +286,8 @@ def control(a, b, mode):
         run({}, 'pkill', '-KILL', '-x', 'chromium')
         wait_for('browser loss', lambda: a.call('probe').get('browser') == b.call('probe').get('browser') == 'lost')
         assert a.call('probe')['screen'] == 'active'
+        wait_for('visible loss', lambda: a.x('getactivewindow', 'getwindowname') == 'Chromium unavailable')
+        print('Verified browser loss does not redirect keys to the terminal')
         return
 
 

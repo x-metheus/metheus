@@ -3,12 +3,17 @@
 import base64
 import json
 import os
+from pathlib import Path
+import sys
 
 import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import display
 
 
 window = Gtk.Window(title='Chromium', resizable=False)
@@ -100,7 +105,7 @@ def type_key(page, event, kind):
 
 def key(_, event):
     name = Gdk.keyval_name(event.keyval)
-    if modifiers(event) == 1 and name in '123456789' and bookmarks.get_visible():
+    if modifiers(event) == 1 and name and name in '123456789' and bookmarks.get_visible():
         if len(bookmarks.get_children()) >= int(name):
             bookmarks.get_children()[int(name) - 1].clicked()
         return True
@@ -222,7 +227,15 @@ def permission(page, data):
 
 def message(data):
     target, kind = data['target'], data['kind']
-    if kind == 'preferences':
+    if kind == 'lost':
+        for page in pages.values():
+            if page.dialog:
+                page.dialog.destroy()
+        box.set_sensitive(False)
+        window.set_title('Chromium unavailable')
+        for page in pages.values():
+            page.get_child().clear()
+    elif kind == 'preferences':
         for child in bookmarks.get_children():
             child.destroy()
         for url in data['bookmarks']:
@@ -234,8 +247,15 @@ def message(data):
     elif kind == 'drain':
         # XSync brings queued events into GDK. Reply at idle priority, after
         # GTK has delivered those events to the ordered return stream.
+        target = display.drain() if data['release'] else None
         Gdk.Display.get_default().sync()
-        GLib.idle_add(lambda: print(json.dumps(data), flush=True))
+
+        def verify():
+            data['verified'] = not data['release'] or bool(
+                target and display.foreground() == target and not list(display.held()))
+            print(json.dumps(data), flush=True)
+
+        GLib.idle_add(verify)
     elif kind == 'open':
         page = pages[target] = Gtk.EventBox(can_focus=True)
         page.target = target
