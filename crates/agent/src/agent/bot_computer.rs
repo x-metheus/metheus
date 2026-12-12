@@ -188,6 +188,7 @@ fn called<T: application::Operation>(
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,
+    owners: super::effect_owners::EffectOwners,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -202,8 +203,9 @@ fn called<T: application::Operation>(
     let computer = computer.0.clone();
     let store = journal.store.clone();
     let action = called.args.action();
+    let owner = owners.for_call(called.call, called.agent, access.scope);
     let job = runtime.0.spawn(async move {
-        let attempt = observe(store, &computer, access, source, action);
+        let attempt = observe(store, &computer, access, source, action, owner);
         match computer
             .while_running(access.bot, access.control, attempt)
             .await
@@ -443,7 +445,9 @@ async fn observe(
     access: Access,
     source: Option<Source>,
     action: Option<metheus_daemon_core::bot_computer::ApplicationAction>,
+    owner: Option<metheus_daemon_core::store::recovery::ReceiptOwner>,
 ) -> Result<ToolResultContent, &'static str> {
+    use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit};
     let Access { bot, revision, .. } = access;
     let (tool, operation, arguments) = application::review(action.as_ref());
     let mutating = matches!(tool, TYPE_TEXT | CLICK);
@@ -470,10 +474,24 @@ async fn observe(
     } else {
         DENIED
     };
-    let authorization = authorize_attempt(&store, proposal, check.clone())
-        .await
-        .map_err(|_| denied)?
-        .ok_or(denied)?;
+    let effect = match &action {
+        Some(action) => store.prepare_application_effect(bot, owner, action).await.map_err(|error| match error {
+            DispatchError::AlreadyRunning => "Matching Bot Computer input is already running. Wait before inspecting again.",
+            DispatchError::OutcomeUnknown => "The input may already have taken effect. Inspect the application and ask before repeating.",
+            _ => denied,
+        })?,
+        None => None,
+    };
+    let authorization = if effect
+        .as_ref()
+        .is_some_and(EffectPermit::requires_confirmation)
+    {
+        metheus_daemon_core::approvals::authorize_repeat(&store, proposal, check.clone()).await
+    } else {
+        authorize_attempt(&store, proposal, check.clone()).await
+    }
+    .map_err(|_| denied)?
+    .ok_or(denied)?;
     if !current().await {
         return Err(UNAVAILABLE);
     }
@@ -485,7 +503,17 @@ async fn observe(
     {
         return Err(denied);
     }
-    let content = application::execute(computer, access, action).await?;
+    let reservation = if let Some(effect) = effect {
+        Some(
+            effect
+                .reserve_approved(&store, approved, check.clone())
+                .await
+                .map_err(|_| denied)?,
+        )
+    } else {
+        None
+    };
+    let content = application::execute(computer, access, action, reservation).await?;
     if !current().await {
         return Err(if mutating {
             application::UNCERTAIN

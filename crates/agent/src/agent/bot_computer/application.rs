@@ -137,6 +137,7 @@ pub(super) async fn execute(
     computer: &BotComputer,
     access: Access,
     action: Option<ApplicationAction>,
+    reservation: Option<metheus_daemon_core::store::recovery::dispatch::Reservation>,
 ) -> Result<ToolResultContent, &'static str> {
     let Access { bot, revision, .. } = access;
     let Some(action) = action else {
@@ -152,7 +153,20 @@ pub(super) async fn execute(
         action,
         ApplicationAction::TypeText { .. } | ApplicationAction::Click { .. }
     );
-    match computer.application(bot, revision, action).await {
+    let result = computer.application(bot, revision, action).await;
+    if let Some(reservation) = reservation {
+        use metheus_daemon_core::store::recovery::dispatch::Settlement;
+        let settlement = match &result {
+            Some(ApplicationResult::Input(InputEffect::Verified)) => Settlement::Completed,
+            Some(ApplicationResult::Input(InputEffect::Stale)) => Settlement::Rejected,
+            _ => Settlement::Unknown,
+        };
+        reservation
+            .settle(settlement)
+            .await
+            .map_err(|_| UNCERTAIN)?;
+    }
+    match result {
         Some(ApplicationResult::Controls(controls)) => Ok(ToolResultContent::text(
             json!({"controls":controls}).to_string(),
         )),

@@ -140,7 +140,10 @@ impl Executor {
                     request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);
-                    if request.0["op"] == "web_click" || request.0["op"] == "web_upload" {
+                    if matches!(
+                        request.0["op"].as_str(),
+                        Some("web_click" | "web_upload" | "click")
+                    ) {
                         received.lock().unwrap().push(request.0.clone());
                     }
                     tx.send(request).await.unwrap();

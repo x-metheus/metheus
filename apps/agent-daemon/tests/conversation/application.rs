@@ -10,6 +10,122 @@ const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
 #[tokio::test]
+async fn fresh_native_handles_cannot_repeat_an_uncertain_click_after_handback_or_restart() {
+    use super::browser_control::{decide, pending};
+    use crate::host_tools::{latest_result, set_permissions};
+    const CONTROLS: &str = "bot_computer_controls";
+    const CLICK: &str = "bot_computer_click";
+    const MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"match"}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let mut daemon = start(dir.path(), &provider).await;
+    let handle = |target: &str| format!("{target}.{}", Uuid::new_v4());
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    set_permissions(
+        &daemon,
+        json!({"mode":"automatic_review","alwaysAsk":[],"allowWithoutAsking":["Click Submit or Help."]}),
+    )
+    .await;
+    for restart in [false, true] {
+        if restart {
+            daemon.stop().await;
+            daemon = start(dir.path(), &provider).await;
+        }
+        let cursor = daemon.snapshot(&client, id).await["cursor"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut events = daemon.events(&client, id, cursor).await;
+        let mut stream = ReplyStream::new(
+            daemon
+                .send(
+                    &client,
+                    id,
+                    "Inspect the application and click Submit once.",
+                )
+                .await,
+        );
+        let first = provider.next().await;
+        let mut call = first;
+        if !restart {
+            let mut session = Control::open(&daemon, id, &token).await;
+            for effect in ["stale", "uncertain"] {
+                call = load_native(&mut provider, call, CLICK).await;
+                call.tools(&[(effect, CLICK, json!({"element":handle("submit")}))])
+                    .await;
+                review(&mut provider, MATCH).await;
+                let click = executor.expect(id, "click").await;
+                let revision = click.0["revision"].clone();
+                click.reply(json!({"status":"available","revision":revision,"screen":"active","effect":effect})).await;
+                call = provider.next().await;
+            }
+            assert!(latest_result(&call).contains("uncertain"));
+            session.takeover(&mut executor, id).await;
+            session.handback(&mut executor, id).await;
+        }
+        let element = handle("submit");
+        call = load_native(&mut provider, call, CONTROLS).await;
+        call.tools(&[("inspect", CONTROLS, json!({}))]).await;
+        review(&mut provider, ALLOW).await;
+        let controls = executor.expect(id, "controls").await;
+        let revision = controls.0["revision"].clone();
+        controls.reply(json!({"status":"available","revision":revision,"screen":"active","controls":[{"name":"Submit","element":element}]})).await;
+        let inspected = provider.next().await;
+        assert!(latest_result(&inspected).contains(&element));
+        let inspected = load_native(&mut provider, inspected, CLICK).await;
+        inspected
+            .tools(&[("check", CLICK, json!({"element":element}))])
+            .await;
+        let warning = provider.next().await;
+        assert!(
+            warning
+                .last_message()
+                .to_string()
+                .contains("may already have taken effect"),
+            "ordinary approval was attempted: {}",
+            warning.last_message()
+        );
+        let warning = load_native(&mut provider, warning, CLICK).await;
+        warning
+            .tools(&[("repeat", CLICK, json!({"element":element}))])
+            .await;
+        let repeat = tokio::select! {
+            event = pending(&mut events) => event,
+            _ = provider.next() => panic!("ordinary review cannot authorize an unresolved repeat"),
+            _ = executor.incoming.recv() => panic!("repeat reached the executor"),
+        };
+        assert_eq!(repeat["outcomeUnknown"], true);
+        decide(&daemon, id, &repeat, "deny").await;
+        let mut call = provider.next().await;
+        if restart {
+            call = load_native(&mut provider, call, CLICK).await;
+            call.tools(&[("other", CLICK, json!({"element":handle("help")}))])
+                .await;
+            review(&mut provider, MATCH).await;
+            let other = executor.expect(id, "click").await;
+            other.reply(json!({"status":"available","revision":revision,"screen":"active","effect":"verified"})).await;
+            call = provider.next().await;
+        }
+        chat_reply(call, &mut stream, "No repeat.").await;
+        assert!(executor.incoming.try_recv().is_err());
+    }
+    // One stale handle and one delivered Submit. Help is independent.
+    let attempts = executor.submissions.lock().unwrap();
+    assert_eq!(attempts.len(), 3);
+    assert!(
+        attempts[2]["element"]
+            .as_str()
+            .unwrap()
+            .starts_with("help.")
+    );
+}
+
+#[tokio::test]
 async fn only_current_screenshots_reach_an_image_model() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
