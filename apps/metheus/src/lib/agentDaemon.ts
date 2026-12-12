@@ -5,10 +5,10 @@ import {
   assertActiveScope, connectionChanged, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
   type NativeResult,
 } from "./daemonIpc.ts";
-import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
+import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActionSelection, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotPermissionSettings, CardLink, CardPart as ReplyCard,
+  ActionSelection, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotPermissionSettings, CardLink, CardPart as ReplyCard,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
@@ -221,6 +221,13 @@ export const agentDaemon = {
       throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
     }
     return diagnostics;
+  },
+  async capabilities(id: string, signal: AbortSignal | undefined, scope: ConnectionScope): Promise<BotCapabilities> {
+    signal?.throwIfAborted();
+    await assertActiveScope(scope);
+    if (daemonHealthProtocol(scope) === undefined) await probeDaemonProtocol(scope.expectedOrigin, { pairedScope: scope, signal });
+    if (!daemonSupportsProtocol(scope, 10)) return { botComputer: "unsupported" };
+    return json<BotCapabilities>(`${botPath(id)}/capabilities`, signal ? { signal } : {}, scope);
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
   create: (name: string, scope: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),

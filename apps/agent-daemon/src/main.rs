@@ -248,19 +248,23 @@ fn serve(
         .config
         .host_tools_enabled
         .then_some(instance.workspace);
-    let agent = runtime::build(RuntimeConfig {
-        store: &store,
-        scratch: scratch.path(),
-        tokio: runtime.handle().clone(),
-        conversations: conversations.clone(),
-        http_request_enabled: instance.config.http_request_enabled,
-        recall: recall.clone(),
-        mcp: mcp.clone(),
-        workspace: workspace.clone(),
-        credential_files,
-        instance_id: instance.id,
-        desktops: desktops.clone(),
-    })?;
+    let computer = metheus_daemon_core::bot_computer::BotComputer::from_env();
+    let agent = runtime::build_with_computer(
+        RuntimeConfig {
+            store: &store,
+            scratch: scratch.path(),
+            tokio: runtime.handle().clone(),
+            conversations: conversations.clone(),
+            http_request_enabled: instance.config.http_request_enabled,
+            recall: recall.clone(),
+            mcp: mcp.clone(),
+            workspace: workspace.clone(),
+            credential_files,
+            instance_id: instance.id,
+            desktops: desktops.clone(),
+        },
+        computer.clone(),
+    )?;
     let mut router = api::router(
         store.clone(),
         conversations.clone(),
@@ -269,6 +273,7 @@ fn serve(
         recall.clone(),
         desktops.clone(),
         api::StatusSources {
+            computer,
             diagnostics: api::DiagnosticsSource {
                 started_at,
                 diagnostics,

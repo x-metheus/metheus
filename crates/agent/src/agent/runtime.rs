@@ -66,6 +66,14 @@ pub struct Runtime<P, R> {
 pub fn build(
     config: RuntimeConfig<'_>,
 ) -> Result<Runtime<impl RuntimePlanning + use<>, impl FnOnce() -> ExitOutcome + use<>>> {
+    build_with_computer(config, Default::default())
+}
+
+/// Assemble a runtime with the same deployment as the paired capability endpoint.
+pub fn build_with_computer(
+    config: RuntimeConfig<'_>,
+    computer: metheus_daemon_core::bot_computer::BotComputer,
+) -> Result<Runtime<impl RuntimePlanning + use<>, impl FnOnce() -> ExitOutcome + use<>>> {
     let RuntimeConfig {
         store,
         scratch,
@@ -94,6 +102,7 @@ pub fn build(
     );
     host_approval::install(&mut app, instance_id);
     desktop_tools::install(&mut app, desktops, store.clone());
+    super::bot_computer::install(&mut app, computer);
     super::tool_discovery::ConversationTools::validate(app.world_mut())?;
 
     let control = control(&app, commands);
