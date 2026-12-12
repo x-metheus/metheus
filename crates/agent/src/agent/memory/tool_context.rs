@@ -23,6 +23,56 @@ pub(super) fn has_results(messages: &[Arc<Message>]) -> bool {
     })
 }
 
+/// Keep parallel calls and their results paired. Only trusted Rig call IDs
+/// can identify a previously accepted schema, never the remote result text.
+pub(super) fn project_schemas(
+    history: &mut Conversation,
+    start: usize,
+    visibility: Option<&mut super::Visibility>,
+) -> Vec<CallId> {
+    let Some(visibility) = visibility else {
+        return Vec::new();
+    };
+    let protected = visibility.protected();
+    // A follow-up to a Subagent reuses its conversation. Discovery results
+    // from previous turns are no longer current, even if the same tool loads again.
+    let end = if visibility.revoked.is_empty() {
+        start
+    } else {
+        history.messages().len()
+    };
+    for index in 0..end {
+        let Message::User { content } = &*history.messages()[index] else {
+            continue;
+        };
+        let expired = |part: &UserContent| {
+            part.as_tool_result().is_some_and(|result| {
+                result.name.as_str() == crate::agent::tool_discovery::SEARCH
+                    && (index < start || visibility.revoked.contains(&result.call))
+            })
+        };
+        if !content.iter().any(expired) {
+            continue;
+        }
+        let mut entry = history
+            .entry(index)
+            .expect("result belongs to request history");
+        if let Message::User { content } = Arc::make_mut(&mut entry.message) {
+            for part in content {
+                if expired(part)
+                    && let UserContent::ToolResult(result) = part
+                {
+                    result.content = vec![ToolResultContent::text(
+                        r#"{"status":"changed","hint":"Tool selection expired. Search again."}"#,
+                    )];
+                }
+            }
+        }
+        history.splice(index..index + 1, [entry], Author::plugin("tool-context"));
+    }
+    protected
+}
+
 /// Fit the current turn into `budget`, after the caller sets aside its fixed context.
 /// Rig's `history` is a request view, so these edits never change the conversation.
 pub(super) fn compact(
@@ -51,6 +101,38 @@ pub(super) fn compact(
         let Some(group) = oldest_group(history.messages(), start, protected) else {
             return false;
         };
+        if matches!(&*history.messages()[group.start], Message::Assistant(reply)
+            if reply.tool_calls().any(|call| protected.contains(&call.id)))
+        {
+            // A parallel exchange can include expensive sibling arguments even
+            // after truncating every other result. Remove both halves together
+            // and preserve provider reasoning and committed assistant text.
+            let retained = group
+                .clone()
+                .filter_map(|index| {
+                    let mut entry = history.entry(index)?;
+                    match Arc::make_mut(&mut entry.message) {
+                        Message::Assistant(reply) => reply.content.retain(|part| {
+                            part.as_tool_call()
+                                .is_none_or(|call| protected.contains(&call.id))
+                        }),
+                        Message::User { content } => {
+                            content.retain(|part| {
+                                part.as_tool_result()
+                                    .is_some_and(|r| protected.contains(&r.call))
+                            });
+                            if content.is_empty() {
+                                return None;
+                            }
+                        }
+                        Message::System { .. } => unreachable!("validated call group"),
+                    }
+                    Some(entry)
+                })
+                .collect::<Vec<_>>();
+            history.splice(group, retained, Author::plugin("tool-context"));
+            continue;
+        }
         // The durable copy is excluded while its live entry is in this request.
         // Keep exactly the text shown to the user when dropping its tool exchange.
         let interim = group
@@ -153,9 +235,10 @@ fn oldest_group(
             continue;
         };
         let mut calls: HashSet<_> = reply.tool_calls().map(|call| &call.id).collect();
-        if calls.is_empty() || protected.iter().any(|id| calls.contains(id)) {
+        if calls.iter().all(|id| protected.contains(id)) {
             continue;
         }
+        let mixed = calls.iter().any(|id| protected.contains(id));
         for (result_index, message) in messages.iter().enumerate().skip(index + 1) {
             let Message::User { content } = &**message else {
                 break;
@@ -169,6 +252,9 @@ fn oldest_group(
                 break;
             }
             if calls.is_empty() {
+                if mixed {
+                    return Some(index..result_index + 1);
+                }
                 // Responses also permits reasoning in a preceding assistant
                 // message. Within the calling message it leaves with the call.
                 let mut first = index;

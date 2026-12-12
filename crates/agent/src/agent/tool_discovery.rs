@@ -5,6 +5,10 @@ mod mcp;
 mod native;
 mod search;
 
+use metheus_daemon_core::{
+    execution_scope::ExecutionScope,
+    mcp::{CALL, search::DefinitionScope},
+};
 use rig_core::completion::ToolDefinition;
 use rig_core::message::CallId;
 use std::collections::BTreeMap;
@@ -70,14 +74,20 @@ impl History {
     }
 }
 
+struct Loaded {
+    cost: u64,
+    schema: Option<(CallId, DefinitionScope)>,
+}
+
 #[derive(Component, Default)]
 pub(super) struct Visibility {
     eligible: Vec<Definition>,
-    loaded: BTreeMap<ToolId, u64>,
+    loaded: BTreeMap<ToolId, Loaded>,
     remaining: u64,
-    // Trusted Rig identities of the results carrying accepted schemas. Other
-    // tools can emit arbitrary JSON, including lookalikes of discovery replies.
-    pub(super) schemas: Vec<CallId>,
+    scope: Option<ExecutionScope>,
+    // Each request starts from Rig's unedited conversation. Remember which
+    // accepted results to replace on every projection until the turn ends.
+    pub(super) revoked: Vec<CallId>,
 }
 
 type NewRequest = (With<TurnCall>, Added<ModelRequest>);
@@ -113,12 +123,13 @@ impl Availability<'_, '_> {
 }
 
 fn prepare(
-    mut requests: Query<(Entity, &CallOf, &mut ModelRequest), NewRequest>,
+    mut requests: Query<(Entity, &ForAgent, &CallOf, &mut ModelRequest), NewRequest>,
+    scopes: super::execution_permissions::ExecutionScopes,
     mut turns: Query<&mut Visibility>,
     tools: Res<ConversationTools>,
     availability: Availability,
 ) {
-    for (call, &CallOf(turn), mut model) in &mut requests {
+    for (call, &ForAgent(agent), &CallOf(turn), mut model) in &mut requests {
         let available = availability.for_call(call);
         let Ok(mut state) = turns.get_mut(turn) else {
             continue;
@@ -138,6 +149,10 @@ fn prepare(
                     .contains_key(&(Source::Builtin, native.name.to_owned()))
                     && available(native.name))
         });
+        let scope = scopes.for_call(call, agent);
+        let same_scope = state.scope == scope;
+        state.scope = scope;
+        state.reconcile(|name| available(name) && (name != CALL || same_scope));
     }
 }
 
@@ -153,11 +168,39 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
+    fn reconcile(&mut self, available: impl Fn(&str) -> bool) {
+        let eligible =
+            |name: &str| available(name) && self.eligible.iter().any(|d| d.native.name == name);
+        self.loaded.retain(|(_, name), loaded| {
+            let keep = match &loaded.schema {
+                Some((call, scope)) if !eligible(CALL) || !scope.current() => {
+                    self.revoked.push(call.clone());
+                    false
+                }
+                Some(_) => true,
+                None => eligible(name),
+            };
+            if !keep {
+                self.remaining += loaded.cost;
+            }
+            keep
+        });
+    }
+
+    pub(super) fn protected(&mut self) -> Vec<CallId> {
+        // A Store write can race a held memory snapshot after Edit.
+        self.reconcile(|_| true);
+        self.loaded
+            .values()
+            .filter_map(|loaded| loaded.schema.as_ref().map(|(id, _)| id.clone()))
+            .collect()
+    }
+
     /// Fit already counts visible definitions in `fixed`. Apply the cumulative
     /// quarter-window cap separately and leave room for the search call/result.
     pub(super) fn budget(&mut self, limit: u64, fixed: u64) {
         const CALL_RESERVE: u64 = 512;
-        let charged: u64 = self.loaded.values().sum();
+        let charged: u64 = self.loaded.values().map(|loaded| loaded.cost).sum();
         self.remaining = (limit / 4)
             .saturating_sub(charged)
             .min(limit.saturating_sub(fixed).saturating_sub(CALL_RESERVE));
@@ -207,16 +250,15 @@ impl Visibility {
             Selection::Load(candidate) => {
                 let status = if let Some(entry) = candidate.mcp {
                     let Some((directory, call)) = lookup else { return changed() };
-                    let Some(result) = entry.definition(directory) else { return changed() };
+                    let Some((result, scope)) = entry.definition(directory) else { return changed() };
                     // Reserve up to one token per byte, including the guidance,
                     // even for dense schemas. Serialization can race revocation.
                     let cost = result.to_string().len() as u64;
                     if directory.current().is_none() {
                         return changed();
                     }
-                    let status = self.load(candidate.source, candidate.target, cost, history);
+                    let status = self.load(candidate.source, candidate.target, Loaded { cost, schema: Some((call.clone(), scope)) }, history);
                     if matches!(status, Load::Loaded) {
-                        self.schemas.push(call.clone());
                         return result;
                     }
                     status
@@ -245,22 +287,33 @@ impl Visibility {
             let serialized = serde_json::to_string(definition).expect("serialize Rig tool");
             memory::definition_tokens(&serialized)
         });
-        self.load(Source::Builtin, name, cost, history)
+        self.load(
+            Source::Builtin,
+            name,
+            Loaded { cost, schema: None },
+            history,
+        )
     }
 
     // Only the first accepted load can spend budget or contribute to Agent history.
-    fn load(&mut self, source: Source, target: &str, cost: u64, history: &mut History) -> Load {
+    fn load(
+        &mut self,
+        source: Source,
+        target: &str,
+        loaded: Loaded,
+        history: &mut History,
+    ) -> Load {
         let std::collections::btree_map::Entry::Vacant(slot) =
             self.loaded.entry((source, target.to_owned()))
         else {
             return Load::AlreadyLoaded;
         };
-        let Some(remaining) = self.remaining.checked_sub(cost) else {
+        let Some(remaining) = self.remaining.checked_sub(loaded.cost) else {
             return Load::BudgetExhausted;
         };
         self.remaining = remaining;
         history.record(slot.key());
-        slot.insert(cost);
+        slot.insert(loaded);
         Load::Loaded
     }
 }
@@ -345,6 +398,7 @@ impl Discovery<'_, '_> {
             state
                 .eligible
                 .retain(|definition| available(definition.native.name));
+            state.reconcile(|name| access.allows(name));
             complete(&mut state, access, &mut history)
         } else {
             Outcome::refused("Tool discovery requires an active turn.")

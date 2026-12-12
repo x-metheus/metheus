@@ -8,7 +8,8 @@ use crate::execution_scope::PermissionMode;
 use anyhow::Result;
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
-use tokio::time::Instant;
+use std::{collections::HashMap, sync::Weak};
+use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Serialize)]
@@ -66,9 +67,25 @@ impl From<SelectionError> for DiscoveryError {
     }
 }
 
+pub(crate) struct SelectionScope {
+    pub(crate) changes: watch::Receiver<()>,
+    pub(crate) tools: HashMap<String, Weak<()>>,
+}
+
+/// Revoked when the selected definition or its authorization changes. Unlike
+/// the directory snapshot, this survives unrelated catalog updates.
+pub struct DefinitionScope(Weak<()>);
+
+impl DefinitionScope {
+    pub fn current(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
 /// A snapshot that expires when the underlying directory changes.
 pub struct Directory {
-    changes: tokio::sync::watch::Receiver<()>,
+    changes: watch::Receiver<()>,
+    scopes: HashMap<String, Weak<()>>,
     // Time can invalidate a cached read even without a directory write.
     expires: Option<Instant>,
     applications: Vec<Application>,
@@ -86,6 +103,16 @@ impl Directory {
             return None;
         }
         Some(&self.applications)
+    }
+
+    /// Track a selected schema without retaining the directory or its credentials.
+    pub fn selected_schema(
+        &self,
+        connection: Uuid,
+        name: &str,
+    ) -> Option<(&serde_json::Value, DefinitionScope)> {
+        let schema = self.input_schema(connection, name)?;
+        Some((schema, DefinitionScope(self.scopes.get(name)?.clone())))
     }
 
     /// The complete input schema of an eligible selection in this snapshot.
@@ -124,6 +151,7 @@ impl Registry {
             changes,
             expires,
             applications,
+            scopes: HashMap::new(),
             definitions: Vec::new(),
         })
     }
@@ -164,14 +192,14 @@ impl Registry {
         if listed.entry.metadata.status != Status::Connected || listed.authorization.is_none() {
             return Err(DiscoveryError::Unavailable);
         }
-        let changes = self.store().mcp_directory_changes.subscribe();
-        let current = resolve().await?;
         let mut row = self
             .store()
             .mcp_directory_for(Some(entry.binding.connection))
             .await?
             .pop()
             .ok_or(DiscoveryError::Changed)?;
+        let selection = row.selection.take().ok_or(DiscoveryError::Changed)?;
+        let current = resolve().await?;
         if current.binding != entry.binding
             || current.revision != entry.revision
             || row.tools.is_none()
@@ -194,7 +222,8 @@ impl Registry {
         row.fresh = true;
         let application = self.application(row, mode).ok_or(DiscoveryError::Changed)?;
         Ok(Directory {
-            changes,
+            changes: selection.changes,
+            scopes: selection.tools,
             expires,
             applications: vec![application],
             definitions: listed.entry.metadata.tools,

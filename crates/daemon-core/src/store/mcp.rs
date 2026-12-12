@@ -2,6 +2,8 @@
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::recovery::dispatch::{DispatchError, EffectPermit, Reservation};
@@ -213,6 +215,10 @@ pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Resu
 pub(super) struct IndexState {
     generation: u64,
     fresh: Option<(Uuid, tokio::time::Instant)>,
+    changes: Option<watch::Sender<()>>,
+    // Only the Store holds strong references. Removing a name revokes all
+    // turn-local selections of that definition, even if it later reappears.
+    visible: HashMap<String, Arc<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -223,6 +229,40 @@ pub(crate) struct DirectoryScope {
 }
 
 impl IndexState {
+    fn selection(&mut self, tools: &[ToolSummary]) -> crate::mcp::search::SelectionScope {
+        crate::mcp::search::SelectionScope {
+            changes: self
+                .changes
+                .get_or_insert_with(|| watch::Sender::new(()))
+                .subscribe(),
+            tools: tools
+                .iter()
+                .map(|tool| {
+                    let key = self.visible.entry(tool.name.clone()).or_default();
+                    (tool.name.clone(), Arc::downgrade(key))
+                })
+                .collect(),
+        }
+    }
+
+    fn changed(&mut self, previous: &[Definition], current: Option<&[Definition]>) {
+        // Closing the channel rejects queued selections. An accepted result
+        // only loses visibility when its own definition changes or disappears.
+        self.changes = None;
+        let Some(current) = current else {
+            self.visible.clear();
+            return;
+        };
+        if !self.visible.is_empty() {
+            let by_name: HashMap<_, _> = current.iter().map(|tool| (&tool.name, tool)).collect();
+            for old in previous {
+                if by_name.get(&old.name) != Some(&old) {
+                    self.visible.remove(&old.name);
+                }
+            }
+        }
+    }
+
     fn expires(&self, authorization: Uuid) -> Option<tokio::time::Instant> {
         let (scope, expiry) = self.fresh?;
         (scope == authorization && expiry > tokio::time::Instant::now()).then_some(expiry)
@@ -308,12 +348,18 @@ impl Store {
                             .get(&connection.binding.connection)?
                             .expires(authorization)
                     });
+                    let tools: Option<Vec<ToolSummary>> =
+                        tools.as_deref().map(serde_json::from_str).transpose()?;
+                    let selection = id
+                        .zip(tools.as_deref())
+                        .map(|(id, tools)| db.mcp_indexes.entry(id).or_default().selection(tools));
                     Ok(DirectoryEntry {
                         connection,
                         authorization,
                         fresh: expires.is_some(),
                         expires,
-                        tools: tools.as_deref().map(serde_json::from_str).transpose()?,
+                        selection,
+                        tools,
                     })
                 })
                 .collect()
@@ -375,11 +421,12 @@ impl Store {
                 entry.revision += 1;
                 let commit = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, None)?;
-                    tx.execute(
+                    let accounts = tx.prepare(
                         "UPDATE mcp_directory SET tools = NULL, authorization = randomblob(16)
-                         WHERE id IN (SELECT id FROM mcp_connections WHERE json_extract(configuration, '$.officialApp') = ?1)",
-                        [entry.binding.connection.to_string()],
-                    )?;
+                         WHERE id IN (SELECT id FROM mcp_connections WHERE json_extract(configuration, '$.officialApp') = ?1)
+                         RETURNING id",
+                    )?.query_map([entry.binding.connection.to_string()], |row| row.get::<_, [u8; 16]>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
                     tx.execute(
                         "UPDATE mcp_connections SET revision = revision + 1,
                         configuration = json_set(configuration, '$.permission', json(?2))
@@ -389,8 +436,11 @@ impl Store {
                             serde_json::to_string(&permission)?
                         ],
                     )?;
-                    Ok(())
+                    Ok(accounts)
                 })?;
+                for account in commit.output {
+                    db.mcp_indexes.remove(&Uuid::from_bytes(account));
+                }
                 Ok(commit.expired_approvals)
             })
             .await?;
@@ -435,6 +485,7 @@ impl Store {
                 entry.metadata.oauth_token_rejected =
                     entry.configuration.authentication == Authentication::OAuth;
                 let commit = db.commit_expiring_approvals(|tx| write_entry(tx, &entry, None))?;
+                db.mcp_indexes.remove(&entry.binding.connection);
                 Ok((true, commit.expired_approvals))
             })
             .await?;
@@ -514,6 +565,7 @@ impl Store {
                     write_entry(tx, &entry, Some(credential.expose()))?;
                     index_tools(tx, &entry, &reviews)
                 })?;
+                db.mcp_indexes.remove(&entry.binding.connection);
                 Ok((GrantSave::Saved, commit.expired_approvals))
             })
             .await?;
@@ -553,6 +605,7 @@ impl Store {
             )?;
             reset_summary(&tx, &entry)?;
             tx.commit()?;
+            db.mcp_indexes.remove(&binding.connection);
             Ok(true)
         })
         .await
@@ -622,6 +675,7 @@ impl Store {
                 let commit = db.commit_expiring_approvals(|tx| {
                     write_entry(tx, &entry, credential.as_ref().map(SecretValue::expose))
                 })?;
+                db.mcp_indexes.remove(&connection);
                 Ok((Some((entry, old_transport)), commit.expired_approvals))
             })
             .await?;
@@ -671,6 +725,7 @@ impl Store {
             )? != 0
             {
                 let state = db.mcp_indexes.entry(id).or_default();
+                state.changed(&[], None);
                 state.generation += 1;
                 state.fresh = None;
             }
@@ -789,6 +844,10 @@ impl Store {
                     state.fresh = fresh;
                     return Ok((Some(entry), false));
                 }
+                let current = (status == Status::Connected).then(|| {
+                    definitions.as_ref().map_or(entry.metadata.tools.as_slice(), |(tools, _)| tools.as_slice())
+                });
+                state.changed(&entry.metadata.tools, current);
                 entry.metadata.status = status;
                 entry.metadata.oauth_token_rejected = token_rejected;
                 if let Some((tools, _)) = definitions {
