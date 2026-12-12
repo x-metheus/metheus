@@ -1,3 +1,4 @@
+mod mcp;
 mod v4;
 mod vault;
 

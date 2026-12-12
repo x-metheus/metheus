@@ -22,7 +22,10 @@ use crate::store::recovery::{EffectScope, ReceiptOwner};
 
 use super::client::Error as HttpError;
 use super::registry::{SelectionError, redact_text};
-use super::{Authentication, Definition, Entry, Permission, Registry, Status};
+use super::{
+    Authentication, Configuration, ConnectionMetadata, Definition, Entry, Permission, Registry,
+    Status,
+};
 
 pub const CALL: &str = "mcp_call";
 pub const LIST: &str = "mcp_list";
@@ -43,7 +46,11 @@ impl Registry {
             if entry.official_app().is_some() && entry.metadata.status != Status::Connected {
                 return Err(RECONNECT);
             }
-            let mut detail = self.chat_connection(&entry);
+            let mut detail = self.chat_connection(
+                entry.binding.connection,
+                &entry.configuration,
+                &ConnectionMetadata::from(&entry.metadata),
+            );
             detail["id"] = json!(app);
             detail["name"] = json!(entry.configuration.name);
             detail["tools"] = json!(entry.metadata.tools);
@@ -51,16 +58,21 @@ impl Registry {
         }
         let mut apps = Vec::new();
         let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for entry in self.store().list_mcp().await? {
+        for entry in self.store().mcp_summaries().await? {
             if let Some(app) = entry.official_app() {
                 if entry.belongs_to(app) {
-                    groups
-                        .entry(app)
-                        .or_default()
-                        .push(self.chat_connection(&entry));
+                    groups.entry(app).or_default().push(self.chat_connection(
+                        entry.binding.connection,
+                        &entry.configuration,
+                        &entry.metadata,
+                    ));
                 }
             } else if entry.configuration.authentication != Authentication::OAuth {
-                let mut connection = self.chat_connection(&entry);
+                let mut connection = self.chat_connection(
+                    entry.binding.connection,
+                    &entry.configuration,
+                    &entry.metadata,
+                );
                 connection["id"] = json!(entry.binding.connection);
                 connection["name"] = json!(entry.configuration.name);
                 apps.push(connection);
@@ -74,15 +86,20 @@ impl Registry {
         Ok(Value::Array(apps))
     }
 
-    fn chat_connection(&self, entry: &Entry) -> Value {
-        let mut result = json!({"account":entry.configuration.account, "identity":entry.configuration.identity,
-            "status": entry.metadata.status});
-        if let Some(app) = entry.official_app() {
-            result["connection"] = json!(entry.binding.connection);
+    fn chat_connection(
+        &self,
+        id: Uuid,
+        config: &Configuration,
+        metadata: &ConnectionMetadata,
+    ) -> Value {
+        let mut result = json!({"account":config.account, "identity":config.identity,
+            "status": metadata.status});
+        if let Some(app) = config.official_app {
+            result["connection"] = json!(id);
             if self.official_app(app).is_none_or(|catalog| {
                 self.oauth_settings().app(catalog).is_none()
-                    || !entry.metadata.oauth_grant
-                    || entry.configuration.endpoint != catalog.endpoint()
+                    || !metadata.oauth_grant
+                    || config.endpoint != catalog.endpoint()
             }) {
                 result["status"] = json!(Status::AuthorizationRequired);
             }
@@ -400,7 +417,11 @@ impl Registry {
             Ok(value) => {
                 activity.finish(TerminalStatus::Completed, None);
                 if let Some(app) = entry.official_app() {
-                    let mut result = self.chat_connection(&entry);
+                    let mut result = self.chat_connection(
+                        entry.binding.connection,
+                        &entry.configuration,
+                        &ConnectionMetadata::from(&entry.metadata),
+                    );
                     result["app"] = json!(app);
                     result["result"] = value;
                     Ok(result)

@@ -45,6 +45,8 @@ struct McpState {
     refreshed_calls: AtomicUsize,
     drop_response: AtomicBool,
     unavailable: AtomicBool,
+    requests: AtomicUsize,
+    schema_padding: AtomicUsize,
 }
 
 impl Mcp {
@@ -62,6 +64,8 @@ impl Mcp {
             refreshed_calls: 0.into(),
             drop_response: false.into(),
             unavailable: false.into(),
+            requests: 0.into(),
+            schema_padding: 0.into(),
         });
         let app = Router::new()
             .route("/mcp", post(mcp_request))
@@ -101,6 +105,7 @@ async fn mcp_request(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    state.requests.fetch_add(1, Ordering::SeqCst);
     let Some(credential) = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -131,7 +136,11 @@ async fn mcp_request(
             if state.unavailable.load(Ordering::SeqCst) {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+            let mut schema: Value = serde_json::from_str(SCHEMA).unwrap();
+            let padding = state.schema_padding.load(Ordering::SeqCst);
+            if padding > 0 {
+                schema["description"] = json!("x".repeat(padding));
+            }
             let find = json!({"name":state.name,
                 "description":format!("Find a fixture item {credential}"), "inputSchema":schema});
             let change = json!({"name":"change_item", "description":"Update the named inventory item.",
@@ -274,8 +283,42 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
     )
     .await;
     let connection = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let unrelated = Mcp::start("unrelated_lookup").await;
+    unrelated
+        .state
+        .schema_padding
+        .store(100_000, Ordering::SeqCst);
+    let mut draft = unrelated.draft();
+    draft["name"] = json!("Offline app");
+    let other = app(&daemon, Method::POST, "", Some(draft)).await;
+    let route = format!("/{}", other["id"].as_str().unwrap());
+    assert_eq!(
+        app(&daemon, Method::GET, &route, None).await["status"],
+        "connected"
+    );
+    unrelated.state.unavailable.store(true, Ordering::SeqCst);
+    let requests = unrelated.state.requests.load(Ordering::SeqCst);
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
+    let browse = "Which apps can trigger a Scheduled Task?";
+    let (mut stream, call, choices) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        browse,
+        json!({"action":"list_mcp_resources", "evidence":browse}),
+    )
+    .await;
+    assert_eq!(choices["connections"][0]["id"], connection["id"]);
+    assert_eq!(choices["connections"][1]["id"], other["id"]);
+    tool(call, 3, "mcp_list", json!({})).await;
+    let listed = provider.next().await;
+    assert!(latest_result(&listed).contains("Offline app"));
+    assert!(!listed.body.to_string().contains("unrelated_lookup"));
+    assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(unrelated.state.requests.load(Ordering::SeqCst), requests);
+    chat_reply(listed, &mut stream, "Fixture inventory is connected.").await;
     let request = "Watch inventory://warehouse/missing for stock changes.";
     let (mut stream, call, result) = chat_tool(
         &daemon,
@@ -295,6 +338,8 @@ async fn scheduled_task_discovery_rejects_an_unlisted_mcp_resource() {
         result["error"],
         "Select an available resource from the chosen MCP Connection."
     );
+    assert!(server.state.requests.load(Ordering::SeqCst) > 0);
+    assert_eq!(unrelated.state.requests.load(Ordering::SeqCst), requests);
     assert!(plans(&daemon, &client, id).await.is_empty());
     chat_reply(
         call,
@@ -376,8 +421,10 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     for bot in &bots {
         let id = bot_id(bot);
         let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
+        let requests = server.state.requests.load(Ordering::SeqCst);
         tool(provider.next().await, 1, "mcp_list", json!({})).await;
         let listed = provider.next().await;
+        assert_eq!(server.state.requests.load(Ordering::SeqCst), requests);
         assert!(latest_result(&listed).contains("Fixture inventory"));
         assert!(!listed.body.to_string().contains(CREDENTIAL));
         tool(listed, 2, "mcp_call", args(&created, "shell", "bolts")).await;
