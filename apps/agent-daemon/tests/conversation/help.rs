@@ -1,7 +1,7 @@
 use super::super::{chat_reply, timeline_items, tool_discovery_search::load_native};
 use super::{
-    Control, Daemon, Executor, Provider, ReplyStream, StatusCode, Value, bot_id, http_client, json,
-    observe, pair, start,
+    Control, DEADLINE, Daemon, Executor, Provider, ReplyStream, StatusCode, Value, bot_id,
+    http_client, json, observe, pair, start, timeout,
 };
 
 const HELP: &str = "bot_computer_request_help";
@@ -323,6 +323,14 @@ async fn cancellation_ends_only_the_blocked_work_without_opening_or_retrying() {
     let bot = bot_id(&a);
     let token = pair(&daemon, &client, "helper").await;
     let (mut stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
+    let mut lease = executor
+        .help_leases
+        .try_recv()
+        .expect("pending assistance must retain the active screen");
+    assert_eq!(
+        lease.try_read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     let control = Control::open(&daemon, bot, &token).await;
     assert_eq!(control.state["status"], "running");
     assert_eq!(
@@ -341,6 +349,14 @@ async fn cancellation_ends_only_the_blocked_work_without_opening_or_retrying() {
         StatusCode::NO_CONTENT
     );
     stream.until("settled").await;
+    use tokio::io::AsyncReadExt;
+    assert_eq!(
+        timeout(DEADLINE, lease.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
     assert_eq!(
         cancel(&daemon, bot, &token, &request).await,
         StatusCode::CONFLICT

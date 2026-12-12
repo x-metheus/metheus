@@ -122,6 +122,7 @@ mod official {
                         .as_object_mut()
                         .unwrap()
                         .extend(state.lock().unwrap().as_object().unwrap().clone());
+                    let retain = request["op"] == "retain" && request["kind"] == "help";
                     if request["op"] != "probe" {
                         response["windows"] = json!(["Synthetic billing window"]);
                         observed.lock().unwrap().push(request);
@@ -130,6 +131,12 @@ mod official {
                         .write_all(format!("{response}\n").as_bytes())
                         .await
                         .unwrap();
+                    if retain {
+                        tokio::spawn(async move {
+                            // A retained help socket stays silent until cancellation.
+                            assert_eq!(socket.read_line(&mut line).await.unwrap(), 0);
+                        });
+                    }
                 }
             });
             Self {

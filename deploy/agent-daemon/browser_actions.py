@@ -337,7 +337,13 @@ class Attempt:
         if value is not None and len(value) > 4096:
             raise ValueError('Input too long')
         if self.args['op'] == 'web_upload':
-            value = await asyncio.to_thread(upload, self.screen.bot, self.args['path'])
+            # Cancelling the request cannot stop a thread in read(2). Keep the
+            # read visible to Takeover even after its consumer has gone away.
+            read = asyncio.create_task(asyncio.to_thread(upload, self.screen.bot, self.args['path']))
+            self.screen.upload_reads.add(read)
+            read.add_done_callback(self.screen.upload_reads.discard)
+            value = await asyncio.shield(read)
+            self.check()
         if not await self.identify():
             page.selection = None
             return dict(effect='identity_changed')

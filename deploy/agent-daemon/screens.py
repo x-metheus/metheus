@@ -325,7 +325,9 @@ class Screen:
         self.desktop = None
         self.state = "idle"
         self.leases = {}
+        self.help_writers = {}
         self.web_work = set()
+        self.upload_reads = set()
         self.application_lock = asyncio.Lock()
         self.application_task = None
         self.paused = False
@@ -463,13 +465,19 @@ class Screen:
         return not self.cleanup_uncertain
 
     async def revoke_viewers(self):
+        for writer in self.help_writers.values():
+            writer.close()
+        self.help_writers.clear()
         self.leases = {key: kind for key, kind in self.leases.items() if kind == "work"}
         if self.desktop:
             await self.desktop.stop_capture()
 
     async def release(self, lease):
-        if self.leases.pop(lease, None):
-            if self.desktop and "viewer" not in self.leases.values():
+        kind = self.leases.pop(lease, None)
+        if kind:
+            if writer := self.help_writers.pop(lease, None):
+                writer.close()
+            if kind == 'viewer' and self.desktop and "viewer" not in self.leases.values():
                 await self.desktop.stop_capture()
             self.pool.released(self)
 
@@ -641,8 +649,8 @@ class Screen:
                 if any(s.returncode is not None for s in self.desktop.services):
                     await self.close("lost")
                     return dict(UNAVAILABLE, screen=self.state)
-                if self.leases:
-                    return UNAVAILABLE
+                if self.leases or self.upload_reads:
+                    return dict(UNAVAILABLE, reason='stop_unconfirmed')
                 if stopping and (not original_target or original_target != await self.desktop.display('foreground')):
                     return dict(UNAVAILABLE, reason='stop_unconfirmed')
                 if browser and not browser.lost:
@@ -754,6 +762,13 @@ class Screen:
                 lease = str(uuid.UUID(message["lease"]))
                 await self.release(lease)
                 return self.status()
+            if op == 'cancel_open':
+                owner = (str(uuid.UUID(message['device'])), str(uuid.UUID(message['request'])))
+                if self.paused or not self.pool.cancel_open(self, owner):
+                    return UNAVAILABLE
+                if self not in self.pool.waiting:
+                    self.revision = str(uuid.uuid4())
+                return self.status(cancelled=True)
             if op == "cancel":
                 if not self.pool.cancel(self):
                     return UNAVAILABLE
@@ -779,9 +794,11 @@ class Screen:
             if op == "retain":
                 lease = str(uuid.UUID(message["lease"]))
                 kind = message.get("kind")
-                if not self.desktop or kind not in ("viewer", "work") or self.leases.get(lease, kind) != kind:
+                if not self.desktop or kind not in ("viewer", "work", "help") or self.leases.get(lease, kind) != kind:
                     return UNAVAILABLE
-                if message.get("stream") and (kind != "viewer" or lease in self.leases):
+                if kind == 'help' and message.get('stream') is not True:
+                    return UNAVAILABLE
+                if message.get("stream") and (kind == "work" or lease in self.leases):
                     return UNAVAILABLE
                 self.leases[lease] = kind
                 self.pool.protect(self)
@@ -794,8 +811,13 @@ class Screen:
             if op not in ('open', 'windows', 'browser') or (op != 'open' and self.state == 'lost'):
                 return UNAVAILABLE
             if not self.desktop:
-                if not await self.pool.reserve(self):
-                    return UNAVAILABLE if self.fencing else self.status()
+                owner = None
+                if op == 'open' and 'request' in message:
+                    owner = (str(uuid.UUID(message['device'])), str(uuid.UUID(message['request'])))
+                if not await self.pool.reserve(self, owner):
+                    if self.fencing:
+                        return UNAVAILABLE
+                    return self.status(request=owner[1]) if owner else self.status()
                 await self.open()
             try:
                 if op == 'browser' and not self.fencing:
@@ -821,6 +843,14 @@ async def watch_screen(screen, message, reader, writer):
         writer.write(json.dumps(dict(reply, version=1, bot=message["bot"])).encode() + b"\n")
         return
     try:
+        if message['kind'] == 'help':
+            # A help request pins this revision without any frame traffic.
+            # Stop and desktop loss close the peer even if the caller is idle.
+            screen.help_writers[lease] = writer
+            writer.write(json.dumps(dict(reply, version=1, bot=message['bot'])).encode() + b'\n')
+            await writer.drain()
+            await reader.read(1)
+            return
         while True:
             async with asyncio.timeout(5):
                 writer.write(json.dumps(dict(reply, version=1, bot=message["bot"])).encode() + b"\n")
@@ -830,7 +860,7 @@ async def watch_screen(screen, message, reader, writer):
             reply = await screen.dispatch(frame, reader)
     finally:
         async with screen.lock:
-            if screen.leases.get(lease) == "viewer":
+            if screen.leases.get(lease) == message['kind']:
                 await screen.release(lease)
 
 

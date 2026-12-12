@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc as sync};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use metheus_protocol::conversation::AttachmentWarning;
@@ -781,20 +782,42 @@ pub async fn run(
     let mut proposals = JoinSet::new();
     let shutdown = store.shutdown();
     let mut stopping = false;
+    const INITIAL_RETRY: Duration = Duration::from_millis(100);
+    let mut retry_at = None;
+    let mut backoff = INITIAL_RETRY;
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
         let command = tokio::select! {
             command = commands.recv() => command,
-            _ = store.scheduled_pauses.released.notified(), if !stopping => {
+            _ = async {
+                let released = store.scheduled_pauses.released.notified();
+                if let Some(deadline) = retry_at {
+                    let _ = tokio::time::timeout_at(deadline, released).await;
+                } else {
+                    released.await;
+                }
+            }, if !stopping => {
+                // Re-read the live revisions on retry. A new Takeover may have
+                // withdrawn the release while the writer handled other work.
+                retry_at = None;
                 for (bot, revision) in store.scheduled_pauses.ready() {
                     let runs = match store.resume_scheduled(bot, revision).await {
                         Ok(runs) => runs,
-                        Err(error) => { log_storage_error(error); continue; }
+                        Err(error) => {
+                            log_storage_error(error);
+                            retry_at = Some(tokio::time::Instant::now() + backoff);
+                            continue;
+                        }
                     };
                     for run in runs {
                         if ctx.dispatch_scheduled(run).is_err() { return; }
                     }
                 }
+                backoff = if retry_at.is_some() {
+                    (backoff * 2).min(Duration::from_secs(5))
+                } else {
+                    INITIAL_RETRY
+                };
                 continue;
             },
             _ = shutdown.wait_for_work_cancellation(), if !stopping => {

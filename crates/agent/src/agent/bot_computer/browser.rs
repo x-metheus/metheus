@@ -398,6 +398,7 @@ async fn execute(
         _ => DENIED,
     })?;
     let proposal = Proposal {
+        display: None,
         bot,
         source,
         target: "bot_computer".into(),

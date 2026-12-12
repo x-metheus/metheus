@@ -738,6 +738,104 @@ async fn first_click_after_handback(attempt: ActionAttempt) {
     daemon.stop().await;
 }
 
+fn block_run_admission(dir: &Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(dir.join("conversation/.metheus/metheus.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_admission BEFORE UPDATE OF active_run ON scheduled_tasks
+         BEGIN SELECT RAISE(ABORT, 'admission unavailable'); END;",
+    )
+    .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn handback_retries_a_failed_admission_without_another_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let mut launch = command(dir.path(), &provider);
+    launch.arg("--file-logs");
+    let daemon = Daemon::launch(launch).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    hook.accept(&daemon, &client, &json!(42)).await;
+    let db = block_run_admission(dir.path());
+    control.handback(&mut executor, id).await;
+    let log = dir
+        .path()
+        .join("conversation/.metheus/logs/agent-daemon.log");
+    timeout(DEADLINE, async {
+        while !std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("storage_failed")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first admission must have failed");
+    db.execute_batch("DROP TRIGGER block_admission").unwrap();
+    let run = provider.next().await;
+    assert_eq!(brief_data(&run), json!([42]));
+    run.text("Recovered.").await;
+    run.finish().await;
+}
+
+#[tokio::test]
+async fn restarting_before_writer_admission_preserves_handback_for_idle_and_interrupted_tasks() {
+    for interrupted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = Executor::start(&dir.path().join("executor.sock"));
+        let mut provider = Provider::start().await;
+        let mut daemon = start(dir.path(), &provider).await;
+        let client = http_client();
+        let bot = daemon.create(&client).await;
+        let id = bot_id(&bot);
+        let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+        let token = pair(&daemon, &client, "controller").await;
+        let mut control = Control::open(&daemon, id, &token).await;
+        if interrupted {
+            hook.accept(&daemon, &client, &json!(1)).await;
+            let active = provider.next().await;
+            control.takeover(&mut executor, id).await;
+            daemon.stop().await;
+            drop(active);
+            daemon = start(dir.path(), &provider).await;
+            executor.expect(id, "stop").await.stopped().await;
+            control = Control::open(&daemon, id, &token).await;
+            if control.state["status"] == "stopping" {
+                control.expect("paused").await;
+            }
+        } else {
+            control.takeover(&mut executor, id).await;
+        }
+        hook.accept(&daemon, &client, &json!(2)).await;
+        let db = block_run_admission(dir.path());
+        control.handback(&mut executor, id).await;
+        daemon.stop().await;
+        db.execute_batch("DROP TRIGGER block_admission").unwrap();
+        daemon = start(dir.path(), &provider).await;
+        let mut events = daemon.events(&client, id, 0).await;
+        for _ in 0..=usize::from(interrupted) {
+            let run = provider.next().await;
+            request_click(&mut provider, run).await;
+            let inspected = tokio::select! {
+                _ = pending(&mut events) => panic!("handback inspection was skipped after restart"),
+                call = provider.next() => call,
+            };
+            assert!(inspected.last_message().to_string().contains("Inspect"));
+            inspected.text("Checked.").await;
+            inspected.finish().await;
+            scheduled_result(&mut events).await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn paused_restarts_do_not_spend_the_rerun_or_admit_its_overlap() {
     webhook_overlap(Rerun::Complete).await;

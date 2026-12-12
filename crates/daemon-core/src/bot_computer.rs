@@ -1,7 +1,7 @@
 //! Private, local Bot Computer executor. A deployment declaration enables probing only.
 //! With `METHEUS_BOT_COMPUTER=official`, `METHEUS_BOT_COMPUTER_SOCKET` names an
 //! absolute Unix socket in a daemon-owned directory inaccessible to desktop processes.
-//! Except for a socket-bound live viewer, each connection exchanges one
+//! Except for socket-bound viewers and help requests, each connection exchanges one
 //! newline-delimited JSON request and reply. Both carry
 //! `version: 1` and the daemon-selected `bot` UUID. `op: "probe"` must never start or
 //! observe a desktop. Reply with `status: "paused"`, `"temporarily_unavailable"` or
@@ -70,8 +70,20 @@ pub enum ScreenState {
     Queued,
 }
 
+/// A single paired open waiting for capacity on a particular Bot Screen.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct QueuedOpen {
+    pub request: Uuid,
+    pub revision: Uuid,
+}
+
 #[derive(Deserialize)]
 struct Observation {
+    request: Option<Uuid>,
+    #[serde(default)]
+    cancelled: bool,
     jpeg: Option<String>,
     screen: Option<ScreenState>,
     windows: Option<Vec<String>>,
@@ -159,17 +171,54 @@ impl BotComputer {
 
     /// Explicitly start or reuse this Bot's desktop, including recovery after loss.
     pub async fn open_screen(&self, bot: Uuid) -> Result<ScreenState, BotComputerStatus> {
-        self.screen_request(bot, "open")
-            .await?
+        self.open_for(bot, None).await.map(|(screen, _)| screen)
+    }
+
+    pub async fn open_for_device(
+        &self,
+        bot: Uuid,
+        device: Uuid,
+    ) -> Result<(ScreenState, Option<QueuedOpen>), BotComputerStatus> {
+        self.open_for(bot, Some(device)).await
+    }
+
+    async fn open_for(
+        &self,
+        bot: Uuid,
+        device: Option<Uuid>,
+    ) -> Result<(ScreenState, Option<QueuedOpen>), BotComputerStatus> {
+        let owner = device.map(|device| (device, Uuid::new_v4()));
+        let (revision, report) = self.screen_request(bot, "open", owner).await?;
+        let screen = report
             .screen
             .filter(|state| matches!(state, ScreenState::Active | ScreenState::Queued))
-            .ok_or(BotComputerStatus::TemporarilyUnavailable)
+            .ok_or(BotComputerStatus::TemporarilyUnavailable)?;
+        let queue = owner
+            .filter(|(_, request)| {
+                screen == ScreenState::Queued && report.request == Some(*request)
+            })
+            .map(|(_, request)| QueuedOpen { request, revision });
+        Ok((screen, queue))
+    }
+
+    pub async fn cancel_open(
+        &self,
+        bot: Uuid,
+        device: Uuid,
+        ticket: QueuedOpen,
+    ) -> Result<(), ControlError> {
+        let request = serde_json::json!({"version": VERSION, "op":"cancel_open", "bot":bot,
+            "revision":ticket.revision, "request":ticket.request, "device":device});
+        match self.request(bot, request).await {
+            Ok((_, report)) if report.cancelled => Ok(()),
+            _ => Err(ControlError::Conflict),
+        }
     }
 
     /// Read one bounded frame. A preview must never create or recover a screen.
     pub async fn thumbnail(&self, bot: Uuid) -> Result<String, BotComputerStatus> {
         let unavailable = BotComputerStatus::TemporarilyUnavailable;
-        let observation = self.screen_request(bot, "thumbnail").await?;
+        let (_, observation) = self.screen_request(bot, "thumbnail", None).await?;
         let jpeg = observation
             .jpeg
             .filter(|jpeg| {
@@ -182,19 +231,28 @@ impl BotComputer {
         Ok(jpeg)
     }
 
-    async fn screen_request(&self, bot: Uuid, op: &str) -> Result<Observation, BotComputerStatus> {
+    async fn screen_request(
+        &self,
+        bot: Uuid,
+        op: &str,
+        owner: Option<(Uuid, Uuid)>,
+    ) -> Result<(Uuid, Observation), BotComputerStatus> {
         let (revision, screen) = self.screen_state(bot).await?;
         let screen = screen.ok_or(BotComputerStatus::Unsupported)?;
         if op == "thumbnail" && screen != ScreenState::Active {
             return Err(BotComputerStatus::TemporarilyUnavailable);
         }
-        let request =
+        let mut request =
             serde_json::json!({"version":VERSION, "op":op, "bot":bot, "revision":revision});
+        if let Some((device, id)) = owner {
+            request["device"] = serde_json::json!(device);
+            request["request"] = serde_json::json!(id);
+        }
         let (current, observation) = self.request(bot, request).await?;
         if current != revision {
             return Err(BotComputerStatus::TemporarilyUnavailable);
         }
-        Ok(observation)
+        Ok((revision, observation))
     }
 
     /// The executor must atomically check the supplied revision before observing the

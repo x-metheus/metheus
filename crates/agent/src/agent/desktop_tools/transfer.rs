@@ -2,7 +2,7 @@
 //! the destination call before its own approval and dispatch. A grant belongs
 //! only to that call, never the turn or a subsequent attempt.
 use bevy_tasks::AsyncComputeTaskPool;
-use metheus_daemon_core::approvals::authorize_transfer;
+use metheus_daemon_core::approvals::{TransferLocation, authorize_transfer};
 use rig_core::effect::Answered;
 use rig_core::tool::Tool;
 use rig_harness::prelude::*;
@@ -27,6 +27,14 @@ impl Location {
             Self::Computer => Environment::Computer,
             Self::Workspace => Environment::Workspace,
             Self::Desktop(..) => Environment::Desktop,
+        }
+    }
+
+    fn display(&self) -> TransferLocation {
+        match self {
+            Self::Computer => TransferLocation::Computer,
+            Self::Workspace => TransferLocation::Workspace,
+            Self::Desktop(_, name) => TransferLocation::Device { name: name.clone() },
         }
     }
 
@@ -59,6 +67,7 @@ impl Location {
 struct Sources {
     observed: Vec<Location>,
     failed: Vec<Location>,
+    desktop_command_observed: bool,
 }
 
 #[derive(Component)]
@@ -94,6 +103,7 @@ fn observed(
         && let Ok(mut sources) = turns.get_mut(turn)
     {
         if result.is_success() {
+            sources.desktop_command_observed |= native_tool(name) == Some(Shell::NAME);
             sources.failed.retain(|entry| entry != &source);
             if !sources.observed.contains(&source) {
                 sources.observed.push(source);
@@ -166,6 +176,64 @@ fn independent_workspace_write(
         })
 }
 
+// On an ordinary daemon a separately specified workspace step can be
+// independent of a desktop observation. Match the whole instruction, including
+// the destination and every data-bearing argument, never a quoted substring.
+fn literal_workspace_step(
+    input: &super::RoutingInput,
+    function: &rig_core::message::ToolFunction,
+    devices: &[super::Device],
+) -> bool {
+    let field = |name: &str| {
+        function
+            .arguments
+            .get(name)
+            .and_then(|value| value.as_str())
+    };
+    let (verb, value, suffix) = match function.name.as_str() {
+        Write::NAME => {
+            let (Some(content), Some(path)) = (field("content"), field("path")) else {
+                return false;
+            };
+            ("write", content, format!(" to {path}"))
+        }
+        Shell::NAME if function.arguments.keys().all(|key| key == "command") => {
+            let Some(command) = field("command") else {
+                return false;
+            };
+            ("run", command, String::new())
+        }
+        _ => return false,
+    };
+    super::chinese_clauses(&input.original)
+        .flat_map(|part| super::operations(part, devices))
+        .any(|step| {
+            let step = step.trim();
+            let step = step.strip_prefix("then ").unwrap_or(step);
+            let Some((action, args)) = step.split_once(' ') else {
+                return false;
+            };
+            if !action.eq_ignore_ascii_case(verb)
+                || super::names_desktop(&step.to_lowercase(), devices)
+            {
+                return false;
+            }
+            [value, &format!("\"{value}\""), &format!("`{value}`")]
+                .iter()
+                .any(|literal| {
+                    args.strip_prefix(*literal)
+                        .and_then(|rest| rest.strip_prefix(&suffix))
+                        .is_some_and(|rest| {
+                            matches!(
+                                rest.trim_end_matches('.').to_ascii_lowercase().as_str(),
+                                " in the agent workspace"
+                                    | " in the agent workspace regardless of the read result"
+                            )
+                        })
+                })
+        })
+}
+
 fn gate(
     mut calls: Sinks,
     turns: Query<&Sources>,
@@ -200,8 +268,7 @@ fn gate(
         let Ok(sources) = turns.get(turn) else {
             continue;
         };
-        // Quoted text in the request cannot authorize a transfer. Once data was
-        // observed elsewhere, the destination needs its own transfer decision.
+        // Failed sources stay fenced even if a prior observation succeeded.
         if let Some(failed) = sources.failed.iter().find(|source| **source != destination) {
             if destination == Location::Workspace
                 && operation == Write::NAME
@@ -240,6 +307,16 @@ fn gate(
             }
             continue;
         }
+        if computer.is_none()
+            && !sources.desktop_command_observed
+            && destination == Location::Workspace
+            && matches!(from.as_slice(), [Location::Desktop(..)])
+            && input.is_some_and(|input| {
+                literal_workspace_step(input, function, &desktops.store.desktop_device_snapshot())
+            })
+        {
+            continue;
+        }
         let devices = from
             .iter()
             .copied()
@@ -249,6 +326,8 @@ fn gate(
                 _ => None,
             })
             .collect();
+        let sources = from.iter().map(|source| source.display()).collect();
+        let target = destination.display();
         let destination = destination.label();
         let labels = from.iter().map(|source| source.label()).collect::<Vec<_>>();
         let route = format!("{} → {destination}", labels.join(", "));
@@ -284,7 +363,7 @@ fn gate(
         };
         let store = desktops.store.clone();
         let job = runtime.0.spawn(async move {
-            authorize_transfer(&store, bot, route, description, devices)
+            authorize_transfer(&store, bot, route, description, devices, sources, target)
                 .await
                 .unwrap_or(false)
         });

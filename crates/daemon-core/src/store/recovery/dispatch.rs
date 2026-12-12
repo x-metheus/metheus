@@ -240,6 +240,37 @@ impl Store {
         .map(Some)
     }
 
+    /// Native element handles change on every inspection. Scope the effect to
+    /// this Bot's screen and retain the exact text for an append.
+    pub async fn prepare_application_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        action: &crate::bot_computer::ApplicationAction,
+    ) -> Result<Option<EffectPermit>, DispatchError> {
+        use crate::bot_computer::ApplicationAction;
+        // Only the executor can validate the whole handle. Its prefix binds
+        // app, role and label without volatile window or element IDs. Older
+        // executors lack this distinction, so group their matching inputs.
+        let target = |element: &str| element.split_once('.').map(|(key, _)| key.to_owned());
+        let (operation, arguments) = match action {
+            ApplicationAction::Controls | ApplicationAction::Screenshot => return Ok(None),
+            ApplicationAction::Click { element } => (
+                "bot_computer_click",
+                serde_json::json!({"bot": bot, "target": target(element)}),
+            ),
+            ApplicationAction::TypeText { element, text } => (
+                "bot_computer_type_text",
+                serde_json::json!({"bot": bot, "target": target(element), "text": text}),
+            ),
+        };
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::BotComputer, operation, arguments)
+        })
+        .await
+        .map(Some)
+    }
+
     /// Shared-account effects survive a screen revision or a change of Bot.
     pub async fn prepare_computer_effect(
         &self,

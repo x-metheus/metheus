@@ -65,7 +65,11 @@ def controls(revision, generation):
                 if editable:
                     item['text'] = node.queryText().getText(0, 1024)
                 identity = [revision, generation, pid, window.id, app.app.bus_name, frame.path, node.path, item]
-                item['element'] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+                # Keep a stable target for duplicate-effect checks across new
+                # snapshots. Dispatch still verifies the complete live handle.
+                target = [app.name, item['role'], item['name']]
+                fingerprint = hashlib.sha256(json.dumps(target).encode()).hexdigest()
+                item['element'] = fingerprint + '.' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
                 yield item, window, node
 
 

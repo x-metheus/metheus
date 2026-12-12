@@ -206,6 +206,23 @@ export function supportsBotCapabilities(scope: ConnectionScope) {
   return daemonSupportsProtocol(scope, 10);
 }
 
+async function cancelComputerRequest(id: string, ticket: { request: string; revision?: string }, signal: AbortSignal, scope: ConnectionScope) {
+  if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+  const { status } = await request(`${botPath(id)}/computer/cancel`, {
+    method: "POST", signal, body: JSON.stringify(ticket),
+  }, scope);
+  if (status !== 204) throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+}
+
+function screenFrame(payload: Extract<StreamFrame["payload"], { kind: "event" }>): string | null {
+  if (payload.event === "unchanged" && !payload.id) return null;
+  const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
+  if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
+    throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+  }
+  return jpeg;
+}
+
 export type ScreenControl = {
   connection: string;
   revision: string;
@@ -254,12 +271,11 @@ export const agentDaemon = {
     json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope),
   screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
+  async cancelScreenOpen(id: string, queue: NonNullable<BotCapabilities["queue"]>, signal: AbortSignal, scope: ConnectionScope) {
+    return cancelComputerRequest(id, queue, signal, scope);
+  },
   async cancelComputerHelp(id: string, helpId: string, signal: AbortSignal, scope: ConnectionScope) {
-    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
-    const { status } = await request(`${botPath(id)}/computer/cancel`, {
-      method: "POST", signal, body: JSON.stringify({ request: helpId }),
-    }, scope);
-    if (status !== 204) throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+    return cancelComputerRequest(id, { request: helpId }, signal, scope);
   },
   async changeScreenControl(id: string, signal: AbortSignal, scope: ConnectionScope, { connection, revision }: ScreenControl,
     change: ScreenCommand) {
@@ -280,24 +296,14 @@ export const agentDaemon = {
         if (typeof state?.controller === "boolean" && typeof state.connection === "string" && typeof state.revision === "string" &&
           ["running", "stopping", "controlled", "paused", "failed_to_stop", "handing_back"].includes(state.status)) return receive(state);
       }
-      if (payload.event === "unchanged" && !payload.id) return receive(null);
-      const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
-      if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
-        throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
-      }
-      receive(jpeg);
+      receive(screenFrame(payload));
     });
   },
   watchScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (jpeg: string | null) => void) {
     if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
     return followDaemonEvents(scope, { path: `${botPath(id)}/computer/watch`, lastEventId: null }, signal, payload => {
       if (payload.kind === "connected") return;
-      if (payload.event === "unchanged" && !payload.id) return receive(null);
-      const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
-      if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
-        throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
-      }
-      receive(jpeg);
+      receive(screenFrame(payload));
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),

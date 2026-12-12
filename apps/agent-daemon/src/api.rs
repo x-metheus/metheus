@@ -51,7 +51,7 @@ use crate::store::{
     Message, MessageInput, Store,
 };
 use crate::updates::Updates;
-use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
+use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, QueuedOpen, ScreenState};
 
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
@@ -260,6 +260,8 @@ struct BotCapabilities {
     bot_computer: BotComputerStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     screen: Option<ScreenState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<QueuedOpen>,
 }
 
 async fn bot_capabilities(
@@ -276,6 +278,7 @@ async fn bot_capabilities(
     Ok(Json(BotCapabilities {
         bot_computer,
         screen,
+        queue: None,
     }))
 }
 

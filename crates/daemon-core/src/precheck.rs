@@ -264,6 +264,7 @@ impl Definition {
                 )
                 .into(),
                 resolution: None,
+                display: None,
                 credential_detail: None,
                 outcome_unknown: None,
             };

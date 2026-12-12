@@ -377,7 +377,7 @@ impl Store {
                 changed.send_replace(());
             }
         }));
-        let scheduled_pauses = Arc::new(scheduled_tasks::Pauses::default());
+        let scheduled_pauses = Arc::new(scheduled_tasks::Pauses::load(&connection)?);
         Ok(Self {
             scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,

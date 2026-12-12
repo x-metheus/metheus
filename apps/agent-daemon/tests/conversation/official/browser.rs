@@ -538,7 +538,14 @@ async fn browser_steps_need_separate_approval_and_explain_human_verification() {
         .unwrap();
     assert_eq!(cancelled.status(), reqwest::StatusCode::NO_CONTENT);
     stream.until("settled").await;
-    assert_eq!(executor.actions.lock().unwrap().len(), 2);
+    {
+        let actions = executor.actions.lock().unwrap();
+        assert_eq!(actions.len(), 3);
+        assert_eq!(actions[1]["op"], "web_read");
+        assert_eq!(actions[2]["op"], "retain");
+        assert_eq!(actions[2]["kind"], "help");
+        assert_eq!(actions[2]["revision"], revision.to_string());
+    }
     assert_eq!(
         executor.actions.lock().unwrap()[0],
         json!({"op":"web_open","url":URL,"bot":id,"revision":revision,"version":1})

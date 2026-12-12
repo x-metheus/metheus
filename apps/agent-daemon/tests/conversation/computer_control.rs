@@ -81,6 +81,7 @@ impl Request {
 struct Executor {
     screens: Screens,
     incoming: mpsc::Receiver<Request>,
+    help_leases: mpsc::Receiver<UnixStream>,
     submissions: Arc<Mutex<Vec<Value>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -95,6 +96,7 @@ impl Executor {
     fn start(path: &Path) -> Self {
         let listener = UnixListener::bind(path).unwrap();
         let (tx, incoming) = mpsc::channel(32);
+        let (leases, help_leases) = mpsc::channel(8);
         let registry = Screens::default();
         let screens = registry.clone();
         let submissions = Arc::new(Mutex::new(Vec::new()));
@@ -119,14 +121,29 @@ impl Executor {
                     .entry(bot)
                     .or_insert_with(|| json!({"status":"available","revision":Uuid::new_v4(),"screen":"active"}))
                     .clone();
-                if request.0["op"] == "probe" {
+                if request.0["op"] == "retain" && request.0["kind"] == "help" {
+                    assert_eq!(request.0["stream"], true);
+                    assert_eq!(request.0["revision"], current["revision"]);
+                    let mut reply = current;
+                    reply["version"] = json!(1);
+                    reply["bot"] = request.0["bot"].clone();
+                    let mut socket = request.1;
+                    socket
+                        .write_all(format!("{reply}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    leases.send(socket).await.unwrap();
+                } else if request.0["op"] == "probe" {
                     let mut capabilities = current;
                     capabilities["application"] = json!(true);
                     capabilities["browser_actions"] = json!(true);
                     request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);
-                    if request.0["op"] == "web_click" || request.0["op"] == "web_upload" {
+                    if matches!(
+                        request.0["op"].as_str(),
+                        Some("web_click" | "web_upload" | "click")
+                    ) {
                         received.lock().unwrap().push(request.0.clone());
                     }
                     tx.send(request).await.unwrap();
@@ -137,6 +154,7 @@ impl Executor {
             screens: registry,
             submissions,
             incoming,
+            help_leases,
             task,
         }
     }
@@ -153,13 +171,17 @@ impl Executor {
 }
 
 async fn start(dir: &Path, provider: &Provider) -> Daemon {
+    Daemon::launch(command(dir, provider)).await
+}
+
+fn command(dir: &Path, provider: &Provider) -> std::process::Command {
     let mut command = Daemon::command(&dir.join("conversation/.metheus/metheus.sqlite3"), provider);
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_BOT_COMPUTER", "official")
         .env("METHEUS_BOT_COMPUTER_SOCKET", dir.join("executor.sock"));
-    Daemon::launch(command).await
+    command
 }
 
 struct Control {
@@ -300,6 +322,61 @@ async fn screen_open_requires_a_paired_device_and_only_targets_the_requested_bot
         json!({"botComputer":"available","screen":"active"})
     );
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn queued_open_cancellation_is_bound_to_the_paired_device_request_and_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let owner = pair(&daemon, &client, "owner").await;
+    let other = pair(&daemon, &client, "other").await;
+    let url = format!("{}/bots/{id}/computer", daemon.url);
+    let (response, open) = tokio::join!(
+        client
+            .post(format!("{url}/open"))
+            .bearer_auth(&owner)
+            .send(),
+        async {
+            let open = executor.expect(id, "open").await;
+            let args = open.0.clone();
+            open.reply(json!({"status":"available","screen":"queued","revision":args["revision"],"request":args["request"]})).await;
+            args
+        }
+    );
+    let queued = response.unwrap().json::<Value>().await.unwrap();
+    assert!(queued["queue"]["request"].is_string(), "{queued}");
+    let ticket = json!({"request":open["request"],"revision":open["revision"]});
+    assert_eq!(queued["queue"], ticket);
+    assert!(open["device"].is_string());
+    for (token, accepted) in [(&other, false), (&owner, true), (&owner, false)] {
+        let (reply, expected) = tokio::join!(
+            client
+                .post(format!("{url}/cancel"))
+                .bearer_auth(token)
+                .json(&ticket)
+                .send(),
+            async {
+                let cancel = executor.expect(id, "cancel_open").await;
+                assert_eq!(cancel.0["request"], open["request"]);
+                assert_eq!(cancel.0["device"] == open["device"], token == &owner);
+                if accepted {
+                    cancel.reply(json!({"status":"available","screen":"idle","revision":Uuid::new_v4(),"cancelled":true})).await;
+                    StatusCode::NO_CONTENT
+                } else {
+                    cancel
+                        .reply(json!({"status":"temporarily_unavailable"}))
+                        .await;
+                    StatusCode::CONFLICT
+                }
+            }
+        );
+        assert_eq!(reply.unwrap().status(), expected);
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import uuid
@@ -99,6 +100,59 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class Sessions(SessionTest):
+    async def test_stop_cannot_confirm_idle_while_an_upload_is_reading(self):
+        await self.start(limit=2)
+        bot, other = identifier(), identifier()
+        revision = await self.open(bot)
+
+        async def site(reader, writer):
+            request = await reader.readuntil(b'\r\n\r\n')
+            if request.startswith(b'GET /identity '):
+                body = b'demo' if b'session=demo' in request else b'guest'
+                headers = b'Content-Type: text/plain'
+            else:
+                headers = b'Content-Type: text/html\r\nSet-Cookie: session=demo'
+                body = (b'<meta name="current-user" content="demo">'
+                        b'<input type=file onchange="document.body.innerText=\'delivered\'">')
+            writer.write(b'HTTP/1.0 200 OK\r\n' + headers + b'\r\n\r\n' + body)
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(site, '127.0.0.1', 0)
+        self.addCleanup(server.close)
+        url = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/'
+        page = (await self.request(bot, 'web_open', revision, url=url))['web']
+        signed = dict(**page, account='demo', identity_path='/identity')
+        read = (await self.request(bot, 'web_read', revision, **signed))['web']
+        entered, release, finished = (threading.Event() for _ in range(3))
+
+        def blocked_read(bot, path):
+            entered.set()
+            release.wait(10)
+            finished.set()
+            return dict(name='data.txt', data='ZGF0YQ==')
+
+        paused = identifier()
+        with patch('browser_actions.upload', blocked_read):
+            upload = asyncio.create_task(self.request(bot, 'web_upload', revision, **signed,
+                element=read['elements'][0]['element'], path='projects/demo/data.txt'))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                stop = await self.request(bot, 'stop', revision, next_revision=paused)
+                self.assertFalse(stop.get('observation_idle'), stop)
+                self.assertNotEqual(stop['status'], 'stopped')
+                await self.open(other)
+            finally:
+                release.set()
+            self.assertTrue(await asyncio.to_thread(finished.wait, 3))
+            self.assertNotIn('web', await upload)
+        controlled, resumed = identifier(), identifier()
+        self.assertEqual((await self.request(bot, 'stop', paused, next_revision=controlled))['status'], 'stopped')
+        await self.request(bot, 'resume', controlled, next_revision=resumed)
+        page = (await self.request(bot, 'web_pages', resumed))['web']['pages'][0]
+        read = (await self.request(bot, 'web_read', resumed, **page, account='demo', identity_path='/identity'))['web']
+        self.assertNotIn('delivered', read['text'])
+
     async def test_project_install_uses_the_image_uv_and_a_fresh_local_target(self):
         await self.start()
         bot = identifier()
@@ -392,6 +446,34 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
             stop = await self.request(bot, 'unserve', fresh, port=18082)
             self.assertEqual(stop['result']['exit_code'], 0)
 
+    async def test_help_holds_only_the_original_screen_until_disconnect_or_stop(self):
+        await self.start(limit=1)
+        a, b = identifier(), identifier()
+        revision = await self.open(a)
+        for bot in (a, b):
+            reader, writer = await asyncio.open_unix_connection(self.path)
+            self.addCleanup(writer.close)
+            lease = identifier()
+            message = dict(version=1, bot=bot, op='retain', kind='help', stream=True,
+                           lease=lease, revision=revision)
+            writer.write(json.dumps(message).encode() + b'\n')
+            await writer.drain()
+            self.assertEqual(json.loads(await reader.readline())['status'], 'available')
+            self.assertNotIn('jpeg', await self.request(bot, 'frame', revision, lease=lease))
+            if bot == a:
+                rb = (await self.request(b))['revision']
+                self.assertEqual((await self.request(b, 'open', rb))['screen'], 'queued')
+                self.clock.advance(3600)
+                self.assertEqual((await self.request(a))['screen'], 'active')
+                writer.close()
+                await writer.wait_closed()
+                revision = (await self.wait_screen(b, 'active'))['revision']
+                self.assertEqual((await self.request(a))['screen'], 'idle')
+            else:
+                stopped = await self.request(b, 'stop', revision, next_revision=identifier())
+                self.assertEqual(stopped['status'], 'stopped')
+                self.assertEqual(await asyncio.wait_for(reader.read(1), 1), b'')
+
     async def test_retained_activity(self):
         await self.start(idle_seconds=12)
         bot = identifier()
@@ -533,6 +615,36 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         await self.wait_screen(c, 'active')
         paused = await self.request(b)
         self.assertEqual((paused['screen'], paused['status'], paused['revision']), ('idle', 'paused', stopped))
+
+    async def test_cancel_open_only_withdraws_its_own_queued_request(self):
+        await self.start(limit=1)
+        a, b, lease = identifier(), identifier(), identifier()
+        ra = await self.open(a)
+        await self.request(a, 'retain', ra, kind='viewer', lease=lease)
+        rb = (await self.request(b))['revision']
+        first, second = [dict(device=identifier(), request=identifier()) for _ in range(2)]
+        results = await asyncio.gather(*(self.request(b, 'open', rb, **owner) for owner in (first, second)))
+        for result, owner in zip(results, (first, second)):
+            self.assertEqual(result.get('request'), owner['request'])
+        self.assertNotIn('request', await self.request(b))
+        wrong = dict(first, device=second['device'])
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **wrong))
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', identifier(), **first))
+        self.assertTrue((await self.request(b, 'cancel_open', rb, **first))['cancelled'])
+        self.assertEqual((await self.request(b))['screen'], 'queued')
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **first))
+        self.assertTrue((await self.request(b, 'cancel_open', rb, **second))['cancelled'])
+        idle = await self.request(b)
+        self.assertEqual(idle['screen'], 'idle')
+        self.assertNotEqual(idle['revision'], rb)
+        new = dict(second, request=identifier())
+        rb = idle['revision']
+        await self.request(b, 'open', rb, **new)
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **second))
+        await self.request(a, 'release', ra, lease=lease)
+        await self.wait_screen(b, 'active')
+        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **new))
+        self.assertEqual((await self.request(b))['screen'], 'active')
 
     async def test_simultaneous_release_only_reclaims_one_screen_per_waiter(self):
         await self.start(limit=2)
