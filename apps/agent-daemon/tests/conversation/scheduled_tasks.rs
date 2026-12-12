@@ -273,6 +273,34 @@ async fn scheduled_task_discovery_is_scoped_to_a_bot_turn() {
     daemon.stop().await;
 }
 
+pub(super) async fn messages_tool(call: ProviderCall, id: &str, name: &str, args: Value) {
+    for frame in [
+        json!({"type":"message_start", "message":{"id":"msg_discovery", "type":"message",
+            "role":"assistant", "model":call.body["model"], "content":[], "stop_reason":null,
+            "stop_sequence":null, "usage":{"input_tokens":3, "output_tokens":1}}}),
+        json!({"type":"content_block_start", "index":0, "content_block":{
+            "type":"tool_use", "id":id, "name":name, "input":{}}}),
+    ] {
+        call.frame(frame.to_string()).await;
+    }
+    if args != json!({}) {
+        call.frame(
+            json!({"type":"content_block_delta", "index":0, "delta":{
+            "type":"input_json_delta", "partial_json":args.to_string()}})
+            .to_string(),
+        )
+        .await;
+    }
+    for frame in [
+        json!({"type":"content_block_stop", "index":0}),
+        json!({"type":"message_delta", "delta":{"stop_reason":"tool_use", "stop_sequence":null},
+            "usage":{"output_tokens":2}}),
+        json!({"type":"message_stop"}),
+    ] {
+        call.frame(frame.to_string()).await;
+    }
+}
+
 #[tokio::test]
 async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages() {
     const MODEL: &str = "claude-haiku-4-5";
@@ -293,20 +321,7 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
     let call = provider.next().await;
     call.assert_request(super::MESSAGES_PATH, MODEL, super::ANTHROPIC_KEY);
     assert_discovery_offer(&call);
-    for frame in [
-        json!({"type":"message_start", "message":{"id":"msg_discovery", "type":"message",
-            "role":"assistant", "model":MODEL, "content":[], "stop_reason":null,
-            "stop_sequence":null, "usage":{"input_tokens":3, "output_tokens":1}}}),
-        json!({"type":"content_block_start", "index":0, "content_block":{
-            "type":"tool_use", "id":"toolu_discovery", "name":DISCOVER_TOOL, "input":{}}}),
-        json!({"type":"content_block_stop", "index":0}),
-        json!({"type":"message_delta", "delta":{"stop_reason":"tool_use", "stop_sequence":null},
-            "usage":{"output_tokens":2}}),
-        json!({"type":"message_stop"}),
-    ] {
-        call.frame(frame.to_string()).await;
-    }
-    drop(call);
+    messages_tool(call, "toolu_discovery", DISCOVER_TOOL, json!({})).await;
     let continued = provider.next().await;
     assert!(
         tool_definition(&continued, TOOL).unwrap()["input_schema"]["required"]
