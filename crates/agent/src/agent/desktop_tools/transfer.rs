@@ -1,0 +1,228 @@
+//! A successful observation can inform a later command, edit or write. Hold
+//! the destination call before its own approval and dispatch. A grant belongs
+//! only to that call, never the turn or a subsequent attempt.
+use bevy_tasks::AsyncComputeTaskPool;
+use metheus_daemon_core::approvals::authorize_transfer;
+use rig_core::effect::Answered;
+use rig_core::tool::Tool;
+use rig_harness::prelude::*;
+use rig_harness::rig_tools::{Edit, Read, Shell, Write};
+use uuid::Uuid;
+
+use super::{AbortOnDrop, Desktops, Target, UserMessageOrigin, WINDOWS, native_tool};
+
+#[derive(Clone, PartialEq, Eq)]
+enum Location {
+    Computer,
+    Workspace,
+    Desktop(Uuid, String),
+}
+
+impl Location {
+    fn label(&self) -> String {
+        match self {
+            Self::Computer => "Bot Computer".into(),
+            Self::Workspace => "Agent Workspace".into(),
+            Self::Desktop(_, name) => format!("Target Device {name:?}"),
+        }
+    }
+
+    fn of(name: &str, target: Option<&Target>) -> Option<Self> {
+        if name == WINDOWS {
+            Some(Self::Computer)
+        } else if native_tool(name).is_some() {
+            let target = target?;
+            Some(Self::Desktop(
+                target.destination.device,
+                target.name.clone(),
+            ))
+        } else if super::NAMES.contains(&name) {
+            Some(Self::Workspace)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Component, Default)]
+struct Sources {
+    observed: Vec<Location>,
+    failed: Vec<Location>,
+}
+
+#[derive(Component)]
+struct Approved;
+
+pub(super) fn install(app: &mut App) {
+    app.register_required_components::<Turn, Sources>()
+        .add_observer(observed)
+        .add_systems(AgentPass, gate.in_set(GateSystems::After))
+        .add_observer(answered);
+}
+
+fn observed(
+    added: On<Add<Outcome>>,
+    calls: Query<(&Outcome, &ToolRequest, &CallOf, Option<&Target>)>,
+    mut turns: Query<&mut Sources>,
+) {
+    let Ok((Outcome(Ok(Answered::ToolResult { result })), request, &CallOf(turn), target)) =
+        calls.get(added.entity)
+    else {
+        return;
+    };
+    let name = request.call.function.name.as_str();
+    if matches!(
+        native_tool(name).unwrap_or(name),
+        WINDOWS | Read::NAME | Shell::NAME
+    ) && let Some(source) = Location::of(name, target)
+        && let Ok(mut sources) = turns.get_mut(turn)
+    {
+        if result.is_success() {
+            sources.failed.retain(|entry| entry != &source);
+            if !sources.observed.contains(&source) {
+                sources.observed.push(source);
+            }
+        } else if !sources.failed.contains(&source) {
+            sources.failed.push(source);
+        }
+    }
+}
+
+struct Answer {
+    approved: bool,
+    destination: String,
+}
+
+type Sinks<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ToolRequest,
+        &'static CallOf,
+        &'static UserMessageOrigin,
+        Option<&'static Target>,
+        &'static mut Decision,
+        Option<&'static super::RoutingInput>,
+    ),
+    (ReadyToStart, Without<Approved>),
+>;
+
+fn gate(
+    mut calls: Sinks,
+    turns: Query<&Sources>,
+    desktops: Res<Desktops>,
+    runtime: Res<TokioRuntime>,
+    wake: Res<Wake>,
+    mut commands: Commands,
+) {
+    for (call, request, &CallOf(turn), &UserMessageOrigin(origin), target, mut decision, input) in
+        &mut calls
+    {
+        let function = &request.call.function;
+        let name = function.name.as_str();
+        let operation = native_tool(name).unwrap_or(name);
+        if decision.is_decided() || !matches!(operation, Write::NAME | Edit::NAME | Shell::NAME) {
+            continue;
+        }
+        let Some(destination) = Location::of(name, target) else {
+            continue;
+        };
+        let Ok(sources) = turns.get(turn) else {
+            continue;
+        };
+        // A literal the user supplied for an independent step did not come
+        // from a tool. Never treat a guessed replacement as a successful read.
+        if let Some(input) = input
+            && operation == Write::NAME
+            && function
+                .arguments
+                .get("content")
+                .and_then(|value| value.as_str())
+                .is_some_and(|content| input.0.contains(&content.to_lowercase()))
+        {
+            continue;
+        }
+        if let Some(failed) = sources.failed.iter().find(|source| **source != destination) {
+            decision.decide(Decider::plugin("transfer"), Outcome::refused(format!(
+                "Cannot transfer from {} after a failed operation. Verify the source before continuing.", failed.label()
+            )));
+            continue;
+        }
+        let from: Vec<_> = sources
+            .observed
+            .iter()
+            .filter(|source| **source != destination)
+            .collect();
+        if from.is_empty() {
+            continue;
+        }
+        let devices = from
+            .iter()
+            .copied()
+            .chain([&destination])
+            .filter_map(|location| match location {
+                Location::Desktop(id, _) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let destination = destination.label();
+        let labels = from.iter().map(|source| source.label()).collect::<Vec<_>>();
+        let route = format!("{} → {destination}", labels.join(", "));
+        let path = if operation == Shell::NAME {
+            "cwd"
+        } else {
+            "path"
+        };
+        let description = match function
+            .arguments
+            .get(path)
+            .and_then(|value| value.as_str())
+        {
+            Some(path) => format!("{name} {path}"),
+            None => name.to_owned(),
+        };
+        let store = desktops.store.clone();
+        let job = runtime.0.spawn(async move {
+            authorize_transfer(&store, origin.bot, route, description, devices)
+                .await
+                .unwrap_or(false)
+        });
+        let abort = AbortOnDrop(job.abort_handle());
+        commands.spawn((
+            HoldOf(call),
+            Running::spawn(AsyncComputeTaskPool::get(), &wake, async move {
+                let _abort = abort;
+                Answer {
+                    approved: job.await.unwrap_or(false),
+                    destination,
+                }
+            }),
+        ));
+    }
+}
+
+fn answered(
+    ready: On<Add<Done<Answer>>>,
+    answers: Query<(&HoldOf, &Done<Answer>)>,
+    mut calls: Query<&mut Decision, Without<Outcome>>,
+    mut commands: Commands,
+) {
+    let Ok((&HoldOf(call), Done(answer))) = answers.get(ready.entity) else {
+        return;
+    };
+    if let Ok(mut decision) = calls.get_mut(call) {
+        if answer.approved {
+            commands.entity(call).insert(Approved);
+        } else {
+            decision.decide(
+                Decider::Person,
+                Outcome::refused(format!(
+                    "Transfer to {} denied or stale. Do not change destinations.",
+                    answer.destination
+                )),
+            );
+        }
+    }
+    commands.entity(ready.entity).despawn();
+}
