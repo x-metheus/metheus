@@ -1,8 +1,9 @@
-use super::display::Display;
+use super::{control::Control, display::Display};
 use metheus_bot_screen_protocol::{LeaseKind, Observation, Operation, Request, ScreenState, State};
 use std::{
     collections::HashMap,
     io::{self, Write},
+    sync::{Arc, atomic::AtomicBool, mpsc},
     time::Instant,
 };
 use uuid::Uuid;
@@ -17,6 +18,9 @@ pub(super) enum Desktop {
 
 pub(super) struct Session {
     pub revision: Uuid,
+    pub control: Control,
+    pub worker: Option<mpsc::Sender<super::worker::Job>>,
+    pub cancelled: Arc<AtomicBool>,
     pub desktop: Desktop,
     pub leases: HashMap<Uuid, Request>,
     pub last_used: Instant,
@@ -26,6 +30,9 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             revision: Uuid::new_v4(),
+            control: Control::Running,
+            worker: None,
+            cancelled: Arc::default(),
             desktop: Desktop::Idle,
             leases: HashMap::new(),
             last_used: Instant::now(),
@@ -43,7 +50,7 @@ impl Session {
     }
 
     pub fn pinned(&self) -> bool {
-        !self.leases.is_empty()
+        self.control != Control::Running || !self.leases.is_empty()
     }
 
     pub fn observation(&self) -> Observation {

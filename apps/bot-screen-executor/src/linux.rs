@@ -5,6 +5,7 @@ mod dispatch;
 mod display;
 mod locks;
 mod session;
+mod worker;
 
 use metheus_bot_screen_protocol::{MAX_REQUEST_BYTES, Request};
 use nix::{
@@ -20,7 +21,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read},
     os::{fd::AsFd, unix::net::UnixStream},
     time::Duration,
 };
@@ -39,12 +40,12 @@ pub fn run() -> io::Result<()> {
     let mut screens = dispatch::Screens::new()?;
     locks::clean_stale();
     let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
-    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     socket.set_write_timeout(Some(Duration::from_secs(1)))?;
     let mut reader = BufReader::new(socket);
     let mut writer = io::stdout().lock();
     let mut line = Vec::new();
     while !stopping.load(Ordering::Relaxed) {
+        reader.get_ref().set_read_timeout(Some(screens.timeout()))?;
         let mut record = reader
             .by_ref()
             .take((MAX_REQUEST_BYTES - line.len()) as u64);
@@ -65,9 +66,7 @@ pub fn run() -> io::Result<()> {
         let request = Request::decode(&line)?;
         line.clear();
         screens.maintain(&mut writer)?;
-        if let Some(state) = screens.dispatch(&request) {
-            writer.write_all(&request.reply(state)?)?;
-        }
+        screens.dispatch(request, &mut writer)?;
     }
     Ok(())
 }

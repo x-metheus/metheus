@@ -17,6 +17,7 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -91,7 +92,12 @@ fn command(program: &str) -> Command {
 
 // Share one deadline below the daemon's six-second Open timeout. Also poll
 // the daemon socket for a hangup, even when startup hasn't produced a byte.
-fn startup(child: &mut Child, deadline: Instant, marker: &[u8]) -> Result<Vec<u8>> {
+fn startup(
+    child: &mut Child,
+    deadline: Instant,
+    marker: &[u8],
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>> {
     let output = child.stdout.as_mut().ok_or("missing startup pipe")?;
     let socket = io::stdin();
     let mut bytes = vec![0; 4096];
@@ -101,9 +107,16 @@ fn startup(child: &mut Child, deadline: Instant, marker: &[u8]) -> Result<Vec<u8
             PollFd::new(output.as_fd(), PollFlags::POLLIN),
             PollFd::new(socket.as_fd(), PollFlags::empty()),
         ];
-        let timeout = PollTimeout::try_from(deadline.saturating_duration_since(Instant::now()))?;
-        if poll(&mut descriptors, timeout)? == 0 || descriptors[1].any() != Some(false) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || cancelled.load(Ordering::Acquire) {
             return Err("desktop startup interrupted".into());
+        }
+        let timeout = PollTimeout::try_from(remaining.min(Duration::from_millis(20)))?;
+        if poll(&mut descriptors, timeout)? == 0 {
+            continue;
+        }
+        if descriptors[1].any() != Some(false) {
+            return Err("daemon disconnected".into());
         }
         let count = output.read(&mut bytes[used..])?;
         if count == 0 {
@@ -116,7 +129,7 @@ fn startup(child: &mut Child, deadline: Instant, marker: &[u8]) -> Result<Vec<u8
 }
 
 impl Display {
-    pub fn start() -> Result<Self> {
+    pub fn start(cancelled: &AtomicBool) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let runtime = tempfile::tempdir()?;
         let auth = runtime.path().join("Xauthority");
@@ -140,7 +153,7 @@ impl Display {
             .stdout(Stdio::piped())
             .spawn()?;
         let group = Group(Pid::from_raw(server.id() as i32));
-        let buf = startup(&mut server, deadline, b"\n")?;
+        let buf = startup(&mut server, deadline, b"\n", cancelled)?;
         let number: u16 = str::from_utf8(&buf)?.trim().parse()?;
         authority(&auth, number.to_string().as_bytes(), &cookie)?;
         let socket = UnixStream::connect(format!("/tmp/.X11-unix/X{number}"))?;
@@ -162,7 +175,7 @@ impl Display {
             .args(["--startup", "/usr/bin/echo ready"])
             .stdout(Stdio::piped())
             .spawn()?;
-        startup(&mut manager, deadline, b"ready\n")?;
+        startup(&mut manager, deadline, b"ready\n", cancelled)?;
         Ok(Self {
             clients,
             server,

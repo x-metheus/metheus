@@ -14,7 +14,7 @@ png = "0.18"
 signal-hook = "0.4"
 tempfile.workspace = true
 uuid.workspace = true
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 jpeg-decoder = { version = "0.3", default-features = false }
