@@ -76,14 +76,21 @@ impl BotComputer {
     /// Recheck ownership and control at both ends of the exchange. The peer must
     /// independently compare the executor revision at actual dispatch.
     pub async fn execute_work(&self, bot: Uuid, revision: Uuid, work: &Work) -> Option<Output> {
-        let control = self.automation_revision(bot)?;
+        self.tools(bot, revision).execute_work(work).await
+    }
+}
+
+impl super::ToolSession<'_> {
+    pub async fn execute_work(&self, work: &Work) -> Option<Output> {
+        let (bot, revision) = (self.bot, self.revision);
+        let control = self.computer.automation_revision(bot)?;
         let mut request = serde_json::to_value(work).ok()?;
         request["version"] = VERSION.into();
         request["bot"] = bot.to_string().into();
         request["revision"] = revision.to_string().into();
-        let (current, observation) = self.request(bot, request).await.ok()?;
+        let (current, observation) = self.request(request).await.ok()?;
         let result = observation.result?;
-        if current != revision || self.automation_revision(bot) != Some(control) {
+        if current != revision || self.computer.automation_revision(bot) != Some(control) {
             return None;
         }
         match (work, &result) {

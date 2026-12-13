@@ -1033,6 +1033,140 @@ async fn observe(daemon: &Daemon, provider: &mut Provider, bot: &str) -> ReplySt
 }
 
 #[tokio::test]
+async fn file_read_rechecks_approval_on_transport_retry_without_repeating_writes() {
+    use crate::{
+        chat_reply,
+        host_tools::{latest_result, review, set_permissions},
+        tool_discovery_search::load_native,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    for case in ["read", "write", "revoked"] {
+        let mut stream = ReplyStream::new(
+            daemon
+                .send(&client, id, "Check the project on the Bot Computer.")
+                .await,
+        );
+        let first = provider.next().await;
+        let (name, op, args) = if case == "write" {
+            (
+                "bot_computer_write",
+                "write",
+                json!({"path":"projects/demo/report.txt","content":"ok"}),
+            )
+        } else {
+            (
+                "bot_computer_read",
+                "read",
+                json!({"path":"projects/demo/report.txt"}),
+            )
+        };
+        load_native(&mut provider, first, name)
+            .await
+            .tools(&[(case, name, args)])
+            .await;
+        review(&mut provider, ALLOW).await;
+        if case == "write" {
+            let approval = browser_control::pending(&mut events).await;
+            assert_eq!(approval["tool"], name);
+            browser_control::decide(&daemon, id, &approval, "approve").await;
+        }
+        let first = executor.expect(id, op).await;
+        let request = first.0.clone();
+        if case == "revoked" {
+            set_permissions(&daemon, json!({"mode":"automatic_review","alwaysAsk":["Ask about project files"],"allowWithoutAsking":[]})).await;
+        }
+        drop(first);
+        if case == "read" {
+            let retry = tokio::select! {
+                retry = executor.expect(id, op) => retry,
+                call = provider.next() => panic!("read not retried: {}", latest_result(&call)),
+            };
+            assert_eq!(request, retry.0);
+            retry.reply(json!({"status":"available","revision":request["revision"],"result":{"kind":"read","content":"fresh file"}})).await;
+        }
+        let call = tokio::select! {
+            call = provider.next() => call,
+            _ = executor.incoming.recv() => panic!("unsafe retry: {case}"),
+        };
+        assert_eq!(latest_result(&call).contains("fresh file"), case == "read");
+        chat_reply(call, &mut stream, "Checked.").await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn transient_disconnects_retry_only_verified_reads_of_the_same_active_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = observe(&daemon, &mut provider, id).await;
+    let first = executor.expect(id, "windows").await;
+    let original = first.0.clone();
+    drop(first);
+    for attempt in 2..=3 {
+        let read = tokio::select! {
+            read = executor.expect(id, "windows") => read,
+            call = provider.next() => panic!("missing retry {attempt}: {}", call.last_message()),
+        };
+        assert_eq!(read.0, original);
+        if attempt == 3 {
+            read.windows("Recovered observation").await;
+        }
+    }
+    let call = provider.next().await;
+    assert!(
+        call.last_message()
+            .to_string()
+            .contains("Recovered observation")
+    );
+    super::chat_reply(call, &mut stream, "Recovered.").await;
+    for case in ["bounded", "invalid", "replaced", "idle"] {
+        executor.screens.lock().unwrap().insert(id.to_owned(), json!({
+            "status":"available", "revision":Uuid::new_v4(), "screen":if case == "idle" {"idle"} else {"active"}
+        }));
+        let mut stream = observe(&daemon, &mut provider, id).await;
+        let read = executor.expect(id, "windows").await;
+        match case {
+            "invalid" => {
+                read.reply(
+                    json!({"status":"available","revision":Uuid::new_v4(),"windows":["wrong"]}),
+                )
+                .await
+            }
+            "replaced" => {
+                executor.screens.lock().unwrap().get_mut(id).unwrap()["revision"] =
+                    json!(Uuid::new_v4());
+                drop(read);
+            }
+            "bounded" => {
+                drop(read);
+                drop(executor.expect(id, "windows").await);
+                drop(executor.expect(id, "windows").await);
+            }
+            _ => drop(read),
+        }
+        let call = tokio::select! {
+            call = provider.next() => call,
+            _ = executor.incoming.recv() => panic!("unsafe or unbounded retry: {case}"),
+        };
+        assert!(!call.last_message().to_string().contains("wrong"));
+        super::chat_reply(call, &mut stream, "Unavailable.").await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn late_observation_is_discarded_and_the_turn_survives_until_handback() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));

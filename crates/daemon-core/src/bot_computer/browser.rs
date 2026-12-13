@@ -107,11 +107,18 @@ impl BotComputer {
     }
 
     pub async fn browser(&self, bot: Uuid, revision: Uuid, action: &Action) -> Option<Output> {
+        self.tools(bot, revision).browser(action).await
+    }
+}
+
+impl super::ToolSession<'_> {
+    pub async fn browser(&self, action: &Action) -> Option<Output> {
+        let (bot, revision) = (self.bot, self.revision);
         let mut request = serde_json::to_value(action).ok()?;
         request["version"] = json!(VERSION);
         request["bot"] = json!(bot);
         request["revision"] = json!(revision);
-        let (actual, observation) = self.request(bot, request).await.ok()?;
+        let (actual, observation) = self.request(request).await.ok()?;
         if actual != revision
             || !observation.browser_actions
             || (!matches!(action, Action::WebPages)

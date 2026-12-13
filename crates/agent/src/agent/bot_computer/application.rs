@@ -134,17 +134,12 @@ pub(super) fn review(
 pub(super) const UNCERTAIN: &str = "Bot Computer input effect uncertain. Inspect the application and ask before repeating. Do not retry on another computer.";
 
 pub(super) async fn execute(
-    computer: &BotComputer,
-    access: Access,
+    session: &ToolSession<'_>,
     action: Option<ApplicationAction>,
     reservation: Option<metheus_daemon_core::store::recovery::dispatch::Reservation>,
 ) -> Result<ToolResultContent, &'static str> {
-    let Access { bot, revision, .. } = access;
     let Some(action) = action else {
-        let windows = computer
-            .windows(bot, revision)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
+        let windows = session.windows().await.map_err(|_| UNAVAILABLE)?;
         return Ok(ToolResultContent::text(
             json!({"windows":windows}).to_string(),
         ));
@@ -153,7 +148,7 @@ pub(super) async fn execute(
         action,
         ApplicationAction::TypeText { .. } | ApplicationAction::Click { .. }
     );
-    let result = computer.application(bot, revision, action).await;
+    let result = session.application(action).await;
     if let Some(reservation) = reservation {
         use metheus_daemon_core::store::recovery::dispatch::Settlement;
         let settlement = match &result {
