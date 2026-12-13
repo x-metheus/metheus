@@ -944,6 +944,47 @@ async fn webhook_overlap(outcome: Rerun) {
 }
 
 #[tokio::test]
+async fn reopening_without_an_executor_preserves_the_bot_and_holds_runs_until_handback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let hook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    daemon.stop().await;
+
+    let mut offline = command(dir.path(), &provider);
+    offline.env_remove("METHEUS_BOT_SCREEN_EXECUTOR");
+    let daemon = Daemon::launch(offline).await;
+    assert_eq!(capability(&daemon, id).await, "unsupported");
+    assert_eq!(daemon.read(&client, id).await["bot"], bot);
+    hook.accept(&daemon, &client, &json!({"build":42})).await;
+    assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
+    daemon.stop().await;
+    assert!(executor.incoming.try_recv().is_err());
+    assert!(provider.calls.try_recv().is_err());
+
+    let daemon = start(dir.path(), &provider).await;
+    let stop = executor.expect(id, "stop").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    stop.stopped().await;
+    control.expect("paused").await;
+    let mut events = daemon.events(&client, id, 0).await;
+    control.handback(&mut executor, id).await;
+    let run = provider.next().await;
+    assert_eq!(brief_data(&run), json!([{"build":42}]));
+    run.text("Resumed.").await;
+    run.finish().await;
+    scheduled_result(&mut events).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn paused_webhooks_share_one_bounded_batch_and_other_bots_keep_running() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));

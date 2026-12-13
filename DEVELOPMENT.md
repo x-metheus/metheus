@@ -36,7 +36,7 @@ mise run dev
 
 To run the daemon on its own, use `mise run daemon`. See the [Agent Daemon guide](apps/agent-daemon/README.md#headless-startup) for its startup, Daemon Home, and pairing.
 
-On first launch, connect to an Agent Daemon with its address and one-time pairing code. The desktop stores its credential in the OS keychain. Provision a model in desktop Settings after pairing. For a remote connection, use a private HTTPS endpoint such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+On first launch, connect to an Agent Daemon with its address and one-time pairing code. The desktop stores its credential in the OS keychain. Provision a model in desktop Settings after pairing. For a remote connection, enable the Agent Daemon's native HTTPS listener on a private network and use an address covered by its certificate.
 
 ## Checks
 
@@ -102,6 +102,7 @@ The tag-triggered [release workflow](.github/workflows/app-release.yml) builds d
 | [Glossary](GLOSSARY.md) | Project terminology |
 | [Desktop translations](docs/i18n.md) | Translation scope and terminology |
 | [Architecture decisions](docs/agents/adr/) | Recorded design decisions |
+| [Workspace lifecycle](docs/agents/workspace-lifecycle.md) | Tool-agnostic ownership, isolation, and cleanup for agent workspaces and build artifacts |
 | [Issue tracker](docs/agents/issue-tracker.md) | Publishing specifications and tickets in GitHub Issues |
 
 ## Brand assets

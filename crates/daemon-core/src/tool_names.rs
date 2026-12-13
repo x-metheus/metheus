@@ -1,5 +1,7 @@
 //! Stable tool names shared by Precheck, recovery, and logging.
 
+use crate::bot_computer::browser;
+
 pub(crate) const WORKSPACE_READ: &str = "read";
 
 /// Keep only known names. Dynamic names and user-authored titles may contain secrets.
@@ -13,16 +15,11 @@ pub(crate) fn tool_name(name: &str) -> &'static str {
         "desktop_edit",
         "desktop_write",
         "desktop_shell",
-        "bot_computer_click",
-        "bot_computer_type_text",
-        "bot_computer_browser_open",
-        "bot_computer_browser_click",
-        "bot_computer_browser_download",
-        "bot_computer_browser_fill",
-        "bot_computer_browser_upload",
-        "bot_computer_write",
-        "bot_computer_edit",
-        "bot_computer_shell",
+        browser::OPEN,
+        browser::CLICK,
+        browser::DOWNLOAD,
+        browser::FILL,
+        browser::UPLOAD,
         "http_request",
         "vault_list",
         "mcp_call",

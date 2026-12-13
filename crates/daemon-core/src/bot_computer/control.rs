@@ -15,8 +15,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{BotComputer, ScreenState, State, VERSION};
+use super::{BotComputer, Executor, Operation, ScreenState, State, executor};
 use crate::{store::Store, stream_event::StreamEvent};
+use metheus_bot_screen_protocol::{Input, InputEvent, valid_text};
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -33,57 +34,6 @@ pub enum Action {
     Handback,
     Input { text: String },
     Event { event: InputEvent },
-}
-
-/// Coordinates are native Bot Screen pixels. Wheel deltas are signed steps.
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(
-    rename = "ScreenInputEvent",
-    tag = "kind",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub enum InputEvent {
-    Move {
-        x: u16,
-        y: u16,
-    },
-    Button {
-        x: u16,
-        y: u16,
-        button: u8,
-        pressed: bool,
-    },
-    Wheel {
-        x: u16,
-        y: u16,
-        dx: i8,
-        dy: i8,
-    },
-    Key {
-        code: String,
-        pressed: bool,
-    },
-}
-
-impl InputEvent {
-    fn valid(&self) -> bool {
-        let on_screen = |x: u16, y: u16| x < 1280 && y < 800;
-        match *self {
-            Self::Move { x, y } => on_screen(x, y),
-            Self::Button { x, y, button, .. } => on_screen(x, y) && (1..=3).contains(&button),
-            Self::Wheel { x, y, dx, dy } => {
-                on_screen(x, y)
-                    && (dx != 0 || dy != 0)
-                    && dx.unsigned_abs() <= 4
-                    && dy.unsigned_abs() <= 4
-            }
-            Self::Key { ref code, .. } => {
-                (1..=32).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -156,10 +106,10 @@ impl Default for Screen {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct Controls {
-    screens: Arc<Mutex<HashMap<Uuid, Screen>>>,
-    store: Option<Store>,
+pub(super) struct Controls {
+    pub(super) client: executor::Client,
+    screens: Mutex<HashMap<Uuid, Screen>>,
+    store: Store,
 }
 
 impl Controls {
@@ -188,8 +138,7 @@ impl Connection {
     async fn frame(&mut self, revision: Uuid) -> Option<StreamEvent> {
         sleep_until(self.due).await;
         self.due = Instant::now() + Duration::from_millis(250);
-        let request =
-            json!({"version":VERSION,"op":"control_frame","bot":self.bot,"revision":revision});
+        let request = Operation::ControlFrame { revision };
         let State::ControlFrame {
             revision: ack,
             jpeg,
@@ -255,50 +204,45 @@ pub enum ControlError {
 impl BotComputer {
     /// Install all pause fences before recovery starts. Never restore a human grant.
     /// A surviving executor still needs to release any old input and confirm cleanup.
-    pub async fn restore(mut self, store: &Store) -> anyhow::Result<Self> {
-        let Self::Official { controls, .. } = &mut self else {
-            return Ok(self);
+    pub fn new(
+        executor: Option<&Executor>,
+        store: &Store,
+        runtime: &tokio::runtime::Handle,
+    ) -> Self {
+        let Some(executor) = executor else {
+            return Self::default();
         };
-        let paused = store
-            .with_connection(|db| {
-                let mut query =
-                    db.prepare("SELECT bot_id FROM bot_computer_pauses WHERE handed_back = 0")?;
-                Ok(query
-                    .query_map([], |row| Ok(Uuid::from_bytes(row.get(0)?)))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
-            })
-            .await?;
-        controls.store = Some(store.clone());
-        let controls = controls.clone();
-        for bot in paused {
-            store.scheduled_pauses.restore(bot);
+        let controls = Arc::new(Controls {
+            client: executor.client.clone(),
+            screens: Mutex::default(),
+            store: store.clone(),
+        });
+        let computer = Self {
+            controls: Some(controls.clone()),
+        };
+        for bot in store.scheduled_pauses.active() {
             let state = controls.screen(bot, |screen| {
                 screen
                     .state
                     .send_replace(Snapshot::new(Status::Stopping, None));
                 screen.state.clone()
             });
-            let computer = self.clone();
-            tokio::spawn(async move { computer.stop(bot, state).await });
+            let computer = computer.clone();
+            runtime.spawn(async move { computer.stop(bot, state).await });
         }
-        Ok(self)
+        computer
     }
 
     fn controls(&self) -> Option<&Controls> {
-        match self {
-            Self::Official {
-                socket: Some(_),
-                controls,
-            } if controls.store.is_some() => Some(controls),
-            _ => None,
-        }
+        self.controls.as_deref()
     }
 
     fn watch(&self, bot: Uuid) -> Option<watch::Receiver<Snapshot>> {
-        let Self::Official { controls, .. } = self else {
-            return None;
-        };
-        Some(controls.screen(bot, |screen| screen.state.subscribe()))
+        Some(
+            self.controls
+                .as_ref()?
+                .screen(bot, |screen| screen.state.subscribe()),
+        )
     }
 
     /// Capture before discovery or queueing. This changes even if a restarted
@@ -424,7 +368,10 @@ impl BotComputer {
                         current.status,
                         Status::Running | Status::Paused | Status::FailedToStop
                     ) && (matches!(action, Action::Takeover)
-                        || matches!(current.reason, Some(Failure::ScreenLost))) =>
+                        || matches!(
+                            current.reason,
+                            Some(Failure::ScreenLost | Failure::ScreenLimit)
+                        )) =>
                 {
                     screen
                         .state
@@ -439,10 +386,7 @@ impl BotComputer {
                         .send_replace(Snapshot::new(Status::HandingBack, None));
                 }
                 Action::Input { text }
-                    if owner
-                        && current.status == Status::Controlled
-                        && !text.is_empty()
-                        && !text.contains('\0') => {}
+                    if owner && current.status == Status::Controlled && valid_text(text) => {}
                 Action::Event { event }
                     if owner && current.status == Status::Controlled && event.valid() => {}
                 _ => return Err(ControlError::Conflict),
@@ -451,9 +395,7 @@ impl BotComputer {
                 action,
                 Action::Assist { .. } | Action::Takeover | Action::Reopen
             ) {
-                if let Some(store) = &controls.store {
-                    store.scheduled_pauses.pause(bot);
-                }
+                controls.store.scheduled_pauses.pause(bot);
                 // Both the drawer and a Conversation action invalidate the
                 // whole Bot's control revision. No old request can grant input
                 // again. Wake its caller only after explicit handback so it
@@ -465,9 +407,10 @@ impl BotComputer {
             Ok(screen.state.clone())
         })?;
         let computer = self.clone();
+        let store = controls.store.clone();
         match action {
             Action::Assist { .. } | Action::Takeover | Action::Reopen => tokio::spawn(async move {
-                if computer.persist(bot, true).await.is_err() {
+                if store.record_takeover(bot).await.is_err() {
                     // Storage failure must never leave previously dispatched input running
                     // unchecked or turn a successful drain into a human grant.
                     let _ = computer.drain(bot).await;
@@ -498,13 +441,12 @@ impl BotComputer {
                 if changed.borrow().revision != revision {
                     return Err(ControlError::Conflict);
                 }
-                let mut request =
-                    json!({"version":VERSION,"op":"input","bot":bot,"revision":revision});
-                if let Action::Input { text } = action {
-                    request["text"] = json!(text);
-                } else if let Action::Event { event } = action {
-                    request["event"] = json!(event);
-                }
+                let input = match action {
+                    Action::Input { text } => Input::Text { text },
+                    Action::Event { event } => Input::Event { event },
+                    _ => return Err(ControlError::Conflict),
+                };
+                let request = Operation::Input { revision, input };
                 tokio::select! {
                     biased;
                     _ = changed.changed() => Err(ControlError::Conflict),
@@ -518,35 +460,6 @@ impl BotComputer {
         }
     }
 
-    async fn persist(&self, bot: Uuid, paused: bool) -> anyhow::Result<()> {
-        let store = self
-            .controls()
-            .and_then(|controls| controls.store.as_ref())
-            .ok_or_else(|| anyhow::anyhow!("unsupported computer"))?;
-        store
-            .with_connection(move |db| {
-                if paused {
-                    db.execute(
-                        "INSERT INTO bot_computer_pauses(bot_id) VALUES (?) ON CONFLICT DO UPDATE SET handed_back = 0",
-                        [bot.as_bytes()],
-                    )?;
-                } else {
-                    // A continuing Turn or Run keeps its owner across Takeover.
-                    // Protect its completed work just like a recovered attempt,
-                    // before making the handback visible to any waiting caller.
-                    let tx = db.transaction()?;
-                    crate::store::recovery::protect_computer_receipts(&tx, bot)?;
-                    tx.execute(
-                        "UPDATE bot_computer_pauses SET handed_back = 1 WHERE bot_id = ?",
-                        [bot.as_bytes()],
-                    )?;
-                    tx.commit()?;
-                }
-                Ok(())
-            })
-            .await
-    }
-
     // Replacing a lost desktop is explicit. An open is never proof that the
     // new desktop has stopped, even when its reply still reports a pause.
     async fn reopen_paused(
@@ -554,73 +467,33 @@ impl BotComputer {
         bot: Uuid,
         state: &watch::Sender<Snapshot>,
     ) -> Result<Uuid, Failure> {
-        let probe = json!({"version":VERSION,"op":"probe","bot":bot});
-        let Some(State::Paused {
-            revision: Some(revision),
-            ..
-        }) = self.exchange(bot, probe.clone()).await
-        else {
+        let probe = Operation::Probe {};
+        let Some(State::Paused { revision, .. }) = self.exchange(bot, probe).await else {
             return Err(Failure::ExecutorUnavailable);
         };
         if state.borrow().owner.is_none() {
             return Err(Failure::ScreenLost);
         }
-        let open = json!({"version":VERSION,"op":"open","bot":bot,"revision":revision});
-        let mut reply = self.exchange(bot, open).await;
-        let mut changes = state.subscribe();
-        // Bound even a half-open controller's place in the queue. Only the
-        // executor admits the waiter. Never repeat the open or follow a new target.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while let Some(State::Paused {
-            revision: Some(current),
-            screen: Some(screen),
-        }) = reply
-        {
-            if current != revision {
-                return Err(Failure::ExecutorUnavailable);
+        let open = Operation::Open { revision };
+        match self.exchange(bot, open).await {
+            Some(State::Busy { revision: current }) if current == revision => {
+                Err(Failure::ScreenLimit)
             }
-            match screen {
-                ScreenState::Active => return Ok(revision),
-                ScreenState::Lost | ScreenState::Idle => return Err(Failure::ScreenLost),
-                ScreenState::Queued => {}
-            }
-            if state.borrow().reason.is_none() {
-                state.send_modify(|s| s.reason = Some(Failure::ScreenLimit));
-            }
-            reply = tokio::select! {
-                biased;
-                _ = changes.wait_for(|s| s.owner.is_none()) => break,
-                _ = sleep_until(deadline) => break,
-                result = async {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    self.exchange(bot, probe.clone()).await
-                } => result,
-            };
-        }
-
-        // A disconnect, timeout or lost reply must not leave a queued open.
-        // If admission won the race, finish the stop without granting input.
-        state.send_if_modified(|s| s.owner.take().is_some());
-        let cancel = json!({"version":VERSION,"op":"cancel","bot":bot,"revision":revision});
-        match self.exchange(bot, cancel).await {
             Some(State::Paused {
-                screen: Some(ScreenState::Idle | ScreenState::Lost),
-                ..
-            }) => Err(Failure::ScreenLost),
-            Some(State::TemporarilyUnavailable { .. }) => Ok(revision),
+                revision: current,
+                screen: Some(screen),
+            }) if current == revision => match screen {
+                ScreenState::Active => Ok(revision),
+                ScreenState::Lost | ScreenState::Idle => Err(Failure::ScreenLost),
+            },
             _ => Err(Failure::ExecutorUnavailable),
         }
     }
 
     async fn drain(&self, bot: Uuid) -> Result<Uuid, Failure> {
-        let request = json!({"version":VERSION,"op":"probe","bot":bot});
-        let Some(
-            State::Available { revision, .. }
-            | State::Paused {
-                revision: Some(revision),
-                ..
-            },
-        ) = self.exchange(bot, request).await
+        let request = Operation::Probe {};
+        let Some(State::Available { revision, .. } | State::Paused { revision, .. }) =
+            self.exchange(bot, request).await
         else {
             return Err(Failure::ExecutorUnavailable);
         };
@@ -629,15 +502,12 @@ impl BotComputer {
 
     async fn drain_revision(&self, bot: Uuid, revision: Uuid) -> Result<Uuid, Failure> {
         let next = Uuid::new_v4();
-        let request = json!({"version":VERSION,"op":"stop","bot":bot,"revision":revision,"next_revision":next});
+        let request = Operation::Stop {
+            revision,
+            next_revision: next,
+        };
         match self.exchange(bot, request).await {
-            Some(State::Stopped {
-                revision,
-                input_idle: true,
-                observation_idle: true,
-                cleanup_complete: true,
-                target_verified: true,
-            }) if revision == next => Ok(next),
+            Some(State::Stopped(stop)) if stop.confirms(next) => Ok(next),
             Some(State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),
             }) => Err(Failure::ScreenLost),
@@ -671,7 +541,10 @@ impl BotComputer {
 
     async fn resume(&self, bot: Uuid, revision: Uuid, state: watch::Sender<Snapshot>) {
         let next = Uuid::new_v4();
-        let request = json!({"version":VERSION,"op":"resume","bot":bot,"revision":revision,"next_revision":next});
+        let request = Operation::Resume {
+            revision,
+            next_revision: next,
+        };
         match self.exchange(bot, request).await {
             Some(State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),
@@ -682,18 +555,20 @@ impl BotComputer {
             }) if revision == next
                 && matches!(observation.screen, None | Some(ScreenState::Active)) =>
             {
-                if self.persist(bot, false).await.is_err() {
+                let Some(controls) = self.controls() else {
+                    return failed(&state, Failure::ExecutorUnavailable);
+                };
+                if controls.store.record_handback(bot).await.is_err() {
                     return failed(&state, Failure::Storage);
                 }
-                if let Some(controls) = self.controls() {
-                    controls.screen(bot, |_| {
-                        let running = Snapshot::new(Status::Running, None);
-                        state.send_replace(running);
-                        if let Some(store) = &controls.store {
-                            store.scheduled_pauses.handback(bot, running.revision);
-                        }
-                    });
-                }
+                controls.screen(bot, |_| {
+                    let running = Snapshot::new(Status::Running, None);
+                    state.send_replace(running);
+                    controls
+                        .store
+                        .scheduled_pauses
+                        .handback(bot, running.revision);
+                });
             }
             _ => failed(&state, Failure::HandbackUnconfirmed),
         }

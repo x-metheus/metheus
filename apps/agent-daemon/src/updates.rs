@@ -188,6 +188,25 @@ impl Updates {
         (updates, checker)
     }
 
+    pub(crate) fn enabled(&self) -> bool {
+        !matches!(
+            self.status().state,
+            State::Unavailable {
+                reason: Unavailable::Disabled
+            }
+        )
+    }
+
+    /// Remote clients can inspect the running version but cannot install updates.
+    pub(crate) fn remote_status(&self) -> Status {
+        Status {
+            version: self.version,
+            state: State::Unavailable {
+                reason: Unavailable::Disabled,
+            },
+        }
+    }
+
     pub(crate) fn status(&self) -> Status {
         Status {
             version: self.version,

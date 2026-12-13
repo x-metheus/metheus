@@ -65,7 +65,7 @@ pub(super) struct ActionAttempt {
     request: SpawnSubagent,
     routing: RoutingInput,
     // Retain the original grant across replacement Agents and delegated work.
-    pub(super) control: Option<Uuid>,
+    pub(super) control: super::bot_computer::RunControl,
     prechecked: bool,
     transient_retries: u8,
     retried_findings: bool,
@@ -549,13 +549,7 @@ pub(super) fn spawn(
     let run = ScheduledRun::new(id, &task);
     let scope = action_scope(&task, id, finding.as_ref());
     let prechecked = finding.is_some();
-    let control = world
-        .get_resource::<super::bot_computer::Computer>()
-        .and_then(|computer| {
-            computer
-                .0
-                .automation_revision(world.get::<BotAgent>(root)?.0)
-        });
+    let control = super::bot_computer::RunControl::capture(world, root);
     let attempt = ActionAttempt {
         routing: RoutingInput::new(&task.saved_instructions),
         control,
@@ -580,14 +574,13 @@ fn bind_run_route<T: Component>(
     let Ok(&ForAgent(mut agent)) = calls.get(added.entity) else {
         return;
     };
-    if computer.is_none() {
-        return;
-    }
     while let Ok(parent) = parents.get(agent) {
         if let Ok(attempt) = attempts.get(agent) {
-            commands
-                .entity(added.entity)
-                .insert(attempt.routing.clone());
+            if attempt.routing.routes_computer(computer.as_deref()) {
+                commands
+                    .entity(added.entity)
+                    .insert(attempt.routing.clone());
+            }
             return;
         }
         agent = parent.parent();

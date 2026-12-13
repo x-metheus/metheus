@@ -59,12 +59,12 @@ pub(super) async fn wait_for_form(daemon: &Daemon, id: &str, token: &str) {
 }
 
 #[tokio::test]
-#[ignore = "run test_browser_actions.py CONTAINER --handback on the offline Chromium fixture"]
+#[ignore = "run test_browser_actions.py FIXTURE --handback on the offline Chromium fixture"]
 async fn linux_counted_handback() {
     use crate::host_tools::latest_result;
     let dir = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(
-        std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap(),
+        std::env::var_os("METHEUS_TEST_BROWSER_EXECUTOR").unwrap(),
         dir.path().join("executor.sock"),
     )
     .unwrap();

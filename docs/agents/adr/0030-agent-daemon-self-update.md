@@ -13,7 +13,7 @@ To install, the **Agent Daemon** extracts the archive into a temporary directory
 Two routes stay frozen across all versions and are exempt from the protocol check, like `/health`. They still require a paired device:
 
 - `GET /update` reports the running version and one update state: idle, downloading, ready with a version, or unavailable with a reason code.
-- `POST /update/install` installs only the verified cache.
+- `POST /update/install` is local-only and installs only the verified cache. Remote `GET /update` reports the running version with `unavailable` and `self_update_disabled`, even when a local update is ready.
 
 After the install, the desktop polls `GET /update` until it reports the target as the running version. `instanceId` survives a restart, and the old process still answers while it drains, so `/health` alone cannot show that the restart happened. The desktop may call these two routes from the protocol block page even after a protocol mismatch. They must ship before the first App release, because an **Agent Daemon** without them can only be updated by hand.
 

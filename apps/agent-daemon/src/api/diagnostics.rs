@@ -2,20 +2,22 @@
 
 use std::env::consts;
 
-use axum::{Extension, Json, Router, routing::get};
+use axum::{Extension, Json, routing::get};
 use metheus_logging::os_version;
 use metheus_protocol::PROTOCOL_VERSION;
 use metheus_protocol::diagnostics::DaemonDiagnostics;
 
-use super::{Daemon, DiagnosticsSource};
+use super::{DiagnosticsSource, Routes, Shared};
 use crate::BUILD_VERSION;
 
-pub(super) fn routes(source: DiagnosticsSource) -> Router<Daemon> {
-    let os_version = os_version();
-    Router::new()
-        .route("/diagnostics", get(read))
-        .layer(Extension(source))
-        .layer(Extension(os_version))
+pub(super) fn routes(routes: &mut Routes<'_>, source: DiagnosticsSource) {
+    routes.both(
+        Shared::Device,
+        "/diagnostics",
+        get(read)
+            .route_layer(Extension(source))
+            .route_layer(Extension(os_version())),
+    );
 }
 
 async fn read(

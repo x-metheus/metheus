@@ -1072,7 +1072,17 @@ async fn mixed_requests_keep_desktop_and_workspace_operations_separate() {
         .await;
         let call = provider.next().await;
         assert!(latest_result(&call).contains("requested desktop"), "{text}");
+        let id = bot_id(&bot);
+        let mut events = daemon.events(&client, id, 0).await;
         tool(call, 2, "attach_images", json!({"paths": ["chart.png"]})).await;
+        super::host_tools::decide_attachments(
+            &daemon,
+            id,
+            &mut events,
+            &json!(["chart.png"]),
+            "approve",
+        )
+        .await;
         let call = provider.next().await;
         assert!(
             latest_result(&call).contains("Attached 1"),

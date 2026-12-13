@@ -40,7 +40,7 @@ pub(super) fn register(
 ) {
     if let Some(workspace) = workspace {
         app.insert_resource(workspace);
-        super::reply_images::install(app);
+        super::reply_files::install(app);
     }
     if let Some(files) = files {
         app.insert_resource(HostCredentialFiles(files));

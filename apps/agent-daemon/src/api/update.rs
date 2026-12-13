@@ -3,18 +3,34 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use super::{ApiError, Daemon, DaemonProblem, RequestJson};
+use super::{ApiError, Audience, Daemon, DaemonProblem, Local, RequestJson, Routes, Shared};
 use crate::updates::{InstallError, Status, Updates};
 
-pub(super) fn routes(updates: Updates) -> Router<Daemon> {
-    Router::new()
-        .route("/update", get(read))
-        .route("/update/install", post(install))
-        .layer(Extension(updates))
+pub(super) fn routes(routes: &mut Routes<'_>, audience: Audience, updates: Updates) {
+    let status = match audience {
+        Audience::Local => get(read),
+        Audience::Remote => get(read_remote),
+    };
+    routes.both(
+        Shared::UpdateStatus,
+        "/update",
+        status.layer(Extension(updates.clone())),
+    );
+    if updates.enabled() {
+        routes.local(
+            Local::UpdateInstall,
+            "/update/install",
+            post(install).layer(Extension(updates)),
+        );
+    }
+}
+
+async fn read_remote(Extension(updates): Extension<Updates>) -> Json<Status> {
+    Json(updates.remote_status())
 }
 
 async fn read(Extension(updates): Extension<Updates>) -> Json<Status> {

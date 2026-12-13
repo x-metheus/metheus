@@ -98,12 +98,31 @@ pub struct Stored {
 }
 
 impl Stored {
-    /// Validate and prepare the bytes of a Workspace image for reply settlement.
-    pub fn reply_image(name: &str, bytes: Vec<u8>) -> Option<Self> {
-        let format = image::guess_format(&bytes).ok()?;
-        let media_type = format.to_mime_type();
-        image_format(media_type)?;
-        valid_image(format, &bytes).then(|| Self {
+    /// Validate a Workspace attachment before staging it for a reply.
+    pub fn reply_file(name: &str, bytes: Vec<u8>) -> Option<Self> {
+        // Short magic prefixes such as BM and P1 are also common in CSV headers.
+        let media_type = if let Ok(format) = image::guess_format(&bytes)
+            && image_format(format.to_mime_type()).is_some()
+            && valid_image(format, &bytes)
+        {
+            format.to_mime_type()
+        } else {
+            // A corrupt image or an ASCII-only PDF must not fall back to plain text.
+            let extension = name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase());
+            let text = std::str::from_utf8(&bytes).ok()?;
+            if matches!(
+                extension.as_deref(),
+                Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf")
+            ) || text.trim_start().starts_with("%PDF-")
+                || !valid_text(text)
+            {
+                return None;
+            }
+            "text/plain"
+        };
+        Some(Self {
             metadata: Metadata {
                 id: Uuid::new_v4(),
                 name: name.to_owned(),
@@ -227,12 +246,13 @@ pub fn image_format(media_type: &str) -> Option<ImageFormat> {
     }
 }
 
+fn valid_text(content: &str) -> bool {
+    content.len() <= MAX_TEXT_BYTES && !content.trim().is_empty() && !content.contains('\0')
+}
+
 fn validated_content(media_type: &str, content: String) -> Option<Vec<u8>> {
     if media_type == "text/plain" {
-        return (!content.trim().is_empty()
-            && content.len() <= MAX_TEXT_BYTES
-            && !content.contains('\0'))
-        .then(|| content.into_bytes());
+        return valid_text(&content).then(|| content.into_bytes());
     }
     let format = image_format(media_type)?;
     if content.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
@@ -274,6 +294,54 @@ fn valid_image(format: ImageFormat, bytes: &[u8]) -> bool {
             let mut reader = ImageReader::with_format(input, format);
             reader.limits(limits);
             reader.decode().is_ok()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stored;
+
+    #[test]
+    fn workspace_reply_distinguishes_csv_prefixes_from_images() {
+        for csv in ["BMI,weight\n22,70", "P1,price\n1,12"] {
+            let file = Stored::reply_file("table.csv", csv.as_bytes().to_vec()).unwrap();
+            assert_eq!(file.metadata.media_type, "text/plain");
+        }
+        use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+        for (format, mime) in [
+            (Png, "image/png"),
+            (Jpeg, "image/jpeg"),
+            (Gif, "image/gif"),
+            (WebP, "image/webp"),
+        ] {
+            let mut buffer = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(2, 2)
+                .write_to(&mut buffer, format)
+                .unwrap();
+            let file = Stored::reply_file("image", buffer.into_inner()).unwrap();
+            assert_eq!(file.metadata.media_type, mime);
+        }
+        assert!(Stored::reply_file("binary.csv", b"%PDF-1.4\n%\xff".to_vec()).is_none());
+    }
+
+    #[test]
+    fn workspace_reply_accepts_bounded_utf8_and_rejects_binary_files() {
+        let csv = "city\n東京\n".as_bytes();
+        let file = Stored::reply_file("cities.csv", csv.to_vec()).expect("UTF-8 CSV");
+        assert_eq!(file.metadata.media_type, "text/plain");
+        assert_eq!(file.content.as_deref(), Some(csv));
+        assert!(Stored::reply_file("limit.txt", vec![b'x'; 65536]).is_some());
+        for (name, bytes) in [
+            ("empty.txt", b" \n".to_vec()),
+            ("large.txt", vec![b'x'; 65537]),
+            ("data.bin", vec![0xff]),
+            ("nul.csv", b"a\0b".to_vec()),
+            ("report.pdf", b"%PDF-1.7\n%%EOF".to_vec()),
+            ("renamed.txt", b"%PDF-1.4\n".to_vec()),
+            ("invalid.png", b"not an image".to_vec()),
+        ] {
+            assert!(Stored::reply_file(name, bytes).is_none(), "{name}");
         }
     }
 }

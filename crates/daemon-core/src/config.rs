@@ -5,14 +5,13 @@ use metheus_daemon_instance::DEFAULT_LISTEN_PORT;
 use serde::{Deserialize, Serialize};
 
 pub(super) const WORKSPACE: &str = "workspace";
-pub const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 /// Operator settings loaded once per daemon start.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen_port: u16,
-    pub(crate) workspace: PathBuf,
+    pub workspace: PathBuf,
     pub host_tools_enabled: bool,
     /// Whether a standalone Agent Daemon can prepare and install its own updates.
     pub self_update: bool,

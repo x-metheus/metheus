@@ -121,7 +121,17 @@ async fn update_requires_a_current_paired_bearer_but_accepts_any_protocol_versio
 
 #[tokio::test]
 async fn install_requires_a_paired_bearer_and_the_confirmed_ready_version() {
-    let fixture = Fixture::start().await;
+    let feed = Feed::bind().await;
+    let install_dir = tempfile::tempdir().unwrap();
+    let executable = install_dir.path().join("renamed-daemon");
+    let (fixture, _) = Fixture::start_with_updates(feed.startup(&executable)).await;
+    let remote = fixture
+        .client
+        .post(format!("{}/update/install", fixture.remote))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(remote.status(), StatusCode::NOT_FOUND);
     let install = || install_request(&fixture, INSTALL_REQUEST);
     for unpaired in [
         install(),
@@ -252,6 +262,14 @@ async fn unavailable_update_reasons_never_schedule_a_feed_request() {
             .await
             .unwrap();
         assert_response(response, StatusCode::OK, &expected[reason].to_string()).await;
+        if reason == "self_update_disabled" {
+            let install = install_request(&fixture, INSTALL_REQUEST)
+                .bearer_auth(device["token"].as_str().unwrap())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(install.status(), StatusCode::NOT_FOUND);
+        }
     }
 }
 
@@ -276,6 +294,23 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
         }
     );
     assert_response(status().send().await.unwrap(), StatusCode::OK, READY).await;
+
+    let remote = fixture
+        .client
+        .get(format!("{}/update", fixture.remote))
+        .bearer_auth(device["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        remote,
+        json!({"version":"1.0.0", "state":{"kind":"unavailable", "reason":"self_update_disabled"}})
+    );
 
     let cache = fixture.home.cache_dir().unwrap().join("daemon-update");
     let path = cache.join("2.0.0");

@@ -105,12 +105,48 @@ impl Issuer {
     }
 }
 
-struct OAuthFixture {
+pub(super) struct OAuthFixture {
     issuer: Issuer,
     server: JoinHandle<()>,
 }
 
 impl OAuthFixture {
+    pub(super) async fn for_transport(db: &Path, tls: Option<&super::https::Https>) -> Self {
+        let fixture = Self::start(Protocol::Modern).await;
+        let callback = tls.map(|tls| format!("{}{CALLBACK}", tls.url()));
+        fixture.config(db, callback.as_deref());
+        fixture
+    }
+
+    pub(super) async fn check_callback(
+        &self,
+        daemon: &Daemon,
+        origin: &str,
+        client: &Client,
+        token: &str,
+    ) {
+        let settings = Settings {
+            daemon,
+            token,
+            client,
+            issuer: &self.issuer,
+        };
+        let app = settings.app().await;
+        let attempt = settings
+            .authorize(app["id"].as_str().unwrap(), json!({}))
+            .await;
+        let redirect = self.browser_redirect(&attempt).await;
+        assert_eq!(
+            redirect.as_str().split('?').next().unwrap(),
+            format!("{origin}{CALLBACK}")
+        );
+        let response = client.get(redirect).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        self.issuer
+            .assert_redacted(&response.bytes().await.unwrap());
+        settings.outcome(&attempt, "connected").await;
+    }
+
     async fn start(protocol: Protocol) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = Issuer {
@@ -860,7 +896,7 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
     };
     let app = settings.app().await;
     let id = app["id"].as_str().unwrap();
-    // A reverse proxy terminates TLS and forwards the callback path and query.
+    // Isolate authority validation using the fixture's configured DNS name.
     let forward = |redirect: &Url| {
         assert_eq!(redirect.as_str().split('?').next().unwrap(), HTTPS_CALLBACK);
         let mut internal = Url::parse(&format!("{}{CALLBACK}", daemon.url)).unwrap();

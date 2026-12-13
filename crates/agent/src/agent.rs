@@ -24,7 +24,7 @@ pub mod providers;
 mod recall;
 mod recovery;
 mod redirect;
-mod reply_images;
+mod reply_files;
 pub mod runtime;
 mod scheduled_tasks;
 mod staged_reply;

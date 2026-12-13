@@ -18,9 +18,6 @@ pub const CHANNEL_PATH: &str = "/api/desktop-tools";
 /// Header carrying the paired device's native credential proof.
 pub const NATIVE_CREDENTIAL_HEADER: &str = "x-metheus-native-credential";
 
-/// Header set by the trusted TLS terminator for native credential delivery.
-pub const TRUSTED_HTTPS_INGRESS_HEADER: &str = "x-metheus-desktop-https-ingress";
-
 /// Header carrying the single confirmation challenge for an outcome-unknown repeat.
 pub const NATIVE_CONFIRMATION_HEADER: &str = "x-metheus-native-confirmation";
 

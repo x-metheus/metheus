@@ -1,7 +1,9 @@
 mod api;
 #[cfg(test)]
 mod bindings_tests;
+mod https;
 mod managed_session;
+mod startup;
 mod updates;
 
 use std::env;
@@ -25,9 +27,8 @@ use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use ring::digest;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
-use crate::config::DESKTOP_INGRESS_ENV;
 use crate::instance::Instance;
 use crate::runtime_port::ExitOutcome;
 use crate::shutdown::Drain;
@@ -60,10 +61,7 @@ fn main() -> ExitCode {
     };
     diagnostics.install_panic_hook(BUILD_VERSION);
     let log_directory = match &command {
-        Ok(Command::Start {
-            home,
-            file_logs: true,
-        }) => Some(home.log_dir()),
+        Ok(Command::Start { home, options }) if options.file_logs => Some(home.log_dir()),
         _ => None,
     };
     logging::init(log_directory, &diagnostics);
@@ -112,7 +110,7 @@ impl Launch {
 enum Command {
     Start {
         home: LockedDaemonHome,
-        file_logs: bool,
+        options: startup::Options,
     },
     Recall {
         directory: PathBuf,
@@ -150,13 +148,9 @@ fn command(arguments: &[OsString]) -> Result<Command> {
             download,
         });
     }
-    let file_logs = match args.next() {
-        None => false,
-        Some(option) if option == "--file-logs" && args.next().is_none() => true,
-        Some(_) => anyhow::bail!("unknown_or_duplicate_argument"),
-    };
+    let options = startup::Options::parse(args)?;
     let home = DaemonHome::default_home()?.lock()?;
-    Ok(Command::Start { home, file_logs })
+    Ok(Command::Start { home, options })
 }
 
 fn run(
@@ -186,18 +180,22 @@ fn run(
         Command::ExportVaultKey { home, destination } => {
             store::vault::export_native_key(&home, &destination)?;
         }
-        Command::Start { home, .. } => return serve(home, diagnostics, launch),
+        Command::Start { home, options } => return serve(home, options, diagnostics, launch),
     }
     Ok(ExitCode::SUCCESS)
 }
 
 fn serve(
     mut home: LockedDaemonHome,
+    mut options: startup::Options,
     diagnostics: metheus_logging::Diagnostics,
     launch: &Launch,
 ) -> Result<ExitCode> {
     let started_at = Instant::now();
-    let instance = Instance::initialize(&mut home)?;
+    let https = options.https.take();
+    let screen_executor = options.screen_executor.take();
+    let config = options.apply(home.read_config()?);
+    let instance = Instance::initialize_with_config(&mut home, config)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
     let connection = schema::open_with_key(&instance.database, &key_source)?;
@@ -209,11 +207,29 @@ fn serve(
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
+    let https = https
+        .map(|config| runtime.block_on(https::Listener::bind(config)))
+        .transpose()?;
     let store =
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
-    let computer = runtime
-        .block_on(metheus_daemon_core::bot_computer::BotComputer::from_env().restore(&store))
-        .context("computer_control_recovery_failed")?;
+    let executor = screen_executor.as_deref().map(|path| {
+        let _runtime = runtime.enter();
+        use metheus_daemon_core::bot_computer::{Executor, ExecutorSettings};
+        Executor::start_with_settings(
+            path,
+            home.path(),
+            &instance.workspace,
+            ExecutorSettings {
+                idle_seconds: std::env::var_os("METHEUS_BOT_SCREEN_IDLE_SECONDS"),
+                screen_limit: std::env::var_os("METHEUS_BOT_SCREEN_LIMIT"),
+            },
+        )
+    });
+    let computer = metheus_daemon_core::bot_computer::BotComputer::new(
+        executor.as_ref(),
+        &store,
+        runtime.handle(),
+    );
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;
@@ -267,7 +283,7 @@ fn serve(
         },
         computer.clone(),
     )?;
-    let mut router = api::router(
+    let api = api::Api::new(
         store.clone(),
         conversations.clone(),
         settings_token,
@@ -282,28 +298,29 @@ fn serve(
             },
             updates,
         },
-    )
-    .layer(axum::Extension(mcp.clone()));
-    match env::var(DESKTOP_INGRESS_ENV) {
-        Ok(token) if token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            router = router.layer(axum::Extension(token_digest(&token)));
-        }
-        Err(env::VarError::NotPresent) => {}
-        _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
-    }
+    );
     let shutdown = store.shutdown().clone();
-    let managed_session = if let Some(token) = managed_token {
-        let session =
-            managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
-        router = router.merge(api::shutdown::managed_routes(
-            shutdown.clone(),
-            token_digest(&token),
-            session.as_ref().map(|session| session.identity),
-        ));
-        session
-    } else {
-        None
-    };
+    #[cfg(unix)]
+    listen_for_shutdown(&runtime, shutdown.clone()).context("shutdown_signal_failed")?;
+    let managed_session = managed_token
+        .as_ref()
+        .map(|token| managed_session::ManagedSession::publish(&home, instance.id, token, address))
+        .transpose()?
+        .flatten();
+    let managed = managed_token.map(|token| api::shutdown::Managed {
+        token: token_digest(&token),
+        session: managed_session.as_ref().map(|session| session.identity),
+    });
+    let router = api
+        .router(api::Audience::Local, managed)
+        .layer(axum::Extension(mcp.clone()));
+    let (close_http, mut http_closed) = watch::channel(());
+    let remote = https.map(|listener| {
+        let router = api
+            .router(api::Audience::Remote, None)
+            .layer(axum::Extension(mcp.clone()));
+        runtime.spawn(listener.serve(router, http_closed.clone()))
+    });
     let subscriptions = runtime.spawn(mcp::resources::watch(mcp, agent.submit.clone()));
     let conversation_loop = runtime.spawn(conversation_writer::run(
         store.clone(),
@@ -316,10 +333,9 @@ fn serve(
     let updates =
         checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));
     tracing::info!(port = address.port(), "Agent Daemon ready");
-    let (close_http, http_closed) = oneshot::channel();
     let http = runtime.spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
-            let _ = http_closed.await;
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = http_closed.changed().await;
         });
         if server.await.is_err() {
             tracing::error!(
@@ -339,8 +355,21 @@ fn serve(
             store,
         },
         async move {
-            let _ = close_http.send(());
-            let _ = http.await;
+            drop(close_http);
+            // HTTP and the screen executor share the original shutdown deadline.
+            tokio::join!(
+                async {
+                    let _ = http.await;
+                    if let Some(remote) = remote {
+                        let _ = remote.await;
+                    }
+                },
+                async {
+                    if let Some(executor) = executor {
+                        executor.shutdown().await;
+                    }
+                }
+            );
         },
     ));
     println!("LISTENING http://{address}");
@@ -374,6 +403,24 @@ fn serve(
             })
         }
     }
+}
+
+#[cfg(unix)]
+fn listen_for_shutdown(runtime: &Runtime, shutdown: shutdown::Shutdown) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    // Register synchronously so a signal immediately after LISTENING cannot bypass the drain.
+    let _guard = runtime.enter();
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    runtime.spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => shutdown.request(),
+            _ = interrupt.recv() => shutdown.request(),
+            () = shutdown.wait_for_request() => {}
+        }
+    });
+    Ok(())
 }
 
 fn token_digest(token: &str) -> digest::Digest {

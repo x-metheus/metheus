@@ -84,7 +84,12 @@ pub struct Event {
     pub operation: String,
     /// Localizable details for current clients. Older clients still consume
     /// the original operation and target strings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stored_display"
+    )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ApprovalDisplay>))]
     pub display: Option<ApprovalDisplay>,
     pub status: Status,
     pub reason: Reason,
@@ -96,11 +101,21 @@ pub struct Event {
     pub outcome_unknown: Option<OutcomeUnknown>,
 }
 
+// Timeline rows can outlive their tools. Unknown display hints fall back to the
+// persisted operation and target so an upgrade can still open the Conversation.
+fn stored_display<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ApprovalDisplay>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
 /// Only arguments already disclosed by the approval may appear here.
 #[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalDisplay {
+    // Display-only readers for persisted approvals. These tools are retired.
     Read {
         path: String,
     },
@@ -135,6 +150,9 @@ pub enum ApprovalDisplay {
     Unserve {
         port: u16,
         command: String,
+    },
+    WorkspaceAttach {
+        paths: Vec<String>,
     },
     Transfer {
         sources: Vec<TransferLocation>,
@@ -278,14 +296,8 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
-    BotComputerWindows,
-    BotComputerRead(crate::bot_computer::work::File),
-    BotComputerProject(Value),
-    BotComputerExplicit,
-    BotComputerControls,
-    BotComputerApplication(Value),
-    /// A Run may navigate or inspect only with a matching rule or confirmation.
-    ScheduledBrowser(Value),
+    BotComputer(crate::bot_computer::approval::Review),
+    WorkspaceAttach,
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
@@ -314,16 +326,6 @@ impl Check {
     /// Current while the Bot that requested the operation still exists.
     pub fn bot_exists(bot: Uuid) -> Self {
         Self::database(move |db| Ok(crate::store::bot_exists(db, bot)?))
-    }
-
-    /// A computer grant is bound to the Run and the request authorizing its target.
-    pub fn bot_computer(bot: Uuid, scope: Option<crate::execution_scope::ExecutionScope>) -> Self {
-        match scope {
-            None => Self::bot_exists(bot),
-            Some(scope) => Self::database(move |db| {
-                crate::store::scheduled_tasks::computer_authorized(db, bot, scope)
-            }),
-        }
     }
 
     pub fn with_filesystem(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
@@ -381,10 +383,18 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     fn decision(self, proposal: &Proposal) -> ReviewDecision {
-        if matches!(proposal.arguments, ReviewArguments::BotComputerExplicit) {
+        if matches!(proposal.arguments, ReviewArguments::WorkspaceAttach) {
             return ReviewDecision::Manual(activity_problems::problem(
                 Problem::ApprovalRequestUnverified,
-                "Confirm this operation on the shared Bot Computer.",
+                "Confirm the Workspace files to send to this Conversation.",
+            ));
+        }
+        if let ReviewArguments::BotComputer(review) = &proposal.arguments
+            && let Some(reason) = review.confirmation()
+        {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                reason,
             ));
         }
         if bypasses_review(self.settings, proposal) {
@@ -421,14 +431,12 @@ impl Review<'_> {
 }
 
 fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
-    let verified_read = matches!(
-        &proposal.arguments,
-        ReviewArguments::PublicWeb(_)
-            | ReviewArguments::BotComputerWindows
-            | ReviewArguments::BotComputerRead(_)
-            | ReviewArguments::BotComputerControls
-    ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
-        && proposal.tool == WORKSPACE_READ);
+    let verified_read = match &proposal.arguments {
+        ReviewArguments::PublicWeb(_) => true,
+        ReviewArguments::BotComputer(review) => review.verified_read(),
+        ReviewArguments::DaemonHost(_) => proposal.tool == WORKSPACE_READ,
+        _ => false,
+    };
     match matches {
         Matches {
             always_ask: RuleMatch::Match,
@@ -687,6 +695,30 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn stored_approvals_for_retired_tools_keep_the_original_operation() {
+        let event: Event = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "bot": Uuid::new_v4(), "botName": "Editor",
+            "target": "bot_computer", "tool": "bot_computer_write", "status": "allowed",
+            "operation": "Write report.txt", "reason": "Approved",
+            "display": {"kind": "write", "path": "report.txt", "bytes": 42}
+        }))
+        .unwrap();
+        assert_eq!(event.operation, "Write report.txt");
+        assert_eq!(
+            serde_json::to_value(&event).unwrap()["display"],
+            json!({"kind":"write", "path":"report.txt", "bytes":42})
+        );
+        let mut future = serde_json::to_value(event).unwrap();
+        future["display"] = json!({"kind":"future"});
+        assert!(
+            serde_json::from_value::<Event>(future)
+                .unwrap()
+                .display
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn an_empty_allow_list_cannot_authorize_a_write_or_publish_review_arguments() {

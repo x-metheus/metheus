@@ -16,14 +16,12 @@ use super::{
 };
 
 const TOOLS: [&str; 4] = ["read", "edit", "write", "shell"];
-const INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn require_filtered_environment(command: &str) -> String {
     let mut script = String::new();
     for name in metheus_credential_redaction::PROVIDER_CREDENTIAL_ENV
         .into_iter()
         .chain([
-            INGRESS_ENV,
             metheus_daemon_instance::MANAGED_SHUTDOWN_TOKEN_ENV,
             metheus_daemon_instance::MANAGED_SESSION_PATH_ENV,
         ])
@@ -83,7 +81,6 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
         .env("ANTHROPIC_API_KEY", "fixture-anthropic-key")
         .env("BRAVE_API_KEY", "fixture-brave-key")
         .env("TAVILY_API_KEY", "fixture-tavily-key")
-        .env(INGRESS_ENV, "a".repeat(64))
         .env(
             metheus_daemon_instance::MANAGED_SHUTDOWN_TOKEN_ENV,
             "fixture-shutdown-token",
@@ -1415,40 +1412,81 @@ pub(super) fn write_pixel(path: &Path) {
     fs::write(path, STANDARD.decode(pixel).unwrap()).unwrap();
 }
 
+pub(super) async fn decide_attachments(
+    daemon: &Daemon,
+    id: &str,
+    events: &mut ReplyStream,
+    paths: &Value,
+    decision: &str,
+) {
+    let pending = approval(events).await;
+    assert_eq!(pending["status"], "pending", "{pending}");
+    assert_eq!(pending["target"]["kind"], "daemon_host");
+    assert_eq!(
+        pending["display"],
+        json!({"kind":"workspace_attach", "paths":paths})
+    );
+    let approval_id = pending["id"].as_str().unwrap();
+    let response = http_client()
+        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision": decision}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(approval(events).await["id"], pending["id"]);
+}
+
 #[tokio::test]
-async fn attach_images_commits_image_only_replies_and_replays_attachment_metadata() {
+async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, workspace) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let workspace = workspace(directory.path());
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let mut command = settings_command(&db, &provider);
+    command
+        .env("METHEUS_AGENT_MODEL", super::MODEL)
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
+        .env("METHEUS_HOST_TOOLS", "true")
+        .arg("--workspace")
+        .arg(&workspace);
+    let daemon = Daemon::launch(command).await;
     let client = http_client();
     write_pixel(&workspace.join("first.png"));
-    write_pixel(&workspace.join("second.png"));
+    fs::write(workspace.join("cities.csv"), "city\n東京\n").unwrap();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
-    let mut reply = ReplyStream::new(daemon.send(&client, id, "Attach both charts.").await);
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Attach both files.").await);
     let call = provider.next().await;
     let call = load_native(&mut provider, call, "attach_images").await;
     tool(
         call,
         1,
         "attach_images",
-        json!({"paths": ["first.png", "second.png"]}),
+        json!({"paths": ["first.png", "cities.csv"]}),
     )
     .await;
-    for path in ["first.png", "second.png"] {
-        let input = review(&mut provider, NO_MATCH).await;
-        assert_eq!(input["proposed_call"]["tool"], "read");
-        assert_eq!(input["proposed_call"]["arguments"]["path"], path);
-    }
+    decide_attachments(
+        &daemon,
+        id,
+        &mut events,
+        &json!(["first.png", "cities.csv"]),
+        "approve",
+    )
+    .await;
     let final_call = provider.next().await;
-    assert!(latest_result(&final_call).contains("2 images"));
+    assert!(latest_result(&final_call).contains("2 files"));
     assert_eq!(
         super::transcript(&daemon.read(&client, id).await),
-        [("user", "Attach both charts.")]
+        [("user", "Attach both files.")]
     );
     final_call
         .chunk(
-            json!({"role": "assistant", "reasoning_content": "Both charts are attached."}),
+            json!({"role": "assistant", "reasoning_content": "Both files are attached."}),
             None,
         )
         .await;
@@ -1460,7 +1498,8 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
         .iter()
         .map(|image| image["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["first.png", "second.png"]);
+    assert_eq!(names, ["first.png", "cities.csv"]);
+    assert_eq!(images[1]["mediaType"], "text/plain");
     let before_commit = reply.cursor.unwrap() - 1;
     let mut replay = daemon.events(&client, id, before_commit).await;
     assert_eq!(replay.expect("committed").await, committed);
@@ -1470,19 +1509,38 @@ async fn attach_images_commits_image_only_replies_and_replays_attachment_metadat
     assert_eq!(item["message"], message);
     assert_eq!(daemon.read(&client, id).await["messages"][1], message);
 
-    let attachment = images[0]["id"].as_str().unwrap();
-    let response = client
-        .get(format!("{}/bots/{id}/attachments/{attachment}", daemon.url))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    assert_eq!(response.headers()["content-type"], "image/png");
-    assert_eq!(
-        response.bytes().await.unwrap().as_ref(),
-        fs::read(workspace.join("first.png")).unwrap()
-    );
+    let other = daemon.create(&client).await;
+    for (file, mime) in images
+        .iter()
+        .zip(["image/png", "text/plain; charset=utf-8"])
+    {
+        let attachment = file["id"].as_str().unwrap();
+        let other_id = bot_id(&other);
+        assert_eq!(
+            client
+                .get(format!(
+                    "{}/bots/{other_id}/attachments/{attachment}",
+                    daemon.url
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let response = client
+            .get(format!("{}/bots/{id}/attachments/{attachment}", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(response.headers()["content-type"], mime);
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            fs::read(workspace.join(file["name"].as_str().unwrap())).unwrap()
+        );
+    }
     daemon.stop().await;
 }
 
@@ -1545,7 +1603,10 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
             json!(["https://images.example/chart.png"]),
             "relative file path",
         ),
-        (json!(["first.png", "invalid.png"]), "must be a valid PNG"),
+        (
+            json!(["first.png", "invalid.png"]),
+            "must be nonempty UTF-8",
+        ),
         (json!(["large.png"]), "at most 1 MiB"),
         (json!(["wide.png"]), "2048 pixels per side"),
     ];
@@ -1561,10 +1622,16 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     }
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Attach local charts.").await);
     let mut call = provider.next().await;
+    invalid.push((json!(["last.png"]), "denied"));
     for (index, (paths, error)) in invalid.into_iter().enumerate() {
         tool(call, index + 1, "attach_images", json!({"paths": paths})).await;
+        if error != "relative file path" {
+            let decision = if error == "denied" { "deny" } else { "approve" };
+            decide_attachments(&daemon, id, &mut events, &paths, decision).await;
+        }
         call = provider.next().await;
         assert!(
             latest_result(&call).contains(error),
@@ -1581,6 +1648,9 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         ("last", "attach_images", json!({"paths": ["last.png"]})),
     ])
     .await;
+    for paths in [json!(vec!["first.png"; 19]), json!(["last.png"])] {
+        decide_attachments(&daemon, id, &mut events, &paths, "approve").await;
+    }
     let call = provider.next().await;
     tool(call, 12, "attach_images", json!({"paths":["first.png"]})).await;
     let call = provider.next().await;

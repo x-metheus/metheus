@@ -5,10 +5,31 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPrompt, ConversationApproval } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
+import { approvalOperation } from "../src/lib/approvalDisplay.ts";
 import outcomeUnknown from "../src/lib/i18n/outcomeUnknown.json";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
+
+test("historical Bot Computer operations retain localized details in every catalog", () => {
+  const approval = {
+    id: "historical", bot: "bot", botName: "Editor", target: "bot_computer", tool: "bot_computer_write",
+    operation: "Write report.txt", status: "allowed", reason: "Approved",
+  } as const;
+  const labels = new Set<string>();
+  for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
+    const label = approvalOperation(locale, { ...approval, display: { kind: "write", path: "report.txt", bytes: 42 } });
+    expect(label).toContain("report.txt");
+    expect(label).toContain("42");
+    labels.add(label);
+    const attach = approvalOperation(locale, { ...approval, display: { kind: "attach", path: "old.csv" } });
+    expect(attach).toContain("old.csv");
+    for (const operation of ["inspect_controls", "click_button", "append_text"]) {
+      expect(approvalOperation(locale, { ...approval, tool: "bot_computer_controls", operation })).not.toBe(operation);
+    }
+  }
+  expect(labels.size).toBe(4);
+});
 
 test("an older pending approval stays visible without being cached and reflects another client's decision", async () => {
   const feed = createConversationFeed();
@@ -118,11 +139,11 @@ test.each([
 });
 
 test.each([
-  ["en", "Bot Computer", "Agent Workspace", "Target Device", "Replace"],
-  ["zh-Hans", "Bot 电脑", "Agent 工作区", "目标设备", "替换"],
-  ["zh-Hant", "Bot 電腦", "Agent 工作區", "目標裝置", "取代"],
-  ["ja", "Bot のコンピューター", "Agent ワークスペース", "対象デバイス", "置き換え"],
-] as const)("%s localizes computer operations and transfer endpoints without translating arguments", (locale, computer, workspace, device, replace) => {
+  ["en", "Bot Computer", "Agent Workspace", "Target Device"],
+  ["zh-Hans", "Bot 电脑", "Agent 工作区", "目标设备"],
+  ["zh-Hant", "Bot 電腦", "Agent 工作區", "目標裝置"],
+  ["ja", "Bot のコンピューター", "Agent ワークスペース", "対象デバイス"],
+] as const)("%s localizes Workspace attachments and transfers without translating arguments", (locale, computer, workspace, device) => {
   const render = (approval: BotApproval) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
     preferredLanguages: [locale], children: createElement(ConversationApproval, {
       approval, disabled: false, respond: async () => true,
@@ -130,12 +151,12 @@ test.each([
   }));
   for (const status of ["pending", "allowed"] as const) {
     const approval: BotApproval = {
-      id: "file", bot: "bot", botName: "Proofreader", tool: "bot_computer_write", status,
-      target: "bot_computer", operation: "legacy English description", reason: "User rule",
-      display: { kind: "write", path: "projects/Target Device/note.txt", bytes: 17 },
+      id: "file", bot: "bot", botName: "Proofreader", tool: "attach_images", status,
+      target: { kind: "daemon_host", id: "host" }, operation: "legacy English description", reason: "User rule",
+      display: { kind: "workspace_attach", paths: ["projects/Target Device/note.txt", "chart.png"] },
     };
     const file = render(approval);
-    for (const text of [computer, replace, "projects/Target Device/note.txt", "17", approval.tool]) expect(file).toContain(text);
+    for (const text of [workspace, "projects/Target Device/note.txt", "chart.png", approval.tool]) expect(file).toContain(text);
     expect(file).not.toContain(approval.operation);
     const route = render({ ...approval, target: "legacy route", tool: "transfer", operation: "write sample.txt",
       display: { kind: "transfer", sources: [{ kind: "workspace" }, { kind: "device", name: "Laptop → Bot Computer" }], destination: { kind: "computer" } } });
@@ -145,6 +166,23 @@ test.each([
     delete legacy.display;
     expect(render(legacy)).toContain(approval.operation);
   }
+});
+
+test.each([
+  ["windows", "list_window_titles", "List window titles"],
+  ["screenshot", "capture_screen", "Capture the screen"],
+  ["controls", "inspect_controls", "Inspect application controls"],
+  ["click", "click_button", "Click a button"],
+  ["type_text", "append_text", "Append text"],
+])("Bot Screen approvals localize current and historical operations for %s", (kind, operation, expected) => {
+  const html = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: ["en"], children: createElement(ConversationApproval, {
+      approval: { id: "screen", bot: "bot", botName: "Demo", tool: `bot_computer_${kind}`,
+        target: "bot_computer", status: "allowed", operation, reason: "" },
+      disabled: false, respond: async () => true,
+    }),
+  }));
+  expect(html).toContain(expected);
 });
 
 test.each([

@@ -47,7 +47,9 @@ function browserOperation(locale: Locale, tool: string, operation: string): stri
 export function approvalOperation(locale: Locale, { display, operation, target, tool }: BotApproval): string {
   if (display) {
     switch (display.kind) {
-      case "read": case "attach": case "edit":
+      case "attach":
+        return translate(locale, "conversation.approval.legacyAttach", { path: JSON.stringify(display.path) });
+      case "read": case "edit":
         return translate(locale, `conversation.approval.${display.kind}`, { path: JSON.stringify(display.path) });
       case "write":
         return translate(locale, "conversation.approval.write", { path: JSON.stringify(display.path), bytes: display.bytes.toLocaleString(locale) });
@@ -57,10 +59,12 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
         return translate(locale, `conversation.approval.${display.kind}`, { cwd: JSON.stringify(display.cwd), port: String(display.port), command: display.command });
       case "unserve":
         return translate(locale, "conversation.approval.unserve", { port: String(display.port), command: display.command });
+      case "workspace_attach":
+        return translate(locale, "conversation.approval.attach", { paths: JSON.stringify(display.paths) });
       case "transfer": return operation;
     }
   }
-  // Native input uses stable operation IDs. Keep older free-form descriptions
+  // Screen reads use stable operation IDs. Keep older free-form descriptions
   // and external argument data intact when no structured details are available.
   if (target === "bot_computer" && tool.startsWith("bot_computer_")) {
     if (tool === "bot_computer_browser_read" || tool === "bot_computer_browser_fill") {
@@ -69,9 +73,9 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
     switch (operation) {
       case "list_window_titles": return translate(locale, "conversation.approval.windows");
       case "inspect_controls": return translate(locale, "conversation.approval.controls");
-      case "capture_screen": return translate(locale, "conversation.approval.capture");
       case "click_button": return translate(locale, "conversation.approval.click");
       case "append_text": return translate(locale, "conversation.approval.append");
+      case "capture_screen": return translate(locale, "conversation.approval.capture");
     }
   }
   return operation;

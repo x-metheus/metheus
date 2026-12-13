@@ -37,9 +37,11 @@ pub(super) async fn authorize_attempt(
     let matches = match (model, request.as_ref()) {
         (Some(model), Some(request))
             if !approvals::bypasses_review(&settings, &proposal)
-                && !matches!(proposal.arguments, ReviewArguments::BotComputerExplicit)
-                && (!matches!(proposal.arguments, ReviewArguments::ScheduledBrowser(_))
-                    || !settings.allow_without_asking.is_empty()) =>
+                && match &proposal.arguments {
+                    ReviewArguments::WorkspaceAttach => false,
+                    ReviewArguments::BotComputer(review) => review.allows_review(&settings),
+                    _ => true,
+                } =>
         {
             review(store, &model, request, &settings, &proposal)
                 .await
@@ -98,12 +100,6 @@ async fn review(
         },
     });
     let prompt = match &proposal.arguments {
-        ReviewArguments::ScheduledBrowser(_) => {
-            input["review_context"] = json!(
-                "This is a Scheduled Task on the shared Bot Computer. Opening a URL can send signed-in cookies and execute scripts."
-            );
-            REVIEW_PROMPT
-        }
         ReviewArguments::Mcp { description, .. } => {
             input["proposed_call"]["tool_description"] = json!(description);
             MCP_REVIEW_PROMPT
@@ -112,17 +108,16 @@ async fn review(
         | ReviewArguments::WorkspaceEdit(_)
         | ReviewArguments::WorkspaceWrite(_)
         | ReviewArguments::WorkspaceShell(_)
-        | ReviewArguments::BotComputerWindows
-        | ReviewArguments::BotComputerRead(_)
-        | ReviewArguments::BotComputerProject(_)
-        | ReviewArguments::BotComputerExplicit
-        | ReviewArguments::BotComputerControls
-        | ReviewArguments::BotComputerApplication(_)
+        | ReviewArguments::BotComputer(_)
+        | ReviewArguments::WorkspaceAttach
         | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
     };
     let mut prompt = Cow::Borrowed(prompt);
-    if matches!(proposal.arguments, ReviewArguments::ScheduledBrowser(_)) {
-        prompt.to_mut().push_str(" Only match allow_without_asking if a saved rule explicitly covers unattended browser use for the proposed operation and site. Permission to read anonymous text alone does not authorize opening it.");
+    if let ReviewArguments::BotComputer(review) = &proposal.arguments
+        && let Some((context, guidance)) = review.guidance()
+    {
+        input["review_context"] = json!(context);
+        prompt.to_mut().push_str(guidance);
     }
     if let Some(response) = quoted {
         input["request"] =
@@ -175,14 +170,8 @@ fn arguments_for_request<'args>(
     let value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
-        ReviewArguments::BotComputerRead(file) => return Cow::Owned(json!(file)),
-        ReviewArguments::BotComputerWindows
-        | ReviewArguments::BotComputerControls
-        | ReviewArguments::BotComputerExplicit => {
-            return Cow::Owned(json!({}));
-        }
-        ReviewArguments::BotComputerApplication(value)
-        | ReviewArguments::ScheduledBrowser(value) => return Cow::Borrowed(value),
+        ReviewArguments::BotComputer(review) => return review.arguments(),
+        ReviewArguments::WorkspaceAttach => return Cow::Owned(json!({})),
         ReviewArguments::WorkspaceShell(shell) => {
             let args = shell.args();
             return Cow::Owned(
@@ -220,16 +209,11 @@ fn arguments_for_request<'args>(
                 .collect::<Vec<_>>();
             return Cow::Owned(json!({"path": edit.path, "edits": replacements}));
         }
-        ReviewArguments::DaemonHost(value) | ReviewArguments::BotComputerProject(value) => value,
+        ReviewArguments::DaemonHost(value) => value,
     };
-    let project = matches!(arguments, ReviewArguments::BotComputerProject(_));
     let mut value = value.clone();
     if let Some(arguments) = value.as_object_mut() {
         omit_unauthored_text(arguments, "content", "content_omitted", request);
-        if project {
-            omit_unauthored_text(arguments, "old_text", "old_text_omitted", request);
-            omit_unauthored_text(arguments, "new_text", "new_text_omitted", request);
-        }
         // Other host tools never accept edit batches. Do not expose unvalidated text.
         if arguments.remove("edits").is_some() {
             arguments.insert("edits_omitted".to_owned(), Value::Bool(true));

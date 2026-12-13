@@ -11,19 +11,19 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
+    net::TcpStream,
     sync::mpsc,
     time::timeout,
 };
 use uuid::Uuid;
 
-mod application;
 mod browser_control;
 pub(crate) mod help;
 mod scheduled_control;
+mod screenshot;
 
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
-struct Request(Value, UnixStream, Screens);
+struct Request(Value, TcpStream, Screens);
 
 impl Request {
     async fn reply(mut self, fields: Value) {
@@ -81,7 +81,7 @@ impl Request {
 struct Executor {
     screens: Screens,
     incoming: mpsc::Receiver<Request>,
-    help_leases: mpsc::Receiver<UnixStream>,
+    help_leases: mpsc::Receiver<TcpStream>,
     submissions: Arc<Mutex<Vec<Value>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -94,7 +94,7 @@ impl Drop for Executor {
 
 impl Executor {
     fn start(path: &Path) -> Self {
-        let listener = UnixListener::bind(path).unwrap();
+        let listener = crate::screen_executor::scripted(path);
         let (tx, incoming) = mpsc::channel(32);
         let (leases, help_leases) = mpsc::channel(8);
         let registry = Screens::default();
@@ -135,18 +135,14 @@ impl Executor {
                     leases.send(socket).await.unwrap();
                 } else if request.0["op"] == "probe" {
                     let mut capabilities = current;
-                    if capabilities["device"] != request.0["device"] {
-                        capabilities.as_object_mut().unwrap().remove("request");
+                    if capabilities["status"] == "available" {
+                        capabilities["screenshots"] = json!(true);
+                        capabilities["browser_actions"] = json!(true);
                     }
-                    capabilities["application"] = json!(true);
-                    capabilities["browser_actions"] = json!(true);
                     request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);
-                    if matches!(
-                        request.0["op"].as_str(),
-                        Some("web_click" | "web_upload" | "click")
-                    ) {
+                    if matches!(request.0["op"].as_str(), Some("web_click" | "web_upload")) {
                         received.lock().unwrap().push(request.0.clone());
                     }
                     tx.send(request).await.unwrap();
@@ -182,8 +178,7 @@ fn command(dir: &Path, provider: &Provider) -> std::process::Command {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_COMPUTER", "official")
-        .env("METHEUS_BOT_COMPUTER_SOCKET", dir.join("executor.sock"));
+        .env("METHEUS_BOT_SCREEN_EXECUTOR", dir.join("executor.sock"));
     command
 }
 
@@ -256,21 +251,6 @@ impl Control {
         executor.expect(bot, "open").await
     }
 
-    async fn queue_reopen(&mut self, executor: &mut Executor, bot: &str) -> Value {
-        let open = self.reopen_lost(executor, bot).await;
-        let revision = open.0["revision"].clone();
-        let queued = json!({"status":"paused","revision":revision,"screen":"queued","reason":"screen_limit"});
-        executor
-            .screens
-            .lock()
-            .unwrap()
-            .insert(bot.into(), queued.clone());
-        open.reply(queued).await;
-        self.expect("stopping").await;
-        assert_eq!(self.state["reason"], "screen_limit");
-        revision
-    }
-
     async fn handback(&mut self, executor: &mut Executor, bot: &str) {
         assert_eq!(self.change("handback").await, StatusCode::ACCEPTED);
         self.expect("handing_back").await;
@@ -328,7 +308,7 @@ async fn screen_open_requires_a_paired_device_and_only_targets_the_requested_bot
 }
 
 #[tokio::test]
-async fn queued_open_cancellation_is_bound_to_the_paired_device_request_and_revision() {
+async fn full_screen_capacity_is_busy_without_a_device_ticket() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
     let provider = Provider::start().await;
@@ -336,75 +316,35 @@ async fn queued_open_cancellation_is_bound_to_the_paired_device_request_and_revi
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
-    let owner = pair(&daemon, &client, "owner").await;
-    let other = pair(&daemon, &client, "other").await;
+    let token = pair(&daemon, &client, "viewer").await;
     let url = format!("{}/bots/{id}/computer", daemon.url);
-    let (response, open) = tokio::join!(
+    let (response, ()) = tokio::join!(
         client
             .post(format!("{url}/open"))
-            .bearer_auth(&owner)
+            .bearer_auth(&token)
             .send(),
         async {
             let open = executor.expect(id, "open").await;
-            let args = open.0.clone();
-            open.reply(json!({"status":"available","screen":"queued","revision":args["revision"],"request":args["request"]})).await;
-            args
+            assert!(open.0.get("request").is_none() && open.0.get("device").is_none());
+            let revision = open.0["revision"].clone();
+            open.reply(json!({"status":"busy","revision":revision}))
+                .await;
         }
     );
-    let queued = response.unwrap().json::<Value>().await.unwrap();
-    assert!(queued["queue"]["request"].is_string(), "{queued}");
-    let ticket = json!({"request":open["request"],"revision":open["revision"]});
-    assert_eq!(queued["queue"], ticket);
-    assert!(open["device"].is_string());
-    // The caller may never receive the open response. A read-only status
-    // request recovers that exact ticket only for the requesting device.
-    executor.screens.lock().unwrap().insert(
-        id.into(),
-        json!({
-            "status":"available", "screen":"queued", "revision":open["revision"],
-            "request":open["request"], "device":open["device"]
-        }),
+    assert_eq!(
+        response.unwrap().json::<Value>().await.unwrap(),
+        json!({"botComputer":"busy"})
     );
-    for token in [&other, &owner] {
-        let capabilities = client
-            .get(format!("{}/bots/{id}/capabilities", daemon.url))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap();
-        let mut expected = json!({"botComputer":"available", "screen":"queued"});
-        if token == &owner {
-            expected["queue"] = ticket.clone();
-        }
-        assert_eq!(capabilities, expected);
-    }
-    for (token, accepted) in [(&other, false), (&owner, true), (&owner, false)] {
-        let (reply, expected) = tokio::join!(
-            client
-                .post(format!("{url}/cancel"))
-                .bearer_auth(token)
-                .json(&ticket)
-                .send(),
-            async {
-                let cancel = executor.expect(id, "cancel_open").await;
-                assert_eq!(cancel.0["request"], open["request"]);
-                assert_eq!(cancel.0["device"] == open["device"], token == &owner);
-                if accepted {
-                    cancel.reply(json!({"status":"available","screen":"idle","revision":Uuid::new_v4(),"cancelled":true})).await;
-                    StatusCode::NO_CONTENT
-                } else {
-                    cancel
-                        .reply(json!({"status":"temporarily_unavailable"}))
-                        .await;
-                    StatusCode::CONFLICT
-                }
-            }
-        );
-        assert_eq!(reply.unwrap().status(), expected);
-    }
+    let legacy = json!({"request":Uuid::new_v4(),"revision":Uuid::new_v4()});
+    let response = client
+        .post(format!("{url}/cancel"))
+        .bearer_auth(&token)
+        .json(&legacy)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -890,7 +830,7 @@ async fn lost_desktop_requires_explicit_reopen_and_a_new_stop_before_input() {
 }
 
 #[tokio::test]
-async fn queued_reopen_waits_for_admission_and_a_fresh_stop_without_replaying_open() {
+async fn busy_reopen_requires_explicit_retry_and_a_fresh_stop() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
     let provider = Provider::start().await;
@@ -900,17 +840,23 @@ async fn queued_reopen_waits_for_admission_and_a_fresh_stop_without_replaying_op
     let id = bot_id(&bot);
     let token = pair(&daemon, &client, "controller").await;
     let mut session = Control::open(&daemon, id, &token).await;
-    let revision = session.queue_reopen(&mut executor, id).await;
+    let open = session.reopen_lost(&mut executor, id).await;
+    let revision = open.0["revision"].clone();
+    open.reply(json!({"status":"busy","revision":revision}))
+        .await;
+    session.expect("failed_to_stop").await;
+    assert_eq!(session.state["reason"], "screen_limit");
     assert_eq!(capability(&daemon, id).await, "paused");
-    for action in ["input", "takeover", "reopen", "handback"] {
-        assert_eq!(session.change(action).await, StatusCode::CONFLICT);
-    }
+    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
     let other = Control::open(&daemon, id, &token).await;
     assert_eq!(other.state["reason"], "screen_limit");
-    executor.screens.lock().unwrap().insert(
-        id.into(),
-        json!({"status":"paused","revision":revision,"screen":"active"}),
-    );
+    assert_eq!(session.change("reopen").await, StatusCode::ACCEPTED);
+    session.expect("stopping").await;
+    executor
+        .expect(id, "open")
+        .await
+        .reply(json!({"status":"paused","revision":revision,"screen":"active"}))
+        .await;
     let stop = executor.expect(id, "stop").await;
     assert_eq!(session.change("input").await, StatusCode::CONFLICT);
     stop.stopped().await;
@@ -919,38 +865,6 @@ async fn queued_reopen_waits_for_admission_and_a_fresh_stop_without_replaying_op
     assert_eq!(session.state["controller"], true);
     assert_eq!(other.change("input").await, StatusCode::CONFLICT);
     session.handback(&mut executor, id).await;
-    daemon.stop().await;
-}
-
-#[tokio::test]
-async fn disconnect_cancels_only_the_pending_reopen_even_with_another_subscriber() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut executor = Executor::start(&dir.path().join("executor.sock"));
-    let provider = Provider::start().await;
-    let daemon = start(dir.path(), &provider).await;
-    let client = http_client();
-    let bot = daemon.create(&client).await;
-    let id = bot_id(&bot);
-    let token = pair(&daemon, &client, "controller").await;
-    let mut owner = Control::open(&daemon, id, &token).await;
-    let revision = owner.queue_reopen(&mut executor, id).await;
-    let mut observer = Control::open(&daemon, id, &token).await;
-    assert_eq!(observer.state["controller"], false);
-    drop(owner);
-    let cancel = executor.expect(id, "cancel").await;
-    assert_eq!(cancel.0["revision"], revision);
-    let lost = json!({"status":"paused","revision":Uuid::new_v4(),"screen":"lost"});
-    executor
-        .screens
-        .lock()
-        .unwrap()
-        .insert(id.into(), lost.clone());
-    observer.expect("stopping").await;
-    cancel.reply(lost).await;
-    observer.expect("failed_to_stop").await;
-    assert_eq!(observer.state["reason"], "screen_lost");
-    assert_eq!(observer.change("input").await, StatusCode::CONFLICT);
-    assert_eq!(capability(&daemon, id).await, "paused");
     daemon.stop().await;
 }
 
@@ -965,16 +879,12 @@ async fn admission_racing_disconnect_cannot_transfer_control_to_a_new_connection
     let id = bot_id(&bot);
     let token = pair(&daemon, &client, "controller").await;
     let mut owner = Control::open(&daemon, id, &token).await;
-    let revision = owner.queue_reopen(&mut executor, id).await;
-    drop(owner);
-    let cancel = executor.expect(id, "cancel").await;
+    let open = owner.reopen_lost(&mut executor, id).await;
+    let revision = open.0["revision"].clone();
     let mut next = Control::open(&daemon, id, &token).await;
-    executor.screens.lock().unwrap().insert(
-        id.into(),
-        json!({"status":"paused","revision":revision,"screen":"active"}),
-    );
-    cancel
-        .reply(json!({"status":"temporarily_unavailable"}))
+    drop(owner);
+    next.expect("stopping").await;
+    open.reply(json!({"status":"paused","revision":revision,"screen":"active"}))
         .await;
     executor.expect(id, "stop").await.stopped().await;
     next.expect("paused").await;
@@ -1030,75 +940,6 @@ async fn observe(daemon: &Daemon, provider: &mut Provider, bot: &str) -> ReplySt
     call.tools(&[("read", WINDOWS, json!({}))]).await;
     super::host_tools::review(provider, ALLOW).await;
     stream
-}
-
-#[tokio::test]
-async fn file_read_rechecks_approval_on_transport_retry_without_repeating_writes() {
-    use crate::{
-        chat_reply,
-        host_tools::{latest_result, review, set_permissions},
-        tool_discovery_search::load_native,
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let mut executor = Executor::start(&dir.path().join("executor.sock"));
-    let mut provider = Provider::start().await;
-    let daemon = start(dir.path(), &provider).await;
-    let client = http_client();
-    let bot = daemon.create(&client).await;
-    let id = bot_id(&bot);
-    let mut events = daemon.events(&client, id, 0).await;
-    for case in ["read", "write", "revoked"] {
-        let mut stream = ReplyStream::new(
-            daemon
-                .send(&client, id, "Check the project on the Bot Computer.")
-                .await,
-        );
-        let first = provider.next().await;
-        let (name, op, args) = if case == "write" {
-            (
-                "bot_computer_write",
-                "write",
-                json!({"path":"projects/demo/report.txt","content":"ok"}),
-            )
-        } else {
-            (
-                "bot_computer_read",
-                "read",
-                json!({"path":"projects/demo/report.txt"}),
-            )
-        };
-        load_native(&mut provider, first, name)
-            .await
-            .tools(&[(case, name, args)])
-            .await;
-        review(&mut provider, ALLOW).await;
-        if case == "write" {
-            let approval = browser_control::pending(&mut events).await;
-            assert_eq!(approval["tool"], name);
-            browser_control::decide(&daemon, id, &approval, "approve").await;
-        }
-        let first = executor.expect(id, op).await;
-        let request = first.0.clone();
-        if case == "revoked" {
-            set_permissions(&daemon, json!({"mode":"automatic_review","alwaysAsk":["Ask about project files"],"allowWithoutAsking":[]})).await;
-        }
-        drop(first);
-        if case == "read" {
-            let retry = tokio::select! {
-                retry = executor.expect(id, op) => retry,
-                call = provider.next() => panic!("read not retried: {}", latest_result(&call)),
-            };
-            assert_eq!(request, retry.0);
-            retry.reply(json!({"status":"available","revision":request["revision"],"result":{"kind":"read","content":"fresh file"}})).await;
-        }
-        let call = tokio::select! {
-            call = provider.next() => call,
-            _ = executor.incoming.recv() => panic!("unsafe retry: {case}"),
-        };
-        assert_eq!(latest_result(&call).contains("fresh file"), case == "read");
-        chat_reply(call, &mut stream, "Checked.").await;
-    }
-    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -1337,123 +1178,6 @@ async fn takeover_invalidates_a_queued_approval_before_dispatch() {
     daemon.stop().await;
 }
 
-const SHELL: &str = "bot_computer_shell";
-
-async fn approve_shell(daemon: &Daemon, id: &str, events: &mut ReplyStream) {
-    let pending = super::host_tools::approval(events).await;
-    assert_eq!(pending["tool"], SHELL);
-    assert_eq!(pending["status"], "pending");
-    let approval_id = pending["id"].as_str().unwrap();
-    http_client()
-        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
-        .json(&json!({"decision":"approve"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-}
-
-#[tokio::test]
-async fn restart_after_a_stop_timeout_keeps_the_shell_effect_uncertain() {
-    use super::tool_discovery_search::load_native;
-    let dir = tempfile::tempdir().unwrap();
-    let mut executor = Executor::start(&dir.path().join("executor.sock"));
-    let mut provider = Provider::start().await;
-    let daemon = start(dir.path(), &provider).await;
-    let client = http_client();
-    let bot = daemon.create(&client).await;
-    let id = bot_id(&bot);
-    let token = pair(&daemon, &client, "controller").await;
-    let mut session = Control::open(&daemon, id, &token).await;
-    let mut events = daemon.events(&client, id, 0).await;
-    let prompt = "Run python submit.py on the Bot Computer";
-    let args = json!({"command":"python submit.py"});
-    let stream = daemon.send(&client, id, prompt).await;
-    let first = provider.next().await;
-    let call = load_native(&mut provider, first, SHELL).await;
-    call.tools(&[("submit", SHELL, args.clone())]).await;
-    approve_shell(&daemon, id, &mut events).await;
-    let pending = executor.expect(id, "shell").await;
-    assert_eq!(session.change("takeover").await, StatusCode::ACCEPTED);
-    session.expect("stopping").await;
-    let stop = executor.expect(id, "stop").await;
-    session.expect("failed_to_stop").await;
-    assert_eq!(session.state["reason"], "stop_unconfirmed");
-    assert_eq!(session.change("input").await, StatusCode::CONFLICT);
-    daemon.stop().await;
-    drop((stream, pending, events, session));
-    stop.stopped().await;
-
-    let daemon = start(dir.path(), &provider).await;
-    let recovery = executor.expect(id, "stop").await;
-    let mut session = Control::open(&daemon, id, &token).await;
-    recovery.stopped().await;
-    session.expect("paused").await;
-    session.handback(&mut executor, id).await;
-    let mut stream = ReplyStream::new(daemon.send(&client, id, prompt).await);
-    let first = provider.next().await;
-    let call = load_native(&mut provider, first, SHELL).await;
-    call.tools(&[("retry", SHELL, args)]).await;
-    let blocked = provider.next().await;
-    assert!(
-        blocked
-            .last_message()
-            .to_string()
-            .contains("may have taken effect")
-    );
-    super::chat_reply(blocked, &mut stream, "I need to verify the submission.").await;
-    daemon.stop().await;
-}
-
-#[tokio::test]
-async fn takeover_interrupts_the_owning_bots_subagent_shell_and_discards_late_output() {
-    use super::tool_discovery_search::load_native;
-    let dir = tempfile::tempdir().unwrap();
-    let mut executor = Executor::start(&dir.path().join("executor.sock"));
-    let mut provider = Provider::start().await;
-    let daemon = start(dir.path(), &provider).await;
-    let client = http_client();
-    let bot = daemon.create(&client).await;
-    let id = bot_id(&bot);
-    let token = pair(&daemon, &client, "controller").await;
-    let mut session = Control::open(&daemon, id, &token).await;
-    let mut events = daemon.events(&client, id, 0).await;
-    let prompt = "Run python agent.py on the Bot Computer";
-    let mut stream = ReplyStream::new(daemon.send(&client, id, prompt).await);
-    provider
-        .next()
-        .await
-        .tools(&[(
-            "delegate",
-            "task",
-            json!({"description":"Coding task", "prompt":prompt}),
-        )])
-        .await;
-    let (root, child) = provider.delegated_calls(prompt).await;
-    let child = load_native(&mut provider, child, SHELL).await;
-    super::chat_reply(root, &mut stream, "Starting the coding task.").await;
-    child
-        .tools(&[("run", SHELL, json!({"command":"python agent.py"}))])
-        .await;
-    approve_shell(&daemon, id, &mut events).await;
-    let shell = executor.expect(id, "shell").await;
-    assert_eq!(shell.0["command"], "python agent.py");
-    let revision = shell.0["revision"].clone();
-    session.takeover(&mut executor, id).await;
-    shell
-        .reply(json!({"status":"available", "revision":revision,
-        "result":{"kind":"shell", "exit_code":0, "output":"obsolete-agent-result"}}))
-        .await;
-    session.handback(&mut executor, id).await;
-    let child = provider.next().await;
-    assert!(!child.body.to_string().contains("obsolete-agent-result"));
-    assert!(child.last_message().to_string().contains("interrupted"));
-    child.text("I will verify what changed.").await;
-    child.finish().await;
-    daemon.stop().await;
-}
-
 #[tokio::test]
 async fn paused_subagent_can_be_cancelled_and_a_run_cannot_observe() {
     use super::scheduled_tasks::{discovery::search, webhooks::Webhook};
@@ -1559,6 +1283,33 @@ async fn revocation_during_input_and_disconnect_require_new_control_grants() {
     watcher.expect("paused").await;
     assert_eq!(watcher.change("input").await, StatusCode::CONFLICT);
     watcher.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn two_devices_cannot_exchange_grants_or_release_the_other_bots_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    let first = pair(&daemon, &client, "first").await;
+    let second = pair(&daemon, &client, "second").await;
+    let mut left = Control::open(&daemon, bot_id(&a), &first).await;
+    let mut right = Control::open(&daemon, bot_id(&b), &second).await;
+    left.takeover(&mut executor, bot_id(&a)).await;
+    right.takeover(&mut executor, bot_id(&b)).await;
+    std::mem::swap(&mut left.token, &mut right.token);
+    assert_eq!(left.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(right.change("handback").await, StatusCode::CONFLICT);
+    std::mem::swap(&mut left.token, &mut right.token);
+    assert!(executor.incoming.try_recv().is_err());
+    left.handback(&mut executor, bot_id(&a)).await;
+    assert_eq!(capability(&daemon, bot_id(&a)).await, "available");
+    assert_eq!(capability(&daemon, bot_id(&b)).await, "paused");
+    right.handback(&mut executor, bot_id(&b)).await;
     daemon.stop().await;
 }
 

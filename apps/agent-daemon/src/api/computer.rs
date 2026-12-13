@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use axum::{
-    Extension, Json, Router,
+    Extension, Json,
     extract::State,
     http::StatusCode,
     response::{
@@ -23,67 +23,63 @@ use super::{
     sse_event, store_error,
 };
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route(
-            "/bots/{bot}/computer/control",
-            get(connect)
-                .post(change)
-                .layer(Extension(ControlFeed::Status)),
-        )
-        .route(
-            "/bots/{bot}/computer/controller",
-            get(connect).layer(Extension(ControlFeed::WithFrames)),
-        )
-        .route("/bots/{bot}/computer/cancel", post(cancel))
-        .route("/bots/{bot}/computer/open", post(open))
-        .route("/bots/{bot}/computer/thumbnail", get(thumbnail))
-        .route("/bots/{bot}/computer/watch", get(watch))
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    use super::Shared::Device;
+    routes.both(
+        Device,
+        "/bots/{bot}/computer/control",
+        get(connect)
+            .post(change)
+            .layer(Extension(ControlFeed::Status)),
+    );
+    routes.both(
+        Device,
+        "/bots/{bot}/computer/controller",
+        get(connect).layer(Extension(ControlFeed::WithFrames)),
+    );
+    routes.both(Device, "/bots/{bot}/computer/cancel", post(cancel));
+    routes.both(Device, "/bots/{bot}/computer/open", post(open));
+    routes.both(Device, "/bots/{bot}/computer/thumbnail", get(thumbnail));
+    routes.both(Device, "/bots/{bot}/computer/watch", get(watch));
 }
 
 #[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum Cancel {
-    Open(super::QueuedOpen),
-    Help { request: Uuid },
+#[serde(deny_unknown_fields)]
+struct CancelHelp {
+    request: Uuid,
 }
 
 async fn cancel(
     State(daemon): State<Daemon>,
     RequestPath(bot): RequestPath<Uuid>,
-    Extension(PairedDevice(device)): Extension<PairedDevice>,
-    RequestJson(cancel): RequestJson<Cancel>,
+    RequestJson(cancel): RequestJson<CancelHelp>,
 ) -> Result<StatusCode, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
-    let result = match cancel {
-        Cancel::Help { request } => daemon.computer.cancel_help(bot, request).await,
-        Cancel::Open(ticket) => daemon.computer.cancel_open(bot, device, ticket).await,
-    };
-    Ok(match result {
-        Ok(()) => StatusCode::NO_CONTENT,
-        Err(ControlError::Conflict) => StatusCode::CONFLICT,
-        Err(ControlError::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
-    })
+    Ok(
+        match daemon.computer.cancel_help(bot, cancel.request).await {
+            Ok(()) => StatusCode::NO_CONTENT,
+            Err(ControlError::Conflict) => StatusCode::CONFLICT,
+            Err(ControlError::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
+        },
+    )
 }
 
 async fn open(
     State(daemon): State<Daemon>,
-    Extension(PairedDevice(device)): Extension<PairedDevice>,
     RequestPath(bot): RequestPath<Uuid>,
 ) -> Result<Json<BotCapabilities>, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
-    let (bot_computer, screen, queue) = match daemon.computer.open_for_device(bot, device).await {
-        Ok((screen, queue)) => (BotComputerStatus::Available, Some(screen), queue),
-        Err(status) => (status, None, None),
+    let (bot_computer, screen) = match daemon.computer.open_screen(bot).await {
+        Ok(screen) => (BotComputerStatus::Available, Some(screen)),
+        Err(status) => (status, None),
     };
     Ok(Json(BotCapabilities {
         bot_computer,
         screen,
-        queue,
     }))
 }
 

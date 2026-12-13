@@ -21,12 +21,14 @@ def collect(destination):
     shutil.copytree(docs / 'licenses', destination / 'licenses')
     (destination / 'compiler.txt').write_text(output('rustc', '-vV') + '\n')
     graph = output('cargo', 'tree', '--locked', '--offline', '-p', 'metheus-agent-daemon',
+                   '-p', 'metheus-bot-screen-executor',
                    '--no-default-features', '-e', 'normal,no-proc-macro', '--prefix', 'none',
                    '--format', '{p}|{l}')
     lock = tomllib.loads(Path('Cargo.lock').read_text())
     packages = {(p['name'], p['version']): p for p in lock['package']}
     registry = Path(os.environ['CARGO_HOME']) / 'registry'
-    for line in sorted(set(line.removesuffix(' (*)') for line in graph.splitlines())):
+    # Cargo separates the two package roots with a blank line.
+    for line in sorted({line.removesuffix(' (*)') for line in graph.splitlines() if line}):
         package, license_id = line.split('|')
         name, version, *location = package.split()
         version = version.removeprefix('v')

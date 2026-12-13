@@ -3,13 +3,13 @@
 use std::{collections::HashMap, io, sync::Arc, time::SystemTime};
 
 use axum::{
-    Json, Router,
+    Json,
     body::Body,
     extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
@@ -25,7 +25,7 @@ use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
 use super::{
-    ApiError, Daemon, DaemonProblem,
+    ApiError, Daemon, DaemonProblem, Local, Routes, Shared,
     request::{self, RequestJson, RequestPath},
     store_error,
 };
@@ -65,25 +65,33 @@ impl Pairing {
         }
     }
 
-    pub(super) fn protect(&self, routes: Router<Daemon>, access: Access) -> Router<Daemon> {
-        routes.route_layer(middleware::from_fn_with_state(
+    pub(super) fn protect(
+        &self,
+        routes: MethodRouter<Daemon>,
+        access: Access,
+    ) -> MethodRouter<Daemon> {
+        // Authenticate unsupported methods (including OPTIONS) before Axum's 405 fallback.
+        routes.layer(middleware::from_fn_with_state(
             (self.clone(), access),
             authorize,
         ))
     }
+}
 
-    pub(super) fn routes(&self) -> Router<Daemon> {
-        self.protect(
-            Router::new()
-                .route("/api/pairing/codes", post(issue))
-                .route("/api/devices/paired", get(devices))
-                .route("/api/devices/paired/{id}/revoke", post(revoke)),
-            Access::Operator,
-        )
-        .route("/api/pairing/exchange", post(exchange))
-        .route("/health", get(health))
-        .route_layer(middleware::from_fn(no_store))
-    }
+pub(super) fn routes(routes: &mut Routes<'_>) {
+    routes.local(Local::Operator, "/api/pairing/codes", post(issue));
+    routes.local(Local::Operator, "/api/devices/paired", get(devices));
+    routes.local(
+        Local::Operator,
+        "/api/devices/paired/{id}/revoke",
+        post(revoke),
+    );
+    routes.both(
+        Shared::PairingExchange,
+        "/api/pairing/exchange",
+        post(exchange),
+    );
+    routes.both(Shared::Health, "/health", get(health));
 }
 
 async fn authorize(
@@ -192,7 +200,7 @@ fn uncached(mut response: Response) -> Response {
     response
 }
 
-async fn no_store(request: Request, next: Next) -> Response {
+pub(super) async fn no_store(request: Request, next: Next) -> Response {
     uncached(next.run(request).await)
 }
 

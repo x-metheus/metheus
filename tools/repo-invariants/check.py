@@ -21,6 +21,7 @@ SPECTA_CRATES = {
 }
 DAEMON_INSTANCE_FORBIDDEN = {"rusqlite", "dirs", "same-file", "windows-sys"}
 LEAF_CRATES = {
+    "metheus-bot-screen-protocol",
     "metheus-credential-redaction",
     "metheus-egress",
     "metheus-private-fs",
@@ -157,6 +158,24 @@ class RepoInvariants(unittest.TestCase):
                     violations.append(f"{rel}:{lineno} {crate} must not enable the 'collect' feature")
         self.assertEqual(violations, [], "\n".join(violations))
 
+    def test_daemon_builds_are_headless(self):
+        # Resolve each build independently. Workspace metadata also unifies features
+        # enabled by the desktop and includes dependencies of test targets.
+        graphical = re.compile(
+            r"(?:x11.*|xlib|xcb|xkbcommon.*|xkeysym|xtest|wayland.*|smithay.*|"
+            r"gtk\d*|gdk\d*|winit|tao|tauri|wry|webkit.*|chromiumoxide.*|"
+            r"metheus-(?:bot-screen|graphical-executor|bot-screen-executor))(?:-sys)?$"
+        )
+        for package in ("metheus-agent-daemon", "metheus-daemon-core"):
+            with self.subTest(package=package):
+                tree = subprocess.check_output(
+                    ["cargo", "tree", "--locked", "-p", package, "--target", "all",
+                     "--edges", "normal,build", "--prefix", "none", "--format", "{p}"],
+                    cwd=ROOT, text=True,
+                )
+                crates = {line.split()[0] for line in tree.splitlines() if line.strip()}
+                self.assertEqual(sorted(filter(graphical.fullmatch, crates)), [])
+
     def test_shared_crate_dependency_boundaries(self):
         metadata = cargo_metadata()
         members = set(metadata["workspace_members"])
@@ -275,6 +294,53 @@ class RepoInvariants(unittest.TestCase):
                     if not (ROOT / candidate).exists():
                         broken.append(f"docs/README.md code map -> {candidate}")
         self.assertEqual(broken, [], "Broken doc links or code-map paths:\n" + "\n".join(broken))
+
+    def test_docker_scripts_clean_up_containers(self):
+        violations = []
+        for folder in ("deploy", "tools"):
+            base = ROOT / folder
+            if not base.exists():
+                continue
+            for path in sorted(base.rglob("*.sh")):
+                rel = path.relative_to(ROOT)
+                if any(part in EXCLUDED_DIRS for part in rel.parts):
+                    continue
+                text = path.read_text(encoding="utf-8")
+                code_lines = [
+                    line for line in text.splitlines()
+                    if not line.lstrip().startswith("#")
+                ]
+                code = "\n".join(code_lines)
+                creates_persistent = bool(re.search(r"\bdocker\s+create\b", code))
+                for match in re.finditer(r"\bdocker\s+run\b([^\n\\]*(?:\\\n[^\n\\]*)*)", code):
+                    if "--rm" not in match.group(1):
+                        creates_persistent = True
+                        break
+                if not creates_persistent:
+                    continue
+                has_exit_trap = bool(re.search(r"\btrap\b[^\n]*\bEXIT\b", code))
+                has_int_trap = bool(re.search(r"\btrap\b[^\n]*\bINT\b", code))
+                has_term_trap = bool(re.search(r"\btrap\b[^\n]*\bTERM\b", code))
+                has_docker_rm = bool(re.search(r"\bdocker\s+rm\b", code))
+                if not (has_exit_trap and has_int_trap and has_term_trap and has_docker_rm):
+                    violations.append(
+                        f"{rel}: creates non---rm Docker container without EXIT/INT/TERM traps and docker rm cleanup"
+                    )
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_bot_computer_library_reads_no_metheus_env_vars(self):
+        violations = []
+        base = ROOT / "crates/daemon-core/src/bot_computer"
+        if not base.exists():
+            return
+        for path in sorted(base.rglob("*.rs")):
+            rel = path.relative_to(ROOT)
+            if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
+                continue
+            source = strip_cfg_test_blocks(path.read_text(encoding="utf-8"))
+            for match in re.finditer(r'\benv::var(?:_os)?\s*\(\s*"METHEUS_[^"]*"\s*\)', source):
+                violations.append(f"{rel}: direct library config read `{match.group(0)}` (inject from startup)")
+        self.assertEqual(violations, [], "\n".join(violations))
 
 
 if __name__ == "__main__":

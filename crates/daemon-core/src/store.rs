@@ -1,5 +1,6 @@
 mod approvals;
 pub mod autonomous_tasks;
+mod bot_computer;
 mod card_history;
 mod card_responses;
 mod connection;
@@ -290,7 +291,7 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
-    scheduled_pauses: Arc<scheduled_tasks::Pauses>,
+    scheduled_pauses: Arc<bot_computer::Pauses>,
     settings: Settings,
     web_search_configured: bool,
     active_executions: Arc<AtomicUsize>,
@@ -334,7 +335,7 @@ pub struct Store {
     desktop_devices: watch::Sender<Arc<[Device]>>,
     changes: watch::Sender<u64>,
     pub(crate) mcp_directory_changes: watch::Sender<()>,
-    pub(crate) scheduled_pauses: Arc<scheduled_tasks::Pauses>,
+    pub(crate) scheduled_pauses: Arc<bot_computer::Pauses>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
     effect_recovery: Arc<recovery::dispatch::EffectRecovery>,
@@ -387,7 +388,7 @@ impl Store {
                 changed.send_replace(());
             }
         }));
-        let scheduled_pauses = Arc::new(scheduled_tasks::Pauses::load(&connection)?);
+        let scheduled_pauses = Arc::new(bot_computer::Pauses::load(&connection)?);
         Ok(Self {
             scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
@@ -430,10 +431,22 @@ impl Store {
         self.shutdown().close_storage();
         let db = self.db.clone();
         // A cancelled async caller can leave its blocking SQLite operation in progress.
-        let _ = tokio::task::spawn_blocking(move || {
-            drop(db.checkout());
+        let checkpoint = tokio::task::spawn_blocking(move || -> Result<()> {
+            let db = db.checkout()?;
+            // Admission is closed. External readers must not consume the shutdown budget.
+            db.connection.busy_timeout(std::time::Duration::ZERO)?;
+            let busy: bool =
+                db.connection
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+            if busy {
+                tracing::warn!("SQLite WAL checkpoint busy during shutdown");
+            }
+            Ok(())
         })
         .await;
+        if !matches!(checkpoint, Ok(Ok(()))) {
+            tracing::warn!("SQLite WAL checkpoint failed during shutdown");
+        }
     }
 
     /// Calls the hook on the snapshot worker before it acquires the database lock.
