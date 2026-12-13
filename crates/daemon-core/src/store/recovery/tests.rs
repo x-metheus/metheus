@@ -727,7 +727,7 @@ async fn http_receipts_keep_the_request_and_credential_bindings_private() {
 
 #[tokio::test]
 async fn invalid_target_device_edits_cannot_obtain_a_reservation() {
-    use metheus_protocol::target_device::{EditArgs, Operation, Replacement};
+    use metheus_protocol::operation::{EditArgs, Operation, Replacement};
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
@@ -771,7 +771,7 @@ async fn invalid_target_device_edits_cannot_obtain_a_reservation() {
 async fn target_device_shell_guards_isolate_device_and_ordered_field_bindings() {
     use super::dispatch::{DispatchError, Settlement};
     use crate::credential_attachments::Attachment;
-    use metheus_protocol::target_device::{Operation, ShellArgs};
+    use metheus_protocol::operation::{Operation, ShellArgs};
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();

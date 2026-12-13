@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use futures::{Stream, stream};
+use metheus_protocol::operation::Operation;
 use metheus_protocol::target_device::{
-    Approval, Call, Cancel, CredentialPayload, Execution, Operation, Platform, Ready, Request,
+    Approval, Call, Cancel, CredentialPayload, Execution, Platform, Ready, Request,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -177,6 +178,10 @@ impl TargetDevices {
                     .map(|event| (event, (connection, receiver)))
             },
         )
+    }
+
+    pub(crate) fn paired_devices(&self) -> Arc<[crate::store::Device]> {
+        self.store.desktop_device_snapshot()
     }
 
     pub fn presence(&self, device: Uuid) -> Option<(Uuid, Option<Platform>)> {

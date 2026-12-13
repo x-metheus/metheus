@@ -12,8 +12,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use metheus_local_tools::Seen;
+use metheus_protocol::operation::Operation;
 use metheus_protocol::target_device::{
-    Call, Cancel, Execution, Operation, Platform, Presence, Ready, Request, CHANNEL_PATH,
+    Call, Cancel, Execution, Platform, Presence, Ready, Request, CHANNEL_PATH,
     MAX_CREDENTIAL_PAYLOAD_BYTES, NATIVE_CONFIRMATION_HEADER, NATIVE_CREDENTIAL_HEADER,
 };
 use reqwest::header::HeaderValue;
