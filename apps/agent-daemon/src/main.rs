@@ -225,7 +225,6 @@ fn serve(
             &instance.workspace,
             ExecutorSettings {
                 idle_seconds: std::env::var_os("METHEUS_BOT_SCREEN_IDLE_SECONDS"),
-                screen_limit: std::env::var_os("METHEUS_BOT_SCREEN_LIMIT"),
             },
         )
     });

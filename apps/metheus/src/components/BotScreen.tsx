@@ -13,7 +13,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 function screenStatus(capabilities: BotCapabilities, scope: ConnectionScope) {
   if (!supportsBotCapabilities(scope)) return "incompatible";
   switch (capabilities.botComputer) {
-    case "busy": case "unsupported": case "paused": case "temporarily_unavailable": return capabilities.botComputer;
+    case "queue_full": case "unsupported": case "paused": case "temporarily_unavailable": return capabilities.botComputer;
     case "available":
       switch (capabilities.screen) {
         case "idle": case "active": case "lost": return capabilities.screen;
@@ -128,7 +128,7 @@ function LiveViewer({ botId, scope, startDesktop, close, takeover }: Props & { s
           {translate(locale, `botScreen.${view.status}`)}
           {view.status === "checking" ? <Spinner aria-hidden /> :
             <Button variant="outline" onClick={() => {
-              setAttempt({ open: view.status === "lost" || view.status === "idle" || view.status === "busy" });
+              setAttempt({ open: view.status === "lost" || view.status === "idle" || view.status === "queue_full" });
               setView({ status: "checking" });
             }}>{translate(locale, "botScreen.reconnect")}</Button>}
         </div>}
@@ -160,13 +160,13 @@ function ScreenView({ botId, scope, watch, control }: Props & { watch: (open: bo
           const { botComputer, jpeg } = await agentDaemon.screenThumbnail(botId, bounded(), scope);
           if (signal.aborted) return;
           if (botComputer !== "available" || !jpeg || jpeg.length > 60 * 1024 || !jpeg.startsWith("/9j/")) {
-            setView({ status: botComputer === "paused" ? "paused" : "temporarily_unavailable" });
+            setView({ status: botComputer === "paused" || botComputer === "queue_full" ? botComputer : "temporarily_unavailable" });
             return;
           }
           setView({ status, preview: jpeg });
           await waitFor(2000, signal);
         }
-      } else if (status !== "incompatible" && status !== "unsupported" && status !== "busy") {
+      } else if (status !== "incompatible" && status !== "unsupported" && status !== "queue_full") {
         await waitFor(5000, signal);
         if (!signal.aborted) setRequest({ action: "probe" });
       }
@@ -189,7 +189,7 @@ function ScreenView({ botId, scope, watch, control }: Props & { watch: (open: bo
       {(status === "active" || status === "idle" || status === "lost") &&
         <Button size="sm" onClick={() => watch(status !== "active")}>{translate(locale, "botScreen.watch")}</Button>}
       {watching ? <Button size="sm" variant="outline" onClick={checkAgain}>{translate(locale, "botScreen.stop")}</Button>
-        : <Button size="sm" variant="outline" disabled={status !== "idle" && status !== "active" && status !== "lost" && status !== "busy"}
+        : <Button size="sm" variant="outline" disabled={status !== "idle" && status !== "active" && status !== "lost" && status !== "queue_full"}
           onClick={() => { setView({ status: "checking" }); setRequest({ action: "open" }); }}>
           {status === "checking" && <Spinner data-icon="inline-start" aria-hidden />}
           {translate(locale, "botScreen.open")}
