@@ -42,11 +42,15 @@ const BUILD_VERSION: &str = match option_env!("METHEUS_DAEMON_BUILD_VERSION") {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().collect();
-    if let [_, argument] = arguments.as_slice()
-        && argument == "--version"
-    {
-        println!("{BUILD_VERSION}");
-        return ExitCode::SUCCESS;
+    if let [_, argument] = arguments.as_slice() {
+        if argument == "--version" {
+            println!("{BUILD_VERSION}");
+            return ExitCode::SUCCESS;
+        }
+        if argument == "--notices" {
+            print!("{}", include_str!(concat!(env!("OUT_DIR"), "/notices.txt")));
+            return ExitCode::SUCCESS;
+        }
     }
 
     let launch = Launch {

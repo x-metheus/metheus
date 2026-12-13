@@ -49,6 +49,8 @@ else
   cd "$session"
   /artifact/metheus.AppImage --appimage-extract > extract.log
   test -x squashfs-root/usr/bin/metheus-agent-daemon
+  bun /src/tools/release/verify-notices.ts "$session/squashfs-root/usr/bin/metheus-agent-daemon" \
+    "$session/squashfs-root/usr/lib/metheus/THIRD-PARTY-NOTICES.txt"
 cat > "$METHEUS_SMOKE_APP" <<EOF
 #!/bin/sh
 "$session/squashfs-root/AppRun" "\$@" 2> "/src/.lane/linux-app/evidence/app-\$\$.stderr.log" &
