@@ -67,6 +67,7 @@ function applyConnectionSnapshot(bootstrap: BootstrapState): void {
 function syncWatchedConnection(): void {
   setWatchedConnection(connectionWatchers > 0 && state ? {
     paired: state.paired,
+    local: state.localDaemon.paired,
     baseUrl: state.paired ? state.serviceUrl : null,
     connectionGeneration: state.connectionGeneration,
     protocolVersion: desktopProtocolVersion(),
@@ -183,8 +184,8 @@ export async function pairService(
     if (!pairingCode || new TextEncoder().encode(pairingCode).length > 256 || /\p{Cc}/u.test(pairingCode)) {
       throw new ProblemError({ code: "shell_pairing_code_invalid", field: "code" });
     }
-    return resultOf(address.protocol === "http:"
-      ? commands.pairLocalConnection(address.origin, pairingCode, localInstanceId ?? null, connectionGeneration)
+    return resultOf(!httpsOnly && localInstanceId != null
+      ? commands.pairLocalConnection(address.origin, pairingCode, localInstanceId, connectionGeneration)
       : commands.pairRemoteConnection(address.origin, pairingCode, connectionGeneration));
   }, onProblem);
 }

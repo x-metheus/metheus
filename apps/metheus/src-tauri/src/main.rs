@@ -476,7 +476,12 @@ fn saved_local_pairing_requires_a_daemon_identity() {
     let unverified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token"}"#;
     assert!(decode_connection(unverified).is_err());
     let verified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
-    assert!(decode_connection(verified).is_ok());
+    assert!(decode_connection(verified)
+        .unwrap()
+        .saved_local_instance()
+        .is_some());
+    let other_loopback = verified.replace("127.0.0.1", "127.0.0.2");
+    assert!(decode_connection(&other_loopback).is_err());
     let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
     assert!(decode_connection(https)
         .unwrap()
