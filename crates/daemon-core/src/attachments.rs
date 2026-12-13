@@ -100,10 +100,12 @@ pub struct Stored {
 impl Stored {
     /// Validate a Workspace attachment before staging it for a reply.
     pub fn reply_file(name: &str, bytes: Vec<u8>) -> Option<Self> {
-        let media_type = if let Ok(format) = image::guess_format(&bytes) {
-            let mime = format.to_mime_type();
-            image_format(mime)?;
-            valid_image(format, &bytes).then_some(mime)?
+        // Short magic prefixes such as BM and P1 are also common in CSV headers.
+        let media_type = if let Ok(format) = image::guess_format(&bytes)
+            && image_format(format.to_mime_type()).is_some()
+            && valid_image(format, &bytes)
+        {
+            format.to_mime_type()
         } else {
             // A corrupt image or an ASCII-only PDF must not fall back to plain text.
             let extension = name
@@ -299,6 +301,29 @@ fn valid_image(format: ImageFormat, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Stored;
+
+    #[test]
+    fn workspace_reply_distinguishes_csv_prefixes_from_images() {
+        for csv in ["BMI,weight\n22,70", "P1,price\n1,12"] {
+            let file = Stored::reply_file("table.csv", csv.as_bytes().to_vec()).unwrap();
+            assert_eq!(file.metadata.media_type, "text/plain");
+        }
+        use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+        for (format, mime) in [
+            (Png, "image/png"),
+            (Jpeg, "image/jpeg"),
+            (Gif, "image/gif"),
+            (WebP, "image/webp"),
+        ] {
+            let mut buffer = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(2, 2)
+                .write_to(&mut buffer, format)
+                .unwrap();
+            let file = Stored::reply_file("image", buffer.into_inner()).unwrap();
+            assert_eq!(file.metadata.media_type, mime);
+        }
+        assert!(Stored::reply_file("binary.csv", b"%PDF-1.4\n%\xff".to_vec()).is_none());
+    }
 
     #[test]
     fn workspace_reply_accepts_bounded_utf8_and_rejects_binary_files() {
