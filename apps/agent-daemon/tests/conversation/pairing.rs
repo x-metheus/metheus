@@ -8,14 +8,69 @@ use super::{
     mcp_oauth::OAuthFixture, settings_command, settings_json, versioned_client,
 };
 
+#[derive(Clone, Copy, Debug)]
+enum Screen {
+    Absent,
+    Unavailable,
+    Paused,
+    Healthy,
+}
+
+impl Screen {
+    const ALL: [Self; 4] = [Self::Absent, Self::Unavailable, Self::Paused, Self::Healthy];
+
+    fn configure(self, root: &std::path::Path, command: &mut std::process::Command) {
+        let binary = root.join("screen.cmd");
+        let state = match self {
+            Self::Absent => return,
+            Self::Unavailable => {
+                command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
+                return;
+            }
+            Self::Paused => "dict(status='paused', screen='active', revision=revision)",
+            Self::Healthy => {
+                "dict(status='available', observation=dict(screen='idle'), revision=revision)"
+            }
+        };
+        super::screen_executor::mock(
+            &binary,
+            &format!(
+                r#"
+import json, sys, uuid
+revision = str(uuid.uuid4())
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    assert request.pop('operation') == {{'op': 'probe'}}
+    request['state'] = {state}
+    print(json.dumps(request), flush=True)
+"#
+            ),
+        );
+        command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
+    }
+
+    fn capabilities(self) -> Value {
+        match self {
+            Self::Absent => json!({"botComputer":"unsupported"}),
+            Self::Unavailable => json!({"botComputer":"temporarily_unavailable"}),
+            Self::Paused => json!({"botComputer":"paused"}),
+            Self::Healthy => json!({"botComputer":"available", "screen":"idle"}),
+        }
+    }
+}
+
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
-    paired_client_contract(None).await;
+    for screen in Screen::ALL {
+        paired_client_contract(None, screen).await;
+    }
 }
 
 #[tokio::test]
 async fn standalone_https_paired_client_contract() {
-    paired_client_contract(Some(Https::new())).await;
+    for screen in Screen::ALL {
+        paired_client_contract(Some(Https::new()), screen).await;
+    }
 }
 
 async fn assert_remote_restrictions(
@@ -117,7 +172,7 @@ async fn webhook_and_cancellation(
         .expect("deleting the Bot cancels the in-flight Run");
 }
 
-async fn paired_client_contract(tls: Option<Https>) {
+async fn paired_client_contract(tls: Option<Https>, screen: Screen) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -132,6 +187,7 @@ async fn paired_client_contract(tls: Option<Https>) {
     let endpoint = |daemon: &Daemon| tls.as_ref().map_or_else(|| daemon.url.clone(), Https::url);
     let start = || {
         let mut command = settings_command(&db, &provider);
+        screen.configure(directory.path(), &mut command);
         if let Some(tls) = &tls {
             tls.configure(&mut command, directory.path());
         }
@@ -304,6 +360,18 @@ async fn paired_client_contract(tls: Option<Https>) {
     }
 
     let bot = created["id"].as_str().unwrap();
+    let capabilities = client
+        .get(format!("{bots}/{bot}/capabilities"))
+        .bearer_auth(token)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        settings_json(capabilities, StatusCode::OK).await,
+        screen.capabilities(),
+        "{screen:?}"
+    );
     for (method, url) in [
         (Method::POST, bots.clone()),
         (Method::PATCH, format!("{bots}/{bot}")),
@@ -351,6 +419,7 @@ async fn paired_client_contract(tls: Option<Https>) {
         (&events, Some("0")),
         (&events, Some("7")),
         (&desktop, Some("9")),
+        (&bots, Some("11")),
         (&desktop, None),
     ] {
         let request = unversioned.get(endpoint).bearer_auth(token);
@@ -380,7 +449,11 @@ async fn paired_client_contract(tls: Option<Https>) {
         .unwrap();
     let problem = settings_json(duplicate, StatusCode::UNAUTHORIZED).await;
     assert_eq!(problem["code"], "device_pairing_required");
-    for version in [10, PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
+    for version in [
+        metheus_protocol::MIN_CLIENT_PROTOCOL_VERSION,
+        PROTOCOL_VERSION,
+        PROTOCOL_VERSION + 1,
+    ] {
         let list: Value = unversioned
             .get(&bots)
             .header(header::AUTHORIZATION, format!("bearer {token}"))
