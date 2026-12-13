@@ -242,7 +242,7 @@ async fn local_channel_never_sends_a_bearer_to_a_replacement_with_the_wrong_id()
         assert!(verified.is_ok());
 
         // Serve the replacement identity at the same address without releasing the port.
-        let client = https_client(CONNECT_TIMEOUT).unwrap();
+        let client = remote_client(CONNECT_TIMEOUT).unwrap();
         let approval = Arc::default();
         let (channel, ()) = tokio::join!(
             Peer::connect(&client, &fixture.local, &fixture.connection, &approval),
@@ -264,7 +264,7 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         let (mut peer, _events, _socket) = open_channel(
             &fixture,
             &listener,
-            &https_client(CONNECT_TIMEOUT).unwrap(),
+            &remote_client(CONNECT_TIMEOUT).unwrap(),
             &Arc::default(),
         )
         .await;
@@ -316,7 +316,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
         let fixture = Fixture::new(listener.local_addr().unwrap());
-        let client = https_client(CONNECT_TIMEOUT).unwrap();
+        let client = remote_client(CONNECT_TIMEOUT).unwrap();
         let approval = Arc::default();
         let (_, mut events, socket) = open_channel(&fixture, &listener, &client, &approval).await;
         drop(socket);
@@ -442,7 +442,7 @@ async fn manually_paired_selected_instance_opens_its_desktop_channel() {
         let (peer, _, _) = open_channel(
             &fixture,
             &listener,
-            &https_client(CONNECT_TIMEOUT).unwrap(),
+            &remote_client(CONNECT_TIMEOUT).unwrap(),
             &Arc::default(),
         )
         .await;
@@ -508,33 +508,48 @@ async fn manual_pairing_requires_the_selected_local_origin() {
 }
 
 #[tokio::test]
-async fn an_unbound_loopback_origin_cannot_use_plaintext() {
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let mut fixture = Fixture::new(listener.local_addr().unwrap());
-    fixture.connection.local_instance_id = None;
-    let client = https_client(CONNECT_TIMEOUT).unwrap();
-    let approval = Arc::default();
-    let channel = Peer::connect(&client, &fixture.local, &fixture.connection, &approval).await;
-    assert!(channel.is_err());
-
-    // A plaintext regression would connect and then wait for response headers forever.
-    let response = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        send(
-            &client,
-            &fixture.local,
-            &fixture.connection,
-            Method::GET,
-            CHANNEL_PATH,
-            None,
-            RequestOptions::default(),
-        ),
-    )
+async fn remote_http_link_reopens_a_container_channel_without_local_identity_or_credentials() {
+    tokio::time::timeout(CONNECT_TIMEOUT * 2, async {
+        let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
+        let address = listener.local_addr().unwrap();
+        let mut fixture = Fixture::new(address);
+        // The container publishes a different port from the local Agent Daemon.
+        let local = listen((Ipv4Addr::LOCALHOST, 0).into());
+        let desktop = Fixture::new(local.local_addr().unwrap());
+        let link = crate::pairing_request(&format!(
+            "metheus://pair?service=http://{address}&code=fixture-code"
+        ))
+        .unwrap();
+        let (paired, ()) = tokio::join!(desktop.local.exchange_pairing_link(link), async {
+            report_health(&listener, fixture.instance_id).await;
+            let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+            let (line, bearer, _) = request(&mut socket).await.unwrap();
+            assert_eq!(line.trim_end(), "POST /api/pairing/exchange HTTP/1.1");
+            assert!(!bearer);
+            const EXPECTED: &[u8] = br#"{"code":"fixture-code"}"#;
+            let mut body = [0; EXPECTED.len()];
+            socket.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, *EXPECTED);
+            // A plain listener cannot opt this connection into credential delivery.
+            let response = serde_json::json!({"token": fixture.connection.token, "nativeCredentialEnrolled": true});
+            reply(&mut socket, "200 OK", &response.to_string()).await;
+        });
+        let saved = serde_json::to_string(&paired.unwrap()).unwrap();
+        fixture.connection = crate::decode_connection(&saved).unwrap();
+        assert!(fixture.connection.saved_local_instance().is_none());
+        assert!(fixture.connection.native_credential.is_none());
+        // Even with a matching local port at restart, the saved pairing stays remote.
+        fixture.instance_id = Uuid::new_v4();
+        let (peer, _, _) = open_channel(
+            &fixture,
+            &listener,
+            &remote_client(CONNECT_TIMEOUT).unwrap(),
+            &Arc::default(),
+        )
+        .await;
+        assert_eq!(peer.ready.device, fixture.instance_id);
+        assert_no_pending_connections(local);
+    })
     .await
-    .expect("plaintext send must be refused without waiting for a response");
-    assert!(matches!(response, Err(ConnectError::Unavailable)));
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
+    .expect("pair and reconnect over private HTTP");
 }

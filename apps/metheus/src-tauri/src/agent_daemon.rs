@@ -30,7 +30,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::http::{client_builder, https_client, read_bounded_into, ReadBoundedError};
+use crate::http::{client_builder, read_bounded_into, remote_client, ReadBoundedError};
 use crate::shell_error::ShellError;
 
 mod process_exit;
@@ -1254,10 +1254,9 @@ pub(super) async fn exchange_remote_pairing_code(
     origin: &url::Url,
     code: &str,
 ) -> Result<super::Connection, ShellError> {
-    crate::connection::require_remote_origin(origin)?;
     let code = code.trim();
     validate_pairing_code(code)?;
-    let client = https_client(Duration::from_secs(5)).map_err(|error| {
+    let client = remote_client(Duration::from_secs(5)).map_err(|error| {
         ShellError::new(
             ShellDaemonUnreachable,
             "Could not create the remote pairing client",
@@ -1274,18 +1273,25 @@ async fn exchange_remote_code(
 ) -> Result<super::Connection, ShellError> {
     probe_remote_protocol(client, &base_url, REQUEST_TIMEOUT).await?;
 
-    // The pairing API only receives the verifier, even when the pairing code came from the WebView.
-    let native_credential = generate_token().map_err(|_| {
-        ShellError::new(
-            ShellCommandFailed,
-            "Could not create a native device credential",
-        )
-    })?;
-    let digest = ring::digest::digest(&ring::digest::SHA256, native_credential.as_bytes());
+    // Only TLS pairings can enroll for Vault delivery. The API only receives a verifier.
+    let mut body = serde_json::json!({"code": code});
+    let native_credential = if base_url.starts_with("https://") {
+        let credential = generate_token().map_err(|_| {
+            ShellError::new(
+                ShellCommandFailed,
+                "Could not create a native device credential",
+            )
+        })?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, credential.as_bytes());
+        body["nativeCredentialDigest"] = serde_json::json!(digest.as_ref());
+        Some(credential)
+    } else {
+        None
+    };
     let response = client
         .post(format!("{base_url}/api/pairing/exchange"))
         .timeout(Duration::from_secs(10))
-        .json(&serde_json::json!({"code": code, "nativeCredentialDigest": digest.as_ref()}))
+        .json(&body)
         .send()
         .await
         .map_err(daemon_request_error)?;
@@ -1313,9 +1319,7 @@ async fn exchange_remote_code(
         base_url,
         token: paired.token,
         local_instance_id: None,
-        native_credential: paired
-            .native_credential_enrolled
-            .then_some(native_credential),
+        native_credential: native_credential.filter(|_| paired.native_credential_enrolled),
     })
 }
 
@@ -1328,7 +1332,7 @@ async fn probe_remote_protocol(
     check_pairing_protocol(health.protocol_version, base_url)
 }
 
-/// Read the frozen, credential-free HTTPS health contract with the native TLS client.
+/// Read the frozen, credential-free health contract for a remote Agent Daemon.
 pub(super) async fn probe_remote_health(
     client: &Client,
     base_url: &str,

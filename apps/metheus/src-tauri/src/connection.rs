@@ -43,13 +43,13 @@ impl Connection {
         self.local_instance_id.map(|id| (id, self.base_url.clone()))
     }
 
-    /// Builds a paired request, initializing the HTTPS client only for remote connections.
+    /// Local pairings verify the saved instance before sending the device token.
     pub(super) async fn daemon_request<'client>(
         &self,
         local: &LocalDaemon,
         method: Method,
         path: &str,
-        https: impl Future<Output = Result<&'client Client, ShellError>>,
+        remote: impl Future<Output = Result<&'client Client, ShellError>>,
     ) -> Result<RequestBuilder, ShellError> {
         let verified;
         let client = match self.local_instance_id {
@@ -61,7 +61,7 @@ impl Connection {
                 };
                 &verified
             }
-            None => https.await?,
+            None => remote.await?,
         };
         Ok(client
             .request(method, format!("{}{path}", self.base_url))
@@ -263,7 +263,7 @@ pub(super) fn service_origin(value: &str) -> Result<Url, ShellError> {
             .detail(error)
             .field("baseUrl")
     })?;
-    if !(remote_origin_allowed(&url) || (url.scheme() == "http" && is_loopback_service(&url)))
+    if !transport_allowed(&url)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.path() != "/"
@@ -279,27 +279,12 @@ pub(super) fn service_origin(value: &str) -> Result<Url, ShellError> {
     Ok(url)
 }
 
-fn remote_origin_allowed(url: &Url) -> bool {
-    url.scheme() == "https"
-}
-
-pub(super) fn require_remote_origin(url: &Url) -> Result<(), ShellError> {
-    if !remote_origin_allowed(url) {
-        return Err(ShellError::new(
-            ShellDaemonAddressInvalid,
-            "Remote connections require HTTPS",
-        )
-        .field("baseUrl"));
-    }
-    Ok(())
-}
-
-fn is_loopback_service(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
+fn transport_allowed(url: &Url) -> bool {
+    match (url.scheme(), url.host()) {
+        ("https", Some(_)) | ("http", Some(url::Host::Domain(_))) => true,
+        ("http", Some(url::Host::Ipv4(ip))) => metheus_egress::private_ip(ip.into()),
+        ("http", Some(url::Host::Ipv6(ip))) => metheus_egress::private_ip(ip.into()),
+        _ => false,
     }
 }
 
@@ -369,12 +354,12 @@ pub(super) fn decode_connection(secret: &str) -> Result<Connection, ShellError> 
     let origin = service_origin(&connection.base_url).map_err(|_| invalid_saved_connection())?;
     // A saved local pairing pins the instance and the canonical loopback endpoint.
     // The live identity is verified again before sending the device token.
-    if connection.local_instance_id.is_none() || !agent_daemon::is_local_endpoint_candidate(&origin)
-    {
-        if !remote_origin_allowed(&origin) {
-            return Err(invalid_saved_connection());
-        }
+    if origin.scheme() == "https" {
         connection.local_instance_id = None;
+    } else if connection.local_instance_id.is_some()
+        && !agent_daemon::is_local_endpoint_candidate(&origin)
+    {
+        return Err(invalid_saved_connection());
     }
     if connection.token.is_empty() {
         return Err(invalid_saved_connection());

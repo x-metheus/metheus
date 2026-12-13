@@ -35,7 +35,7 @@ use self::executor::ScopedOperation;
 use crate::agent_daemon::{supports_protocol, LocalDaemon};
 use crate::connection_ipc::ConnectionGeneration;
 use crate::daemon_proxy::{require_main, CurrentProxy};
-use crate::http::{https_client, read_bounded_into, SseDecoder, SseFrame};
+use crate::http::{read_bounded_into, remote_client, SseDecoder, SseFrame};
 use crate::shell_error::ShellError;
 use crate::{Connection, ShellState};
 
@@ -140,7 +140,7 @@ impl DesktopTools {
     pub(super) fn start<R: Runtime>(&self, app: AppHandle<R>, connection: Connection) {
         let mut enabled = self.enabled.subscribe();
         let running = Running::spawn(move |stopped, approval| async move {
-            let Ok(client) = https_client(CONNECT_TIMEOUT) else {
+            let Ok(client) = remote_client(CONNECT_TIMEOUT) else {
                 return;
             };
             let local = app.state::<LocalDaemon>();

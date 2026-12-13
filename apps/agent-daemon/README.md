@@ -2,7 +2,7 @@
 
 Standalone Rust daemon running Metheus Bots, durable Conversation state, Scheduled Tasks, MCP connections, and the Credential Vault.
 
-For a self-hosted Linux deployment, follow the [deployment guide](../../deploy/agent-daemon/README.md) for private HTTPS, pairing, persistent storage and image replacement.
+For a self-hosted Linux deployment, follow the [deployment guide](../../deploy/agent-daemon/README.md) for private HTTP, optional TLS, pairing, persistent storage and image replacement.
 
 ## Headless startup
 
@@ -31,7 +31,11 @@ The [Bot Screen v1 protocol](../../crates/bot-screen-protocol/src/lib.rs) uses o
 
 Each Bot can open its own Bot Screen concurrently. Opening one screen never evicts another. The executor reclaims unpinned screens after 900 idle seconds by default. Set `METHEUS_BOT_SCREEN_IDLE_SECONDS` to change that interval. A close request for a pinned screen returns `pinned`, overlapping stop or resume requests return `transition_in_progress`, and a full request queue on one screen returns `queue_full` without blocking other Bots.
 
-Boolean environment variables accept `true` or `false`. Duplicate flags and malformed values fail startup. The HTTPS options `--https-listen IP:PORT`, `--tls-cert PATH` and optional `--tls-key PATH` correspond to `METHEUS_HTTPS_LISTEN`, `METHEUS_TLS_CERT` and `METHEUS_TLS_KEY`. For example, `metheus-agent-daemon --https-listen 10.0.0.5:8443 --tls-cert /etc/metheus/server.pem` adds HTTPS on a private interface. Supply the PEM certificate chain (leaf first) and matching unencrypted private key in that file, or supply the key separately with `--tls-key`. Restrict key access to the daemon user. Clients must trust the certificate and connect using a name or IP it covers. The listener supports HTTP/1.1 over TLS 1.2 and 1.3. Invalid key material or a bind failure stops startup before either listener serves requests.
+Boolean environment variables accept `true` or `false`. Duplicate flags and malformed values fail startup.
+
+`--remote-listen IP:PORT` (`METHEUS_REMOTE_LISTEN`) adds a paired-device listener without administrative routes. For example, `metheus-agent-daemon --remote-listen 10.0.0.5:8766` serves plain HTTP. Both ends of each TCP connection must use loopback, RFC 1918, `100.64.0.0/10`, link-local or IPv6 unique local addresses. Use HTTP only on a trusted network. Observers can read and reuse device tokens. Vault credential delivery to a Target Device shell requires HTTPS.
+
+To enable HTTPS, add `--tls-cert PATH` (`METHEUS_TLS_CERT`) and optionally `--tls-key PATH` (`METHEUS_TLS_KEY`). Supply the PEM certificate chain (leaf first) and matching unencrypted private key in that file, or supply the key separately with `--tls-key`. Restrict key access to the daemon user. Clients must trust the certificate and connect using a name or IP it covers. The listener supports HTTP/1.1 over TLS 1.2 and 1.3. Invalid key material or a bind failure stops startup before either listener serves requests.
 
 On Unix, `SIGTERM` and `SIGINT` start the same five-second drain as managed shutdown. The daemon closes event streams, finishes admitted writes, checkpoints SQLite and releases the Daemon Home lock on exit.
 
@@ -39,7 +43,7 @@ Tests that spawn a standalone process isolate the Daemon Home with an absolute `
 
 ## Pairing and API contracts
 
-- Pair a desktop client via the local pairing flow or native HTTPS over a private network. Keep the loopback HTTP listener private for administration.
+- Pair a desktop client via the local pairing flow or the remote HTTP or HTTPS listener. Keep the loopback HTTP listener private for administration.
 - Wire types and error codes are defined in [crates/protocol/src/lib.rs](../../crates/protocol/src/lib.rs) and exported to TypeScript via `mise run gen-types`.
 - HTTP routes and SSE streams are defined in [src/api.rs](src/api.rs).
 
