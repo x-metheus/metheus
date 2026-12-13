@@ -1,6 +1,8 @@
 //! Agent tool registration, routing, and translation for Target Device calls.
 
 mod routing;
+#[cfg(test)]
+mod tests;
 mod transfer;
 
 use super::bot_computer::{Computer, is_computer_tool};
@@ -27,22 +29,23 @@ use super::AbortOnDrop;
 use super::conversation::UserMessageOrigin;
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
+use super::execution;
 use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
 use super::reply_files::NAME as ATTACH_FILES;
-use super::tool_errors::{dispatch_error, dispatch_reply, protection_error, reference_error};
+use super::tool_errors::{dispatch_error, protection_error, reference_error};
 use metheus_daemon_core::credential_attachments::MAX_ATTACHMENTS;
 use metheus_daemon_core::desktop_tools::credentials::{
-    AttachmentRequest, CredentialFailure, UNAVAILABLE,
+    AttachmentRequest, CredentialFailure, Proposal, UNAVAILABLE,
 };
 use metheus_daemon_core::desktop_tools::{
     DesktopApproval, Destination, DispatchFailure, TargetDevices,
 };
 use metheus_daemon_core::ephemeral_credentials::CredentialScope;
-use metheus_daemon_core::execution_target::{device_alias, resolve_device};
+use metheus_daemon_core::execution_target::{DeviceSession, Place, device_alias, resolve_device};
 use metheus_daemon_core::host_tools::NAMES;
 use metheus_daemon_core::store::recovery::ReceiptOwner;
-use metheus_daemon_core::store::recovery::dispatch::DispatchError;
+use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit};
 use metheus_daemon_core::store::{Device, Store};
 
 pub(crate) const DESKTOP_SHELL: &str = "desktop_shell";
@@ -80,15 +83,18 @@ fn has_attachments(value: &Value) -> bool {
     value.as_array().is_none_or(|entries| !entries.is_empty())
 }
 
-fn unattended_result() -> ToolResult {
-    ToolResult::failed(
-        ToolExecutionError::refused(UNATTENDED)
-            .with_code(UNATTENDED_CODE)
-            .with_model_feedback(
-                json!({"status": "refused", "code": UNATTENDED_CODE, "message": UNATTENDED})
-                    .to_string(),
-            ),
-    )
+const SCHEDULED_SHELL: &str = "Scheduled Tasks cannot run commands on a paired desktop.";
+
+fn scheduled_shell_error(credentials: bool) -> ToolExecutionError {
+    if !credentials {
+        return ToolExecutionError::refused(SCHEDULED_SHELL);
+    }
+    ToolExecutionError::refused(UNATTENDED)
+        .with_code(UNATTENDED_CODE)
+        .with_model_feedback(
+            json!({"status": "refused", "code": UNATTENDED_CODE, "message": UNATTENDED})
+                .to_string(),
+        )
 }
 
 fn credential_schema() -> Value {
@@ -166,7 +172,10 @@ impl RoutingInput {
 
 #[derive(Clone, Debug, Component)]
 pub(super) struct Target {
-    pub(super) destination: Destination,
+    bot: Uuid,
+    device: Uuid,
+    session: Option<DeviceSession>,
+    pub(super) approval: DesktopApproval,
     pub(super) name: String,
 }
 
@@ -222,6 +231,7 @@ pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
                 tool,
                 scope: None,
                 owner: None,
+                unattended: false,
                 runtime: runtime.clone(),
                 descriptor,
             }),
@@ -1023,11 +1033,13 @@ fn route(
         let mut call = commands.entity(entity);
         let text = input.map(|input| input.normalized.as_ref());
         let devices = desktops.store.desktop_device_snapshot();
-        if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
+        let scope = scopes.for_call(entity, agent);
+        // Keep refusal ahead of routing and argument checks, including offline devices.
+        if name == DESKTOP_SHELL && scope.is_some() {
             call.insert(if credential_attempt(function) {
-                Outcome::from(unattended_result())
+                Outcome::from(ToolResult::failed(scheduled_shell_error(true)))
             } else {
-                Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
+                Outcome::refused(SCHEDULED_SHELL)
             });
             continue;
         }
@@ -1060,7 +1072,7 @@ fn route(
             }
         }
         if is_computer_tool(name) {
-            if scopes.for_call(entity, agent).is_some()
+            if scope.is_some()
                 && let Some(service) = &computer
                 && let Some(bot) = super::conversation::owning_bot(agent, &agents)
                 && service.paused(bot)
@@ -1122,15 +1134,10 @@ fn route(
                     continue;
                 };
                 Target {
-                    destination: Destination {
-                        bot: origin.bot,
-                        session: desktops
-                            .sessions
-                            .presence(device.id)
-                            .map(|(session, _)| session),
-                        device: device.id,
-                        approval: DesktopApproval::default(),
-                    },
+                    bot: origin.bot,
+                    device: device.id,
+                    session: desktops.sessions.resolve_session(device).ok(),
+                    approval: DesktopApproval::default(),
                     name: device.name.clone(),
                 }
             };
@@ -1143,7 +1150,8 @@ fn route(
                     desktops: desktops.clone(),
                     target: Some(target),
                     tool,
-                    owner: owners.for_call(entity, agent, scopes.for_call(entity, agent)),
+                    owner: owners.for_call(entity, agent, scope),
+                    unattended: scope.is_some(),
                     scope: attaches_credentials
                         .then(|| credential_scopes.for_call(entity, agent))
                         .flatten(),
@@ -1167,6 +1175,7 @@ struct DesktopCall {
     tool: &'static str,
     scope: Option<CredentialScope>,
     owner: Option<ReceiptOwner>,
+    unattended: bool,
     runtime: tokio::runtime::Handle,
     descriptor: HandlerDescriptor,
 }
@@ -1237,12 +1246,56 @@ impl Serve for DesktopCall {
                 "Invalid desktop tool arguments.",
             ));
         };
+        let mut call = DeviceCall {
+            desktops: &self.desktops,
+            name: &target.name,
+            bot: target.bot,
+            approval: target.approval.clone(),
+            owner: self.owner,
+            runtime: &self.runtime,
+            unattended: self.unattended,
+            attachment,
+        };
+        let Some(session) = target.session else {
+            // Invalid edits, recovery conflicts and unavailable credentials have always
+            // taken precedence over the offline result. Never select a later connection.
+            let error = match call.prepare(target.device, request).await {
+                Ok(_) => offline(&target.name),
+                Err(error) => error,
+            };
+            return tool_failure(error);
+        };
+        let result = execution::Handler::Device(call)
+            .run(Place::Device(session), request)
+            .await
+            .map_or_else(ToolResult::failed, ToolResult::success);
+        Reply::Outcome(Ok(Answered::ToolResult { result }))
+    }
+}
+
+pub(super) struct DeviceCall<'a> {
+    desktops: &'a Desktops,
+    name: &'a str,
+    bot: Uuid,
+    approval: DesktopApproval,
+    owner: Option<ReceiptOwner>,
+    runtime: &'a tokio::runtime::Handle,
+    unattended: bool,
+    attachment: Option<AttachmentRequest>,
+}
+
+impl DeviceCall<'_> {
+    async fn prepare(
+        &mut self,
+        device: Uuid,
+        request: Operation,
+    ) -> Result<(Operation, Option<Proposal>, Option<EffectPermit>), ToolExecutionError> {
+        if self.unattended && matches!(request, Operation::Shell(_)) {
+            return Err(scheduled_shell_error(self.attachment.is_some()));
+        }
         let store = self.desktops.store.clone();
-        let (bot, device, owner) = (
-            target.destination.bot,
-            target.destination.device,
-            self.owner,
-        );
+        let attachment = self.attachment.take();
+        let (bot, owner) = (self.bot, self.owner);
         let task = self.runtime.spawn(async move {
             let entries = attachment
                 .as_ref()
@@ -1253,13 +1306,10 @@ impl Serve for DesktopCall {
             Ok((request, attachment, effect))
         });
         let _abort = AbortOnDrop(task.abort_handle());
-        let (request, attachment, effect) = match task
+        let (request, attachment, effect) = task
             .await
             .unwrap_or_else(|cause| Err(DispatchError::storage(cause.into())))
-        {
-            Ok(prepared) => prepared,
-            Err(error) => return dispatch_reply(error),
-        };
+            .map_err(|error| dispatch_error(&error))?;
         let credentials = if let Some(attachment) = attachment {
             let vault = self.desktops.store.vault();
             match self
@@ -1269,24 +1319,36 @@ impl Serve for DesktopCall {
             {
                 Ok(Ok(proposal)) => Some(proposal),
                 Ok(Err(CredentialFailure::Protection(error))) => {
-                    return tool_failure(protection_error(error));
+                    return Err(protection_error(error));
                 }
                 resolved => {
                     let message = match resolved {
                         Ok(Err(CredentialFailure::Refused(message))) => message,
                         _ => UNAVAILABLE,
                     };
-                    return tool_failure(
-                        ToolExecutionError::refused(message).with_model_feedback(message),
-                    );
+                    return Err(ToolExecutionError::refused(message).with_model_feedback(message));
                 }
             }
         } else {
             None
         };
-        let name = &target.name;
+        Ok((request, credentials, effect))
+    }
+
+    pub(super) async fn run(
+        mut self,
+        session: DeviceSession,
+        request: Operation,
+    ) -> Result<ToolOutput, ToolExecutionError> {
+        let (request, credentials, effect) = self.prepare(session.id(), request).await?;
+        let name = self.name;
         let desktops = self.desktops.sessions.clone();
-        let destination = target.destination.clone();
+        let destination = Destination {
+            bot: self.bot,
+            device: session.id(),
+            session: Some(session.session()),
+            approval: self.approval,
+        };
         let task = self.runtime.spawn(async move {
             desktops
                 .execute(&destination, request, credentials, effect)
@@ -1294,43 +1356,38 @@ impl Serve for DesktopCall {
         });
         let _abort = AbortOnDrop(task.abort_handle());
         let execution = task.await.unwrap_or(Err(DispatchFailure::Interrupted));
-        let result = match execution {
-            Ok(Execution::Completed { output }) => ToolResult::success(tool_output(name, output)),
-            Ok(Execution::Denied {}) => ToolResult::failed(ToolExecutionError::refused(format!(
+        match execution {
+            Ok(Execution::Completed { output }) => Ok(tool_output(name, output)),
+            Ok(Execution::Denied {}) => Err(ToolExecutionError::refused(format!(
                 "The user on {name} denied this operation."
             ))),
             Ok(Execution::Refused { message }) => {
-                ToolResult::failed(ToolExecutionError::refused(format!("{name}: {message}")))
+                Err(ToolExecutionError::refused(format!("{name}: {message}")))
             }
             Ok(Execution::Failed { message }) => {
-                ToolResult::failed(ToolExecutionError::other(format!("{name}: {message}")))
+                Err(ToolExecutionError::other(format!("{name}: {message}")))
             }
-            Err(DispatchFailure::Offline) => ToolResult::failed(ToolExecutionError::refused(
-                format!("{name} is offline or unavailable."),
-            )),
-            Err(DispatchFailure::Busy) => ToolResult::failed(ToolExecutionError::refused(format!(
+            Err(DispatchFailure::Offline) => Err(offline(name)),
+            Err(DispatchFailure::Busy) => Err(ToolExecutionError::refused(format!(
                 "{name} cannot receive more tool requests."
             ))),
-            Err(DispatchFailure::NativeConsentRequired) => {
-                ToolResult::failed(ToolExecutionError::refused(
-                    "Credential delivery requires an updated Desktop App paired over trusted HTTPS. For an older pairing, pair the Target Device again over HTTPS and request a new call on the newly paired device.",
-                ))
-            }
-            Err(DispatchFailure::Interrupted) => {
-                ToolResult::failed(ToolExecutionError::cancelled(format!(
-                    "{name} disconnected before returning a result. Ask the user to reconnect the Target Device before requesting the operation again."
-                )))
-            }
+            Err(DispatchFailure::NativeConsentRequired) => Err(ToolExecutionError::refused(
+                "Credential delivery requires an updated Desktop App paired over trusted HTTPS. For an older pairing, pair the Target Device again over HTTPS and request a new call on the newly paired device.",
+            )),
+            Err(DispatchFailure::Interrupted) => Err(ToolExecutionError::cancelled(format!(
+                "{name} disconnected before returning a result. Ask the user to reconnect the Target Device before requesting the operation again."
+            ))),
             Err(DispatchFailure::OutcomeUnknown) => {
-                ToolResult::failed(dispatch_error(&DispatchError::OutcomeUnknown))
+                Err(dispatch_error(&DispatchError::OutcomeUnknown))
             }
-            Err(DispatchFailure::VaultProtection(error)) => {
-                ToolResult::failed(protection_error(error))
-            }
-            Err(DispatchFailure::Guard(error)) => ToolResult::failed(dispatch_error(&error)),
-        };
-        Reply::Outcome(Ok(Answered::ToolResult { result }))
+            Err(DispatchFailure::VaultProtection(error)) => Err(protection_error(error)),
+            Err(DispatchFailure::Guard(error)) => Err(dispatch_error(&error)),
+        }
     }
+}
+
+fn offline(name: &str) -> ToolExecutionError {
+    ToolExecutionError::refused(format!("{name} is offline or unavailable."))
 }
 
 fn tool_failure(error: ToolExecutionError) -> Reply {

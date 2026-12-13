@@ -17,6 +17,7 @@ use metheus_daemon_core::host_tools::{CredentialFiles, EDIT, READ, SHELL, WRITE}
 
 pub(super) use credentials::CredentialShell;
 pub(super) use files::FileCall;
+pub(super) use shell::run_shell;
 
 #[derive(Debug, Resource)]
 pub(super) struct WorkspaceRoot(pub(super) PathBuf);

@@ -51,10 +51,7 @@ impl Location {
             Some(Self::Computer)
         } else if native_tool(name).is_some() {
             let target = target?;
-            Some(Self::Desktop(
-                target.destination.device,
-                target.name.clone(),
-            ))
+            Some(Self::Desktop(target.device, target.name.clone()))
         } else if super::NAMES.contains(&name) {
             Some(Self::Workspace)
         } else {

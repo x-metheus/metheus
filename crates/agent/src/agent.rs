@@ -11,6 +11,7 @@ mod credential_scopes;
 mod desktop_tools;
 mod duties;
 mod effect_owners;
+mod execution;
 mod execution_permissions;
 mod host_approval;
 mod host_tools;

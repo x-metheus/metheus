@@ -76,7 +76,7 @@ fn started(
             bot,
             name: name.to_owned(),
             activity: Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, name, destination),
-            desktop_approval: target.map(|target| target.destination.approval.clone()),
+            desktop_approval: target.map(|target| target.approval.clone()),
         });
 }
 
