@@ -13,10 +13,11 @@ The migration inventory is empty. Runtime assembly compares every Rig definition
 | Deferred | Root only | `mcp_register` |
 | Core | Shared, configured MCP connections | `mcp_list`, `mcp_call` |
 | Deferred | Shared | `request_credential`, `vault_list`, `http_request`, `web_search`, `web_fetch` |
-| Deferred | Shared, Agent Workspace | `read`, `edit`, `write`, `shell` |
-| Deferred | Root only, Target Device | `desktop_read`, `desktop_edit`, `desktop_write`, `desktop_shell` |
+| Deferred | Shared, subject to Execution Target availability | `read`, `edit`, `write`, `shell` |
 
-File, shell, credential and network operations depend on the requested task and destination. Deferring their schemas keeps ordinary chat small without adding a Core Tool. Search checks the workspace, paired sender and online targets, HTTP configuration and Web Search provider availability. Scheduled Runs omit interactive Credential Requests and Target Device tools. Direct attempts still reach the existing recovery handlers for Credential Requests and shell credential attachments.
+Each file or shell call requires a `target` as defined in [ADR 0036](../adr/0036-name-the-execution-target-in-every-operation.md). Use `host` for the Agent Workspace or a paired device name from the live targets in the tool description. Ask the user when the destination is unclear.
+
+File, shell, credential and network operations depend on the requested task and destination. Deferring their schemas keeps ordinary chat small without adding a Core Tool. Search checks the workspace, paired sender and online targets, HTTP configuration and Web Search provider availability. Scheduled Runs omit interactive Credential Requests and list only the host as an Execution Target. Direct attempts still reach the existing recovery handlers for Credential Requests and shell credential attachments.
 
 The [scripted provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) keep the original names and byte measurements separate from current expectations. Both `tool_search` and direct calls to `discover_scheduled_tasks` can load `scheduled_tasks`.
 
