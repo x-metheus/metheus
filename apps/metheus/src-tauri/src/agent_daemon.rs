@@ -1062,7 +1062,7 @@ impl LocalDaemon {
         id: Uuid,
         origin: &str,
     ) -> Result<Client, ShellError> {
-        let (client, health) = self.verified_connection(origin, Some(id)).await?;
+        let (client, health) = self.verified_connection(origin, id).await?;
         check_pairing_protocol(health.protocol_version, origin)?;
         Ok(client)
     }
@@ -1071,14 +1071,14 @@ impl LocalDaemon {
     pub(super) async fn verified_connection(
         &self,
         origin: &str,
-        expected_id: Option<Uuid>,
+        expected_id: Uuid,
     ) -> Result<(Client, Health), ShellError> {
         let address = configured_address(self.home()?)?;
         if origin != local_origin(address) {
             return Err(unverified());
         }
         let (client, health) = self.verified_instance(address).await?;
-        if expected_id.is_some_and(|id| id != health.instance_id) {
+        if expected_id != health.instance_id {
             return Err(unverified());
         }
         Ok((client, health))
@@ -1164,6 +1164,25 @@ impl LocalDaemon {
         })
     }
 
+    fn local_pairing_address(&self, origin: &url::Url) -> Result<Option<SocketAddr>, ShellError> {
+        if !is_local_endpoint_candidate(origin) {
+            return Ok(None);
+        }
+        let address = configured_address(self.home()?)?;
+        Ok((origin.port_or_known_default() == Some(address.port())).then_some(address))
+    }
+
+    pub(super) async fn exchange_pairing_link(
+        &self,
+        link: crate::connection::PairingLink,
+    ) -> Result<super::Connection, ShellError> {
+        let origin = super::service_origin(&link.service_url)?;
+        if let Some(address) = self.local_pairing_address(&origin)? {
+            return self.exchange_local_code(address, &link.code, None).await;
+        }
+        exchange_remote_pairing_code(&origin, &link.code).await
+    }
+
     /// Exchanges a manual or generated code with the verified local Agent Daemon.
     pub(super) async fn exchange_pairing_code(
         &self,
@@ -1171,20 +1190,25 @@ impl LocalDaemon {
         code: &str,
         expected_id: Option<Uuid>,
     ) -> Result<super::Connection, ShellError> {
-        let code = code.trim();
-        validate_pairing_code(code)?;
-        let origin = super::service_origin(origin)?;
-        let address = configured_address(self.home()?)?;
-        if origin.scheme() != "http"
-            || !matches!(origin.host_str(), Some("127.0.0.1" | "localhost"))
-            || origin.port_or_known_default() != Some(address.port())
-        {
-            return Err(ShellError::new(
+        let origin = crate::connection::pairing_origin(origin)?;
+        let address = self.local_pairing_address(&origin)?.ok_or_else(|| {
+            ShellError::new(
                 ShellDaemonAddressInvalid,
                 "Address does not match the local Agent Daemon",
             )
-            .field("baseUrl"));
-        }
+            .field("baseUrl")
+        })?;
+        self.exchange_local_code(address, code, expected_id).await
+    }
+
+    async fn exchange_local_code(
+        &self,
+        address: SocketAddr,
+        code: &str,
+        expected_id: Option<Uuid>,
+    ) -> Result<super::Connection, ShellError> {
+        let code = code.trim();
+        validate_pairing_code(code)?;
         let origin = local_origin(address);
         let (client, health) = self.verified_instance(address).await?;
         let id = health.instance_id;
@@ -1230,12 +1254,7 @@ pub(super) async fn exchange_remote_pairing_code(
     origin: &url::Url,
     code: &str,
 ) -> Result<super::Connection, ShellError> {
-    if origin.scheme() != "https" {
-        return Err(
-            ShellError::new(ShellDaemonAddressInvalid, "Remote pairing requires HTTPS")
-                .field("baseUrl"),
-        );
-    }
+    crate::connection::require_remote_origin(origin)?;
     let code = code.trim();
     validate_pairing_code(code)?;
     let client = https_client(Duration::from_secs(5)).map_err(|error| {
@@ -1373,6 +1392,11 @@ pub(super) fn daemon_request_error(error: reqwest::Error) -> ShellError {
 
 fn address(port: u16) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
+
+/// A candidate for local verification, never proof of the daemon's identity.
+pub(super) fn is_local_endpoint_candidate(origin: &url::Url) -> bool {
+    origin.scheme() == "http" && origin.host() == Some(url::Host::Ipv4(Ipv4Addr::LOCALHOST))
 }
 
 fn local_origin(address: SocketAddr) -> String {

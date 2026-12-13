@@ -109,8 +109,7 @@ test("OAuth cleanup after a same-origin re-pair is rejected with its original ge
   } finally { restore(); }
 });
 
-test("remote loopback authorization relays the callback through generated IPC", async () => {
-  const daemon = "https://daemon.example";
+test.each(["https://daemon.example", "http://127.0.0.1:8765"])("remote loopback authorization relays the callback through generated IPC for %s", async daemon => {
   const redirectUri = "http://127.0.0.1:45678/mcp/oauth/callback";
   const authorizationUrl = "https://provider.example/authorize";
   const query = "code=fixture-code&state=fixture-state";

@@ -537,6 +537,34 @@ fn same_origin_replacement_uses_the_new_token_and_rejects_the_old_generation() {
 }
 
 #[test]
+fn health_probes_without_a_local_identity_obey_remote_transport_policy() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.toml"), "listen_port = 19123\n").unwrap();
+    let origin = "http://127.0.0.1:8765";
+    let remote = crate::Connection {
+        base_url: origin.into(),
+        token: "fixture".into(),
+        local_instance_id: None,
+        native_credential: None,
+    };
+    for connection in [None, Some(remote)] {
+        let daemon = LocalDaemon::new(home.path().into(), None, DaemonHome::at(home.path()), None);
+        let (_app, window) = mock_window(
+            "main",
+            Proxy::new(connection, ConnectionGeneration::INITIAL),
+            Some(daemon),
+        );
+        let error = invoke_window(
+            &window,
+            "probe_daemon_protocol",
+            json!({"scope": {"expectedOrigin": origin, "connectionGeneration": "0"}}),
+        )
+        .expect_err("remote HTTP is not enabled");
+        assert_eq!(error["code"], "shell_daemon_address_invalid");
+    }
+}
+
+#[test]
 fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
     let origin = "https://daemon.example";
     let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())

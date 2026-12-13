@@ -80,7 +80,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
   const feeds = useMemo(() => new Map<string, ConversationFeed>(), [scope, paired]);
   const getMismatch = () => activeProtocolMismatch(baseUrl, connectionGeneration, paired ? undefined : daemon.baseUrl);
   const mismatch = useSyncExternalStore(subscribeProtocolMismatch, getMismatch, getMismatch);
-  const localMismatch = mismatch?.baseUrl === daemon.baseUrl;
+  const localMismatch = paired ? daemon.paired : mismatch?.baseUrl === daemon.baseUrl;
   const { check, checking } = local;
   const [toolsProblem, setToolsProblem] = useState<ShellNotice>();
   const compatibility = useQuery({
