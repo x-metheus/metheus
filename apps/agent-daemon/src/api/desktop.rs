@@ -11,16 +11,15 @@ use axum::{Extension, Json};
 use futures::StreamExt;
 use metheus_protocol::target_device::{
     AuthorizationResponse, CHANNEL_PATH, Execution, MAX_RESULT_PAYLOAD_BYTES,
-    NATIVE_CONFIRMATION_HEADER, NATIVE_CREDENTIAL_HEADER, Presence, TRUSTED_HTTPS_INGRESS_HEADER,
+    NATIVE_CONFIRMATION_HEADER, NATIVE_CREDENTIAL_HEADER, Presence,
 };
-use ring::digest::Digest;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::Daemon;
 use super::pairing::PairedDevice;
 use super::request::{RequestJson, RequestPath, RequestQuery};
 use crate::desktop_tools::AuthorizeError;
+use crate::https::TrustedHttps;
 
 pub(super) fn routes(routes: &mut super::Routes<'_>) {
     use super::Shared::{DesktopRegistration, Device};
@@ -38,24 +37,13 @@ pub(super) fn routes(routes: &mut super::Routes<'_>) {
     );
 }
 
-// The operator's TLS terminator replaces this header with a private shared token.
-fn trusted_https(headers: &HeaderMap, ingress: Option<Extension<Digest>>) -> bool {
-    let mut proof = headers.get_all(TRUSTED_HTTPS_INGRESS_HEADER).into_iter();
-    match (ingress, proof.next(), proof.next()) {
-        (Some(Extension(expected)), Some(value), None) => value.to_str().is_ok_and(|value| {
-            bool::from(crate::token_digest(value).as_ref().ct_eq(expected.as_ref()))
-        }),
-        _ => false,
-    }
-}
-
 async fn native_consent(
     daemon: &Daemon,
     device: Uuid,
     headers: &HeaderMap,
-    ingress: Option<Extension<Digest>>,
+    https: Option<Extension<TrustedHttps>>,
 ) -> bool {
-    if !trusted_https(headers, ingress) {
+    if https.is_none() {
         return false;
     }
     let mut proof = headers.get_all(NATIVE_CREDENTIAL_HEADER).into_iter();
@@ -82,11 +70,11 @@ async fn connect(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     RequestQuery(presence): RequestQuery<Presence>,
-    ingress: Option<Extension<Digest>>,
+    https: Option<Extension<TrustedHttps>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let credentials =
-        presence.credentials && native_consent(&daemon, device, &headers, ingress).await;
+        presence.credentials && native_consent(&daemon, device, &headers, https).await;
     let events = daemon
         .desktops
         .connect(device, presence.platform, credentials);
@@ -106,10 +94,10 @@ async fn authorize(
     State(daemon): State<Daemon>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     RequestPath((session, call)): RequestPath<(Uuid, Uuid)>,
-    ingress: Option<Extension<Digest>>,
+    https: Option<Extension<TrustedHttps>>,
     headers: HeaderMap,
 ) -> Response {
-    let native_approved = native_consent(&daemon, device, &headers, ingress).await;
+    let native_approved = native_consent(&daemon, device, &headers, https).await;
     let confirmation_headers = headers.get_all(NATIVE_CONFIRMATION_HEADER);
     let mut confirmation = confirmation_headers.iter();
     let confirmation = match (confirmation.next(), confirmation.next()) {

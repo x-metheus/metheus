@@ -69,7 +69,7 @@ for method, path, status in [
     ("POST", "/internal/shutdown", 404), ("POST", "/update/install", 401),
 ]:
     client = HTTPConnection("127.0.0.1", 8765, timeout=5)
-    client.request(method, path, headers={"x-metheus-desktop-https-ingress": "untrusted"})
+    client.request(method, path, headers={"X-Forwarded-Proto": "https"})
     assert client.getresponse().status == status, path
     client.close()
 '''

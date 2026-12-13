@@ -1,6 +1,7 @@
 mod api;
 #[cfg(test)]
 mod bindings_tests;
+mod https;
 mod managed_session;
 mod startup;
 mod updates;
@@ -26,9 +27,8 @@ use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use ring::digest;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
-use crate::config::DESKTOP_INGRESS_ENV;
 use crate::instance::Instance;
 use crate::runtime_port::ExitOutcome;
 use crate::shutdown::Drain;
@@ -187,15 +187,12 @@ fn run(
 
 fn serve(
     mut home: LockedDaemonHome,
-    options: startup::Options,
+    mut options: startup::Options,
     diagnostics: metheus_logging::Diagnostics,
     launch: &Launch,
 ) -> Result<ExitCode> {
     let started_at = Instant::now();
-    if let Some(https) = &options.https {
-        tracing::info!(address = %https.address, "Native HTTPS listener requested");
-        anyhow::bail!("https_listener_unavailable");
-    }
+    let https = options.https.take();
     let config = options.apply(home.read_config()?);
     let instance = Instance::initialize_with_config(&mut home, config)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
@@ -209,6 +206,9 @@ fn serve(
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
+    let https = https
+        .map(|config| runtime.block_on(https::Listener::bind(config)))
+        .transpose()?;
     let store =
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
     let screen_socket = env::var_os("METHEUS_BOT_SCREEN_SOCKET").map(PathBuf::from);
@@ -289,13 +289,6 @@ fn serve(
     let shutdown = store.shutdown().clone();
     #[cfg(unix)]
     listen_for_shutdown(&runtime, shutdown.clone()).context("shutdown_signal_failed")?;
-    let ingress = match env::var(DESKTOP_INGRESS_ENV) {
-        Ok(token) if token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            Some(token_digest(&token))
-        }
-        Err(env::VarError::NotPresent) => None,
-        _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
-    };
     let managed_session = managed_token
         .as_ref()
         .map(|token| managed_session::ManagedSession::publish(&home, instance.id, token, address))
@@ -305,12 +298,16 @@ fn serve(
         token: token_digest(&token),
         session: managed_session.as_ref().map(|session| session.identity),
     });
-    let mut router = api
+    let router = api
         .router(api::Audience::Local, managed)
         .layer(axum::Extension(mcp.clone()));
-    if let Some(ingress) = ingress {
-        router = router.layer(axum::Extension(ingress));
-    }
+    let (close_http, mut http_closed) = watch::channel(());
+    let remote = https.map(|listener| {
+        let router = api
+            .router(api::Audience::Remote, None)
+            .layer(axum::Extension(mcp.clone()));
+        runtime.spawn(listener.serve(router, http_closed.clone()))
+    });
     let subscriptions = runtime.spawn(mcp::resources::watch(mcp, agent.submit.clone()));
     let conversation_loop = runtime.spawn(conversation_writer::run(
         store.clone(),
@@ -323,10 +320,9 @@ fn serve(
     let updates =
         checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));
     tracing::info!(port = address.port(), "Agent Daemon ready");
-    let (close_http, http_closed) = oneshot::channel();
     let http = runtime.spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
-            let _ = http_closed.await;
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = http_closed.changed().await;
         });
         if server.await.is_err() {
             tracing::error!(
@@ -346,8 +342,11 @@ fn serve(
             store,
         },
         async move {
-            let _ = close_http.send(());
+            drop(close_http);
             let _ = http.await;
+            if let Some(remote) = remote {
+                let _ = remote.await;
+            }
         },
     ));
     println!("LISTENING http://{address}");

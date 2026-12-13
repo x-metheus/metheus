@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Daemon, Provider, ReplyStream, bot_id, chat_reply, http_client};
 
-const PNG: &str =
+pub(super) const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 const TEXT: &str = "Calibration sample: cobalt.";
 const VISION_MODEL: &str = "gpt-4.1-mini";

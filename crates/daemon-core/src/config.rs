@@ -5,7 +5,6 @@ use metheus_daemon_instance::DEFAULT_LISTEN_PORT;
 use serde::{Deserialize, Serialize};
 
 pub(super) const WORKSPACE: &str = "workspace";
-pub const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 /// Operator settings loaded once per daemon start.
 #[derive(Debug, Deserialize, Serialize)]

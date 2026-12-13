@@ -24,7 +24,7 @@ Command-line options override environment variables for one launch. Unspecified 
 | `--host-tools` | `METHEUS_HOST_TOOLS` | Enable host shell and file tools. |
 | `--workspace PATH` | `METHEUS_WORKSPACE` | Select `workspace` or an existing absolute directory disjoint from Daemon Home. This setting alone leaves host tools unchanged. |
 
-Boolean environment variables accept `true` or `false`. Duplicate flags and malformed values fail startup. The HTTPS options `--https-listen IP:PORT`, `--tls-cert PATH` and optional `--tls-key PATH` correspond to `METHEUS_HTTPS_LISTEN`, `METHEUS_TLS_CERT` and `METHEUS_TLS_KEY`. This build validates these options and refuses startup if HTTPS is requested pending native TLS support.
+Boolean environment variables accept `true` or `false`. Duplicate flags and malformed values fail startup. The HTTPS options `--https-listen IP:PORT`, `--tls-cert PATH` and optional `--tls-key PATH` correspond to `METHEUS_HTTPS_LISTEN`, `METHEUS_TLS_CERT` and `METHEUS_TLS_KEY`. For example, `metheus-agent-daemon --https-listen 10.0.0.5:8443 --tls-cert /etc/metheus/server.pem` adds HTTPS on a private interface. Supply the PEM certificate chain (leaf first) and matching unencrypted private key in that file, or supply the key separately with `--tls-key`. Restrict key access to the daemon user. Clients must trust the certificate and connect using a name or IP it covers. The listener supports HTTP/1.1 over TLS 1.2 and 1.3. Invalid key material or a bind failure stops startup before either listener serves requests.
 
 On Unix, `SIGTERM` and `SIGINT` start the same five-second drain as managed shutdown. The daemon closes event streams, finishes admitted writes, checkpoints SQLite and releases the Daemon Home lock on exit.
 
@@ -32,7 +32,7 @@ Tests that spawn a standalone process isolate the Daemon Home with an absolute `
 
 ## Pairing and API contracts
 
-- Pair a desktop client via the local pairing flow or HTTPS over a private tunnel (such as Tailscale Serve).
+- Pair a desktop client via the local pairing flow or native HTTPS over a private network. Keep the loopback HTTP listener private for administration.
 - Wire types and error codes are defined in [crates/protocol/src/lib.rs](../../crates/protocol/src/lib.rs) and exported to TypeScript via `mise run gen-types`.
 - HTTP routes and SSE streams are defined in [src/api.rs](src/api.rs).
 

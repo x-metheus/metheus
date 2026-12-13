@@ -1,8 +1,7 @@
-"""Run the private HTTPS frontend for one standalone Agent Daemon."""
+"""Start the standalone Agent Daemon with native HTTPS and an optional executor."""
 
 import os
 from pathlib import Path
-import secrets
 import signal
 import socket
 import subprocess
@@ -15,7 +14,7 @@ HOME = Path.home() / ".metheus"
 
 def start_executor():
     # Only the daemon can connect. Pass a listening descriptor, never its home,
-    # environment, operator token or HTTPS proof, to the ordinary desktop user.
+    # environment or operator token, to the ordinary desktop user.
     os.setgroups([])
     os.setgid(12000)
     with socket.socket(socket.AF_UNIX) as listener:
@@ -56,19 +55,11 @@ def serve():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    proof = {"METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN": secrets.token_hex(32)}
-    daemon = subprocess.Popen(
-        ["metheus-agent-daemon"], stdout=subprocess.PIPE, env=os.environ | proof
-    )
-    proxy = None
+    daemon = subprocess.Popen([
+        "metheus-agent-daemon", "--https-listen", "0.0.0.0:8443",
+        "--tls-cert", "/home/daemon/tls/server.pem", "--no-self-update",
+    ])
     try:
-        # A failed lock or bind must never forward traffic to someone else's listener.
-        if daemon.stdout.readline().strip() != b"LISTENING http://127.0.0.1:8765":
-            sys.exit("Agent Daemon did not start on loopback")
-        proxy = subprocess.Popen(
-            ["/usr/sbin/haproxy", "-db", "-f", "/etc/metheus/haproxy.cfg"], env=proof
-        )
-        children = {daemon.pid: daemon, proxy.pid: proxy}
         while True:
             pid, status = os.wait()
             # Losing graphical execution must not take chat or pairing down.
@@ -76,17 +67,14 @@ def serve():
                 worker.returncode = os.waitstatus_to_exitcode(status)
                 print("Bot Computer unavailable", file=sys.stderr)
             # PID 1 may also reap orphaned descendants.
-            if child := children.get(pid):
-                child.returncode = os.waitstatus_to_exitcode(status)
-                sys.exit(f"{child.args[0]} exited unexpectedly ({child.returncode})")
+            if pid == daemon.pid:
+                daemon.returncode = os.waitstatus_to_exitcode(status)
+                sys.exit(f"Agent Daemon exited unexpectedly ({daemon.returncode})")
     finally:
         # PID 1 no longer has permission to signal the desktop UID. EOF on
         # this inherited pipe requests a clean profile flush before shutdown.
         if worker and worker.stdin:
             worker.stdin.close()
-        if proxy is not None and proxy.poll() is None:
-            proxy.terminate()
-            proxy.wait()
         if daemon.poll() is None:
             daemon.terminate()
             daemon.wait()

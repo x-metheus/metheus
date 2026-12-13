@@ -1,31 +1,150 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use metheus_protocol::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
 
 use super::{
-    BOOTSTRAP_KEY, Daemon, MODEL, Provider, ReplyStream, SETTINGS_TOKEN, http_client,
-    provision_settings, settings_command, settings_json, unauthenticated_client,
+    BOOTSTRAP_KEY, Daemon, MODEL, Provider, ReplyStream, SETTINGS_TOKEN, http_client, https::Https,
+    mcp_oauth::OAuthFixture, settings_command, settings_json, versioned_client,
 };
 
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
+    paired_client_contract(None).await;
+}
+
+#[tokio::test]
+async fn standalone_https_paired_client_contract() {
+    paired_client_contract(Some(Https::new())).await;
+}
+
+async fn assert_remote_restrictions(
+    client: &reqwest::Client,
+    origin: &str,
+    device: &str,
+    token: &str,
+) {
+    for (method, path) in [
+        (Method::GET, "/api/devices/paired"),
+        (Method::POST, "/api/pairing/codes"),
+        (
+            Method::POST,
+            &format!("/api/devices/paired/{device}/revoke"),
+        ),
+        (Method::POST, "/api/credential-vault/clear-secret-values"),
+        (Method::POST, "/internal/shutdown"),
+        (Method::POST, "/update/install"),
+    ] {
+        for bearer in [SETTINGS_TOKEN, token] {
+            let response = client
+                .request(method.clone(), format!("{origin}{path}"))
+                .bearer_auth(bearer)
+                .json(&json!({"name":"Remote", "version":"1.2.3"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+    for path in ["/bots", "/settings"] {
+        let response = client
+            .get(format!("{origin}{path}"))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+async fn webhook_and_cancellation(
+    daemon: &Daemon,
+    origin: &str,
+    client: &reqwest::Client,
+    token: &str,
+    provider: &mut Provider,
+) {
+    use super::scheduled_tasks::{brief_data, webhooks::Webhook};
+    let local = http_client();
+    let bot = daemon.create(&local).await;
+    let id = super::bot_id(&bot);
+    let task = Webhook::create(daemon, &local, id, provider).await;
+    let bot_url = format!("{origin}/bots/{id}");
+    let setup: Value = client
+        .get(format!("{bot_url}/scheduled-tasks/{}/webhook", task.task))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let payload = json!({"build": 425});
+    let delivery = |bearer: &str| {
+        client
+            .post(format!("{origin}{}", setup["path"].as_str().unwrap()))
+            .bearer_auth(bearer)
+            .json(&payload)
+            .send()
+    };
+    assert_eq!(
+        delivery(token).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        delivery(setup["token"].as_str().unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let call = provider.next().await;
+    assert_eq!(
+        brief_data(&call),
+        json!({"kind": "webhook", "payload": payload})
+    );
+    let deleted = client
+        .delete(&bot_url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    tokio::time::timeout(super::DEADLINE, call.frames.closed())
+        .await
+        .expect("deleting the Bot cancels the in-flight Run");
+}
+
+async fn paired_client_contract(tls: Option<Https>) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
         .join("conversation/.metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
-    provision_settings(&db);
+    let oauth = OAuthFixture::for_transport(&db, tls.as_ref()).await;
+    let builder = || {
+        tls.as_ref().map_or_else(super::http_client_builder, |tls| {
+            tls.client().timeout(super::DEADLINE)
+        })
+    };
+    let endpoint = |daemon: &Daemon| tls.as_ref().map_or_else(|| daemon.url.clone(), Https::url);
     let start = || {
         let mut command = settings_command(&db, &provider);
+        if let Some(tls) = &tls {
+            tls.configure(&mut command, directory.path());
+        }
         command
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
             .env("METHEUS_AGENT_MODEL", MODEL);
         command
     };
     let daemon = Daemon::launch(start()).await;
-    let anonymous = unauthenticated_client();
+    let origin = endpoint(&daemon);
+    let anonymous = versioned_client(builder());
     let health: Value = anonymous
-        .get(format!("{}/health", daemon.url))
+        .get(format!("{origin}/health"))
         .send()
         .await
         .unwrap()
@@ -45,8 +164,8 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     }))
     .unwrap();
     assert_eq!(pre_negotiation.protocol_version, 0);
-    let client = http_client();
-    let bots = format!("{}/bots", daemon.url);
+    let client = versioned_client(builder());
+    let bots = format!("{origin}/bots");
     let native = anonymous.get(&bots).send().await.unwrap();
     let browser = anonymous
         .get(&bots)
@@ -130,7 +249,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         .unwrap();
     let exchange = || {
         anonymous
-            .post(format!("{}/api/pairing/exchange", daemon.url))
+            .post(format!("{origin}/api/pairing/exchange"))
             .json(&json!({"code":code["code"]}))
             .send()
     };
@@ -172,7 +291,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         let mut input = json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[]});
         input[field] = invalid_value;
         let invalid = client
-            .put(format!("{}/settings/bot-permissions", daemon.url))
+            .put(format!("{origin}/settings/bot-permissions"))
             .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .json(&input)
@@ -212,15 +331,20 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    if tls.is_some() {
+        assert_remote_restrictions(&client, &origin, id, token).await;
+    }
+    oauth.check_callback(&daemon, &origin, &client, token).await;
     daemon.stop().await;
 
     let daemon = Daemon::launch(start()).await;
-    let bots = format!("{}/bots", daemon.url);
+    let origin = endpoint(&daemon);
+    let bots = format!("{origin}/bots");
     let url = format!("{bots}/{bot}");
-    let settings = format!("{}/settings", daemon.url);
+    let settings = format!("{origin}/settings");
     let events = format!("{url}/events");
-    let desktop = format!("{}/api/desktop-tools", daemon.url);
-    let unversioned = super::http_client_builder().build().unwrap();
+    let desktop = format!("{origin}/api/desktop-tools");
+    let unversioned = builder().build().unwrap();
     for (endpoint, version) in [
         (&bots, None),
         (&settings, Some("invalid")),
@@ -295,6 +419,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             .status(),
         StatusCode::OK
     );
+    webhook_and_cancellation(&daemon, &origin, &client, token, &mut provider).await;
     let mut conversation = ReplyStream::new(
         client
             .get(&events)
@@ -309,7 +434,9 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
             .post(format!("{url}/messages"))
             .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .json(&json!({"text":"Name the reference swatch."}))
+            .json(&json!({"text":"Name the reference swatch.", "attachments": [
+                {"type":"inline", "mediaType":"image/png", "name":"swatch.png", "content":super::attachments::PNG}
+            ]}))
             .send()
             .await
             .unwrap(),
@@ -320,8 +447,46 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     let fragment = reply.expect("fragment").await;
     assert_eq!(fragment["text"], "The reference");
     assert_eq!(conversation.expect_reply("fragment").await, fragment);
-    let snapshot = daemon.snapshot(&client, bot).await;
+    let snapshot: Value = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let cursor = snapshot["cursor"].as_str().unwrap();
+    let history = Daemon::conversation_from_snapshot(&snapshot);
+    let attachment = history["messages"][0]["attachments"][0]["id"]
+        .as_str()
+        .unwrap();
+    let download = client
+        .get(format!("{url}/attachments/{attachment}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(download.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        download.bytes().await.unwrap(),
+        STANDARD.decode(super::attachments::PNG).unwrap()
+    );
+    drop(conversation);
+    let mut conversation = ReplyStream::new(
+        client
+            .get(&events)
+            .bearer_auth(token)
+            .header("Last-Event-ID", cursor)
+            .send()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(conversation.expect("fragment_snapshot").await, fragment);
 
     let revoke = format!("{}/api/devices/paired/{id}/revoke", daemon.url);
     assert_eq!(
@@ -336,7 +501,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     );
     assert!(reply.next().await.is_none());
     assert!(conversation.next().await.is_none());
-    let already_revoked = client.post(&revoke).send().await.unwrap();
+    let already_revoked = http_client().post(&revoke).send().await.unwrap();
     let problem = settings_json(already_revoked, StatusCode::NOT_FOUND).await;
     assert_eq!(problem["code"], "device_not_found");
     for endpoint in [&url, &settings, &events] {
@@ -353,7 +518,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     }
     let mut operator = ReplyStream::new(
         client
-            .get(&events)
+            .get(format!("{}/bots/{bot}/events", daemon.url))
             .bearer_auth(SETTINGS_TOKEN)
             .header("Last-Event-ID", cursor)
             .send()

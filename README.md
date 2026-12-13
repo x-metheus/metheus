@@ -64,7 +64,7 @@ The desktop can start a daemon on the same computer, or connect to one running e
 3. **Add a model.** Open Settings and configure a model provider.
 4. **Create a Bot.** Give it a name and a job, and start talking.
 
-To reach a daemon on another machine, use a private HTTPS endpoint such as [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). The [official Linux container](deploy/agent-daemon/README.md) includes an HTTPS frontend and supports persistent pairing across image replacements.
+To reach a daemon on another machine, configure [native HTTPS](apps/agent-daemon/README.md) on a private network. The [official Linux container](deploy/agent-daemon/README.md) serves HTTPS on port 8443 and supports persistent pairing across image replacements.
 
 ## Contributing
 
