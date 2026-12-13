@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use axum::{
-    Extension, Json, Router,
+    Extension, Json,
     extract::State,
     http::StatusCode,
     response::{
@@ -23,22 +23,24 @@ use super::{
     sse_event, store_error,
 };
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route(
-            "/bots/{bot}/computer/control",
-            get(connect)
-                .post(change)
-                .layer(Extension(ControlFeed::Status)),
-        )
-        .route(
-            "/bots/{bot}/computer/controller",
-            get(connect).layer(Extension(ControlFeed::WithFrames)),
-        )
-        .route("/bots/{bot}/computer/cancel", post(cancel))
-        .route("/bots/{bot}/computer/open", post(open))
-        .route("/bots/{bot}/computer/thumbnail", get(thumbnail))
-        .route("/bots/{bot}/computer/watch", get(watch))
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    use super::Shared::Device;
+    routes.both(
+        Device,
+        "/bots/{bot}/computer/control",
+        get(connect)
+            .post(change)
+            .layer(Extension(ControlFeed::Status)),
+    );
+    routes.both(
+        Device,
+        "/bots/{bot}/computer/controller",
+        get(connect).layer(Extension(ControlFeed::WithFrames)),
+    );
+    routes.both(Device, "/bots/{bot}/computer/cancel", post(cancel));
+    routes.both(Device, "/bots/{bot}/computer/open", post(open));
+    routes.both(Device, "/bots/{bot}/computer/thumbnail", get(thumbnail));
+    routes.both(Device, "/bots/{bot}/computer/watch", get(watch));
 }
 
 #[derive(Deserialize)]

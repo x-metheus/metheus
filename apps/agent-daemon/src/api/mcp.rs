@@ -1,13 +1,14 @@
+use super::{Routes, Shared};
 use axum::extract::{DefaultBodyLimit, RawQuery};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Html;
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Json};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::request::{RequestJson, RequestPath};
-use super::{ApiError, Daemon, DaemonProblem, PairedDevice, store_error};
+use super::{ApiError, DaemonProblem, PairedDevice, store_error};
 use crate::mcp::{
     AppDetail, AuthorizationStart, AuthorizationStatus, AuthorizationUnavailable, Permission,
     Registry, SaveInput, SettingsError,
@@ -15,37 +16,41 @@ use crate::mcp::{
 
 const CALLBACK_BODY_LIMIT: usize = 16 * 1024;
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route("/settings/mcp", get(list).post(create))
-        .route(
-            "/settings/mcp/{id}",
-            get(detail).put(update).patch(permissions).delete(remove),
-        )
-        .route(
-            "/settings/mcp/{id}/connections/{connection}",
-            axum::routing::delete(remove_connection),
-        )
-        .merge(
-            Router::new()
-                .route(
-                    "/settings/mcp/{id}/authorization",
-                    post(start_authorization),
-                )
-                .route(
-                    "/settings/mcp/authorization/{attempt}",
-                    get(authorization_status).delete(cancel_authorization),
-                )
-                .route(
-                    "/settings/mcp/authorization/{attempt}/callback",
-                    post(relay_callback),
-                )
-                .layer(DefaultBodyLimit::max(CALLBACK_BODY_LIMIT)),
-        )
-}
-
-pub(super) fn browser_routes() -> Router<Daemon> {
-    Router::new().route("/mcp/oauth/callback", get(browser_callback))
+pub(super) fn routes(routes: &mut Routes<'_>) {
+    let limit = DefaultBodyLimit::max(CALLBACK_BODY_LIMIT);
+    routes.both(Shared::Settings, "/settings/mcp", get(list).post(create));
+    routes.both(
+        Shared::Settings,
+        "/settings/mcp/{id}",
+        get(detail).put(update).patch(permissions).delete(remove),
+    );
+    routes.both(
+        Shared::Settings,
+        "/settings/mcp/{id}/connections/{connection}",
+        axum::routing::delete(remove_connection),
+    );
+    routes.both(
+        Shared::Settings,
+        "/settings/mcp/{id}/authorization",
+        post(start_authorization).layer(limit),
+    );
+    routes.both(
+        Shared::Settings,
+        "/settings/mcp/authorization/{attempt}",
+        get(authorization_status)
+            .delete(cancel_authorization)
+            .layer(limit),
+    );
+    routes.both(
+        Shared::Settings,
+        "/settings/mcp/authorization/{attempt}/callback",
+        post(relay_callback).layer(limit),
+    );
+    routes.both(
+        Shared::OAuthCallback,
+        "/mcp/oauth/callback",
+        get(browser_callback),
+    );
 }
 
 #[derive(Deserialize)]

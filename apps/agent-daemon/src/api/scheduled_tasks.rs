@@ -1,5 +1,4 @@
 use axum::Json;
-use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
@@ -13,17 +12,19 @@ use super::{
 };
 use crate::store::scheduled_tasks::ScheduledTasksList;
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route("/bots/{bot}/scheduled-tasks", get(list))
-        .route(
-            "/bots/{bot}/scheduled-tasks/{id}",
-            delete(remove).patch(toggle),
-        )
-        .route(
-            "/bots/{bot}/scheduled-tasks/failures/{run}",
-            delete(dismiss_failure),
-        )
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    use super::Shared::Conversation;
+    routes.both(Conversation, "/bots/{bot}/scheduled-tasks", get(list));
+    routes.both(
+        Conversation,
+        "/bots/{bot}/scheduled-tasks/{id}",
+        delete(remove).patch(toggle),
+    );
+    routes.both(
+        Conversation,
+        "/bots/{bot}/scheduled-tasks/failures/{run}",
+        delete(dismiss_failure),
+    );
 }
 
 async fn list(

@@ -430,10 +430,22 @@ impl Store {
         self.shutdown().close_storage();
         let db = self.db.clone();
         // A cancelled async caller can leave its blocking SQLite operation in progress.
-        let _ = tokio::task::spawn_blocking(move || {
-            drop(db.checkout());
+        let checkpoint = tokio::task::spawn_blocking(move || -> Result<()> {
+            let db = db.checkout()?;
+            // Admission is closed. External readers must not consume the shutdown budget.
+            db.connection.busy_timeout(std::time::Duration::ZERO)?;
+            let busy: bool =
+                db.connection
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+            if busy {
+                tracing::warn!("SQLite WAL checkpoint busy during shutdown");
+            }
+            Ok(())
         })
         .await;
+        if !matches!(checkpoint, Ok(Ok(()))) {
+            tracing::warn!("SQLite WAL checkpoint failed during shutdown");
+        }
     }
 
     /// Calls the hook on the snapshot worker before it acquires the database lock.

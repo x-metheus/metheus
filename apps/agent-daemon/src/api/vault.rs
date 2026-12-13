@@ -1,9 +1,9 @@
 //! Write-only Vault Settings and operator recovery routes.
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::store::vault::{Credential, Input, ProtectionError, WriteError};
@@ -11,20 +11,23 @@ use crate::store::vault::{Credential, Input, ProtectionError, WriteError};
 use super::request::{RequestJson, RequestPath};
 use super::{ApiError, Daemon, DaemonProblem, store_error};
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route("/settings/credential-vault", get(list).post(create))
-        .route(
-            "/settings/credential-vault/{handle}",
-            get(read).patch(update).delete(remove),
-        )
-}
-
-pub(super) fn recovery_routes() -> Router<Daemon> {
-    Router::new().route(
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    use super::{Local, Shared};
+    routes.both(
+        Shared::Settings,
+        "/settings/credential-vault",
+        get(list).post(create),
+    );
+    routes.both(
+        Shared::Settings,
+        "/settings/credential-vault/{handle}",
+        get(read).patch(update).delete(remove),
+    );
+    routes.local(
+        Local::Operator,
         "/api/credential-vault/clear-secret-values",
         post(clear_secret_values),
-    )
+    );
 }
 
 #[derive(Deserialize)]
