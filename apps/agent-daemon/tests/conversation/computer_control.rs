@@ -135,6 +135,9 @@ impl Executor {
                     leases.send(socket).await.unwrap();
                 } else if request.0["op"] == "probe" {
                     let mut capabilities = current;
+                    if capabilities["device"] != request.0["device"] {
+                        capabilities.as_object_mut().unwrap().remove("request");
+                    }
                     capabilities["application"] = json!(true);
                     capabilities["browser_actions"] = json!(true);
                     request.reply(capabilities).await;
@@ -353,6 +356,31 @@ async fn queued_open_cancellation_is_bound_to_the_paired_device_request_and_revi
     let ticket = json!({"request":open["request"],"revision":open["revision"]});
     assert_eq!(queued["queue"], ticket);
     assert!(open["device"].is_string());
+    // The caller may never receive the open response. A read-only status
+    // request recovers that exact ticket only for the requesting device.
+    executor.screens.lock().unwrap().insert(
+        id.into(),
+        json!({
+            "status":"available", "screen":"queued", "revision":open["revision"],
+            "request":open["request"], "device":open["device"]
+        }),
+    );
+    for token in [&other, &owner] {
+        let capabilities = client
+            .get(format!("{}/bots/{id}/capabilities", daemon.url))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let mut expected = json!({"botComputer":"available", "screen":"queued"});
+        if token == &owner {
+            expected["queue"] = ticket.clone();
+        }
+        assert_eq!(capabilities, expected);
+    }
     for (token, accepted) in [(&other, false), (&owner, true), (&owner, false)] {
         let (reply, expected) = tokio::join!(
             client

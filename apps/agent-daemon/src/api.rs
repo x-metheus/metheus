@@ -271,18 +271,20 @@ struct BotCapabilities {
 async fn bot_capabilities(
     State(daemon): State<Daemon>,
     RequestPath(bot): RequestPath<Uuid>,
+    device: Option<Extension<PairedDevice>>,
 ) -> Result<Json<BotCapabilities>, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
-    let (bot_computer, screen) = match daemon.computer.screen_state(bot).await {
-        Ok((_, screen)) => (BotComputerStatus::Available, screen),
-        Err(status) => (status, None),
+    let device = device.map(|Extension(PairedDevice(id))| id);
+    let (bot_computer, screen, queue) = match daemon.computer.screen_for_device(bot, device).await {
+        Ok((screen, queue)) => (BotComputerStatus::Available, screen, queue),
+        Err(status) => (status, None, None),
     };
     Ok(Json(BotCapabilities {
         bot_computer,
         screen,
-        queue: None,
+        queue,
     }))
 }
 

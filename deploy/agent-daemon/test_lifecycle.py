@@ -686,6 +686,14 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         for result, owner in zip(results, (first, second)):
             self.assertEqual(result.get('request'), owner['request'])
         self.assertNotIn('request', await self.request(b))
+        self.assertNotIn('request', await self.request(b, device=identifier()))
+        for owner in (first, second):
+            recovered = await self.request(b, device=owner['device'])
+            self.assertEqual(recovered.get('request'), owner['request'])
+            self.assertEqual(recovered.get('device'), owner['device'])
+            self.assertEqual(recovered['revision'], rb)
+            duplicate = await self.request(b, 'open', rb, device=owner['device'], request=identifier())
+            self.assertEqual(duplicate.get('request'), owner['request'])
         wrong = dict(first, device=second['device'])
         self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **wrong))
         self.assertNotIn('cancelled', await self.request(b, 'cancel_open', identifier(), **first))
@@ -703,6 +711,7 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         await self.request(a, 'release', ra, lease=lease)
         await self.wait_screen(b, 'active')
         self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **new))
+        self.assertNotIn('request', await self.request(b, device=new['device']))
         self.assertEqual((await self.request(b))['screen'], 'active')
 
     async def test_simultaneous_release_only_reclaims_one_screen_per_waiter(self):

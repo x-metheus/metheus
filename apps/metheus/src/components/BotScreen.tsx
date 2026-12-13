@@ -35,7 +35,7 @@ function CancelOpen({ botId, scope, queue, setQueue, refresh }: Props & Queue & 
   const { locale } = useDisplayLanguage();
   const [pending, setPending] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), [queue]);
+  useEffect(() => () => controller.current?.abort(), [queue?.request, queue?.revision]);
   if (!queue) return null;
   async function cancel() {
     if (!queue || pending) return;
@@ -133,13 +133,13 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
       const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
       // Cold startup can outlive the open RPC. Re-probe without replaying it.
       let result = attempt.open ? await agentDaemon.openScreen(botId, bounded(), scope).catch(() => null) : null;
-      if (!signal.aborted && result?.queue) setQueue(result.queue);
+      if (signal.aborted) return;
       if (!result || result.botComputer === "temporarily_unavailable") {
         result = await agentDaemon.capabilities(botId, bounded(), scope);
       }
       while (!signal.aborted) {
         const status = screenStatus(result, scope);
-        if (status !== "queued" && status !== "temporarily_unavailable") setQueue(undefined);
+        if (result.queue || (status !== "queued" && status !== "temporarily_unavailable")) setQueue(result.queue);
         if (status === "active") break;
         setView({ status });
         if (status !== "queued") return;
@@ -202,7 +202,11 @@ function ScreenView({ botId, scope, queue, setQueue, watch, control }: Props & Q
     const { signal } = controller;
     const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     async function update() {
-      const capabilities = await (open ? agentDaemon.openScreen : agentDaemon.capabilities)(botId, bounded(), scope);
+      // An accepted open may have lost its reply. Keep polling status only,
+      // so this device can recover its ticket without registering another open.
+      const capabilities: BotCapabilities = open
+        ? await agentDaemon.openScreen(botId, bounded(), scope).catch(() => ({ botComputer: "temporarily_unavailable" as const }))
+        : await agentDaemon.capabilities(botId, bounded(), scope);
       if (signal.aborted) return;
       const status = screenStatus(capabilities, scope);
       if (capabilities.queue || (status !== "queued" && status !== "temporarily_unavailable")) setQueue(capabilities.queue);

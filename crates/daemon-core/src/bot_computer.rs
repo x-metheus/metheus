@@ -81,6 +81,7 @@ pub struct QueuedOpen {
 
 #[derive(Deserialize)]
 struct Observation {
+    device: Option<Uuid>,
     request: Option<Uuid>,
     #[serde(default)]
     cancelled: bool,
@@ -96,6 +97,26 @@ struct Observation {
     controls: Option<Vec<serde_json::Value>>,
     screenshot: Option<String>,
     effect: Option<InputEffect>,
+}
+
+impl Observation {
+    fn ticket(
+        &self,
+        revision: Uuid,
+        device: Option<Uuid>,
+        sent: Option<Uuid>,
+    ) -> Option<QueuedOpen> {
+        let device = device?;
+        let request = self.request?;
+        // Earlier executors echo only the nonce from this exact open. A
+        // recovered ticket must also identify the authenticated paired device.
+        let owned = match self.device {
+            Some(owner) => owner == device,
+            None => sent == Some(request),
+        };
+        (owned && self.screen == Some(ScreenState::Queued))
+            .then_some(QueuedOpen { request, revision })
+    }
 }
 
 #[derive(Deserialize)]
@@ -169,6 +190,20 @@ impl BotComputer {
             .map(|(revision, observation)| (revision, observation.screen))
     }
 
+    /// Recover an accepted open without registering another owner or starting a screen.
+    pub async fn screen_for_device(
+        &self,
+        bot: Uuid,
+        device: Option<Uuid>,
+    ) -> Result<(Option<ScreenState>, Option<QueuedOpen>), BotComputerStatus> {
+        let mut probe = serde_json::json!({"version": VERSION, "op":"probe", "bot":bot});
+        if let Some(device) = device {
+            probe["device"] = serde_json::json!(device);
+        }
+        let (revision, report) = self.request(bot, probe).await?;
+        Ok((report.screen, report.ticket(revision, device, None)))
+    }
+
     /// Explicitly start or reuse this Bot's desktop, including recovery after loss.
     pub async fn open_screen(&self, bot: Uuid) -> Result<ScreenState, BotComputerStatus> {
         self.open_for(bot, None).await.map(|(screen, _)| screen)
@@ -193,11 +228,7 @@ impl BotComputer {
             .screen
             .filter(|state| matches!(state, ScreenState::Active | ScreenState::Queued))
             .ok_or(BotComputerStatus::TemporarilyUnavailable)?;
-        let queue = owner
-            .filter(|(_, request)| {
-                screen == ScreenState::Queued && report.request == Some(*request)
-            })
-            .map(|(_, request)| QueuedOpen { request, revision });
+        let queue = report.ticket(revision, device, owner.map(|(_, request)| request));
         Ok((screen, queue))
     }
 

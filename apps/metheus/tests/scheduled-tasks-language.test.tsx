@@ -587,6 +587,49 @@ test.each([
   }
 });
 
+test.each(["switch", "lost"])("a queued open is recoverable after a %s response without replaying open", async outcome => {
+  const restore = installNativeFixture({ baseUrl });
+  const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
+  const queued = { botComputer: "available", screen: "queued", queue };
+  const idle = { botComputer: "available", screen: "idle" };
+  const reply = Promise.withResolvers<Response>();
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(idle))
+    .mockImplementationOnce(() => reply.promise);
+  if (outcome === "switch") fetcher.mockResolvedValueOnce(Response.json(idle));
+  fetcher.mockResolvedValueOnce(Response.json(queued))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(idle));
+  try {
+    await withPanel([], async (browser, switchPanel) => {
+      const panel = browser.document.querySelector("aside")!;
+      const button = (label: string) => [...panel.querySelectorAll("button")].find(b => b.textContent === label);
+      await act(async () => button("Open screen")!.click());
+      if (outcome === "switch") {
+        await switchPanel("other-bot", scope);
+        await act(async () => reply.resolve(Response.json(queued)));
+        expect(button("Cancel request")).toBeUndefined();
+        await switchPanel(botId, scope);
+      } else {
+        jest.useFakeTimers();
+        try {
+          await act(async () => reply.reject(new Error("connection lost")));
+          await act(async () => { jest.advanceTimersByTime(5000); });
+        } finally { jest.useRealTimers(); }
+      }
+      expect(panel.textContent).toContain("Waiting for a screen");
+      expect(button("Cancel request")).toBeDefined();
+      await act(async () => button("Cancel request")!.click());
+      const calls = fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"));
+      expect(calls.map(([url]) => String(url))).toEqual([`${baseUrl}/bots/${botId}/computer/open`, `${baseUrl}/bots/${botId}/computer/cancel`]);
+      expect(JSON.parse(String(calls[1]![1]?.body))).toEqual(queue);
+    }, undefined, "en", 11);
+  } finally {
+    fetcher.mockRestore();
+    restore();
+  }
+});
+
 test("an open ticket survives a Bot switch and stays with its requesting connection", async () => {
   const restore = installNativeFixture({ baseUrl });
   const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
