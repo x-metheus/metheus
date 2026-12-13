@@ -549,6 +549,44 @@ fn captures_real_windows_only_on_their_own_display() {
 }
 
 #[test]
+fn only_viewer_leases_receive_the_private_xvnc_socket() {
+    use std::{io::Read, os::unix::fs::PermissionsExt};
+
+    let mut executor = Executor::start();
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    for kind in [LeaseKind::Help, LeaseKind::Viewer] {
+        let lease = Uuid::new_v4();
+        let observation = executor.observe(
+            bot,
+            Operation::Retain {
+                revision,
+                lease,
+                kind,
+            },
+        );
+        match kind {
+            LeaseKind::Help => assert!(observation.rfb_socket.is_none()),
+            LeaseKind::Viewer => {
+                let path = observation.rfb_socket.unwrap();
+                assert_eq!(
+                    fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+                let mut stream = UnixStream::connect(path).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut version = [0; 12];
+                stream.read_exact(&mut version).unwrap();
+                assert_eq!(&version, b"RFB 003.008\n");
+            }
+        }
+        executor.send(bot, Operation::Release { revision, lease });
+    }
+}
+
+#[test]
 fn frames_require_the_exact_live_viewer_lease() {
     let mut executor = Executor::start();
     let bot = Uuid::new_v4();

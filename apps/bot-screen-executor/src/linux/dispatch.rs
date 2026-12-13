@@ -3,7 +3,9 @@ use super::{
     session::{Desktop, Session},
     worker::InFlight,
 };
-use metheus_bot_screen_protocol::{Operation, Request, ScreenState, State, browser::Action};
+use metheus_bot_screen_protocol::{
+    LeaseKind, Operation, Request, ScreenState, State, browser::Action,
+};
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -157,14 +159,18 @@ impl Screens {
                 revision,
                 observation: session.observation(),
             },
-            Operation::Retain { lease, .. }
-                if session.state() == ScreenState::Active
+            Operation::Retain { lease, kind, .. }
+                if let Desktop::Active(display) = &session.desktop
                     && !session.leases.contains_key(&lease) =>
             {
+                let mut observation = session.observation();
+                if matches!(kind, LeaseKind::Viewer) {
+                    observation.rfb_socket = Some(display.rfb_socket());
+                }
                 session.leases.insert(lease, request.clone());
                 State::Available {
                     revision,
-                    observation: session.observation(),
+                    observation,
                 }
             }
             Operation::Retain { .. } => session.unavailable(),

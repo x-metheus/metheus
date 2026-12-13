@@ -130,7 +130,7 @@ async fn serve_tls(
 }
 
 async fn serve_http(
-    stream: impl AsyncRead + AsyncWrite + Unpin,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     https: Option<TrustedHttps>,
     router: Router,
     mut shutdown: watch::Receiver<()>,
@@ -146,7 +146,8 @@ async fn serve_http(
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
-        .serve_connection(TokioIo::new(stream), service);
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
     tokio::pin!(connection);
     tokio::select! {
         _ = &mut connection => (),

@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     sync::mpsc,
     time::timeout,
@@ -347,6 +347,58 @@ async fn a_full_screen_queue_is_reported_without_a_device_ticket() {
     daemon.stop().await;
 }
 
+async fn upgrade(client: &reqwest::Client, url: &str, token: &str) -> reqwest::Upgraded {
+    let response = client
+        .get(url)
+        .bearer_auth(token)
+        .header("Connection", "upgrade")
+        .header("Upgrade", "rfb")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(response.headers()["upgrade"], "rfb");
+    response.upgrade().await.unwrap()
+}
+
+async fn attach_display(
+    dir: &Path,
+    retain: &Value,
+    socket: &mut TcpStream,
+) -> tokio::net::UnixStream {
+    let path = dir.join("rfb.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let reply = json!({"revision":retain["revision"],"status":"available","screen":"active", "rfb_socket":path});
+    socket
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    timeout(DEADLINE, listener.accept())
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+}
+
+async fn expect_bytes(reader: &mut (impl tokio::io::AsyncRead + Unpin), expected: &[u8]) {
+    let mut bytes = vec![0; expected.len()];
+    timeout(DEADLINE, reader.read_exact(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, expected);
+}
+
+async fn closed(reader: &mut (impl tokio::io::AsyncRead + Unpin)) {
+    assert_eq!(
+        timeout(DEADLINE, reader.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+}
+
 #[tokio::test]
 async fn live_view_is_paired_read_only_and_revocation_closes_the_lease() {
     let dir = tempfile::tempdir().unwrap();
@@ -362,35 +414,14 @@ async fn live_view_is_paired_read_only_and_revocation_closes_the_lease() {
         client.get(&url).send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
-    let mut view = ReplyStream::new(client.get(&url).bearer_auth(&token).send().await.unwrap());
+    let mut view = upgrade(&client, &url, &token).await;
     let Request(retain, socket, _) = executor.expect(id, "retain").await;
     assert_eq!(retain["kind"], "viewer");
     assert_eq!(retain["stream"], true);
-    let mut socket = BufReader::new(socket);
-    let mut reply = json!({"version":1,"bot":id,"revision":retain["revision"],"status":"available","screen":"active"});
-    socket
-        .write_all(format!("{reply}\n").as_bytes())
-        .await
-        .unwrap();
-    let mut line = String::new();
-    socket.read_line(&mut line).await.unwrap();
-    let frame: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(frame["op"], "frame");
-    assert_eq!(frame["lease"], retain["lease"]);
-    assert_eq!(frame["revision"], retain["revision"]);
-    reply["jpeg"] = json!(test_jpeg(1280, 800));
-    socket
-        .write_all(format!("{reply}\n").as_bytes())
-        .await
-        .unwrap();
-    assert_eq!(view.until("frame").await, json!({"jpeg":reply["jpeg"]}));
-    line.clear();
-    socket.read_line(&mut line).await.unwrap();
-    socket
-        .write_all(format!("{reply}\n").as_bytes())
-        .await
-        .unwrap();
-    assert_eq!(view.expect("unchanged").await, json!({}));
+    let mut socket = socket;
+    let mut display = attach_display(dir.path(), &retain, &mut socket).await;
+    display.write_all(b"RFB 003.008\n").await.unwrap();
+    expect_bytes(&mut view, b"RFB 003.008\n").await;
     let control = Control::open(&daemon, id, &token).await;
     assert_eq!(control.state["status"], "running");
     assert_eq!(control.change("input").await, StatusCode::CONFLICT);
@@ -404,8 +435,6 @@ async fn live_view_is_paired_read_only_and_revocation_closes_the_lease() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
-    line.clear();
-    socket.read_line(&mut line).await.unwrap();
     let devices = format!("{}/api/devices/paired", daemon.url);
     let paired: Value = client
         .get(&devices)
@@ -423,15 +452,123 @@ async fn live_view_is_paired_read_only_and_revocation_closes_the_lease() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    assert!(timeout(DEADLINE, view.next()).await.unwrap().is_none());
-    assert_eq!(
-        timeout(DEADLINE, socket.read_line(&mut line))
-            .await
-            .unwrap()
-            .unwrap(),
-        0
-    );
+    closed(&mut view).await;
+    closed(&mut display).await;
+    closed(&mut socket).await;
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn paired_watch_over_http_and_https_relays_updates_but_never_input() {
+    for tls in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = Executor::start(&dir.path().join("executor.sock"));
+        let provider = Provider::start().await;
+        let mut launch = command(dir.path(), &provider);
+        let remote = super::https::Https::new();
+        let (origin, builder) = if tls {
+            remote.configure(&mut launch, dir.path());
+            (remote.url(), remote.client().timeout(DEADLINE))
+        } else {
+            launch
+                .arg("--remote-listen")
+                .arg(remote.address.to_string());
+            (
+                format!("http://{}", remote.address),
+                super::http_client_builder(),
+            )
+        };
+        let daemon = Daemon::launch(launch).await;
+        let operator = http_client();
+        let bot = daemon.create(&operator).await;
+        let id = bot_id(&bot);
+        let token = pair(&daemon, &operator, "viewer").await;
+        let url = format!("{origin}/bots/{id}/computer/watch");
+        let client = super::versioned_client(builder);
+        let watch = || {
+            client
+                .get(&url)
+                .header("Connection", "upgrade")
+                .header("Upgrade", "rfb")
+        };
+        assert_eq!(
+            watch().send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let old = watch()
+            .bearer_auth(&token)
+            .header(metheus_protocol::PROTOCOL_VERSION_HEADER, 12)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            old.json::<Value>().await.unwrap()["code"],
+            "protocol_version_mismatch"
+        );
+        assert_eq!(
+            client
+                .get(&url)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut view = upgrade(&client, &url, &token).await;
+        let Request(retain, mut socket, _) = executor.expect(id, "retain").await;
+        let mut display = attach_display(dir.path(), &retain, &mut socket).await;
+        let version = b"RFB 003.008\n".as_slice();
+        for (challenge, reply, forwarded) in [
+            (version, version, version),
+            (&[1, 1], &[1], &[1]),       // SecurityTypes=None
+            (&[0, 0, 0, 0], &[0], &[1]), // Force a shared ClientInit.
+        ] {
+            display.write_all(challenge).await.unwrap();
+            expect_bytes(&mut view, challenge).await;
+            view.write_all(reply).await.unwrap();
+            expect_bytes(&mut display, forwarded).await;
+        }
+        let init = [
+            0, 1, 0, 1, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        display.write_all(&init).await.unwrap();
+        expect_bytes(&mut view, &init).await;
+        let mut pixel_format = vec![0, 0, 0, 0];
+        pixel_format.extend(&init[4..20]);
+        view.write_all(&pixel_format).await.unwrap();
+        expect_bytes(&mut display, &pixel_format).await;
+        let mut encodings = vec![2, 0, 0, 7];
+        for encoding in [7i32, -313, -312, -258, -316, 0xc0a1e5ceu32 as i32, 0] {
+            encodings.extend(encoding.to_be_bytes());
+        }
+        view.write_all(&encodings).await.unwrap();
+        expect_bytes(&mut display, &[2, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0]).await;
+        for incremental in [0, 1] {
+            let update = [3, incremental, 0, 0, 0, 0, 0, 1, 0, 1];
+            view.write_all(&[4, 1, 0]).await.unwrap();
+            let mut messages = vec![0, 0, 0, 0, 65]; // remainder of key down
+            messages.extend([5, 1, 0, 0, 0, 1]); // pointer
+            messages.extend([6, 0, 0, 0, 0, 0, 0, 3, 3, 4, 5]); // clipboard
+            messages.extend(update);
+            view.write_all(&messages).await.unwrap();
+            expect_bytes(&mut display, &update).await;
+            // One 1x1 raw rectangle with a different pixel on the second request.
+            let mut raw = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0];
+            raw.extend([incremental, 255, 128, 0]);
+            display.write_all(&raw).await.unwrap();
+            expect_bytes(&mut view, &raw).await;
+        }
+        // An unnegotiated type has no trustworthy length. Never resynchronise
+        // on what looks like a valid update inside its payload.
+        view.write_all(&[255, 3, 0, 0, 0, 0, 0, 0, 1, 0, 1])
+            .await
+            .unwrap();
+        closed(&mut display).await;
+        closed(&mut socket).await;
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -445,43 +582,20 @@ async fn cancelling_a_pending_view_and_taking_control_close_only_their_own_viewe
     let id = bot_id(&bot);
     let token = pair(&daemon, &client, "viewer").await;
     let url = format!("{}/bots/{id}/computer/watch", daemon.url);
-    let open = || client.get(&url).bearer_auth(&token).send();
-    let cancelled = ReplyStream::new(open().await.unwrap());
+    let cancelled = upgrade(&client, &url, &token).await;
     let Request(first, mut pending, _) = executor.expect(id, "retain").await;
-    let mut active = ReplyStream::new(open().await.unwrap());
+    let mut active = upgrade(&client, &url, &token).await;
     let Request(second, socket, _) = executor.expect(id, "retain").await;
     assert_ne!(first["lease"], second["lease"]);
     drop(cancelled);
-    let mut byte = [0];
-    assert_eq!(
-        timeout(
-            DEADLINE,
-            tokio::io::AsyncReadExt::read(&mut pending, &mut byte)
-        )
-        .await
-        .unwrap()
-        .unwrap(),
-        0
-    );
-    let mut socket = BufReader::new(socket);
-    let reply = json!({"version":1,"bot":id,"revision":second["revision"],"status":"available","screen":"active"});
-    socket
-        .write_all(format!("{reply}\n").as_bytes())
-        .await
-        .unwrap();
-    let mut line = String::new();
-    socket.read_line(&mut line).await.unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "frame");
+    closed(&mut pending).await;
+    let mut socket = socket;
+    let mut display = attach_display(dir.path(), &second, &mut socket).await;
     let mut control = Control::open(&daemon, id, &token).await;
     control.takeover(&mut executor, id).await;
-    assert!(timeout(DEADLINE, active.next()).await.unwrap().is_none());
-    assert_eq!(
-        timeout(DEADLINE, socket.read_line(&mut line))
-            .await
-            .unwrap()
-            .unwrap(),
-        0
-    );
+    closed(&mut active).await;
+    closed(&mut display).await;
+    closed(&mut socket).await;
     daemon.stop().await;
 }
 
