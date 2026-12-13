@@ -4,8 +4,8 @@ use rig_core::{message::ToolFunction, tool::Tool};
 use rig_harness::rig_tools::{Read, Shell};
 
 use super::{
-    ATTACH_IMAGES, Device, chinese_clauses, chinese_desktop_selectors, chinese_mentions_scope,
-    chinese_operation, chinese_workspace_clause, mentions_scope, names_desktop, names_workspace,
+    ATTACH_IMAGES, Device, chinese_desktop_selectors, chinese_mentions_scope, chinese_operation,
+    chinese_workspace_clause, located_clauses, mentions_scope, names_desktop, names_workspace,
     normalized_scope, operation_tool, operations, source_scope,
 };
 
@@ -104,15 +104,22 @@ fn exact_command(args: &str, command: &str) -> bool {
 impl<'a> Selection<'a> {
     pub(super) fn new(text: &'a str, devices: &'a [Device]) -> Self {
         let mut steps = Vec::new();
-        for clause in chinese_clauses(text).flat_map(|part| operations(part, devices)) {
+        for (location, clause) in located_clauses(text).flat_map(|(location, part)| {
+            operations(part, devices)
+                .enumerate()
+                .map(move |(index, clause)| (location.filter(|_| index == 0), clause))
+        }) {
             let clause = clause
                 .trim_start()
                 .strip_prefix("then ")
                 .unwrap_or(clause)
                 .trim();
-            let desktop = names_desktop(clause, devices)
-                || chinese_desktop_selectors(clause, devices).next().is_some();
-            let workspace = names_workspace(clause);
+            let is_desktop = |part: &str| {
+                names_desktop(part, devices)
+                    || chinese_desktop_selectors(part, devices).next().is_some()
+            };
+            let desktop = is_desktop(clause) || location.is_some_and(is_desktop);
+            let workspace = names_workspace(clause) || location.is_some_and(names_workspace);
             let computer = [
                 "bot computer",
                 "bot screen",

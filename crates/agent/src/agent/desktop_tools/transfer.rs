@@ -210,6 +210,36 @@ fn literal_workspace_step(
         .any(|step| {
             let step = step.trim();
             let step = step.strip_prefix("then ").unwrap_or(step);
+            if let Some((action, args)) = super::chinese_workspace_clause(step) {
+                if action != function.name.as_str()
+                    || super::chinese_desktop_selectors(step, devices)
+                        .next()
+                        .is_some()
+                    || super::names_desktop(&step.to_lowercase(), devices)
+                {
+                    return false;
+                }
+                return [
+                    value,
+                    &format!("\"{value}\""),
+                    &format!("“{value}”"),
+                    &format!("`{value}`"),
+                ]
+                .into_iter()
+                .any(|literal| {
+                    let Some(rest) = args.strip_prefix(literal) else {
+                        return false;
+                    };
+                    match action {
+                        Shell::NAME => rest.is_empty(),
+                        Write::NAME => rest
+                            .trim_start()
+                            .strip_prefix('到')
+                            .is_some_and(|path| Some(path.trim_start()) == field("path")),
+                        _ => false,
+                    }
+                });
+            }
             let Some((action, args)) = step.split_once(' ') else {
                 return false;
             };
