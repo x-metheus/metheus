@@ -289,32 +289,6 @@ async fn artifact_flow(db: &Path, socket: &Path, executor: Option<&Executor>) {
     daemon.stop().await;
 }
 
-async fn decide(
-    daemon: &Daemon,
-    bot: &str,
-    events: &mut ReplyStream,
-    name: &str,
-    decision: &str,
-) -> Value {
-    let event = loop {
-        let event = approval(events).await;
-        if event["status"] == "pending" {
-            break event;
-        }
-    };
-    assert_eq!(event["tool"], name, "{event}");
-    assert_eq!(event["status"], "pending");
-    let id = event["id"].as_str().unwrap();
-    let response = http_client()
-        .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
-        .json(&json!({"decision":decision}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    event
-}
-
 #[tokio::test]
 async fn an_unverified_result_never_supplies_data_for_the_model() {
     let directory = tempfile::tempdir().unwrap();
