@@ -7,14 +7,18 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use super::{ApiError, Daemon, DaemonProblem, Local, RequestJson, Routes, Shared};
+use super::{ApiError, Audience, Daemon, DaemonProblem, Local, RequestJson, Routes, Shared};
 use crate::updates::{InstallError, Status, Updates};
 
-pub(super) fn routes(routes: &mut Routes<'_>, updates: Updates) {
+pub(super) fn routes(routes: &mut Routes<'_>, audience: Audience, updates: Updates) {
+    let status = match audience {
+        Audience::Local => get(read),
+        Audience::Remote => get(read_remote),
+    };
     routes.both(
         Shared::UpdateStatus,
         "/update",
-        get(read).layer(Extension(updates.clone())),
+        status.layer(Extension(updates.clone())),
     );
     if updates.enabled() {
         routes.local(
@@ -23,6 +27,10 @@ pub(super) fn routes(routes: &mut Routes<'_>, updates: Updates) {
             post(install).layer(Extension(updates)),
         );
     }
+}
+
+async fn read_remote(Extension(updates): Extension<Updates>) -> Json<Status> {
+    Json(updates.remote_status())
 }
 
 async fn read(Extension(updates): Extension<Updates>) -> Json<Status> {
