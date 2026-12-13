@@ -69,6 +69,7 @@ fn configure_daemon_command(mut command: Command, profile: &Path) -> Command {
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("ANTHROPIC_BASE_URL")
+        .env_remove("METHEUS_HOST_TOOLS")
         .env_remove("METHEUS_AGENT_RECALL_DOWNLOAD")
         .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
         .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
@@ -724,7 +725,8 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         .unwrap();
     assert_eq!(order, (1, 0));
     drop(db);
-    for name in ["data", "secrets", "cache", "logs", "master.key", "backups"] {
+    assert!(home.join("cache/secrets").is_dir());
+    for name in ["data", "secrets", "logs", "master.key", "backups"] {
         assert!(!home.join(name).exists(), "unexpected {name}");
     }
     assert!(!unused.exists());
@@ -741,6 +743,11 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
 async fn startup_cleans_stale_shell_attachments_with_host_tools_disabled() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
+    fs::write(
+        home.join("config.toml"),
+        "listen_port = 0\nhost_tools_enabled = false\n",
+    )
+    .unwrap();
     let cache = home.join("cache");
     fs::create_dir(&cache).unwrap();
     let attachments = cache.join("secrets");
@@ -1651,6 +1658,11 @@ async fn startup_rejects_ambiguous_or_invalid_overrides_before_readiness() {
             &["--no-self-update", "--no-self-update"][..],
             "unknown_or_duplicate_argument",
         ),
+        (
+            &["--host-tools", "--host-tools=false"],
+            "unknown_or_duplicate_argument",
+        ),
+        (&["--host-tools=invalid"], "invalid_host_tools"),
         (&["--listen-port", "65536"], "invalid_listen_port"),
         (&["--workspace", "--host-tools"], "missing_startup_value"),
         (&["--vault-key-file", "relative"], "invalid_vault_key_file"),

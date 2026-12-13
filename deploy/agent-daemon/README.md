@@ -1,6 +1,6 @@
 # Agent Daemon on private Linux
 
-Use one dedicated, unprivileged account per trust boundary. Every paired device can change settings. With `--host-tools`, Bot shell commands run as the daemon user and can access that account’s files, including credentials and browser sessions. Use a private network and publish only HTTPS.
+Use one dedicated, unprivileged account per trust boundary. Every paired device can change settings. Host file and shell tools are on by default. Bot shell commands run as the daemon user and can access that account’s files, including credentials and browser sessions. To disable the host target, pass `--host-tools=false` or set `METHEUS_HOST_TOOLS=false`. Use a private network and publish only HTTPS.
 
 ## Certificate and first start
 
@@ -20,7 +20,7 @@ cargo build --locked --release --no-default-features --bins \
 sudo install -m 755 target/release/{metheus-agent-daemon,pair-device,metheus-bot-screen-executor} /usr/local/bin/
 sudo install -Dm644 apps/bot-screen-executor/chromium-policy.json /etc/chromium/policies/managed/metheus.json
 metheus-agent-daemon --https-listen 10.0.0.5:8443 --tls-cert "$HOME/tls/server.pem" \
-  --no-self-update --host-tools --bot-screen-executor /usr/local/bin/metheus-bot-screen-executor
+  --no-self-update --bot-screen-executor /usr/local/bin/metheus-bot-screen-executor
 ```
 
 Replace `10.0.0.5` with the host’s private IP. The managed policy applies system-wide and blocks the DevTools frontend while allowing the executor’s debugging connection. Omit `--bot-screen-executor` and graphical setup for a chat-only host. See [startup options](../../apps/agent-daemon/README.md) for separate `--tls-key`, Workspace, Vault and environment overrides.
@@ -44,7 +44,7 @@ docker run -d --name metheus --hostname metheus --shm-size=1g \
   metheus:local
 ```
 
-The image runs `tini -- metheus-agent-daemon` with the flags above, listening on `0.0.0.0:8443` inside Docker with `/home/daemon/tls/server.pem`. Docker arguments replace the entire default flag list. The image omits Recall and includes `mise`, `uv` and user-project Python on `PATH`. Name the Agent Workspace explicitly when asking a Bot to use shell or file tools, for example “Run `uv venv --python python3 .venv` in the Agent Workspace.” Persist additional tool caches separately if needed.
+The image runs `tini -- metheus-agent-daemon` with the flags above, listening on `0.0.0.0:8443` inside Docker with `/home/daemon/tls/server.pem`. Docker arguments replace the entire default flag list. To disable host tools while keeping the other defaults, add `-e METHEUS_HOST_TOOLS=false` before `metheus:local`. The image omits Recall and includes `mise`, `uv` and user-project Python on `PATH`. Name the Agent Workspace explicitly when asking a Bot to use shell or file tools, for example “Run `uv venv --python python3 .venv` in the Agent Workspace.” Persist additional tool caches separately if needed.
 
 Docker reads [browser-seccomp.json](browser-seccomp.json) on the host. It extends the [Moby 27.5.1 default](https://github.com/moby/moby/blob/v27.5.1/profiles/seccomp/default.json) under [Apache-2.0](notices/uv/LICENSE-APACHE) with Chromium’s namespace `clone` and `unshare` flags and `chroot`. Keep the Chromium sandbox enabled and user namespaces available.
 
