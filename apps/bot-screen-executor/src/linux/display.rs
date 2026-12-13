@@ -199,7 +199,7 @@ impl Display {
     }
 
     pub fn rfb_socket(&self) -> std::path::PathBuf {
-        self.runtime.path().join("rfb.sock")
+        self.clients.runtime.path().join("rfb.sock")
     }
 
     pub fn alive(&mut self, mut client_exited: impl FnMut(u32)) -> bool {
