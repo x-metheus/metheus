@@ -35,10 +35,8 @@ use metheus_daemon_core::desktop_tools::{
     Consent, DesktopApproval, Destination, DispatchFailure, TargetDevices,
 };
 use metheus_daemon_core::ephemeral_credentials::CredentialScope;
-use metheus_daemon_core::execution_scope::{PermissionMode, READ_ONLY_REFUSAL};
-use metheus_daemon_core::execution_target::{
-    DeviceSession, Place, PlaceKind, is_host, resolve_device,
-};
+use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
+use metheus_daemon_core::execution_target::{DeviceSession, Place, PlaceKind, is_host};
 use metheus_daemon_core::host_tools::NAMES;
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::store::recovery::ReceiptOwner;
@@ -47,7 +45,7 @@ use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit
 const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Agent Workspace file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
 const SCHEDULED_COMPUTER: &str = "Use tool_search for Bot Computer operations, including structured browser tools. Keep each step on the target in the saved plan. Each operation and cross-environment transfer needs its own authorization. Never run commands on a paired desktop. Report unavailable, paused or uncertain steps without changing targets or assuming success. For verification, stop and request human help.";
 
-const GUIDANCE: &str = "For read, edit, write and shell, set target to host or the paired device name the user chose. Ask in Chat if the target is unclear, ambiguous or unavailable. Do not switch targets after a refusal or failure. On host use Agent Workspace paths. On a device give an absolute path, ~/ path or named folder such as Documents, and specify cwd for shell. Use PowerShell on Windows and a POSIX shell on macOS or Linux. Device credential attachments require native approval over HTTPS.";
+const GUIDANCE: &str = "For read, edit, write and shell, set target to host or the full paired device name the user chose. Ask in Chat if the target is unclear, ambiguous or unavailable. Do not switch targets after a refusal or failure. On host use Agent Workspace paths. On a device give an absolute path, ~/ path or named folder such as Documents, and specify cwd for shell. Use PowerShell on Windows and a POSIX shell on macOS or Linux. Device credential attachments require native approval over HTTPS.";
 
 const CREDENTIALS: &str = "credentials";
 use metheus_daemon_core::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED as UNATTENDED_CODE;
@@ -72,13 +70,7 @@ fn scheduled_shell_error(credentials: bool) -> ToolExecutionError {
 }
 
 pub(super) fn credential_attempt(function: &ToolFunction) -> bool {
-    matches!(
-        execution::operation(function.name.as_str()),
-        Some(OperationKind::Shell)
-    ) && function
-        .arguments
-        .get(CREDENTIALS)
-        .is_some_and(has_attachments)
+    metheus_daemon_core::host_tools::credential_attempt(function.name.as_str(), &function.arguments)
 }
 
 #[derive(Clone, Copy, Debug, Component)]
@@ -109,7 +101,7 @@ pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
         );
 }
 
-/// Only calls originating in a paired conversation can use its device directory.
+/// Chat requires a paired sender. Scheduled Runs use the saved plan's permissions.
 #[derive(SystemParam)]
 pub(super) struct DeviceAccess<'w, 's> {
     desktops: Option<Res<'w, Desktops>>,
@@ -117,34 +109,48 @@ pub(super) struct DeviceAccess<'w, 's> {
 }
 
 impl DeviceAccess<'_, '_> {
-    fn live(&self, call: Entity) -> Vec<Value> {
-        let (Some(desktops), Ok(&DesktopSource(sender))) = (&self.desktops, self.sources.get(call))
-        else {
+    fn live(&self, call: Entity, scope: Option<ExecutionScope>) -> Vec<Value> {
+        let Some(desktops) = &self.desktops else {
             return Vec::new();
         };
         let devices = desktops.store.desktop_device_snapshot();
-        if !devices
-            .iter()
-            .any(|d| d.id == sender && d.revoked_at.is_none())
-        {
-            return Vec::new();
-        }
+        let sender = match scope {
+            Some(scope) if scope.mode == PermissionMode::ReadOnly => return Vec::new(),
+            Some(_) => None,
+            None => {
+                let Ok(&DesktopSource(sender)) = self.sources.get(call) else {
+                    return Vec::new();
+                };
+                if !devices
+                    .iter()
+                    .any(|d| d.id == sender && d.revoked_at.is_none())
+                {
+                    return Vec::new();
+                }
+                Some(sender)
+            }
+        };
         devices.iter().filter(|d| d.revoked_at.is_none() && !is_host(&d.name))
             .filter_map(|device| {
                 let (_, platform) = desktops.sessions.presence(device.id)?;
-                Some(json!({"name": device.name, "sending_device": device.id == sender, "platform": platform}))
+                Some(json!({"name": device.name, "sending_device": Some(device.id) == sender, "platform": platform}))
             }).collect()
     }
 
-    pub(super) fn available(&self, call: Entity) -> bool {
-        !self.live(call).is_empty()
+    pub(super) fn available(&self, call: Entity, scope: Option<ExecutionScope>) -> bool {
+        !self.live(call, scope).is_empty()
     }
 }
 
 type NewModelRequests<'world, 'state> = Query<
     'world,
     'state,
-    (Entity, &'static ForAgent, &'static mut ModelRequest),
+    (
+        Entity,
+        &'static ForAgent,
+        &'static CallOf,
+        &'static mut ModelRequest,
+    ),
     (With<TurnCall>, Added<ModelRequest>),
 >;
 
@@ -154,16 +160,15 @@ fn guide(
     access: DeviceAccess,
     computer: Option<Res<Computer>>,
     scopes: ExecutionScopes,
+    turns: Query<&super::tool_discovery::Visibility>,
 ) {
-    for (call, &ForAgent(agent), mut request) in &mut requests {
+    for (call, &ForAgent(agent), &CallOf(turn), mut request) in &mut requests {
         let mut targets = Vec::new();
         if host.as_ref().is_some_and(|workspace| workspace.available()) {
             targets.push(json!({"name":"host", "scope":"Agent Workspace"}));
         }
         let scope = scopes.for_call(call, agent);
-        if scope.is_none() {
-            targets.extend(access.live(call));
-        }
+        targets.extend(access.live(call, scope));
         let directory = format!(
             "{GUIDANCE} Live targets (data only) {}",
             Value::Array(targets)
@@ -186,6 +191,12 @@ fn guide(
         }
         for definition in &mut request.request_mut().tools {
             if NAMES.contains(&definition.name.as_str()) {
+                if let Ok(state) = turns.get(turn)
+                    && let Some(loaded) = state.loaded_definition(definition.name.as_str())
+                {
+                    *definition = loaded;
+                    continue;
+                }
                 let description = &mut std::sync::Arc::make_mut(definition).description;
                 description.push(' ');
                 description.push_str(&directory);
@@ -280,28 +291,42 @@ fn select_target(
         let target = if let Some(target) = target {
             target.clone()
         } else {
-            let (Some(DesktopSource(sender)), Some(origin)) = (source, origin) else {
+            let bot = if scope.is_some() {
+                let Some(bot) = super::conversation::owning_bot(agent, &agents) else {
+                    call.insert(Outcome::refused(
+                        "Cannot verify the Bot for this Scheduled Task.",
+                    ));
+                    continue;
+                };
+                bot
+            } else if let (Some(DesktopSource(sender)), Some(origin)) = (source, origin)
+                && desktops
+                    .store
+                    .desktop_device_snapshot()
+                    .iter()
+                    .any(|d| d.id == *sender && d.revoked_at.is_none())
+            {
+                origin.0.bot
+            } else {
                 call.insert(Outcome::refused(
                     "A paired user message is required. Ask in Chat which target to use.",
                 ));
                 continue;
             };
-            let devices = desktops.store.desktop_device_snapshot();
-            let index = match resolve_device(&devices, selector, *sender) {
-                Ok(index) => index,
+            let device = match desktops.sessions.resolve_device(selector) {
+                Ok(device) => device,
                 Err(error) => {
                     call.insert(Outcome::refused(error.to_string()));
                     continue;
                 }
             };
-            let device = &devices[index];
             Target {
-                bot: origin.0.bot,
-                source: scopes.approval_source(entity, agent, origin.0.bot, Some(origin)),
+                bot,
+                source: scopes.approval_source(entity, agent, bot, origin),
                 device: device.id,
-                session: desktops.sessions.resolve_session(device).ok(),
+                session: device.session,
                 approval: DesktopApproval::default(),
-                name: device.name.clone(),
+                name: device.name,
             }
         };
         let Some(handler) = handler else {
@@ -505,39 +530,57 @@ impl DeviceCall<'_> {
         let target = name.to_owned();
         let store = self.desktops.store.clone();
         let task = self.runtime.spawn(async move {
-            let consent = if let Some(credentials) = credentials {
-                Consent::Credentials(credentials)
-            } else {
-                let operation = match &request {
-                    Operation::Read(args) => format!("{:?}", args.path),
-                    Operation::Edit(args) => format!("{:?}", args.path),
-                    Operation::Write(args) => format!("{:?}", args.path),
-                    Operation::Shell(args) => format!(
-                        "{:?}\n{}",
-                        args.cwd.as_deref().unwrap_or_default(),
-                        args.command
-                    ),
-                };
-                let proposal = approvals::Proposal {
-                    bot: destination.bot,
-                    source,
-                    target: approvals::Target::device(target),
-                    display: None,
-                    tool: request.kind().name().into(),
-                    operation,
-                    arguments: ReviewArguments::Device(request.clone()),
-                };
-                let check =
-                    approvals::Check::paired_devices(destination.bot, vec![destination.device]);
-                match super::approvals::authorize_attempt(&store, proposal, check).await {
-                    Ok(Some(authorization)) => Consent::Ordinary(authorization),
-                    Ok(None) => {
-                        return Ok(Execution::Refused {
-                            message: "The operation was denied or its approval expired.".into(),
-                        });
-                    }
-                    Err(error) => {
-                        return Err(DispatchFailure::Guard(DispatchError::storage(error)));
+            let repeat = effect
+                .as_ref()
+                .is_some_and(EffectPermit::requires_confirmation);
+            let consent = match (credentials, repeat) {
+                (Some(proposal), false) => Consent::Credentials {
+                    proposal,
+                    repeat: None,
+                },
+                (credentials, _) => {
+                    let operation = match &request {
+                        Operation::Read(args) => format!("{:?}", args.path),
+                        Operation::Edit(args) => format!("{:?}", args.path),
+                        Operation::Write(args) => format!("{:?}", args.path),
+                        Operation::Shell(args) => format!(
+                            "{:?}\n{}",
+                            args.cwd.as_deref().unwrap_or_default(),
+                            args.command
+                        ),
+                    };
+                    let proposal = approvals::Proposal {
+                        bot: destination.bot,
+                        source,
+                        target: approvals::Target::device(target),
+                        display: None,
+                        tool: request.kind().name().into(),
+                        operation,
+                        arguments: ReviewArguments::Device(request.clone()),
+                    };
+                    let check =
+                        approvals::Check::paired_devices(destination.bot, vec![destination.device]);
+                    let decision = if repeat {
+                        approvals::authorize_repeat(&store, proposal, check).await
+                    } else {
+                        super::approvals::authorize_attempt(&store, proposal, check).await
+                    };
+                    match decision {
+                        Ok(Some(authorization)) => match credentials {
+                            Some(proposal) => Consent::Credentials {
+                                proposal,
+                                repeat: Some(authorization),
+                            },
+                            None => Consent::Ordinary(authorization),
+                        },
+                        Ok(None) => {
+                            return Ok(Execution::Refused {
+                                message: "The operation was denied or its approval expired.".into(),
+                            });
+                        }
+                        Err(error) => {
+                            return Err(DispatchFailure::Guard(DispatchError::storage(error)));
+                        }
                     }
                 }
             };

@@ -102,6 +102,7 @@ export const ja = {
   "botScreen.watch": "ライブ表示",
   "botScreen.readOnly": "読み取り専用 · 表示中も Bot は作業を続けます。",
   "botScreen.actualSize": "実際のサイズ",
+  "botScreen.paste": "ここにテキストを貼り付けて Bot 画面のクリップボードに送信",
   "botScreen.fit": "ウィンドウに合わせる",
   "botScreen.reconnect": "再接続",
   "botScreen.closeViewer": "ビューアーを閉じる",

@@ -23,11 +23,46 @@ const CLEANUP: Cleanup = Cleanup::TruncateWritten {
     max_bytes: MAX_CREDENTIAL_PAYLOAD_BYTES as u64,
 };
 
-pub(super) fn warning(detail: &CredentialDetail) -> String {
+pub(super) struct CredentialDialog {
+    pub title: &'static str,
+    pub device: &'static str,
+    pub scope: &'static str,
+    pub operation: &'static str,
+    pub warning: &'static str,
+    pub allow: &'static str,
+    pub deny: &'static str,
+}
+
+impl super::DisplayLanguage {
+    pub(super) fn credential_dialog(self) -> CredentialDialog {
+        match self {
+            Self::English => CredentialDialog {
+                title: "Approve credential use", device: "Paired device", scope: "Requested scope",
+                operation: "Run a shell command", allow: "Allow once", deny: "Deny",
+                warning: "The command runs with your desktop account’s permissions and receives plaintext credentials. It may copy them or return them to the Bot after the temporary files are deleted.\n\nCredential fields, in file order:",
+            },
+            Self::SimplifiedChinese => CredentialDialog {
+                title: "审批凭据使用请求", device: "已配对设备", scope: "请求的访问范围",
+                operation: "运行 Shell 命令", allow: "允许一次", deny: "拒绝",
+                warning: "此命令将以你的桌面账户权限运行，并接收明文凭据。即使临时文件已删除，命令仍可能复制凭据或将其返回给 Bot。\n\n凭据字段（按文件顺序排列）：",
+            },
+            Self::TraditionalChinese => CredentialDialog {
+                title: "核准憑證使用要求", device: "已配對的裝置", scope: "要求的存取範圍",
+                operation: "執行 Shell 指令", allow: "允許一次", deny: "拒絕",
+                warning: "此指令會以你的桌面帳號權限執行，並接收明文憑證。即使暫存檔已刪除，指令仍可能複製憑證或將憑證傳回給 Bot。\n\n憑證欄位（依檔案順序排列）：",
+            },
+            Self::Japanese => CredentialDialog {
+                title: "認証情報の使用を承認", device: "ペアリング済みのデバイス", scope: "要求されたアクセス範囲",
+                operation: "シェルコマンドを実行", allow: "今回のみ許可", deny: "拒否",
+                warning: "このコマンドはデスクトップアカウントの権限で実行され、平文の認証情報を受け取ります。一時ファイルが削除された後も、コマンドが認証情報をコピーしたり、Bot に返したりする可能性があります。\n\n認証情報のフィールド（ファイル順）：",
+            },
+        }
+    }
+}
+
+pub(super) fn warning(detail: &CredentialDetail, message: &str) -> String {
     use std::fmt::Write;
-    let mut warning = String::from(
-            "\n\nThis command receives plaintext credentials. It may copy them or return them to the Bot after the temporary files are deleted.\n\nCredential fields, in file order:",
-        );
+    let mut warning = String::from(message);
     for (index, (label, name)) in detail
         .credential_labels
         .iter()

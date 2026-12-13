@@ -24,7 +24,8 @@ pub enum Operation {
 }
 
 /// The operation without its arguments, for permissions and discovery.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum OperationKind {
     /// Read a file.
     Read,

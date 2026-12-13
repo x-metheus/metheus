@@ -65,7 +65,6 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
                         pending_consent: None,
                         effect,
                         reservation: None,
-                        confirmation: None,
                     },
                 )]),
             },
@@ -91,7 +90,7 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
             .unwrap();
         let authorize = tokio::spawn({
             let desktops = desktops.clone();
-            async move { desktops.authorize(device, session, id, false, None).await }
+            async move { desktops.authorize(device, session, id, false).await }
         });
         tokio::time::timeout(Duration::from_secs(5), waiting)
             .await

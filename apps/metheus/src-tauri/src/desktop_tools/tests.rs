@@ -1,7 +1,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
 use metheus_daemon_instance::DaemonHome;
-use metheus_protocol::target_device::{Approval, ContentItem};
+use metheus_protocol::target_device::{ContentItem, CredentialDetail};
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -46,47 +46,25 @@ async fn retired_dialog_does_not_hold_the_replacement_approval_gate() {
 }
 
 #[test]
-fn native_repeat_request_and_display_language_decode_the_unknown_outcome_warning() {
-    let id = Uuid::new_v4();
-    let confirmation = Uuid::new_v4();
-    let request: Call = serde_json::from_value(serde_json::json!({
-        "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
-    }))
-    .unwrap();
-    assert!(matches!(request.approval, Approval::Ordinary));
-    let request: Call = serde_json::from_value(serde_json::json!({
-        "id": id, "name":"write", "arguments":{"path":"Documents/draft.txt","content":"fixture"},
-        "outcomeUnknown":true, "confirmation":confirmation,
-    }))
-    .unwrap();
-    assert!(matches!(request.approval, Approval::OutcomeUnknown { .. }));
-    assert_eq!(request.approval.confirmation(), Some(confirmation));
-    for invalid in [
-        serde_json::json!({"outcomeUnknown":true}),
-        serde_json::json!({"confirmation":confirmation}),
-        serde_json::json!({"outcomeUnknown":false, "confirmation":confirmation}),
-    ] {
-        let mut request = serde_json::json!({"id": id, "name":"write", "arguments":{}});
-        request
-            .as_object_mut()
-            .unwrap()
-            .extend(invalid.as_object().unwrap().clone());
-        assert!(serde_json::from_value::<Request>(request).is_err());
-    }
-    for (locale, warning) in [
-        ("en", "The previous attempt may already have taken effect."),
-        ("zh-Hans", "上一次尝试可能已经生效。"),
-        ("zh-Hant", "上一次嘗試可能已經生效。"),
-        (
-            "ja",
-            "前回の試行ですでに変更が反映されている可能性があります。",
-        ),
+fn credential_dialog_uses_the_selected_language_and_preserves_field_names() {
+    let detail = CredentialDetail {
+        credential_labels: vec!["My account".into()],
+        field_names: vec!["apiKey".into()],
+        plaintext_command_access: true,
+    };
+    for (locale, allow, plaintext) in [
+        ("en", "Allow once", "plaintext credentials"),
+        ("zh-Hans", "允许一次", "明文凭据"),
+        ("zh-Hant", "允許一次", "明文憑證"),
+        ("ja", "今回のみ許可", "平文の認証情報"),
     ] {
         let language: DisplayLanguage = serde_json::from_value(serde_json::json!(locale)).unwrap();
-        assert!(
-            language.outcome_unknown_warning().starts_with(warning),
-            "{locale}"
-        );
+        let labels = language.credential_dialog();
+        assert_eq!(labels.allow, allow);
+        assert_ne!(labels.deny, allow);
+        let warning = credentials::warning(&detail, labels.warning);
+        assert!(warning.contains(plaintext), "{locale}");
+        assert!(warning.contains(r#"METHEUS_CREDENTIAL_FILE_1: "My account" / "apiKey""#));
     }
 }
 
@@ -271,13 +249,13 @@ async fn local_submissions_never_send_a_bearer_to_a_replacement_with_the_wrong_i
         peer.connection.native_credential = Some("inert-native-fixture".into());
 
         assert!(peer
-            .authorize_credentials(&fixture.local, Uuid::new_v4(), 1, None)
+            .authorize_credentials(&fixture.local, Uuid::new_v4(), 1)
             .await
             .is_none());
         let id = Uuid::new_v4();
         let ((approved, submitted), ()) = tokio::join!(
             async {
-                let approved = peer.authorize(&fixture.local, id, None).await;
+                let approved = peer.authorize(&fixture.local, id).await;
                 let submitted = peer.submit(&fixture.local, id, &Execution::Denied {}).await;
                 peer.disconnect(&fixture.local).await;
                 (approved, submitted)
@@ -344,7 +322,7 @@ async fn authentic_local_channel_reports_approved_work_when_disabled_after_recon
                     let (approved, finished) = completion.take().unwrap();
                     let (peer, fixture) = (peer.clone(), fixture.clone());
                     async move {
-                        assert!(peer.authorize(&fixture.local, request.id, request.approval.confirmation()).await);
+                        assert!(peer.authorize(&fixture.local, request.id).await);
                         approved.send(()).unwrap();
                         finished.await.unwrap();
                         peer.submit(
@@ -470,7 +448,9 @@ async fn manual_and_link_pairing_do_not_send_the_code_to_a_listener_with_the_wro
         ))
         .unwrap();
         let (paired, ()) = tokio::join!(
-            fixture.local.exchange_pairing_link(link),
+            fixture
+                .local
+                .exchange_pairing_link(link, Some(&fixture.connection)),
             report_health(&listener, Uuid::nil()),
         );
         assert!(paired.is_err());
@@ -520,7 +500,7 @@ async fn remote_http_link_reopens_a_container_channel_without_local_identity_or_
             "metheus://pair?service=http://{address}&code=fixture-code"
         ))
         .unwrap();
-        let (paired, ()) = tokio::join!(desktop.local.exchange_pairing_link(link), async {
+        let (paired, ()) = tokio::join!(desktop.local.exchange_pairing_link(link, Some(&desktop.connection)), async {
             report_health(&listener, fixture.instance_id).await;
             let mut socket = BufReader::new(listener.accept().await.unwrap().0);
             let (line, bearer, _) = request(&mut socket).await.unwrap();

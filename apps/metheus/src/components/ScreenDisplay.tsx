@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef } from "react";
 import type RFB from "@novnc/novnc";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { agentDaemon } from "../lib/agentDaemon.ts";
 import type { ConnectionScope, ScreenGrant } from "../lib/generated/bindings.ts";
@@ -57,15 +58,18 @@ export function ScreenDisplay({ botId, scope, grant, actual, ready, connected, d
   }, [botId, scope, grant]);
   useEffect(() => { if (viewer.current) viewer.current.scaleViewport = !actual; }, [actual]);
   useEffect(() => { if (viewer.current) viewer.current.viewOnly = !grant || !ready; }, [grant, ready]);
-  return <div className="relative size-full">
-    <div ref={target} className="size-full" role={grant ? "application" : "img"} aria-label={translate(locale, "botScreen.title")}
+  const pasteLabel = translate(locale, "botScreen.paste");
+  return <div className="relative flex size-full flex-col gap-2">
+    <div ref={target} className="min-h-0 flex-1" role={grant ? "application" : "img"} aria-label={translate(locale, "botScreen.title")} />
+    {/* noVNC captures keyboard shortcuts on the canvas. Keep local paste outside it. */}
+    {grant && ready && <Input aria-label={pasteLabel} placeholder={pasteLabel} value="" onChange={() => {}}
       onPaste={event => {
-        if (!grant || !ready) return;
+        event.preventDefault();
         const text = event.clipboardData.getData("text/plain");
         if (!text) return;
-        event.preventDefault();
         viewer.current?.clipboardPasteFrom(text);
-      }} />
+        viewer.current?.focus();
+      }} />}
     {!ready && <div role="status" className="absolute inset-0 flex items-center justify-center gap-2 bg-muted">
       <Spinner aria-hidden />{translate(locale, "botScreen.checking")}
     </div>}

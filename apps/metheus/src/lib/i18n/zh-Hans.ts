@@ -102,6 +102,7 @@ export const zhHans = {
   "botScreen.watch": "实时查看",
   "botScreen.readOnly": "只读 · 查看时 Bot 会继续工作。",
   "botScreen.actualSize": "实际大小",
+  "botScreen.paste": "在此粘贴文本，发送到 Bot 屏幕的剪贴板",
   "botScreen.fit": "适应窗口",
   "botScreen.reconnect": "重新连接",
   "botScreen.closeViewer": "关闭查看器",

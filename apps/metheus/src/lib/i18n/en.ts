@@ -100,6 +100,7 @@ export const en = {
   "botScreen.watch": "Watch live",
   "botScreen.readOnly": "Read-only · Watching leaves the Bot running.",
   "botScreen.actualSize": "Actual size",
+  "botScreen.paste": "Paste text here to send to the Bot Screen clipboard",
   "botScreen.fit": "Fit to window",
   "botScreen.reconnect": "Reconnect",
   "botScreen.closeViewer": "Close viewer",
