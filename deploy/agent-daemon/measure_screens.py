@@ -298,13 +298,16 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
         # ticket cannot withdraw a new request for the same Bot and revision.
         queued = {'botComputer': 'available', 'screen': 'queued'}
         ticket = extra.open('queued')
-        assert extra.capabilities() == queued
-        extra.request(extra.path + 'cancel', 'POST', 204, ticket)
+        assert clients[0].request(f'/bots/{extra.bot}/capabilities') == queued
+        clients[0].request(extra.path + 'cancel', 'POST', 409, ticket)
+        recovered = extra.capabilities()
+        assert recovered == dict(queued, queue=ticket), recovered
+        extra.request(extra.path + 'cancel', 'POST', 204, recovered['queue'])
         assert extra.capabilities() == {'botComputer': 'available', 'screen': 'idle'}
         replacement = extra.open('queued')
         assert replacement['request'] != ticket['request']
         extra.request(extra.path + 'cancel', 'POST', 409, ticket)
-        assert extra.capabilities() == queued
+        assert extra.capabilities() == dict(queued, queue=replacement)
 
         def type_text(c):
             if step == 1:
@@ -325,7 +328,7 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
         paused = {c: streams[c].expect('paused') for c in clients}
         with measure('waiting for handback', sample):
             time.sleep(seconds)
-        assert extra.capabilities() == queued
+        assert extra.capabilities() == dict(queued, queue=replacement)
         first, *others = clients
         with measure('reclaim and admit', sample):
             first.change(paused[first], 'handback')
@@ -334,6 +337,7 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
             while (state := extra.capabilities()).get('screen') != 'active':
                 assert state.get('screen') == 'queued' and time.monotonic() < deadline, state
                 time.sleep(0.05)
+            assert state == {'botComputer': 'available', 'screen': 'active'}, state
             assert first.capabilities()['screen'] == 'idle'
             # A thumbnail verifies delivery without introducing another lease
             # whose asynchronous disconnect could change eviction order.
