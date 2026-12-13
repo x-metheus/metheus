@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "graphical/takeover.rs"]
+mod takeover;
+
 use std::{
     fs,
     io::{BufRead, BufReader, Write},

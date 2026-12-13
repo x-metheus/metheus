@@ -76,6 +76,10 @@ jobs:
               rustup component add clippy rustfmt
               runuser -u runner -- cargo test --locked -p metheus-bot-screen-executor chromium:: -- --test-threads=1
             '
+      - name: Verify durable Takeover through the daemon and real executor
+        env:
+          TEST_BOT_SCREEN_EXECUTOR: ${{ github.workspace }}/target/debug/metheus-bot-screen-executor
+        run: cargo test --locked -p metheus-daemon-core --features test-util --test takeover -- --ignored
   agent-daemon:
     runs-on: ubuntu-24.04
     steps:

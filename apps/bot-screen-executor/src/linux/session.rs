@@ -1,8 +1,9 @@
-use super::{browser::Browser, display::Display};
+use super::{browser::Browser, control::Control, display::Display};
 use metheus_bot_screen_protocol::{LeaseKind, Observation, Operation, Request, ScreenState, State};
 use std::{
     collections::HashMap,
     io::{self, Write},
+    sync::{Arc, atomic::AtomicBool, mpsc},
     time::Instant,
 };
 use uuid::Uuid;
@@ -18,6 +19,9 @@ pub(super) enum Desktop {
 pub(super) struct Session {
     pub revision: Uuid,
     pub browser: Option<Browser>,
+    pub control: Control,
+    pub worker: Option<mpsc::Sender<super::worker::Job>>,
+    pub cancelled: Arc<AtomicBool>,
     pub desktop: Desktop,
     pub leases: HashMap<Uuid, Request>,
     pub last_used: Instant,
@@ -28,6 +32,9 @@ impl Default for Session {
         Self {
             revision: Uuid::new_v4(),
             browser: None,
+            control: Control::Running,
+            worker: None,
+            cancelled: Arc::default(),
             desktop: Desktop::Idle,
             leases: HashMap::new(),
             last_used: Instant::now(),
@@ -44,8 +51,21 @@ impl Session {
         }
     }
 
+    pub fn display_alive(&mut self) -> bool {
+        let Desktop::Active(display) = &mut self.desktop else {
+            return false;
+        };
+        display.alive(|pid| {
+            // A closed browser ends only its page handles. Keep the desktop,
+            // revision, leases and any Takeover until explicit Handback.
+            if self.browser.as_ref().is_some_and(|b| b.exited(pid)) {
+                self.browser = None;
+            }
+        })
+    }
+
     pub fn pinned(&self) -> bool {
-        !self.leases.is_empty()
+        self.control != Control::Running || !self.leases.is_empty()
     }
 
     pub fn observation(&self) -> Observation {
