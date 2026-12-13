@@ -12,6 +12,8 @@ fn health_and_protocol_version_contracts_stay_frozen() {
         assert!(PROTOCOL_VERSION >= MIN_DAEMON_PROTOCOL_VERSION);
     }
     assert!(!accepts_daemon(11), "v11 still exposes queued operations");
+    assert!(!accepts_daemon(12), "v12 only supports JPEG watch streams");
+    const { assert!(MIN_CLIENT_PROTOCOL_VERSION > 12) };
     assert!(accepts_daemon(PROTOCOL_VERSION));
     assert!(!accepts_daemon(MIN_DAEMON_PROTOCOL_VERSION - 1));
     assert_eq!(SERVICE, "metheus-agent-daemon");

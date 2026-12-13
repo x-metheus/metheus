@@ -1,15 +1,11 @@
 //! Viewer and help leases share the inherited channel. Dropping the retain
 //! call releases the lease, including when cancellation races its first reply.
 
-use futures::{Stream, stream};
 use metheus_bot_screen_protocol::{LeaseKind, Operation, State};
-use serde_json::json;
-use std::time::Duration;
-use tokio::time::{Instant, sleep_until};
+use tokio::io::{AsyncRead, AsyncWrite};
 use uuid::Uuid;
 
-use super::{BotComputer, ScreenState, executor::Call, jpeg_dimensions};
-use crate::stream_event::StreamEvent;
+use super::{BotComputer, executor::Call};
 
 impl BotComputer {
     pub(super) async fn retain_help(
@@ -17,9 +13,7 @@ impl BotComputer {
         bot: Uuid,
         revision: Uuid,
     ) -> Option<impl Future<Output = ()> + use<>> {
-        let mut lease = self
-            .retain(bot, revision, Uuid::new_v4(), LeaseKind::Help)
-            .await?;
+        let (mut lease, _) = self.retain(bot, revision, LeaseKind::Help).await?;
         Some(async move { lease.lost().await })
     }
 
@@ -27,15 +21,14 @@ impl BotComputer {
         &self,
         bot: Uuid,
         revision: Uuid,
-        lease: Uuid,
         kind: LeaseKind,
-    ) -> Option<Call> {
+    ) -> Option<(Call, Option<std::path::PathBuf>)> {
         let operation = Operation::Retain {
             revision,
-            lease,
+            lease: Uuid::new_v4(),
             kind,
         };
-        let (State::Available { .. }, call) = self
+        let (State::Available { observation, .. }, call) = self
             .controls
             .as_ref()?
             .client
@@ -45,83 +38,45 @@ impl BotComputer {
         else {
             return None;
         };
-        Some(call)
+        Some((call, observation.rfb_socket))
     }
 
-    /// Watch only an already open screen. Pull on demand without queueing frames.
-    pub fn watch_screen(&self, bot: Uuid) -> impl Stream<Item = StreamEvent> + use<> {
-        let computer = self.clone();
-        let control = self.automation_revision(bot);
-        stream::unfold(None, move |viewer| {
-            let computer = computer.clone();
-            async move {
-                computer
-                    .while_running(bot, control?, async {
-                        let mut viewer = match viewer {
-                            Some(viewer) => viewer,
-                            None => {
-                                let (revision, Some(ScreenState::Active)) =
-                                    computer.screen_state(bot).await.ok()?
-                                else {
-                                    return None;
-                                };
-                                let lease = Uuid::new_v4();
-                                let retain = computer
-                                    .retain(bot, revision, lease, LeaseKind::Viewer)
-                                    .await?;
-                                Viewer {
-                                    revision,
-                                    lease,
-                                    retain,
-                                    due: Instant::now(),
-                                    previous: None,
-                                }
-                            }
-                        };
-                        let frame = viewer.next(&computer, bot).await?;
-                        Some((frame, Some(viewer)))
-                    })
-                    .await
-                    .flatten()
-            }
-        })
+    /// Watch only an already open screen, for the lifetime of this automation grant.
+    pub async fn watch_screen(&self, bot: Uuid, client: impl AsyncRead + AsyncWrite + Unpin) {
+        #[cfg(unix)]
+        if let Some(control) = self.automation_revision(bot) {
+            self.while_running(bot, control, self.view(bot, client))
+                .await;
+        }
+        #[cfg(not(unix))]
+        let _ = (bot, client); // The graphical executor requires a Unix socket.
     }
-}
 
-struct Viewer {
-    revision: Uuid,
-    lease: Uuid,
-    retain: Call,
-    due: Instant,
-    previous: Option<String>,
-}
-
-impl Viewer {
-    async fn next(&mut self, computer: &BotComputer, bot: Uuid) -> Option<StreamEvent> {
-        let frame = Operation::Frame {
-            revision: self.revision,
-            lease: self.lease,
+    #[cfg(unix)]
+    async fn view(&self, bot: Uuid, mut client: impl AsyncRead + AsyncWrite + Unpin) -> Option<()> {
+        use tokio::io::AsyncReadExt;
+        let acquire = async {
+            let (revision, Some(super::ScreenState::Active)) = self.screen_state(bot).await.ok()?
+            else {
+                return None;
+            };
+            let (lease, path) = self.retain(bot, revision, LeaseKind::Viewer).await?;
+            let display = tokio::net::UnixStream::connect(path?).await.ok()?;
+            Some((lease, display))
         };
-        let reply = tokio::select! {
-            biased;
-            _ = self.retain.lost() => return None,
-            reply = async {
-                sleep_until(self.due).await;
-                self.due = Instant::now()+Duration::from_millis(250);
-                computer.exchange(bot,frame).await
-            } => reply?,
+        // RFB is server-first. EOF or unsolicited bytes while waiting for the
+        // executor cancel even a retain which hasn't been acknowledged yet.
+        let (mut lease, mut display) = tokio::select! {
+            _ = client.read_u8() => return None,
+            result = acquire => result?,
         };
-        let State::Available { observation, .. } = reply else {
-            return None;
-        };
-        let jpeg = observation.jpeg?;
-        if self.previous.as_ref() == Some(&jpeg) {
-            return Some(StreamEvent::json("unchanged", json!({})));
+        let (reader, mut writer) = tokio::io::split(client);
+        let (mut updates, requests) = display.split();
+        tokio::select! {
+            _ = lease.lost() => (),
+            _ = tokio::io::copy(&mut updates, &mut writer) => (),
+            _ = super::rfb::watch(reader, requests) => (),
         }
-        if jpeg_dimensions(&jpeg) != Some((1280, 800)) {
-            return None;
-        }
-        self.previous = Some(jpeg);
-        Some(StreamEvent::json("frame", json!({"jpeg":self.previous})))
+        Some(())
     }
 }

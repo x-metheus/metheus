@@ -5,6 +5,8 @@ pub mod approval;
 pub mod browser;
 mod control;
 mod executor;
+#[cfg(unix)]
+mod rfb;
 mod viewer;
 pub use control::{Action, ControlError, ControlFeed, ScreenControl};
 pub use executor::{Executor, ExecutorSettings};

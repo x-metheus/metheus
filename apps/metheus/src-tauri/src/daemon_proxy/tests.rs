@@ -1421,33 +1421,111 @@ fn conversation_stream_resumes_and_waits_for_the_webview_before_delivering_each_
     server.join().expect("finish HTTP fixture");
 }
 
+fn watch_screen(
+    window: &WebviewWindow<MockRuntime>,
+    origin: &str,
+) -> (Value, thread::JoinHandle<Result<Value, Value>>) {
+    let handle = json!({"expectedOrigin":origin, "connectionGeneration":"0", "cancellationId":uuid::Uuid::new_v4()});
+    invoke_window(window, "register_daemon_request", json!({"handle":handle})).unwrap();
+    let args = json!({"handle":handle, "bot":uuid::Uuid::from_u128(1), "frames":"__CHANNEL__:42"});
+    let target = window.clone();
+    let stream = thread::spawn(move || invoke_window(&target, "watch_bot_screen", args));
+    (handle, stream)
+}
+
 #[test]
-fn live_view_uses_the_paired_stream_without_replay() {
+fn live_view_rejects_a_jpeg_only_daemon_before_sending_credentials() {
     let fixture = LocalFixture::new();
-    let (_app, window, frames) = fixture.streaming_app();
-    let server = fixture.serve_request("GET /bots/abc/computer/watch HTTP/1.1", |request| {
-        assert_eq!(request.headers["accept"], "text/event-stream");
-        assert!(!request.headers.contains_key("last-event-id"));
-        write!(request.wire, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\nevent: frame\ndata: {{}}\n\n").unwrap();
-    });
-    let (handle, stream) = subscribe(&window, &fixture.origin, "/bots/abc/computer/watch", None);
-    for sequence in 0..=1 {
-        let frame = frames
-            .recv_timeout(Duration::from_secs(2))
-            .expect("live frame");
-        assert_eq!(frame["connectionGeneration"], "0");
-        if sequence == 1 {
-            assert_eq!(frame["payload"]["event"], "frame");
+    let (_app, window) = fixture.app();
+    let (_, stream) = watch_screen(&window, &fixture.origin);
+    let mut health = accept_request(&fixture.listener);
+    assert_eq!(health.request, "GET /health HTTP/1.1");
+    assert!(!health.headers.contains_key("authorization"));
+    let body = json!({"service": SERVICE, "instanceId": fixture.id, "protocolVersion":12});
+    write_response(&mut health.wire, "200 OK", &body.to_string());
+    assert_eq!(
+        stream.join().unwrap().unwrap_err()["code"],
+        "protocol_version_mismatch"
+    );
+    fixture.listener.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(fixture.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+}
+
+#[test]
+fn live_view_uses_bounded_binary_delivery_and_cancels_idle_or_blocked_reads() {
+    for idle in [false, true] {
+        let fixture = LocalFixture::new();
+        let (tx, frames) = mpsc::channel();
+        let builder = mock_builder().channel_interceptor(move |_, _, _, body| {
+            let tauri::ipc::InvokeResponseBody::Raw(bytes) = body else {
+                panic!("expected binary IPC")
+            };
+            tx.send(bytes.clone()).unwrap();
+            true
+        });
+        let (_app, window) = fixture.app_with(builder);
+        let (sent, ready) = mpsc::channel();
+        let server = fixture.serve_request("GET /bots/00000000-0000-0000-0000-000000000001/computer/watch HTTP/1.1", move |request| {
+            assert_eq!(request.headers["upgrade"], "rfb");
+            assert!(request.headers["connection"].eq_ignore_ascii_case("upgrade"));
+            write!(request.wire, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: rfb\r\n\r\nRFB 003.008\n").unwrap();
+            let mut version = [0; 12];
+            request.wire.read_exact(&mut version).unwrap();
+            assert_eq!(&version, b"RFB 003.008\n");
+            if !idle { request.wire.write_all(&[255, 0, 128]).unwrap(); }
+            sent.send(()).unwrap();
+            assert_eq!(request.wire.read(&mut [0]).unwrap(), 0);
+        });
+        let (handle, stream) = watch_screen(&window, &fixture.origin);
+        let wait = Duration::from_secs(3);
+        assert_eq!(frames.recv_timeout(wait).unwrap(), b"RFB 003.008\n");
+        let oversized = invoke_window(
+            &window,
+            "write_bot_screen",
+            json!({"handle":handle, "bytes":vec![0u8; 65537]}),
+        )
+        .unwrap_err();
+        assert_eq!(oversized["code"], "shell_daemon_request_denied");
+        invoke_window(
+            &window,
+            "write_bot_screen",
+            json!({"handle":handle,"bytes":b"RFB 003.008\n"}),
+        )
+        .unwrap();
+        ready.recv_timeout(wait).unwrap();
+        if !idle {
+            invoke_window(
+                &window,
+                "acknowledge_daemon_stream",
+                json!({"handle":handle,"sequence":1}),
+            )
+            .unwrap();
+            assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
         }
         invoke_window(
             &window,
             "acknowledge_daemon_stream",
-            json!({"handle":handle,"sequence":sequence}),
+            json!({"handle":handle,"sequence":0}),
         )
-        .expect("acknowledge frame");
+        .unwrap();
+        if !idle {
+            assert_eq!(frames.recv_timeout(wait).unwrap(), [255, 0, 128]);
+        }
+        invoke_window(&window, "cancel_daemon_request", json!({"handle":handle})).unwrap();
+        assert_eq!(
+            stream.join().unwrap().unwrap_err()["code"],
+            "shell_daemon_request_cancelled"
+        );
+        assert!(invoke_window(
+            &window,
+            "write_bot_screen",
+            json!({"handle":handle, "bytes":[1]})
+        )
+        .is_err());
+        server.join().unwrap();
     }
-    assert_eq!(stream.join().unwrap().unwrap()["status"], 200);
-    server.join().unwrap();
 }
 
 #[test]
@@ -1459,7 +1537,7 @@ fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
         ("/bots", None, "path"),
         ("/bots/%2e%2e/events", None, "path"),
         ("/bots/abc/events?next=1", None, "path"),
-        ("/bots/abc/computer/watch", Some("1"), "lastEventId"),
+        ("/bots/abc/computer/watch", None, "path"),
         ("/bots/abc/computer/controller", Some("1"), "lastEventId"),
         ("/bots/abc/computer/controller?input=1", None, "path"),
         ("/bots/abc/computer/watch?input=1", None, "path"),
@@ -1800,6 +1878,8 @@ fn mock_window_with(
                 attachments::preview_daemon_attachment,
                 attachments::download_daemon_attachment,
                 sse::stream_daemon_events,
+                screen::watch_bot_screen,
+                screen::write_bot_screen,
                 sse::acknowledge_daemon_stream,
                 probe_daemon_protocol,
                 register_daemon_request,

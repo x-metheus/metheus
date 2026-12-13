@@ -198,6 +198,10 @@ impl Display {
         })
     }
 
+    pub fn rfb_socket(&self) -> std::path::PathBuf {
+        self.runtime.path().join("rfb.sock")
+    }
+
     pub fn alive(&mut self, mut client_exited: impl FnMut(u32)) -> bool {
         // Reap adopted descendants as they exit. Only this group belongs to us.
         let group = Pid::from_raw(-self.clients.group.0.as_raw());

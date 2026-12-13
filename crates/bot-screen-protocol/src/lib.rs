@@ -139,6 +139,9 @@ pub struct Observation {
     pub screen: Option<ScreenState>,
     pub screenshots: bool,
     pub browser_actions: bool,
+    /// Private Xvnc endpoint. Only a retained viewer may receive it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rfb_socket: Option<std::path::PathBuf>,
     pub jpeg: Option<String>,
     pub screenshot: Option<String>,
     pub windows: Option<Vec<String>>,
@@ -157,6 +160,7 @@ impl Observation {
     fn matches(&self, bot: Uuid, operation: &Operation) -> bool {
         let active = self.screen == Some(ScreenState::Active);
         let payloads = [
+            self.rfb_socket.is_some(),
             self.web.is_some(),
             self.jpeg.is_some(),
             self.screenshot.is_some(),
@@ -176,7 +180,22 @@ impl Observation {
                         .is_some_and(|web| web.matches(bot, action))
             }
             Operation::Probe {} | Operation::Resume { .. } => payloads == 0,
-            Operation::Open { .. } | Operation::Retain { .. } => active && payloads == 0,
+            Operation::Retain {
+                kind: LeaseKind::Viewer,
+                ..
+            } => {
+                active
+                    && payloads == 1
+                    && self.rfb_socket.as_ref().is_some_and(|path| {
+                        path.is_absolute()
+                            && path.file_name().is_some_and(|name| name == "rfb.sock")
+                    })
+            }
+            Operation::Open { .. }
+            | Operation::Retain {
+                kind: LeaseKind::Help,
+                ..
+            } => active && payloads == 0,
             Operation::Close { .. } => self.screen == Some(ScreenState::Idle) && payloads == 0,
             Operation::Windows { .. } => {
                 payloads == 1

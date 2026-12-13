@@ -26,6 +26,7 @@ use crate::http::{read_bounded_into, remote_client, ReadBoundedError};
 use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
+pub(super) mod screen;
 pub(super) mod sse;
 
 const MAX_PROBLEM_BYTES: usize = 64 * 1024;
@@ -70,6 +71,7 @@ struct CancellableRequest {
     token: CancellationToken,
     started: bool,
     pending_frame: Option<(u32, oneshot::Sender<()>)>,
+    screen_writer: Option<tokio::sync::mpsc::Sender<screen::Write>>,
 }
 
 struct ActiveCancellation<'a> {
@@ -162,6 +164,7 @@ impl Proxy {
                     token: self.retired.child_token(),
                     started: false,
                     pending_frame: None,
+                    screen_writer: None,
                 });
                 Ok(())
             }
@@ -203,6 +206,29 @@ impl Proxy {
             .as_ref()
             .map_or(&self.retired, |request| &request.token);
         self.run_until_cancelled(scope, token, operation).await
+    }
+
+    /// Channel::send queues work in Tauri. Allow a single unacknowledged
+    /// delivery per stream. Proxy::run cancels the wait on abort or retirement.
+    async fn deliver<T: tauri::ipc::IpcResponse>(
+        &self,
+        handle: &CancellationHandle,
+        frames: &tauri::ipc::Channel<T>,
+        sequence: u32,
+        frame: T,
+    ) -> Result<(), ShellError> {
+        let (acknowledge, received) = oneshot::channel();
+        {
+            let mut requests = self.requests();
+            self.require_current(Some(&handle.scope))?;
+            let request = requests.get_mut(handle).ok_or_else(request_cancelled)?;
+            if request.token.is_cancelled() {
+                return Err(request_cancelled());
+            }
+            request.pending_frame = Some((sequence, acknowledge));
+            frames.send(frame).map_err(|_| request_cancelled())?;
+        }
+        received.await.map_err(|_| request_cancelled())
     }
 
     fn start_cancellation(
