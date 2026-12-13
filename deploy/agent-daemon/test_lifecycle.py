@@ -592,6 +592,38 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         self.assertEqual((await self.request(c, 'input', controlled, text='d'))['status'], 'delivered')
         await self.request(c, 'resume', controlled, next_revision=identifier())
 
+    async def test_last_browser_operation_admits_an_existing_waiter(self):
+        await self.start(limit=1)
+        a, b, lease = identifier(), identifier(), identifier()
+        revision = await self.open(a)
+        await self.request(a, 'retain', revision, kind='viewer', lease=lease)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def site(reader, writer):
+            request = await reader.readuntil(b'\r\n\r\n')
+            if request.startswith(b'GET /slow '):
+                entered.set()
+                await release.wait()
+            writer.write(b'HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<title>Ready</title>')
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(site, '127.0.0.1', 0)
+        self.addCleanup(server.close)
+        url = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+        slow = asyncio.create_task(self.request(a, 'web_open', revision, url=url + '/slow'))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            self.assertEqual((await self.request(b, 'open', (await self.request(b))['revision']))['screen'], 'queued')
+            self.assertIn('web', await self.request(a, 'web_open', revision, url=url + '/fast'))
+            await self.request(a, 'release', revision, lease=lease)
+            self.assertEqual((await self.request(b))['screen'], 'queued')
+        finally:
+            release.set()
+        self.assertIn('web', await slow)
+        await self.wait_screen(b, 'active')
+        self.assertEqual((await self.request(a))['screen'], 'idle')
+
     async def test_stop_invalidates_pending_open_and_keeps_other_bots_running(self):
         await self.start(limit=1)
         a, b, c = identifier(), identifier(), identifier()
