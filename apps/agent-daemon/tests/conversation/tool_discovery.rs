@@ -551,7 +551,9 @@ async fn scenario(api: Api, connection: Connection) {
     provision_settings(&db);
     std::fs::write(
         daemon_home(&db).join("config.toml"),
-        format!("listen_port = 0\nhttp_request_enabled = false\n{VAULT_FIXTURE_CONFIG}"),
+        format!(
+            "listen_port = 0\nhost_tools_enabled = false\nhttp_request_enabled = false\n{VAULT_FIXTURE_CONFIG}"
+        ),
     )
     .unwrap();
     let (daemon, mut script, _) = start_script(api, connection, &db, &peer).await;
