@@ -3,6 +3,7 @@ import { copyFile, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { releaseRustflags } from "./release-rustflags";
+import { verifyNotices } from "./verify-notices";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const version = process.env.APP_VERSION || "0.1.0";
@@ -12,6 +13,7 @@ const dist = path.join(root, ".lane/dist");
 const binaries = path.join(root, "apps/metheus/src-tauri/binaries");
 const name = `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`;
 const executable = path.join(target, "release", name);
+const notices = path.join(binaries, "rust-notices.txt");
 const args = process.argv.slice(2);
 const [mode, signedDaemon] = args;
 assert.ok(
@@ -24,9 +26,11 @@ const archiveExecutable = signedDaemon ? path.resolve(root, signedDaemon) : exec
 assert.equal(path.basename(archiveExecutable), name);
 const env = {
   ...process.env,
+  CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "3",
   CARGO_ENCODED_RUSTFLAGS: releaseRustflags(),
   CARGO_TARGET_DIR: target,
   METHEUS_DAEMON_BUILD_VERSION: version,
+  METHEUS_DAEMON_NOTICES: notices,
 };
 
 async function run(command: string[]) {
@@ -40,8 +44,18 @@ const triple = rustc.stdout.toString().trim();
 assert.ok(["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"].includes(triple), `Unsupported native release target ${triple}`);
 
 if (mode !== "--archive-from") {
-  await run(["cargo", "build", "--release", "--locked", "-j", "3", "-p", "metheus-agent-daemon"]);
   await mkdir(binaries, { recursive: true });
+  const tools = path.join(target, "tools");
+  await run(["cargo", "install", "--locked", "--version", "0.9.3", "--features", "cli", "--root", tools, "cargo-about"]);
+  await run(["cargo", "fetch", "--locked"]);
+  await rm(notices, { force: true });
+  await run([
+    path.join(tools, "bin", process.platform === "win32" ? "cargo-about.exe" : "cargo-about"),
+    "generate", "--frozen", "--fail", "--workspace", "--features", "metheus/custom-protocol", "--target", triple,
+    "--config", "tools/release/about.toml", "--output-file", notices, "tools/release/about.hbs",
+  ]);
+  verifyNotices(await Bun.file(notices).text());
+  await run(["cargo", "build", "--release", "--locked", "-p", "metheus-agent-daemon"]);
   await run([executable, "--prepare-recall-model", path.join(binaries, "recall-model")]);
   await copyFile(path.join(root, "apps/agent-daemon/recall-model.LICENSE"), path.join(binaries, "recall-model", "LICENSE"));
   await copyFile(executable, path.join(binaries, name.replace(/^metheus-agent-daemon/, `metheus-agent-daemon-${triple}`)));

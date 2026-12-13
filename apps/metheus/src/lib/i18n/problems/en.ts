@@ -25,7 +25,7 @@ export const enProblems = problemMessages({
   shell_keychain_unavailable: "Could not access the system keychain. Unlock it, then reopen Metheus.",
   shell_saved_connection_invalid: "The saved connection is invalid. Remove the Metheus Agent Daemon connection from your system keychain, then reopen Metheus and pair again.",
   shell_pairing_save_failed: "The pairing code was used, but Metheus could not save the connection. Check the system keychain and get a new pairing code.",
-  shell_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address or its local HTTP address with the configured port. Leave out paths and credentials.",
+  shell_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address or use HTTP with a private IP or host name. Leave out paths and credentials.",
   shell_pairing_link_required: "Open a pairing link from the new Agent Daemon to change this connection.",
   shell_pairing_code_invalid: "Enter a valid pairing code from the Agent Daemon.",
   shell_pairing_code_unavailable: "Could not get a pairing code from the local Agent Daemon. Try again or enter a code manually.",
@@ -245,7 +245,7 @@ export const enProblems = problemMessages({
   update_install_failed: "The Agent Daemon could not install its update. Check the Agent Daemon logs on the host.",
 
   // desktop-local (#182)
-  desktop_remote_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address. Leave out paths and credentials.",
+  desktop_remote_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address or use HTTP with a private IP or host name. Leave out paths and credentials.",
   desktop_not_agent_daemon: "This address does not point to an Agent Daemon. Use the address provided by your Agent Daemon.",
   desktop_unknown_daemon_problem: "The Agent Daemon reported an error.",
   desktop_pairing_protocol_mismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",

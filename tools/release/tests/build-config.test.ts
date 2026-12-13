@@ -30,13 +30,18 @@ function overlay(args: string[], env: Record<string, string | undefined>) {
   return JSON.parse(result.stdout.toString());
 }
 
+const build = { beforeBuildCommand: "bun run build:frontend && bun ../../tools/release/notices.ts" };
 const daemonBundle = {
   externalBin: ["binaries/metheus-agent-daemon"],
-  resources: { "binaries/recall-model/": "recall-model/" },
+  resources: {
+    "binaries/recall-model/": "recall-model/",
+    "binaries/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+  },
 };
 
 test("Windows preview inherits the base Tauri version and updater config", () => {
   expect(overlay(["--windows-preview"], releaseEnv)).toEqual({
+    build,
     bundle: {
       ...daemonBundle,
       createUpdaterArtifacts: false,
@@ -47,6 +52,7 @@ test("Windows preview inherits the base Tauri version and updater config", () =>
 
 test("Windows Authenticode is independent of updater artifact generation", () => {
   expect(overlay(["--windows-preview"], { WINDOWS_CERTIFICATE_THUMBPRINT: "fixture-thumbprint" })).toEqual({
+    build,
     bundle: {
       ...daemonBundle,
       createUpdaterArtifacts: false,
@@ -62,6 +68,7 @@ test("Windows Authenticode is independent of updater artifact generation", () =>
 
 test("Windows release generates signed updater artifacts without Authenticode", () => {
   expect(overlay(["--windows-release"], releaseEnv)).toEqual({
+    build,
     version: "1.2.3",
     bundle: {
       ...daemonBundle,
@@ -86,6 +93,7 @@ test.each(Object.keys(releaseEnv))("Windows release requires %s", (name) => {
 test("private Linux smoke allows a loopback HTTP updater endpoint", () => {
   const env = { ...releaseEnv, TAURI_UPDATER_ENDPOINT: "http://127.0.0.1:7436/latest.json", METHEUS_UPDATER_SMOKE: "1" };
   const config = overlay([], { ...env, WINDOWS_CERTIFICATE_THUMBPRINT: "ignored" });
+  expect(config.build).toEqual(build);
   expect(config.bundle).toEqual({ ...daemonBundle, createUpdaterArtifacts: true });
   expect(config.plugins.updater).toEqual({
     pubkey: "fixture-public-key",

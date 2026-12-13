@@ -193,7 +193,7 @@ export const zhHans = {
   "connection.startAndPairPending": "正在启动并配对本地 Agent Daemon…",
   "connection.localTab": "本地",
   "connection.remoteTab": "远程",
-  "connection.httpsAddress": "Agent Daemon 的 HTTPS 地址",
+  "connection.daemonAddress": "Agent Daemon 地址（HTTPS 或专用网络上的 HTTP）",
   "connection.pairLinkHint": "如果 Agent Daemon 提供了 {scheme} 链接，可以打开链接直接配对。",
   "connection.checkingLinks": "正在检查是否有配对链接…",
   "connection.pairingFromLink": "正在通过链接配对…",

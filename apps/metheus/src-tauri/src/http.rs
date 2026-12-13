@@ -44,12 +44,11 @@ pub(super) fn client_builder(roots: RootCertStore) -> Result<ClientBuilder, rust
         .redirect(reqwest::redirect::Policy::none()))
 }
 
-/// Builds an HTTPS-only client using the cached OS root certificates.
-pub(super) fn https_client(
+/// Builds a client for validated Agent Daemon origins using the cached OS roots.
+pub(super) fn remote_client(
     connect_timeout: Duration,
 ) -> Result<Client, Box<dyn std::error::Error + Send + Sync>> {
     Ok(client_builder(native_roots().clone())?
-        .https_only(true)
         .connect_timeout(connect_timeout)
         .build()?)
 }

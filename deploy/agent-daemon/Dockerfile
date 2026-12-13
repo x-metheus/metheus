@@ -66,6 +66,6 @@ FROM runtime
 COPY --from=inventory /src/debian.tsv /usr/share/doc/metheus/
 USER metheus
 ENV HOME=/home/daemon PATH=/opt/desktop/bin:$PATH LANG=C.UTF-8
-EXPOSE 8443
+EXPOSE 8766
 ENTRYPOINT ["tini", "--", "metheus-agent-daemon"]
-CMD ["--https-listen", "0.0.0.0:8443", "--tls-cert", "/home/daemon/tls/server.pem", "--no-self-update", "--bot-screen-executor", "/usr/local/bin/metheus-bot-screen-executor"]
+CMD ["--remote-listen", "0.0.0.0:8766", "--no-self-update", "--bot-screen-executor", "/usr/local/bin/metheus-bot-screen-executor"]
