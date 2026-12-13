@@ -424,7 +424,7 @@ def run(args, directory, workload=exercise):
                     conn.request('GET', '/health')
                     with conn.getresponse() as response:
                         health = json.load(response)
-                        assert health['service'] == 'metheus-agent-daemon' and health['protocolVersion'] >= 10
+                        assert health['service'] == 'metheus-agent-daemon' and health['protocolVersion'] >= 11
                         break
             except (OSError, http.client.RemoteDisconnected):
                 if elapsed(start) > 45000 or docker('inspect', '-f', '{{.State.Running}}', name) != 'true':

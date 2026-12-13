@@ -4,9 +4,11 @@ Use synthetic data and disposable profiles throughout. Follow [deployment and re
 
 ## Recorded results
 
-These results identify the tested revisions. The three desktop platforms have different coverage. The full native workflow remains unverified on the final candidate.
+The current integration uses protocol 11 for Bot Computer, accepts ordinary protocol 10 connections and upgrades Bot Card schema 13 to schema 16. The desktop platforms have different coverage. Record native runs separately from paired HTTPS tests.
 
-### Linux ARM64 container after review
+The historical results below predate the Bot Card merge. Their protocol 10 and experimental database versions 10–12 belong to a separate development history. The current daemon refuses those private databases to protect their contents.
+
+### Historical Linux ARM64 container after review
 
 The official Dockerfile at `a1adf0b8` produced image `3c8a59d16c85ccff4393a697446d4fdd4581f09b7b550f90723982178d3181f6` with optimized daemon SHA-256 `981c24cfd8f4c016dc6f51fe1c84ca5e157be0169e1662fe474ecf4093936fec`. The inventory matched ten executor scripts, 358 Debian packages, 329 locked registry dependencies, three MPL source archives and the 1,304-package tool lockfile union. The five MIT author fallbacks still need review before redistribution.
 
@@ -55,7 +57,9 @@ On Linux x86_64 the `95065366` image (`b907b2d88cf8be5a511f4f101aadf594a0ec109e1
 
 A subsequent Linux x86_64 run on `c32c398b` verified three distinct glyphs in the installed executor and in the visible Tauri viewer. GTK Compose produced the expected 332 terminal bytes before and after handback. This covers composed text without exercising a system IME candidate window.
 
-### Native checks after review
+### Historical native checks after review
+
+On Linux x86_64, the `1cb3b8fe` image `0d8a7cda44cdb1447b4c999422d904ad487a5e3dd6aa7b3761aae204da75a657` passed 14 automation tests, pairing, isolation and rollback. The native client was built from identical client inputs at `7db72ec5` with test optimization settings. The visible English UI passed viewing, Takeover, cold Chromium launch, download, terminal copies, approvals, preview, save, service start and stop, handback and ordinary daemon switching. GTK Compose produced 332 matching bytes. Queue cancellation passed across Bot switches with the drawer open, after reopening it and from the viewer. Four exploratory script runs failed. One rapid click did not close the drawer for an unknown reason. Separate press and release passed. Component tests covered the other languages.
 
 On macOS 26.6.2 ARM64, the `a1adf0b8` client sources and container passed a hidden WKWebView rehearsal. The harness replaced the two entry points and used an isolated bundle ID and profile. It exercised the production native proxy, private TLS, decoded viewer and controller frames, explicit handback, disconnect, re-entry and device revocation. With one seat, a second Bot queued and cancelled twice. Reusing the first ticket returned 409 and the original viewer remained active. An incorrect CA prevented Bot creation.
 
@@ -63,12 +67,13 @@ The same run verified Chromium download, terminal readback, attachment preview b
 
 ## Reproduce the image checks
 
-Use a local Docker Engine with Linux user namespaces, cgroup v2 with `memory.peak`, loopback port publication, OpenSSL with `req -addext`, Python 3.9+ with Pillow and an idle host. Run serially from the repository root. Build for the host CPU. Building requires network access. Use a trusted, clean checkout and keep the generated profile outside the build context. The predecessor for this migration test is a graphical schema-10, protocol-10 test build from `9fe1f29ed7e8035011c31e4b19beb02fb095a437`. Retain the old source and image with release evidence. If the commit is available locally, build it in a separate exported source directory.
+Use a local Docker Engine with Linux user namespaces, cgroup v2 with `memory.peak`, loopback port publication, OpenSSL with `req -addext`, Python 3.9+ with Pillow and an idle host. Run serially from the repository root. Build for the host CPU. Building requires network access. Use a trusted, clean checkout and keep the generated profile outside the build context. Use the actual Bot Card daemon sources from `37b2ae29` for the schema 13 predecessor. That commit predates the deployment directory. Export the deployment harness separately to provide the graphical runtime for seeding files and browser state. The resulting predecessor is a local migration fixture only. Retain both revisions and image IDs with the evidence.
 
 ```sh
 scratch=$(mktemp -d)
 mkdir "$scratch/old"
-git archive 9fe1f29ed7e8035011c31e4b19beb02fb095a437 | tar -xf - -C "$scratch/old"
+git archive 37b2ae29395ed386ecf69c9adfe3469e63efdc20 | tar -xf - -C "$scratch/old"
+git archive HEAD deploy/agent-daemon | tar -xf - -C "$scratch/old"
 previous=metheus-acceptance:previous
 candidate="metheus-acceptance:$(git rev-parse --short HEAD)"
 docker build -f "$scratch/old/deploy/agent-daemon/Dockerfile" -t "$previous" "$scratch/old"
@@ -85,7 +90,7 @@ If the old image is already available, set `previous` to its local name and skip
 | `test_work.py` | Offline Python and project install, shared CLI identity in independent terminals, refresh, logout, expiry, command restrictions and process cleanup. |
 | `test_upgrade.py` | Pair once, save settings, use a generated Vault value at a loopback HTTP endpoint and check model and Conversation redaction. Seed a file, CLI, browser login and bookmark. Restart, stop and copy the three volumes separately, replace the image and check all state. Check the active provider and model in settings and the model requested at the fixture endpoint. Verify actual Chromium renderer UID, namespaces, capabilities, seccomp and XCB. |
 | Same upgrade run | The old binary refuses the migrated database. Reopen the candidate, delete the credential and sign out of the CLI and site. Recreate with the same volumes. The original handle cannot reach the endpoint, both logins stay cleared and the bookmark still works. Restore the earlier copies with the old image and verify the original credentials in isolation. This deliberate downgrade probe belongs only in disposable tests. |
-| `test.py` | HTTPS authentication, paired streaming, real chat while a display is lost, isolation, single writer, restart and replacement. |
+| `test.py` | HTTPS authentication, preserved protocol 10 pairing, candidate startup without an executor, protocol 11 graphical capabilities, real chat while a display is lost, isolation, single writer, restart and replacement. |
 | `test_lifecycle.py`, `test_automation.py`, `test_concurrency.py` | Idle reclamation with independent HTTP service survival, delayed responses, concurrent windows, account changes, native dialogs, interrupted input and counted effects. The lifecycle test advances a controlled clock. |
 | `test_takeover.py` | Cold Chromium launch with Ctrl+Alt+B, help, watching, two-way concurrent work, one recorded submission, simultaneous controllers on different screens, disconnect, re-entry, stale input and handback rejection. A webhook Run already in the model loses both tool discovery and direct observation on Takeover. Verify download, file inspection, attachment bytes and a local service. |
 | `test_screen_recovery.py` | Lose a paused display after disconnect. With both seats watched, explicit reopen waits. Release one viewer, verify a new grant and frame without repeating the open, reject old input and return control. |

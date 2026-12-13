@@ -132,7 +132,7 @@ def exercise(image, replacement, directory):
         assert set(health) == {"service", "instanceId", "protocolVersion"}
         assert health["service"] == "metheus-agent-daemon"
         assert str(uuid.UUID(health["instanceId"])) == health["instanceId"]
-        assert health["protocolVersion"] >= 9
+        assert health["protocolVersion"] >= 10
 
     try:
         docker("run", "--pull=never", "-d", *args, image)
@@ -196,13 +196,22 @@ def exercise(image, replacement, directory):
 
             request(route, token=token, stream=exercise_control)
 
-        # Preserve the daemon-only launch and an actual missing-executor fixture.
-        if health["protocolVersion"] >= 10:
-            assert request(path + "/capabilities", token=token) == {"botComputer": "temporarily_unavailable"}
+        # The Bot Card release also speaks protocol 10 but predates the
+        # capabilities route. Exercise the missing executor on the candidate.
+        initial = health
+        if image != replacement:
+            docker("stop", "-t", "30", name)
+            docker("rm", name)
+            docker("run", "--pull=never", "-d", *args, replacement)
+            health = ready()
+            verify_health(health)
+            assert health["instanceId"] == initial["instanceId"]
+        assert health["protocolVersion"] >= 11
+        assert request(path, token=token, protocol=10)["bot"]["id"] == bot["id"]
+        assert request(path + "/capabilities", token=token) == {"botComputer": "temporarily_unavailable"}
         docker("stop", "-t", "30", name)
         docker("rm", name)
         docker("run", "--pull=never", "-d", *graphical, replacement)
-        initial = health
         health = ready()
         verify_health(health)
         assert health["instanceId"] == initial["instanceId"]
@@ -247,14 +256,13 @@ def exercise(image, replacement, directory):
             verify_health(current)
             assert current["instanceId"] == health["instanceId"]
             verify_conversation()
-            if current["protocolVersion"] >= 10:
-                assert request(path + "/capabilities", token=token, protocol=10) == {
-                    "botComputer": "available", "screen": "idle",
-                }
+            assert current["protocolVersion"] == health["protocolVersion"]
+            assert request(path + "/capabilities", token=token) == {
+                "botComputer": "available", "screen": "idle",
+            }
             assert request(vault, token=token) == [saved]
             assert docker("exec", "-u", "metheus", name, "sha256sum", key_path) == fingerprint
-            if health["protocolVersion"] >= 10:
-                assert docker("exec", "-u", "desktop", name, "cat", "/home/desktop/readB") == "alpha"
+            assert docker("exec", "-u", "desktop", name, "cat", "/home/desktop/readB") == "alpha"
 
         docker("restart", "-t", "30", name)
         verify_restored()
