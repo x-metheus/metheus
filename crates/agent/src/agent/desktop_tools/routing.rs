@@ -54,6 +54,28 @@ fn ambiguous(text: &str, qualified: bool) -> bool {
         || text.contains('或')
 }
 
+// A read can mean a file or a graphical observation. Never route screen
+// observations to the host, even when the screen is unavailable.
+fn workspace_action(body: &str, operation: &str) -> bool {
+    if operation != Read::NAME || body.starts_with("attach ") || body.starts_with("附上") {
+        return true;
+    }
+    let body = body.trim_end_matches(['.', '。']);
+    if body.split_whitespace().any(|word| {
+        matches!(
+            word,
+            "window" | "windows" | "title" | "titles" | "screen" | "page" | "tab" | "browser"
+        )
+    }) || ["窗口", "标题", "屏幕", "网页", "浏览器"]
+        .iter()
+        .any(|term| body.contains(term))
+        || body.contains("://")
+    {
+        return false;
+    }
+    body.starts_with("read ") || body.starts_with("读取") || body.contains(['/', '.'])
+}
+
 // Preserve explicit screen scopes when matching a mixed request.
 fn computer_step(clause: &str) -> Option<(&'static str, &str)> {
     let clause = clause.trim_start_matches("然后").trim();
@@ -116,13 +138,7 @@ impl<'a> Selection<'a> {
                 let operation =
                     operation_tool(body).or_else(|| chinese_operation(body).map(|(op, _)| op));
                 if let Some(operation) = operation {
-                    // Keep ambiguous observations such as “show windows” or
-                    // “inspect the page” on the screen, even if it is offline.
-                    let file = operation != Read::NAME
-                        || matches!(body.split_whitespace().next(), Some("read" | "attach"))
-                        || body.starts_with("读取")
-                        || body.starts_with("附上");
-                    let target = if file {
+                    let target = if workspace_action(body, operation) {
                         Environment::Workspace
                     } else {
                         Environment::Computer
