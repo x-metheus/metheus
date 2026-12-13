@@ -7,7 +7,8 @@ import {
   type NativeResult,
 } from "./daemonIpc.ts";
 import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
-import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import type { ScreenChannel } from "./screenChannel.ts";
+import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
@@ -217,15 +218,6 @@ function requireBotCapabilities(scope: ConnectionScope) {
   if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
 }
 
-function screenFrame(payload: Extract<StreamFrame["payload"], { kind: "event" }>): string | null {
-  if (payload.event === "unchanged" && !payload.id) return null;
-  const jpeg = payload.event === "frame" && !payload.id ? readEventData<{ jpeg?: unknown }>(payload.data)?.jpeg : null;
-  if (typeof jpeg !== "string" || jpeg.length > 1_398_104 || !jpeg.startsWith("/9j/")) {
-    throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
-  }
-  return jpeg;
-}
-
 // SSE is untrusted at runtime. Keep both allowlists exhaustive as the Rust wire types evolve.
 const controlStatuses = {
   running: true, stopping: true, controlled: true, paused: true, failed_to_stop: true, handing_back: true,
@@ -290,7 +282,7 @@ export const agentDaemon = {
       throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
     }
   },
-  controlScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (update: ScreenControl | string | null) => void) {
+  controlScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (update: ScreenControl) => void) {
     requireBotCapabilities(scope);
     return followDaemonEvents(scope, { path: `${botPath(id)}/computer/controller`, lastEventId: null }, signal, payload => {
       if (payload.kind === "connected") return;
@@ -300,14 +292,14 @@ export const agentDaemon = {
           typeof state.status === "string" && Object.hasOwn(controlStatuses, state.status) &&
           (state.reason === undefined || (typeof state.reason === "string" && Object.hasOwn(controlFailures, state.reason)))) return receive(state);
       }
-      receive(screenFrame(payload));
+      throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
     });
   },
-  watchScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (jpeg: string | null) => void) {
+  watchScreen(id: string, scope: ConnectionScope, grant: ScreenGrant | null, channel: ScreenChannel) {
     requireBotCapabilities(scope);
-    return followDaemonEvents(scope, { path: `${botPath(id)}/computer/watch`, lastEventId: null }, signal, payload => {
-      if (payload.kind === "connected") return;
-      receive(screenFrame(payload));
+    return daemonCall(scope, channel.signal, {
+      streamSignal: channel.signal,
+      stream: handle => channel.stream(handle, id, grant),
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),

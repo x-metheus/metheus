@@ -516,7 +516,7 @@ fn explicit_reopen_requires_a_fresh_stop_and_protects_the_paused_desktop() {
         }
     ));
     assert!(matches!(
-        executor.call(bot, Operation::ControlFrame { revision: paused }),
+        executor.call(bot, controller_view(paused)),
         State::TemporarilyUnavailable { .. }
     ));
     let grant = stop(&mut executor, bot, paused);
@@ -559,9 +559,7 @@ fn unverified_focus_cannot_grant_control_or_silently_resume() {
         matches!(executor.call(bot, Operation::Probe {}), State::Paused {revision, ..} if revision == next_revision)
     );
     for op in [
-        Operation::ControlFrame {
-            revision: next_revision,
-        },
+        controller_view(next_revision),
         Operation::Resume {
             revision: next_revision,
             next_revision: Uuid::new_v4(),
@@ -581,7 +579,7 @@ fn only_the_stopped_revision_can_observe_until_explicit_handback() {
     let revision = executor.open(bot);
     let _client = client(&executor, &[]);
     assert!(matches!(
-        executor.call(bot, Operation::ControlFrame { revision }),
+        executor.call(bot, controller_view(revision)),
         State::TemporarilyUnavailable { .. }
     ));
     let lease = Uuid::new_v4();
@@ -613,7 +611,7 @@ fn only_the_stopped_revision_can_observe_until_explicit_handback() {
             revision,
             next_revision: Uuid::new_v4(),
         },
-        Operation::ControlFrame { revision },
+        controller_view(revision),
     ] {
         assert!(matches!(
             executor.call(bot, op),
@@ -623,9 +621,10 @@ fn only_the_stopped_revision_can_observe_until_explicit_handback() {
     for op in [
         Operation::Probe {},
         Operation::Thumbnail { revision: paused },
-        Operation::Frame {
+        Operation::Retain {
             revision: paused,
             lease,
+            kind: LeaseKind::Viewer,
         },
         Operation::Screenshot { revision: paused },
         Operation::Windows { revision: paused },
@@ -634,13 +633,24 @@ fn only_the_stopped_revision_can_observe_until_explicit_handback() {
             matches!(executor.call(bot, op), State::Paused {revision: ack, ..} if ack == paused)
         );
     }
-    let State::ControlFrame { jpeg, .. } =
-        executor.call(bot, Operation::ControlFrame { revision: paused })
-    else {
-        panic!("missing controller frame")
+    let controller = executor.send(bot, controller_view(paused));
+    let State::Available { observation, .. } = executor.receive(&controller) else {
+        panic!("missing controller view")
     };
-    assert_jpeg(jpeg, (1280, 800), 1024 * 1024);
-    let renewed = stop(&mut executor, bot, paused);
+    assert!(observation.rfb_socket.is_some());
+    let renewed = Uuid::new_v4();
+    let transition = executor.send(
+        bot,
+        Operation::Stop {
+            revision: paused,
+            next_revision: renewed,
+        },
+    );
+    assert!(matches!(
+        executor.receive(&controller),
+        State::Released { .. }
+    ));
+    assert!(matches!(executor.receive(&transition), State::Stopped(ack) if ack.confirms(renewed)));
     for op in [
         Operation::Stop {
             revision: renewed,
@@ -666,7 +676,7 @@ fn only_the_stopped_revision_can_observe_until_explicit_handback() {
     );
     assert_eq!(executor.probe(bot, ScreenState::Active), next_revision);
     assert!(matches!(
-        executor.call(bot, Operation::ControlFrame { revision: renewed }),
+        executor.call(bot, controller_view(renewed)),
         State::TemporarilyUnavailable { .. }
     ));
 }

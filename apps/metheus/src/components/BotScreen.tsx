@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ScreenDisplay } from "./ScreenDisplay.tsx";
 import { ScreenController, type Intent, useTakeoverAction } from "./ScreenController.tsx";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -57,8 +58,8 @@ function LiveViewer({ botId, scope, startDesktop, close, takeover }: Props & { s
   const { locale } = useDisplayLanguage();
   const [actualSize, setActualSize] = useState(false);
   const [attempt, setAttempt] = useState({ open: startDesktop });
-  const [view, setView] = useState<{ status: Status; jpeg?: string }>({ status: "checking" });
-  const control = useTakeoverAction(!view.jpeg, takeover);
+  const [view, setView] = useState<{ status: Status; ready?: boolean }>({ status: "checking" });
+  const control = useTakeoverAction(!view.ready, takeover);
   const [hidden, setHidden] = useState(() => document.hidden);
   useEffect(() => {
     function visibility() {
@@ -69,22 +70,10 @@ function LiveViewer({ botId, scope, startDesktop, close, takeover }: Props & { s
     document.addEventListener("visibilitychange", visibility);
     return () => document.removeEventListener("visibilitychange", visibility);
   }, []);
-  const stream = useRef<AbortController | null>(null);
   useEffect(() => {
     if (hidden) return;
     const controller = new AbortController();
-    stream.current = controller;
     const { signal } = controller;
-    let deadline: ReturnType<typeof setTimeout>;
-    function disconnected() {
-      if (signal.aborted) return;
-      controller.abort();
-      setView({ status: "temporarily_unavailable" });
-    }
-    function resetDeadline() {
-      clearTimeout(deadline);
-      deadline = setTimeout(disconnected, 10_000);
-    }
     async function connect() {
       const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
       // Cold startup can outlive the open RPC. Re-probe without replaying it.
@@ -94,37 +83,25 @@ function LiveViewer({ botId, scope, startDesktop, close, takeover }: Props & { s
         result = await agentDaemon.capabilities(botId, bounded(), scope);
       }
       if (signal.aborted) return;
-      const status = screenStatus(result, scope);
-      if (status !== "active") return setView({ status });
-      setView({ status: "checking" });
-      resetDeadline();
-      await agentDaemon.watchScreen(botId, signal, scope, jpeg => {
-        if (signal.aborted) return;
-        resetDeadline();
-        if (jpeg) setView({ status: "active", jpeg });
-      });
-      disconnected();
+      setView({ status: screenStatus(result, scope) });
     }
-    void connect().catch(disconnected);
-    return () => { controller.abort(); clearTimeout(deadline); };
+    void connect().catch(() => { if (!signal.aborted) setView({ status: "temporarily_unavailable" }); });
+    return () => controller.abort();
   }, [attempt, botId, scope, hidden]);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
       <div className="flex flex-wrap items-center gap-3 pe-12">
         <DialogTitle>{translate(locale, "botScreen.title")}</DialogTitle>
         <DialogDescription>{translate(locale, "botScreen.readOnly")} {control.warning}</DialogDescription>
-        <Button className="ms-auto" size="sm" variant="outline" disabled={!view.jpeg} onClick={() => setActualSize(!actualSize)}>
+        <Button className="ms-auto" size="sm" variant="outline" disabled={!view.ready} onClick={() => setActualSize(!actualSize)}>
           {translate(locale, actualSize ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>
         {control.button}
       </div>
       <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
-        {view.jpeg && !hidden ? <img alt={translate(locale, "botScreen.title")} draggable={false}
-          className={actualSize ? "m-auto max-w-none shrink-0" : "size-full object-contain"}
-          src={`data:image/jpeg;base64,${view.jpeg}`} onError={() => {
-            stream.current?.abort();
-            setView({ status: "temporarily_unavailable" });
-          }} /> : <div className="m-auto flex flex-col items-center gap-3" role="status">
+        {view.status === "active" && !hidden ? <ScreenDisplay botId={botId} scope={scope} actual={actualSize} ready={!!view.ready}
+          connected={() => setView({ status: "active", ready: true })}
+          disconnected={() => setView({ status: "temporarily_unavailable" })} /> : <div className="m-auto flex flex-col items-center gap-3" role="status">
           {translate(locale, `botScreen.${view.status}`)}
           {view.status === "checking" ? <Spinner aria-hidden /> :
             <Button variant="outline" onClick={() => {
