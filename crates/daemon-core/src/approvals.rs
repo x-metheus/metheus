@@ -115,6 +115,42 @@ fn stored_display<'de, D: serde::Deserializer<'de>>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalDisplay {
+    // Display-only readers for persisted approvals. These tools are retired.
+    Read {
+        path: String,
+    },
+    Attach {
+        path: String,
+    },
+    Write {
+        path: String,
+        bytes: u32,
+    },
+    Edit {
+        path: String,
+    },
+    Shell {
+        cwd: String,
+        command: String,
+    },
+    Install {
+        cwd: String,
+        command: String,
+    },
+    Serve {
+        cwd: String,
+        port: u16,
+        command: String,
+    },
+    Wsgi {
+        cwd: String,
+        port: u16,
+        command: String,
+    },
+    Unserve {
+        port: u16,
+        command: String,
+    },
     WorkspaceAttach {
         paths: Vec<String>,
     },
@@ -670,7 +706,18 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(event.operation, "Write report.txt");
-        assert!(event.display.is_none());
+        assert_eq!(
+            serde_json::to_value(&event).unwrap()["display"],
+            json!({"kind":"write", "path":"report.txt", "bytes":42})
+        );
+        let mut future = serde_json::to_value(event).unwrap();
+        future["display"] = json!({"kind":"future"});
+        assert!(
+            serde_json::from_value::<Event>(future)
+                .unwrap()
+                .display
+                .is_none()
+        );
     }
 
     #[tokio::test]
