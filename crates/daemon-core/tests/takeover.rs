@@ -37,10 +37,12 @@ async fn status(
 async fn disconnect_and_executor_restart_preserve_pause_without_restoring_a_grant() {
     let dir = tempfile::tempdir().unwrap();
     let db = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    // Chromium profiles live under Daemon Home and must be outside the Workspace.
+    let workspace = tempfile::tempdir_in(dir.path()).unwrap();
     let binary = std::env::var_os("TEST_BOT_SCREEN_EXECUTOR").unwrap();
     let start = || {
         let store = Store::open(db.path()).unwrap();
-        let executor = Executor::start(Path::new(&binary), dir.path(), dir.path());
+        let executor = Executor::start(Path::new(&binary), dir.path(), workspace.path());
         let computer = BotComputer::new(Some(&executor), &store, &Handle::current());
         (store, executor, computer)
     };

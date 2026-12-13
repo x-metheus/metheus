@@ -58,6 +58,14 @@ fn fixture(held: Option<std::sync::mpsc::Sender<std::net::TcpStream>>) -> String
                 while client.read_line(&mut request).unwrap_or(0) > 0
                     && !request.ends_with("\r\n\r\n")
                 {}
+                if request.starts_with("GET /redirect ") {
+                    write!(client.get_mut(), "HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    return;
+                }
+                if request.starts_with("GET /armed ") {
+                    held.unwrap().send(client.into_inner()).unwrap();
+                    return;
+                }
                 if request.starts_with("GET /slow ")
                     && let Some(held) = held
                 {
@@ -97,7 +105,10 @@ fn fixture(held: Option<std::sync::mpsc::Sender<std::net::TcpStream>>) -> String
                         <input type=file onchange="this.files[0].text().then(t => document.querySelector('p').textContent=this.files[0].name+' '+t)">
                         <button onclick="document.querySelector('p').textContent=confirm('Continue?')?'Accepted':'Dismissed'">Ask</button>
                         <a style='display:block;height:100vh' href='/file'>CSV</a><a href='/large'>Large</a><a href='/slow'>Slow</a>
-                        <button onclick="document.querySelector('[type=file]').click()">Pick file</button>"#,
+                        <button onclick="document.querySelector('[type=file]').click()">Pick file</button>
+                        <a href='/redirect'>Redirect</a>
+                        <a href='/slow' onclick="fetch('/armed').catch(()=>{});setTimeout(()=>document.links[2].click(),900);return false">Delayed</a>
+                        <input aria-label=Confirm oninput="document.querySelector('p').textContent=this.value;alert('Saved')">"#,
                     )
                 } else if request.starts_with("GET /tabs ") {
                     (
@@ -271,6 +282,53 @@ fn explicit_screen_open_starts_a_visible_chromium_window_for_manual_browsing() {
             .any(|w| w.contains("Chromium"))
     });
     assert!(pages(&mut executor, bot, revision).is_empty());
+}
+
+#[test]
+fn lost_paused_screen_reopens_chromium_before_a_fresh_takeover() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = executor(root.path());
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let original = browser_pid(root.path(), bot);
+    crate::takeover::stop(&mut executor, bot, revision);
+    let manager = executor
+        .children()
+        .into_iter()
+        .find(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|s| s.trim() == "openbox")
+        })
+        .unwrap();
+    kill(Pid::from_raw(manager), Signal::SIGKILL).unwrap();
+    let mut lost = None;
+    wait_for(|| {
+        if let State::Paused {
+            revision,
+            screen: Some(ScreenState::Lost),
+        } = executor.call(bot, Operation::Probe {})
+        {
+            lost = Some(revision);
+        }
+        lost.is_some()
+    });
+    let revision = lost.unwrap();
+    assert!(matches!(
+        executor.call(bot, Operation::Open { revision }),
+        State::Paused {
+            screen: Some(ScreenState::Active),
+            ..
+        }
+    ));
+    assert_ne!(browser_pid(root.path(), bot), original);
+    let grant = crate::takeover::stop(&mut executor, bot, revision);
+    assert!(matches!(
+        executor.call(bot, Operation::ControlFrame { revision: grant }),
+        State::ControlFrame { .. }
+    ));
 }
 
 #[test]

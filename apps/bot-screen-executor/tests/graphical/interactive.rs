@@ -199,7 +199,7 @@ fn upload_delivers_only_a_bounded_regular_workspace_file_without_a_native_picker
 }
 
 #[test]
-fn a_scripted_file_chooser_requests_human_help_without_leaking_a_picker() {
+fn a_dispatched_file_chooser_click_is_uncertain_without_leaking_a_picker() {
     let root = tempfile::tempdir().unwrap();
     let mut executor = executor(root.path());
     let bot = Uuid::new_v4();
@@ -213,7 +213,7 @@ fn a_scripted_file_chooser_requests_human_help_without_leaking_a_picker() {
     assert!(matches!(
         web(&mut executor, bot, revision, click),
         Output::Result {
-            effect: Effect::Human
+            effect: Effect::Uncertain
         }
     ));
     assert!(
@@ -241,7 +241,7 @@ fn automation_does_not_accept_or_hang_on_javascript_prompts() {
     assert!(matches!(
         web(&mut executor, bot, revision, click),
         Output::Result {
-            effect: Effect::Human
+            effect: Effect::Uncertain
         }
     ));
     assert!(
@@ -250,6 +250,32 @@ fn automation_does_not_accept_or_hang_on_javascript_prompts() {
             .contains("Dismissed")
     );
     assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn dialog_after_fill_preserves_uncertainty_even_when_input_was_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = executor(root.path());
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let doc = actions(&mut executor, bot, revision);
+    let element = inspect(&mut executor, bot, revision, &doc).1[10].element;
+    let fill = Action::WebFill {
+        document: doc.clone(),
+        element,
+        text: "saved value".into(),
+    };
+    assert!(matches!(
+        web(&mut executor, bot, revision, fill),
+        Output::Result {
+            effect: Effect::Uncertain
+        }
+    ));
+    assert!(
+        inspect(&mut executor, bot, revision, &doc)
+            .0
+            .contains("saved value")
+    );
 }
 
 fn held_navigation(
@@ -405,6 +431,20 @@ fn automated_and_takeover_downloads_are_bounded_sanitized_and_never_overwrite() 
 
 #[test]
 fn takeover_cancels_incomplete_automated_downloads() {
+    cancelled_download(6);
+}
+
+#[test]
+fn takeover_cancels_redirected_downloads() {
+    cancelled_download(8);
+}
+
+#[test]
+fn takeover_cancels_downloads_announced_after_stop() {
+    cancelled_download(9);
+}
+
+fn cancelled_download(index: usize) {
     use std::io::Read;
     let root = tempfile::tempdir().unwrap();
     let mut executor = executor(root.path());
@@ -423,7 +463,7 @@ fn takeover_cancels_incomplete_automated_downloads() {
         account: "alice".into(),
         identity_path: "/identity".into(),
     };
-    let element = inspect(&mut executor, bot, revision, &document).1[6].element;
+    let element = inspect(&mut executor, bot, revision, &document).1[index].element;
     let action = Action::WebDownload { document, element };
     let request = executor.send(bot, Operation::Browser { revision, action });
     let mut client = rx.recv_timeout(Duration::from_secs(4)).unwrap();
@@ -443,6 +483,13 @@ fn takeover_cancels_incomplete_automated_downloads() {
         State::Interrupted { .. }
     ));
     assert!(matches!(executor.receive(&transition), State::Stopped(_)));
+    if index == 9 {
+        // The first request only signals that the page scheduled its click.
+        client = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+    }
     assert_eq!(client.read(&mut [0]).unwrap(), 0);
     assert_eq!(
         fs::read_dir(root.path().join(format!("work/Downloads/{bot}")))

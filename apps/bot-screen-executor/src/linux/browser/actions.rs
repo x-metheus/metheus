@@ -74,11 +74,8 @@ impl Attempt<'_> {
 
     fn deliver(&mut self, args: Value) -> Result<Output> {
         let output = self.invoke(include_str!("act.js"), args, true)?;
-        if let Some(url) = output["href"].as_str() {
-            let rx = self
-                .cdp
-                .pending
-                .expect(self.selection.frame.clone(), url.into());
+        if output["href"].is_string() {
+            let rx = self.cdp.expect_download(self.selection.frame.clone())?;
             if self.invoke(
                 "function(){return self.metheusDownload?.()}",
                 json!([]),
@@ -154,6 +151,7 @@ impl Browser {
             return Ok(output);
         }
         // No retry after delivery. Even a lost CDP reply can mean submission.
+        attempt.cdp.dispatched = true;
         let outcome = attempt.deliver(json!([{"value":element},{"value":op},{"value":value}]));
         Ok(outcome.unwrap_or_else(|_| result(Effect::Uncertain)))
     }

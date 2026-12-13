@@ -33,8 +33,9 @@ pub(super) struct Cdp {
     active: Option<String>,
     world: Option<Value>,
     pub dialog: bool,
+    pub dispatched: bool,
     writer: Arc<mpsc::SyncSender<Vec<u8>>>,
-    pub pending: Arc<Pending>,
+    pending: Arc<Pending>,
     next: u64,
     deadline: Instant,
 }
@@ -123,6 +124,7 @@ impl Cdp {
             active: None,
             world: None,
             dialog: false,
+            dispatched: false,
             writer,
             next: 0,
             deadline: Instant::now(),
@@ -132,6 +134,7 @@ impl Cdp {
     pub fn begin(&mut self, cancelled: &Arc<AtomicBool>, budget: Duration) {
         self.cancelled = Arc::clone(cancelled);
         self.dialog = false;
+        self.dispatched = false;
         self.deadline = Instant::now() + budget;
     }
 
@@ -149,10 +152,14 @@ impl Cdp {
     // Always restore native dialog handling before yielding the desktop. The
     // cleanup itself cannot be cancelled by the request it is draining.
     pub fn finish(&mut self) -> Result<()> {
-        let Some(id) = self.active.clone() else {
+        // Revoke first, even if the target detached before cleanup. Download
+        // events belong to the browser and can outlive a page session.
+        let cancellation = self.pending.cancel();
+        let id = self.active.clone();
+        if id.is_none() && cancellation.is_none() {
             return Ok(());
-        };
-        let session = Some(id.as_str());
+        }
+        let session = id.as_deref();
         let interrupted = self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline;
         self.cancelled = Arc::default();
         // Stop has a one-second daemon budget including a possible retry.
@@ -163,11 +170,14 @@ impl Cdp {
                 Duration::from_secs(2)
             };
         let world = self.world.clone();
-        if self.pending.waiting() {
-            self.call(session, "Page.stopLoading", json!({}))?;
-            if let Some(guid) = self.pending.cancel() {
+        if let Some(cancel) = cancellation {
+            if let Some(guid) = cancel.guid {
                 self.call(None, "Browser.cancelDownload", json!({"guid":guid}))?;
             }
+            if session.is_none() {
+                return Ok(());
+            }
+            self.call(session, "Page.stopLoading", json!({}))?;
         } else if interrupted {
             if let Some(context) = world {
                 self.call(session, "Runtime.callFunctionOn", json!({"executionContextId":context,"functionDeclaration":"function(){self.metheusAbort?.abort()}"}))?;
@@ -218,6 +228,10 @@ impl Cdp {
                     .ok_or_else(|| "CDP command failed".into());
             }
         }
+    }
+
+    pub fn expect_download(&self, frame: String) -> Result<mpsc::Receiver<String>> {
+        self.pending.expect(frame, Arc::clone(&self.cancelled))
     }
 
     pub fn download(&self, rx: mpsc::Receiver<String>) -> Result<String> {
