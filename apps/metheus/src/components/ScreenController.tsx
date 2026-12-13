@@ -136,14 +136,14 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
       if (first && (intent === "takeover" || status !== "stopping")) {
         first = false;
         if ((intent === "takeover" && status === "running") ||
-          (intent === "reenter" && (status === "paused" || (status === "failed_to_stop" && reason !== "screen_lost" && reason !== "screen_limit")))) return change("takeover");
+          (intent === "reenter" && (status === "paused" || (status === "failed_to_stop" && reason !== "screen_lost" && reason !== "queue_full")))) return change("takeover");
       }
       if (status === "failed_to_stop" || status === "running" || status === "paused") {
         leaving = false;
       }
       if (status === "stopping" || status === "handing_back" || (status === "controlled" && controller)) expectUpdate();
       if (status === "controlled" && !controller) setView({ status: "occupied" });
-      else if (status === "failed_to_stop" && (reason === "screen_lost" || reason === "screen_limit" || reason === "storage" || reason === "executor_unavailable" || reason === "handback_unconfirmed")) setView({ status: reason });
+      else if (status === "failed_to_stop" && reason && reason !== "stop_unconfirmed") setView({ status: reason });
       else setView({ status, revision: update.revision });
     }
     const visibility = () => { if (document.hidden) disconnect(); };
@@ -161,7 +161,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
   }, [botId, scope, intent, request]);
 
   const handback = () => actions.current?.change("handback", view.revision);
-  const description = view.status === "screen_limit" ? "botScreen.busy" : `botScreen.control.${view.status}` as const;
+  const description = view.status === "queue_full" ? "botScreen.queue_full" : `botScreen.control.${view.status}` as const;
   // Bind the drawer gesture to the pause the user sees. Opening another stream
   // on click could silently apply it to a subsequent controller's pause.
   if (intent === "drawer") return <>
@@ -170,7 +170,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
     {view.status !== "running" && <Button size="sm" disabled={view.status === "occupied" || view.status === "handing_back"} onClick={reenter}>{translate(locale, "botScreen.reenter")}</Button>}
     <Button size="sm" variant="outline" disabled={view.status !== "paused"} onClick={handback}>{translate(locale, "botScreen.handback")}</Button>
   </>;
-  const retry = ["paused", "failed_to_stop", "storage", "executor_unavailable", "handback_unconfirmed"].includes(view.status);
+  const retry = ["paused", "failed_to_stop", "storage", "executor_unavailable", "transition_in_progress", "handback_unconfirmed"].includes(view.status);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
       <div className="flex flex-wrap items-center gap-3 pe-12">
@@ -179,7 +179,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
         {view.jpeg && <Button className="ms-auto" size="sm" variant="outline" onClick={() => setActual(!actual)}>
           {translate(locale, actual ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>}
-        {(view.status === "screen_lost" || view.status === "screen_limit") && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
+        {(view.status === "screen_lost" || view.status === "queue_full") && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
         {retry && <Button size="sm" onClick={() => actions.current?.change("takeover")}>{translate(locale, "botScreen.reenter")}</Button>}
         {(view.status === "controlled" || view.status === "paused") &&
           <Button size="sm" onClick={handback}>{translate(locale, "botScreen.handback")}</Button>}

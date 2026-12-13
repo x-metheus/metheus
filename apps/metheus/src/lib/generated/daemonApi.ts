@@ -108,7 +108,7 @@ export type BotCardComponent = {
  */
 export type BotCardMessages = SurfaceMessage[];
 
-export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "busy" | "paused" | "available";
+export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "queue_full" | "paused" | "available";
 
 export type BotPermissionMode = "automatic_review" | "run_all";
 
@@ -617,7 +617,7 @@ export type ScreenControl = {
 	reason?: ScreenControlFailure,
 };
 
-export type ScreenControlFailure = "storage" | "executor_unavailable" | "screen_lost" | "screen_limit" | "stop_unconfirmed" | "handback_unconfirmed";
+export type ScreenControlFailure = "storage" | "executor_unavailable" | "screen_lost" | "queue_full" | "transition_in_progress" | "stop_unconfirmed" | "handback_unconfirmed";
 
 export type ScreenControlStatus = "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
 
