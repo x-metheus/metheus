@@ -167,8 +167,18 @@ impl Daemon {
             logs
         });
         let stdout = child.0.stdout.take().expect("daemon stdout is piped");
+        // Even serial launches of the debug binary can take more than 15s on
+        // hosted Windows runners. Bound only the wait for LISTENING separately.
+        let startup_deadline = if cfg!(windows)
+            && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        {
+            Duration::from_secs(45)
+        } else {
+            DEADLINE
+        };
+        let started = std::time::Instant::now();
         let (received, line, mut stdout) = timeout(
-            DEADLINE,
+            startup_deadline,
             tokio::task::spawn_blocking(move || {
                 let mut reader = BufReader::new(stdout);
                 let mut line = String::new();
@@ -180,6 +190,9 @@ impl Daemon {
         .expect("daemon startup timed out")
         .expect("daemon startup reader task")
         .expect("read daemon startup line");
+        if started.elapsed() >= DEADLINE {
+            eprintln!("Slow test daemon startup took {:?}", started.elapsed());
+        }
         if received == 0 {
             let logs = stderr.await.expect("collect daemon stderr");
             assert_secret_free(&logs);
