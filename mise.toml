@@ -104,15 +104,13 @@ trap cleanup EXIT
 docker run --rm --init --name "$name" --label metheus.ephemeral=true --shm-size=1g \
   --security-opt seccomp=deploy/agent-daemon/browser-seccomp.json \
   -v "$PWD:/work:ro" \
-  -v metheus-linux-graphical-cargo:/usr/local/cargo/registry \
-  -v metheus-linux-graphical-target:/tmp/target \
   -w /work -e CARGO_TARGET_DIR=/tmp/target \
   rust:1.97.1-bookworm bash -ec '
     apt-get update
     apt-get install -y --no-install-recommends chromium fonts-liberation xvfb openbox xdotool x11-utils
     install -Dm644 apps/bot-screen-executor/chromium-policy.json /etc/chromium/policies/managed/metheus.json
     id -u runner >/dev/null 2>&1 || useradd -m runner
-    chown -R runner:runner /tmp/target
+    mkdir -p /tmp/target && chown -R runner:runner /tmp/target
     rustup component add clippy rustfmt
     runuser -u runner -- cargo clippy --locked -p metheus-bot-screen-executor --all-targets -- -D warnings
     runuser -u runner -- cargo test --locked -p metheus-bot-screen-executor -- --test-threads=1

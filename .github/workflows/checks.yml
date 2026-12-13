@@ -22,10 +22,75 @@ on:
       - 'mise.toml'
       - '.github/workflows/checks.yml'
   workflow_dispatch:
+    inputs:
+      run_graphical:
+        description: Run Linux Docker Bot Screen executor & Chromium tests
+        type: boolean
+        default: false
+      run_container_image:
+        description: Build the Agent Daemon container image and run smoke.sh
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      rig_acl: ${{ steps.filter.outputs.rig_acl }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+      agent_daemon: ${{ steps.filter.outputs.agent_daemon }}
+      native_vault: ${{ steps.filter.outputs.native_vault }}
+      bot_screen_executor: ${{ steps.filter.outputs.bot_screen_executor }}
+      agent_daemon_image: ${{ steps.filter.outputs.agent_daemon_image }}
+      tooling: ${{ steps.filter.outputs.tooling }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            cat <<EOF >> "$GITHUB_OUTPUT"
+          rig_acl=true
+          desktop=true
+          agent_daemon=true
+          native_vault=true
+          bot_screen_executor=${{ inputs.run_graphical }}
+          agent_daemon_image=${{ inputs.run_container_image }}
+          tooling=true
+          EOF
+            exit 0
+          fi
+
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          changed=$(git diff --name-only "$base...$head")
+          echo "Changed files:"
+          echo "$changed"
+
+          match_any() {
+            grep -Eq "$1" <<<"$changed" && echo true || echo false
+          }
+
+          {
+            echo "rig_acl=$(match_any '^(crates/agent/|tools/rig-acl/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/checks\.yml$)')"
+            echo "desktop=$(match_any '^(apps/metheus/|crates/(protocol|daemon-instance|credential-redaction|logging|private-fs)/|Cargo\.(toml|lock)$|clippy\.toml$|rust-toolchain\.toml$|mise\.toml$|\.github/workflows/checks\.yml$)')"
+            echo "agent_daemon=$(match_any '^(apps/agent-daemon/|crates/|Cargo\.(toml|lock)$|clippy\.toml$|rust-toolchain\.toml$|mise\.toml$|\.github/workflows/checks\.yml$)')"
+            echo "native_vault=$(match_any '^(apps/agent-daemon/|apps/metheus/|crates/(daemon-core|daemon-instance|local-tools|private-fs)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/checks\.yml$)')"
+            echo "bot_screen_executor=$(match_any '^(apps/bot-screen-executor/|crates/bot-screen-protocol/|crates/daemon-core/src/bot_computer/|deploy/agent-daemon/browser-seccomp\.json$)')"
+            echo "agent_daemon_image=$(match_any '^(deploy/agent-daemon/|apps/bot-screen-executor/chromium-policy\.json$)')"
+            echo "tooling=$(match_any '^(tools/|docs/|[^/]+\.md$|deploy/|Cargo\.(toml|lock)$|mise\.toml$|\.github/workflows/checks\.yml$)')"
+          } >> "$GITHUB_OUTPUT"
+
   rig-acl:
+    needs: changes
+    if: needs.changes.outputs.rig_acl == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +106,10 @@ jobs:
       # Keep this toolchain in sync with the rustdoc JSON format in check.py.
       - run: rustup toolchain install nightly-2026-07-03 --profile minimal
       - run: python tools/rig-acl/check.py
+
   desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -55,13 +123,17 @@ jobs:
       - run: bun test
         working-directory: apps/metheus
       - run: cargo test --locked -p metheus -p metheus-credential-redaction -p metheus-logging -p metheus-private-fs
+
   bot-screen-executor:
+    needs: changes
+    if: needs.changes.outputs.bot_screen_executor == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v3
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb openbox x11-utils
-      - run: cargo test --locked -p metheus-bot-screen-executor -- --skip chromium::
+      - run: |
+          cargo test --locked -p metheus-bot-screen-executor -- --skip chromium::
       - name: Exercise sandboxed Chromium navigation, interactive actions and Takeover downloads
         run: |
           docker run --rm --init --shm-size=1g \
@@ -80,13 +152,24 @@ jobs:
         env:
           TEST_BOT_SCREEN_EXECUTOR: ${{ github.workspace }}/target/debug/metheus-bot-screen-executor
         run: cargo test --locked -p metheus-daemon-core --features test-util --test takeover -- --ignored
+
   agent-daemon-image:
+    needs: changes
+    if: needs.changes.outputs.agent_daemon_image == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f deploy/agent-daemon/Dockerfile -t metheus:smoke .
-      - run: bash deploy/agent-daemon/smoke.sh metheus:smoke
+      - run: |
+          cleanup() { docker image rm -f metheus:smoke >/dev/null 2>&1 || true; }
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          trap cleanup EXIT
+          docker build --label metheus.ephemeral=true -f deploy/agent-daemon/Dockerfile -t metheus:smoke .
+          bash deploy/agent-daemon/smoke.sh metheus:smoke
+
   agent-daemon:
+    needs: changes
+    if: needs.changes.outputs.agent_daemon == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -98,7 +181,10 @@ jobs:
       - run: cargo test --locked -p metheus-agent
       - run: mise run test-daemon-default
       - run: mise run test-daemon-recovery
+
   windows-check:
+    needs: changes
+    if: needs.changes.outputs.native_vault == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,7 +198,10 @@ jobs:
         run: |
           cargo test --locked -p metheus-daemon-core --no-default-features vault -- --include-ignored
           cargo test --locked -p metheus-agent-daemon --no-default-features --bins --test conversation vault -- --include-ignored --test-threads=1 --show-output
+
   macos-native-vault:
+    needs: changes
+    if: needs.changes.outputs.native_vault == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -121,7 +210,10 @@ jobs:
         env:
           METHEUS_TEST_NATIVE_VAULT: '1'
         run: cargo test --locked -p metheus-agent-daemon --no-default-features --test conversation native_vault_survives_replacement_and_restores_from_export -- --ignored
+
   tooling:
+    needs: changes
+    if: needs.changes.outputs.tooling == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
