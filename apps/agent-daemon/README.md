@@ -22,7 +22,10 @@ Command-line options override environment variables for one launch. Unspecified 
 | `--no-self-update` | `METHEUS_NO_SELF_UPDATE` | Disable update checks and omit the local install route. Paired devices can still read update status. |
 | `--vault-key-file PATH` | `METHEUS_VAULT_KEY_FILE` | Select an external Vault key by absolute path or a literal `$CREDENTIALS_DIRECTORY/filename`. |
 | `--host-tools` | `METHEUS_HOST_TOOLS` | Enable host shell and file tools. |
+| `--bot-screen-executor PATH` | `METHEUS_BOT_SCREEN_EXECUTOR` | Launch the optional Bot Screen executable directly. A missing or exited executor reports `temporarily_unavailable` until daemon restart. |
 | `--workspace PATH` | `METHEUS_WORKSPACE` | Select `workspace` or an existing absolute directory disjoint from Daemon Home. This setting alone leaves host tools unchanged. |
+
+The [Bot Screen v1 protocol](../../crates/bot-screen-protocol/src/lib.rs) uses one bounded JSON record per line. On Unix, stdin and stdout are duplicates of the same inherited socketpair endpoint. The executable reads requests from stdin, writes correlated replies to stdout, and cleans up on EOF. Redirect the standard streams of its subprocesses so they cannot retain this channel. The daemon passes the resolved `METHEUS_DAEMON_HOME` and `METHEUS_WORKSPACE` paths. A probe must never start a desktop.
 
 Boolean environment variables accept `true` or `false`. Duplicate flags and malformed values fail startup. The HTTPS options `--https-listen IP:PORT`, `--tls-cert PATH` and optional `--tls-key PATH` correspond to `METHEUS_HTTPS_LISTEN`, `METHEUS_TLS_CERT` and `METHEUS_TLS_KEY`. This build validates these options and refuses startup if HTTPS is requested pending native TLS support.
 

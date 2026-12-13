@@ -67,7 +67,7 @@ impl Executor {
         }
         command
             .env("METHEUS_DAEMON_HOME", home)
-            .env("METHEUS_AGENT_WORKSPACE", workspace);
+            .env("METHEUS_WORKSPACE", workspace);
         let task = match spawn(command) {
             Ok((mut child, reader, writer)) => Some(tokio::spawn(async move {
                 // Drop both halves before waiting. EOF asks the executor to clean

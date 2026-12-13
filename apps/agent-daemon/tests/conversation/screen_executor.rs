@@ -126,7 +126,10 @@ sys.stdin.buffer.read()
     let provider = Provider::start().await;
     let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
     let mut command = Daemon::command(&db, &provider);
-    command.env("METHEUS_BOT_SCREEN_EXECUTOR", &binary);
+    command
+        .env("METHEUS_BOT_SCREEN_EXECUTOR", dir.path().join("missing"))
+        .arg("--bot-screen-executor")
+        .arg(&binary);
     let daemon = Daemon::launch(command).await;
     let first = daemon.create(&http_client()).await;
     let second = daemon.create(&http_client()).await;

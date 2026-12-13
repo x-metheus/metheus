@@ -196,6 +196,7 @@ fn serve(
         tracing::info!(address = %https.address, "Native HTTPS listener requested");
         anyhow::bail!("https_listener_unavailable");
     }
+    let screen_executor = options.screen_executor.clone();
     let config = options.apply(home.read_config()?);
     let instance = Instance::initialize_with_config(&mut home, config)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
@@ -211,13 +212,9 @@ fn serve(
     let address = listener.local_addr().context("http_address_failed")?;
     let store =
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
-    let executor = env::var_os("METHEUS_BOT_SCREEN_EXECUTOR").map(|path| {
+    let executor = screen_executor.as_deref().map(|path| {
         let _runtime = runtime.enter();
-        metheus_daemon_core::bot_computer::Executor::start(
-            &PathBuf::from(path),
-            home.path(),
-            &instance.workspace,
-        )
+        metheus_daemon_core::bot_computer::Executor::start(path, home.path(), &instance.workspace)
     });
     let computer = metheus_daemon_core::bot_computer::BotComputer::new(
         executor.as_ref(),
