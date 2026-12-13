@@ -177,6 +177,117 @@ async fn cancel(daemon: &Daemon, bot: &str, token: &str, request: &Value) -> Sta
         .status()
 }
 
+fn reject_help_updates(dir: &std::path::Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(dir.join("conversation/.metheus/metheus.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_help BEFORE UPDATE ON conversation_timeline
+         WHEN OLD.kind = 'computer_help' BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+    )
+    .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn a_failed_cancellation_write_eventually_settles_the_original_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let bot = bot_id(&a);
+    let token = pair(&daemon, &client, "helper").await;
+    let (mut stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
+    let mut lease = executor.help_leases.try_recv().unwrap();
+    let db = reject_help_updates(dir.path());
+    let (one, two) = tokio::join!(
+        cancel(&daemon, bot, &token, &request),
+        cancel(&daemon, bot, &token, &request)
+    );
+    db.execute_batch("DROP TRIGGER fail_help").unwrap();
+    assert!([one, two].contains(&StatusCode::SERVICE_UNAVAILABLE));
+    assert!([one, two].contains(&StatusCode::CONFLICT));
+    stream.until("settled").await;
+    use tokio::io::AsyncReadExt;
+    assert_eq!(
+        timeout(DEADLINE, lease.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        cancel(&daemon, bot, &token, &request).await,
+        StatusCode::CONFLICT
+    );
+    assert!(
+        timeline_items(&daemon.snapshot(&client, bot).await)
+            .iter()
+            .any(|item| item["help"]["id"] == request
+                && item["help"]["status"] == "cancelled"
+                && item["settled"] == true)
+    );
+    assert!(provider.calls.try_recv().is_err());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn takeover_and_handback_recover_from_failed_help_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let bot = bot_id(&a);
+    let token = pair(&daemon, &client, "helper").await;
+    let (mut stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
+    let mut control = Control::open(&daemon, bot, &token).await;
+    let db = reject_help_updates(dir.path());
+    control.takeover(&mut executor, bot).await;
+    assert_eq!(
+        cancel(&daemon, bot, &token, &request).await,
+        StatusCode::CONFLICT
+    );
+    db.execute_batch("DROP TRIGGER fail_help").unwrap();
+    timeout(DEADLINE, async {
+        loop {
+            if timeline_items(&daemon.snapshot(&client, bot).await)
+                .iter()
+                .any(|item| {
+                    item["help"]["id"] == request
+                        && item["help"]["status"] == "waiting_for_handback"
+                })
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the pending item should reflect Takeover");
+    assert!(provider.calls.try_recv().is_err());
+    let db = reject_help_updates(dir.path());
+    control.handback(&mut executor, bot).await;
+    let snapshot = daemon.snapshot(&client, bot).await;
+    assert!(
+        timeline_items(&snapshot)
+            .iter()
+            .any(|item| item["help"]["status"] == "waiting_for_handback")
+    );
+    db.execute_batch("DROP TRIGGER fail_help").unwrap();
+    let call = provider.next().await;
+    assert!(call.last_message().to_string().contains("handback"));
+    assert!(
+        timeline_items(&daemon.snapshot(&client, bot).await)
+            .iter()
+            .any(|item| item["help"]["id"] == request
+                && item["help"]["status"] == "handed_back"
+                && item["settled"] == true)
+    );
+    chat_reply(call, &mut stream, "Checking the result.").await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn drawer_takeover_also_releases_the_blocked_step_only_after_handback() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,6 +1,10 @@
 //! Waiting for a person retains the active screen without watching or controlling it.
 use super::{BotComputer, ControlError, Controls, ScreenState, Status};
-use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
+use crate::store::{
+    Store,
+    timeline::{ComputerHelp, HelpReason, HelpStatus},
+};
+use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -31,6 +35,33 @@ struct Waiting<'a> {
     help: ComputerHelp,
 }
 
+// After consuming a decision the original request cannot be answered again.
+// Keep its update alive across a disconnected caller and transient store errors.
+async fn publish(
+    store: Store,
+    bot: Uuid,
+    help: ComputerHelp,
+    mut ack: Option<oneshot::Sender<()>>,
+) -> bool {
+    let mut delay = Duration::from_millis(100);
+    while !store.shutdown().storage_closed() {
+        if let Ok(updated) = store.computer_help(bot, help.clone()).await {
+            if !updated {
+                return false;
+            }
+            if let Some(ack) = ack {
+                let _ = ack.send(());
+            }
+            return true;
+        }
+        // Report the first failed cancellation write as unavailable immediately.
+        drop(ack.take());
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(5));
+    }
+    false
+}
+
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         self.controls
@@ -43,9 +74,7 @@ impl Drop for Waiting<'_> {
             let bot = self.bot;
             let mut help = self.help.clone();
             help.status = HelpStatus::Stale;
-            tokio::spawn(async move {
-                let _ = store.computer_help(bot, help).await;
-            });
+            tokio::spawn(publish(store, bot, help, None));
         }
     }
 }
@@ -69,7 +98,7 @@ impl BotComputer {
         };
         tokio::pin!(lost);
         let id = Uuid::new_v4();
-        let (answer, receive) = oneshot::channel();
+        let (answer, mut receive) = oneshot::channel();
         let admitted = controls.screen(bot, |screen| {
             let state = screen.state.borrow();
             if state.status != Status::Running || state.revision != control {
@@ -108,26 +137,37 @@ impl BotComputer {
             biased;
             // Takeover invalidates the lease itself. Honor an already accepted
             // decision even when the executor closes the socket in the same poll.
-            decision = receive => decision,
-            () = &mut lost => return HelpStatus::Stale,
+            decision = &mut receive => decision,
+            () = &mut lost => {
+                // A decision can win the lock between polling receive and EOF.
+                if controls.screen(bot, |screen| screen.help.remove(&id)).is_some() {
+                    return HelpStatus::Stale;
+                }
+                receive.await
+            },
         };
-        match decision {
+        let ack = match decision {
             Ok(Decision::Takeover) => {
                 waiting.help.status = HelpStatus::WaitingForHandback;
-                let _ = store.computer_help(bot, waiting.help.clone()).await;
+                if !publish(store.clone(), bot, waiting.help.clone(), None).await {
+                    return HelpStatus::Stale;
+                }
                 self.wait_for_handback(bot).await;
                 waiting.help.status = HelpStatus::HandedBack;
-                let _ = store.computer_help(bot, waiting.help.clone()).await;
+                None
             }
             Ok(Decision::Cancel(ack)) => {
                 waiting.help.status = HelpStatus::Cancelled;
-                if store.computer_help(bot, waiting.help.clone()).await.is_ok() {
-                    let _ = ack.send(());
-                }
+                Some(ack)
             }
             Err(_) => return HelpStatus::Stale,
+        };
+        let update = publish(store.clone(), bot, waiting.help.clone(), ack);
+        if matches!(tokio::spawn(update).await, Ok(true)) {
+            waiting.help.status
+        } else {
+            HelpStatus::Stale
         }
-        waiting.help.status
     }
 
     pub async fn cancel_help(&self, bot: Uuid, request: Uuid) -> Result<(), ControlError> {
