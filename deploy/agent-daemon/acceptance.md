@@ -6,6 +6,27 @@ Use synthetic data and disposable profiles throughout. Follow [deployment and re
 
 The current integration uses protocol 11 for Bot Computer, accepts ordinary protocol 10 connections and upgrades Bot Card schema 13 to schema 16. The desktop platforms have different coverage. Record native runs separately from paired HTTPS tests.
 
+### Protocol 11 after the Bot Card merge (`658843fd`)
+
+Both images used the original Dockerfile. In each upgrade rehearsal the old daemon came from `37b2ae29` with a deployment harness for the test desktop. No private schema 10–12 database served as the predecessor.
+
+| Architecture | Candidate image ID (SHA-256) | Migration fixture ID (SHA-256) | Debian packages / Rust registry dependencies |
+| --- | --- | --- | --- |
+| Linux ARM64 | `cab457df0a506c5f2a879e6c2a27c17d84a693ad2d70e5c4f98efd806eade2fd` | `c496e45be0d32ef81e728b4bdac7abb290ed0c6e3219187454835beeb4eb524d` | 358 / 332 |
+| Linux x86_64 | `b1d3c809b19337f9d3766c2f428634fe403d660b0fe72fa151f5bd7c31954ad9` | `55ceb6922278473d836574ee8adca3ad65d0891c4aa8f5c0c689ffd69e28694c` | 360 / 333 |
+
+Both architectures retained pairing, settings, Vault access, files, CLI and browser sign-ins and bookmarks. The old image refused the migrated store with `database_schema_too_new`. After sign-out and credential deletion, the candidate stayed signed out across replacement. Independent database reads showed schema 13 at seed and restart, 16 at upgrade, logout and clearing, and 13 after cold restore. On ARM64, the extra integrity and foreign key checks used SQLite 3.50.4 from the image's uv-managed Python. The system Python's SQLite 3.40.1 could not parse the ordered aggregate in the existing Bot Card view.
+
+The ARM64 image passed all ten serial steps, including 20 lifecycle and 14 automation tests. Two cold desktops delivered first frames in 414 ms each. The first safe control frames arrived in 112 ms each and re-entry took 171 ms. Peak cgroup usage reached 669.3 MiB. The suite logged nonfatal asyncio subprocess warnings. A separate single-renderer crash test then exposed a recovery problem outside the suite. With the shared browser still running, the affected Bot failed to regain control in three attempts while the second Bot continued to work.
+
+| Native client | Observed coverage on `658843fd` |
+| --- | --- |
+| Linux x86_64 | Tauri 2.12.5 and WebKitGTK 2.54.3, visible English UI on isolated Xvfb. Client SHA-256 `16d2c4fa1c64929d533807f62acd0fd7506e15b9cf58eca5829ab53bbfc26212`. Pairing, viewing, Takeover, handback, cold Chromium launch, approvals, download, terminal copy, attachment preview and save, service start and stop, and switching to an ordinary daemon passed. GTK Compose produced 332 matching bytes. Cancellation passed across Bot switches after receiving the ticket with the drawer open and after reopening it. The image also passed `test.py` and 14 automation cases. |
+| macOS 26.6.2 ARM64 | An incognito WKWebView used isolated entry points, bundle ID and profile with the production native proxy. The hidden checks passed TLS rejection, queued cancellation, control, disconnect, re-entry, revocation, four per-character commands and 32 mixed Unicode lines. A visible, nonfocusing window then exercised the React Bot Screen, decoded live and private frames, typed Chinese text, handed back and closed the viewer. A second visible run verified a Chromium download, terminal readback, attachment bytes and loopback service. The harness used synthetic DOM events and scripted approvals. The full pairing UI, system IME and signed app remain unverified. |
+| Windows | No Windows host was available for the WebView2 rehearsal. The Windows build and Vault checks do not exercise the remote graphical workflow. |
+
+### Earlier development history
+
 The historical results below predate the Bot Card merge. Their protocol 10 and experimental database versions 10–12 belong to a separate development history. The current daemon refuses those private databases to protect their contents.
 
 ### Historical Linux ARM64 container after review
