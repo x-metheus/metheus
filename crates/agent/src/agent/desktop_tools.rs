@@ -141,11 +141,15 @@ impl DeviceAccess<'_, '_> {
     }
 }
 
+type NewModelRequests<'world, 'state> = Query<
+    'world,
+    'state,
+    (Entity, &'static ForAgent, &'static mut ModelRequest),
+    (With<TurnCall>, Added<ModelRequest>),
+>;
+
 fn guide(
-    mut requests: Query<
-        (Entity, &ForAgent, &mut ModelRequest),
-        (With<TurnCall>, Added<ModelRequest>),
-    >,
+    mut requests: NewModelRequests,
     host: Option<Res<WorkspaceRoot>>,
     access: DeviceAccess,
     computer: Option<Res<Computer>>,
