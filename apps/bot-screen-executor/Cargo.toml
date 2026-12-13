@@ -1,0 +1,23 @@
+[package]
+name = "metheus-bot-screen-executor"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+base64.workspace = true
+jpeg-encoder = "0.7"
+metheus-bot-screen-protocol.workspace = true
+nix = { version = "0.32", features = ["hostname", "poll", "process", "signal", "user"] }
+png = "0.18"
+signal-hook = "0.4"
+tempfile.workspace = true
+uuid.workspace = true
+x11rb = "0.13"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+jpeg-decoder = { version = "0.3", default-features = false }
+
+[lints]
+workspace = true
