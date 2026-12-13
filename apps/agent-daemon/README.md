@@ -21,9 +21,11 @@ Command-line options override environment variables for one launch. Unspecified 
 | `--listen-port PORT` | `METHEUS_LISTEN_PORT` | Listen on `127.0.0.1` only. Port `0` selects an available port. Set the actual port in this variable when running `pair-device` separately. |
 | `--no-self-update` | `METHEUS_NO_SELF_UPDATE` | Disable update checks and omit the local install route. Paired devices can still read update status. |
 | `--vault-key-file PATH` | `METHEUS_VAULT_KEY_FILE` | Select an external Vault key by absolute path or a literal `$CREDENTIALS_DIRECTORY/filename`. |
-| `--host-tools` | `METHEUS_HOST_TOOLS` | Enable host shell and file tools. |
+| `--host-tools=true` or `--host-tools=false` | `METHEUS_HOST_TOOLS` | Host file and shell tools are on by default. Bare `--host-tools` means `true`. |
 | `--bot-screen-executor PATH` | `METHEUS_BOT_SCREEN_EXECUTOR` | Launch the optional Bot Screen executable directly. A missing or exited executor reports `temporarily_unavailable` until daemon restart. |
 | `--workspace PATH` | `METHEUS_WORKSPACE` | Select `workspace` or an existing absolute directory disjoint from Daemon Home. This setting alone leaves host tools unchanged. |
+
+To disable the host target, pass `--host-tools=false`, set `METHEUS_HOST_TOOLS=false`, or set `host_tools_enabled = false` in `~/.metheus/config.toml`. The flag takes precedence over the environment variable, which takes precedence over the config file. Shell commands run with the daemon account’s permissions and can access files outside the Agent Workspace.
 
 The [Bot Screen v1 protocol](../../crates/bot-screen-protocol/src/lib.rs) uses one bounded JSON record per line. On Unix, stdin and stdout are duplicates of the same inherited socketpair endpoint. The executable reads requests from stdin, writes correlated replies to stdout, and cleans up on EOF. Redirect the standard streams of its subprocesses so they cannot retain this channel. The daemon passes the resolved `METHEUS_DAEMON_HOME` and `METHEUS_WORKSPACE` paths. A probe must never start a desktop.
 
