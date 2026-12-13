@@ -508,12 +508,31 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         with contextlib.suppress(OSError):
             await page.call('Page.crash')
         self.assertEqual((await self.request(a))['browser'], 'lost')
+        # Model a slow GTK reader. Deliver the final tab close in order with
+        # the next barrier, so a retry cannot accidentally rely on host speed.
+        send = page.view.send
+        pending = []
+
+        def buffered(target, kind, **params):
+            if kind == 'close' or pending:
+                pending.append((target, kind, params))
+                if kind != 'drain':
+                    return
+                for item, event, fields in pending:
+                    send(item, event, **fields)
+                pending.clear()
+            else:
+                send(target, kind, **params)
+
         failed = identifier()
-        self.assertNotEqual((await self.request(a, 'stop', ra, next_revision=failed))['status'], 'stopped')
-        self.assertEqual((await self.request(a))['status'], 'paused')
-        self.assertEqual((await self.request(b, 'web_pages', rb))['web'], other)
-        grant = identifier()
-        stopped = await self.request(a, 'stop', failed, next_revision=grant)
+        with patch.object(page.view, 'send', buffered):
+            first = await self.request(a, 'stop', ra, next_revision=failed)
+            self.assertNotEqual(first['status'], 'stopped')
+            self.assertEqual((await self.request(a))['status'], 'paused')
+            self.assertEqual((await self.request(b, 'web_pages', rb))['web'], other)
+            grant = identifier()
+            stopped = await self.request(a, 'stop', failed, next_revision=grant)
+        self.assertFalse(pending)
         self.assertEqual(stopped['status'], 'stopped', stopped)
         self.assertTrue(all(stopped[key] for key in ('input_idle', 'target_verified', 'observation_idle', 'cleanup_complete')))
         self.assertEqual((await self.request(a, 'input', ra, text='stale'))['status'], 'temporarily_unavailable')

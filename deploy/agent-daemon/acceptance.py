@@ -35,7 +35,7 @@ def desktop(image, profile, test):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('previous', help='local schema-10 graphical image')
+    parser.add_argument('previous', help='local Bot Card schema-13 image with the graphical test harness')
     parser.add_argument('candidate', help='local image with a newer schema')
     parser.add_argument('profile', type=Path, help='output of browser-seccomp.py')
     args = parser.parse_args()

@@ -544,20 +544,31 @@ class BrowserView:
         finally:
             self.disconnected = True
 
-    async def retire_crashed_pages(self):
+    async def drain_view(self, revision, *, release):
+        self.barrier = asyncio.get_running_loop().create_future()
+        self.send(None, 'drain', revision=revision, release=release)
+        reply = await self.barrier
+        if not reply or reply['revision'] != revision or self.uncertain:
+            raise OSError('Browser input uncertain')
+        return reply
+
+    async def retire_crashed_pages(self, revision):
         # A renderer is not the shared browser process. Prove destruction of
         # each affected target on the original transport before a fresh grant.
         async with asyncio.timeout(1.5):
-            for page in tuple(self.crashed):
+            crashed = tuple(self.crashed)
+            for page in crashed:
                 if not page.destroyed.done():
                     await self.chrome.call('Target.closeTarget', targetId=page.target)
                     await asyncio.shield(page.destroyed)
                 if (self.disconnected or self.chrome.process is not self.browser_process
                         or not self.chrome.writer or self.receiver.done() or self.uncertain):
                     raise OSError('Browser cleanup unconfirmed')
-                self.crashed.remove(page)
-        # Closing the last tab can change focus. Require another explicit stop
-        # with the normal native input, page, and foreground checks.
+            # Target destruction only queues the GTK tab close. Let GTK hide
+            # the last window before a retry samples the new foreground.
+            await self.drain_view(revision, release=False)
+            self.crashed.difference_update(crashed)
+        # Require another explicit stop with the full input and focus checks.
         raise OSError('Browser page lost')
 
     async def drain(self, revision, *, release=False, retry=False, reenter=False):
@@ -566,7 +577,7 @@ class BrowserView:
         if not self.writer:
             return
         if self.crashed and not self.disconnected and release:
-            await self.retire_crashed_pages()
+            await self.retire_crashed_pages(revision)
         lost = self.lost
         if lost:
             # A retry can verify the disabled loss notice once the old browser
@@ -578,10 +589,8 @@ class BrowserView:
         async with asyncio.timeout(1.5):
             if not lost:
                 await self.presented.wait()
-            self.barrier = asyncio.get_running_loop().create_future()
-            self.send(None, 'drain', revision=revision, release=release)
-            reply = await self.barrier
-            if not reply or reply['revision'] != revision or self.lost != lost or self.uncertain:
+            reply = await self.drain_view(revision, release=release)
+            if self.lost != lost:
                 raise OSError('Browser input uncertain')
             if release and self.modal_inputs:
                 # Chromium defers the mouse-up reply until the prompt returns.
