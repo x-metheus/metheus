@@ -285,8 +285,10 @@ From the repository root, use a local Docker engine with host loopback port forw
 ```sh
 python3 deploy/agent-daemon/test.py "$image" "$next"
 
-# Exercise the private session socket with real displays and a controlled clock.
+# The lifecycle checks launch sandboxed Chromium. Use the profile from First start.
 docker run --rm --init --network none --user desktop -w /home/desktop \
+  --cap-drop ALL --security-opt no-new-privileges --shm-size 256m \
+  --security-opt "seccomp=$PWD/metheus-browser.json" \
   --mount "type=bind,src=$PWD/deploy/agent-daemon/test_lifecycle.py,dst=/tests/test_lifecycle.py,readonly" \
   --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
   PYTHONPATH=/usr/local/lib/metheus python3 -B /tests/test_lifecycle.py -v

@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import tempfile
 import threading
@@ -18,6 +19,32 @@ import screens
 
 def identifier():
     return str(uuid.uuid4())
+
+
+async def renderer_pid(page):
+    """Read the main frame's process ID from the test page's own trace."""
+    done = asyncio.Event()
+    pids = set()
+    forward = page.event
+
+    def event(method, params):
+        if method == 'Tracing.dataCollected':
+            for entry in params['value']:
+                if entry['name'] == 'TracingStartedInBrowser':
+                    pids.update(frame['processId'] for frame in entry['args']['data']['frames']
+                                if frame['frame'] == page.target)
+        elif method == 'Tracing.tracingComplete':
+            done.set()
+        else:
+            forward(method, params)
+
+    with patch.object(page, 'event', event):
+        await page.call('Tracing.start', categories='disabled-by-default-devtools.timeline',
+                        transferMode='ReportEvents')
+        await page.call('Tracing.end')
+        await asyncio.wait_for(done.wait(), 2)
+    pid, = pids
+    return pid
 
 
 class Clock:
@@ -504,9 +531,22 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
             opened = await self.request(bot, 'browser', revision, url='about:blank')
             self.assertEqual(opened.get('browser'), 'active')
         other = (await self.request(b, 'web_pages', rb))['web']
-        page = next(p for p in screens.CHROMIUM.targets.values() if p.view.bot == a)
-        with contextlib.suppress(OSError):
-            await page.call('Page.crash')
+        browser = screens.CHROMIUM.process
+        pages = {p.view.bot: p for p in screens.CHROMIUM.targets.values()}
+        page = pages[a]
+        # Page.crash can time out without a crash event. Terminate only the
+        # verified renderer and require Chromium's real targetCrashed event.
+        pid = await renderer_pid(page)
+        self.assertNotEqual(pid, await renderer_pid(pages[b]))
+        fd = os.pidfd_open(pid)
+        try:
+            self.assertIn(b'--type=renderer', Path(f'/proc/{pid}/cmdline').read_bytes())
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+        async with asyncio.timeout(2):
+            while page not in page.view.crashed:
+                await asyncio.sleep(.01)
         self.assertEqual((await self.request(a))['browser'], 'lost')
         # Model a slow GTK reader. Deliver the final tab close in order with
         # the next barrier, so a retry cannot accidentally rely on host speed.
@@ -540,6 +580,8 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         resumed = await self.request(a, 'resume', grant, next_revision=fresh)
         self.assertEqual(resumed['status'], 'available')
         self.assertEqual((await self.request(a, 'browser', fresh, url='about:blank'))['browser'], 'active')
+        self.assertIs(screens.CHROMIUM.process, browser)
+        self.assertIsNone(browser.returncode)
         self.assertEqual((await self.request(b, 'web_pages', rb))['web'], other)
 
     async def test_browser_start_does_not_hold_keys_or_outlive_its_grant(self):

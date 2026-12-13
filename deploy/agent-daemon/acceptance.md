@@ -6,6 +6,31 @@ Use synthetic data and disposable profiles throughout. Follow [deployment and re
 
 The current integration uses protocol 11 for Bot Computer, accepts ordinary protocol 10 connections and upgrades Bot Card schema 13 to schema 16. The desktop platforms have different coverage. Record native runs separately from paired HTTPS tests.
 
+### Second review and renderer recovery
+
+The GTK fix landed in `9f3bd459`. The Windows test changes in `74aea6db` left the runtime and desktop sources unchanged. Both migration fixtures used the Bot Card daemon at `37b2ae29` with a graphical test harness.
+
+| Platform and revision | Official Dockerfile image ID (SHA-256) | Daemon SHA-256 |
+| --- | --- | --- |
+| Linux ARM64 `9f3bd459` | `dac79a40106b807e1067a69d4cab3ce22ee2a68f1bfe5bc95d18b766d1e87dc2` | `0de581536af7677d695b6998680757b7f29805a8907b72022c8467b7580640d2` |
+| Linux x86_64 `74aea6db` | `e869e3208909659e31f06779f3e2d28760c2c604dbd4565a08df58a874fc82a7` | `c25b3c88a0fca9eaa4e4cb46222201845a975708b6d53f67bd1bfac5446ef607` |
+
+#### Renderer recovery
+
+On ARM64 at `fc85cedf`, the second Takeover after a renderer crash still returned `stop_unconfirmed`. Twelve isolated repetitions passed, but delaying the final tab close until the next GTK barrier prevented recovery in all three trials. The original failure did not identify which stop condition failed. The executor now waits for GTK to process the close after Chromium confirms target destruction. The first attempt leaves the Bot paused. A fresh explicit Takeover verifies the foreground and input state. Five delayed-close trials passed with the fix.
+
+At `9f3bd459`, all ten ARM64 steps passed, including 22 lifecycle and 14 automation cases. Both cold desktops delivered first frames in 382 ms. Safe control frames arrived in 89 and 94 ms and re-entry took 162 ms. Peak usage reached 679.9 MiB. An asyncio child process warning recurred. Independent database reads verified schema `13 → 16 → 13`, protocol `10 → 11 → 10`, integrity, foreign keys and timeline state. Separate probes covered renderer loss before and during control. Three paired HTTPS trials checked fresh private frames on re-entry, handback and opening another page while a second Bot retained its original control grant and exact page contents.
+
+On x86_64 at `74aea6db`, the original suite stopped in stage five. `Page.crash` timed out without a target crash event, including three isolated attempts. The page stayed active for at least 20 seconds. This prevented the test from reaching the GTK recovery checks. Stages six through ten passed separately. The revised test reads each main frame's process ID from Chromium, checks the renderers are distinct and terminates only the selected renderer through a Linux process descriptor. It requires a real crash event, a paused first attempt, a fresh control grant, rejection of stale input, explicit handback and the other page in the same surviving Chromium process.
+
+#### Client and protocol coverage
+
+- **Linux x86_64.** After verifying identical client inputs across 1,083 Git entries, the `74aea6db` rehearsal reused the `fc85cedf` Tauri client (SHA-256 `545e4b23e78a6d57cdfbdb460a446736f6a384a6700b0949fc7fa342751348ef`). The visible English UI passed pairing, viewing, Takeover, cold Chromium launch, download, terminal copy, attachment preview and save, service approvals, handback and switching to an ordinary daemon. The original device recovered and cancelled a pending open after switching Bots, reopening the drawer and restarting the client. Other devices and superseded tickets could not cancel it. GTK Compose checks matched 108 per-character bytes and 224 whole-line bytes. Two Chinese runs timed out during switching. An isolated repeat passed with 40 matching bytes across download, copy, transfer, preview and save. The delays remain unexplained. Upgrade, downgrade refusal and cold rollback passed with fixture `1ce6ed93761a5d4757b59b12373fdd55190c2a92e45016edeee73d503e52524e`.
+- **macOS ARM64.** A visible incognito WKWebView at `9f3bd459` ran the React viewer with the production native proxy, synthetic DOM events, isolated entry points and scripted approvals. The fixture withheld an accepted open reply until the user switched Bots. On return the original device cancelled the request and could still take control of the other screen. The terminal received `metheus-测试` exactly. Watching, handback, Chromium download, attachment bytes and a loopback service passed. Hidden runs covered TLS refusal, disconnect, re-entry, revocation, four per-character commands and 32 mixed Unicode lines.
+- **Windows CI.** [All eight checks passed at `74aea6db`](https://github.com/x-metheus/metheus/actions/runs/49066952082). Earlier jobs timed out waiting for a PowerShell child PID, daemon startup or an SSE response. Serial execution alone still produced two startup timeouts. The hosted Windows test harness now allows 45 seconds for the debug daemon's initial `LISTENING` line. Request, SSE and production deadlines are unchanged. All 16 Windows Vault conversation cases passed, including native credential transfer. No launch reached the 15-second reporting threshold in that run. The cause of the earlier stalls remains unresolved.
+
+The full macOS pairing UI, Windows WebView2 workflow, system IME candidate selection and signed packages remain unverified.
+
 ### Protocol 11 after the Bot Card merge (`658843fd`)
 
 Both images used the original Dockerfile. In each upgrade rehearsal the old daemon came from `37b2ae29` with a deployment harness for the test desktop. No private schema 10–12 database served as the predecessor.
