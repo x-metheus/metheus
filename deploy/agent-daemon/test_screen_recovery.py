@@ -49,21 +49,30 @@ def recovery(name, connect, pair, protocol, *_):
             with second.stream('watch') as releasable:
                 releasable.frame(page=False)
                 client.change(failure, 'reopen')
-                waiting = stream.expect('stopping')
-                if waiting.get('reason') != 'screen_limit':
-                    waiting = stream.expect('stopping')
-                assert waiting['reason'] == 'screen_limit'
-                reject(waiting)
-            grant = stream.expect('controlled')
+                busy = stream.expect('failed_to_stop')
+                assert busy['reason'] == 'screen_limit'
+                reject(busy)
+            # The viewer's disconnect propagates asynchronously through HTTPS.
+            # Each busy response ends that attempt and supplies a fresh revision.
+            deadline = time.monotonic() + 10
+            while True:
+                client.change(busy, 'reopen')
+                grant = stream.expect('controlled', 'failed_to_stop')
+                if grant['status'] == 'controlled':
+                    break
+                assert grant['reason'] == 'screen_limit' and time.monotonic() < deadline, grant
+                assert grant['revision'] != busy['revision']
+                busy = grant
+                time.sleep(.1)
             assert grant['controller'] and not grant.get('reason')
             stream.frame(page=False)
             assert first.capabilities()['screen'] == 'active'
             assert second.capabilities()['screen'] == 'idle'
             reject(original)
-            reject(waiting)
+            reject(busy)
             client.change(grant, 'handback')
             stream.expect('running')
-            print('Verified queued recovery, fresh control frame, stale grants and handback')
+            print('Verified recovery after explicit retry, fresh control frame, stale grants and handback')
 
 
 if __name__ == '__main__':

@@ -28,7 +28,6 @@ type Props = { botId: string; scope: ConnectionScope } & (
 type View = {
   status: ScreenControl["status"] | "checking" | "occupied" | "help_unavailable" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
   jpeg?: string;
-  waitingHere?: boolean;
   revision?: string;
 };
 
@@ -134,24 +133,17 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
         void post(update, { action: "assist", request }).catch(unavailable);
         return;
       }
-      if (status === "stopping" && reason === "screen_limit") {
-        // The daemon bounds the wait. A second viewer must not carry a
-        // re-entry gesture across the pending controller's admission.
-        first = false;
-        setView({ status: reason, waitingHere: controller });
-        return;
-      }
       if (first && (intent === "takeover" || status !== "stopping")) {
         first = false;
         if ((intent === "takeover" && status === "running") ||
-          (intent === "reenter" && (status === "paused" || (status === "failed_to_stop" && reason !== "screen_lost")))) return change("takeover");
+          (intent === "reenter" && (status === "paused" || (status === "failed_to_stop" && reason !== "screen_lost" && reason !== "screen_limit")))) return change("takeover");
       }
       if (status === "failed_to_stop" || status === "running" || status === "paused") {
         leaving = false;
       }
       if (status === "stopping" || status === "handing_back" || (status === "controlled" && controller)) expectUpdate();
       if (status === "controlled" && !controller) setView({ status: "occupied" });
-      else if (status === "failed_to_stop" && (reason === "screen_lost" || reason === "storage" || reason === "executor_unavailable" || reason === "handback_unconfirmed")) setView({ status: reason });
+      else if (status === "failed_to_stop" && (reason === "screen_lost" || reason === "screen_limit" || reason === "storage" || reason === "executor_unavailable" || reason === "handback_unconfirmed")) setView({ status: reason });
       else setView({ status, revision: update.revision });
     }
     const visibility = () => { if (document.hidden) disconnect(); };
@@ -169,13 +161,13 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
   }, [botId, scope, intent, request]);
 
   const handback = () => actions.current?.change("handback", view.revision);
-  const description = view.status === "screen_limit" ? "botScreen.queued" : `botScreen.control.${view.status}` as const;
+  const description = view.status === "screen_limit" ? "botScreen.busy" : `botScreen.control.${view.status}` as const;
   // Bind the drawer gesture to the pause the user sees. Opening another stream
   // on click could silently apply it to a subsequent controller's pause.
   if (intent === "drawer") return <>
     <p role="status" className="w-full text-sm text-muted-foreground">{translate(locale,
       view.status === "paused" || view.status === "checking" ? "botScreen.paused" : description)}</p>
-    {view.status !== "running" && <Button size="sm" disabled={view.status === "occupied" || view.status === "handing_back" || view.status === "screen_limit"} onClick={reenter}>{translate(locale, "botScreen.reenter")}</Button>}
+    {view.status !== "running" && <Button size="sm" disabled={view.status === "occupied" || view.status === "handing_back"} onClick={reenter}>{translate(locale, "botScreen.reenter")}</Button>}
     <Button size="sm" variant="outline" disabled={view.status !== "paused"} onClick={handback}>{translate(locale, "botScreen.handback")}</Button>
   </>;
   const retry = ["paused", "failed_to_stop", "storage", "executor_unavailable", "handback_unconfirmed"].includes(view.status);
@@ -187,7 +179,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
         {view.jpeg && <Button className="ms-auto" size="sm" variant="outline" onClick={() => setActual(!actual)}>
           {translate(locale, actual ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>}
-        {view.status === "screen_lost" && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
+        {(view.status === "screen_lost" || view.status === "screen_limit") && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
         {retry && <Button size="sm" onClick={() => actions.current?.change("takeover")}>{translate(locale, "botScreen.reenter")}</Button>}
         {(view.status === "controlled" || view.status === "paused") &&
           <Button size="sm" onClick={handback}>{translate(locale, "botScreen.handback")}</Button>}
@@ -197,7 +189,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
           disconnect={() => actions.current?.disconnect()} /> :
           <div className="m-auto flex items-center gap-2" role="status">
             {["checking", "stopping", "controlled", "handing_back"].includes(view.status) ? <Spinner aria-hidden /> :
-              <Button variant="outline" onClick={close}>{translate(locale, view.waitingHere ? "botScreen.cancelWait" : "botScreen.closeViewer")}</Button>}
+              <Button variant="outline" onClick={close}>{translate(locale, "botScreen.closeViewer")}</Button>}
           </div>}
       </div>
     </DialogContent>

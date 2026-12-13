@@ -376,26 +376,12 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       expect(document.body.textContent).toContain("desktop was lost");
       await click("Restart screen");
       expect(posts.at(-1)?.action).toBe("reopen");
-      const queued = { connection, revision, status: "stopping", controller: true, reason: "screen_limit" };
-      const waiting = posts.length;
-      const signal = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/controller")).at(-1)?.[1]?.signal;
-      jest.useFakeTimers();
-      try {
-        await send("control", queued);
-        await act(async () => { jest.advanceTimersByTime(12_000); });
-        expect(document.body.textContent).toContain("screen limit");
-        expect(signal?.aborted).toBe(false);
-      } finally {
-        jest.useRealTimers();
-      }
-      await click("Cancel wait");
-      expect(signal?.aborted).toBe(true);
-      expect(posts).toHaveLength(waiting);
-      await click("Re-enter");
-      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_lost" });
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_limit" });
+      expect(document.body.textContent).toContain("screen limit");
       await click("Restart screen");
+      expect(posts.at(-1)?.action).toBe("reopen");
       const requested = posts.length;
-      await send("control", queued);
+      await state("stopping", true);
       await send("frame", { jpeg: "/9j/RA==" });
       expect(document.querySelector("img")).toBeNull();
       expect(document.querySelector("textarea")).toBeNull();
@@ -415,13 +401,12 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
   }
 });
 
-test.each(["bot", "connection"])("a %s change ends a queued-then-active viewer and clears the last frame", async change => {
+test.each(["bot", "connection"])("a %s change ends a viewer after an explicit retry and clears the last frame", async change => {
   const restore = installNativeFixture({ baseUrl });
   const frame = new TextEncoder().encode('event: frame\ndata: {"jpeg":"/9j/QQ=="}\n\n');
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "temporarily_unavailable" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "queued" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }))
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }))
     .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.enqueue(frame); } }), {
       headers: { "content-type": "text/event-stream" },
@@ -434,10 +419,12 @@ test.each(["bot", "connection"])("a %s change ends a queued-then-active viewer a
       await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Watch live")!.click());
       expect(document.body.textContent).toContain("screen limit");
       expect(document.querySelector("img")).toBeNull();
-      await act(async () => { jest.advanceTimersByTime(2000); });
+      await act(async () => { jest.advanceTimersByTime(12_000); });
+      expect(fetcher.mock.calls).toHaveLength(2);
+      await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Reconnect")!.click());
       expect(document.querySelector("img")?.getAttribute("src")).toEndWith("/9j/QQ==");
       const signal = fetcher.mock.calls.at(-1)?.[1]?.signal;
-      expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+      expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
       const next = change === "bot" ? scope : { ...scope, connectionGeneration: "1" };
       const reset = installNativeFixture({ baseUrl, bootstrap: { connectionGeneration: next.connectionGeneration } });
       try {
@@ -557,122 +544,26 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
 });
 
 test.each([
-  ["en", "Open screen", "Cancel request"],
-  ["zh-Hans", "打开屏幕", "取消排队"],
-  ["zh-Hant", "開啟螢幕", "取消排隊"],
-  ["ja", "画面を開く", "待機をキャンセル"],
-])("%s lets the requester withdraw only its queued screen open", async (language, open, cancel) => {
+  ["en", "Open screen", "screen limit"],
+  ["zh-Hans", "打开屏幕", "已达到屏幕数量上限"],
+  ["zh-Hant", "開啟螢幕", "已達螢幕數量上限"],
+  ["ja", "画面を開く", "画面数が上限に達しました"],
+])("%s reports capacity immediately and allows a fresh open", async (language, open, message) => {
   const restore = installNativeFixture({ baseUrl });
-  const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
-  const queued = { botComputer: "available", screen: "queued" };
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
-    .mockResolvedValueOnce(Response.json({ ...queued, queue }))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }))
-    .mockResolvedValueOnce(Response.json(queued));
+    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }));
   try {
     await withPanel([], async browser => {
       const panel = browser.document.querySelector("aside")!;
-      const button = (text: string) => [...panel.querySelectorAll("button")].find(button => button.textContent === text);
-      await act(async () => button(open)!.click());
-      expect(button(cancel)).toBeDefined();
-      await act(async () => button(cancel)!.click());
-      const [url, options] = fetcher.mock.calls[2]!;
-      expect(String(url)).toBe(`${baseUrl}/bots/${botId}/computer/cancel`);
-      expect(JSON.parse(String(options?.body))).toEqual(queue);
-      expect(button(cancel)).toBeUndefined();
+      const button = () => [...panel.querySelectorAll("button")].find(button => button.textContent === open)!;
+      await act(async () => button().click());
+      expect(panel.textContent).toContain(message);
+      expect(button().disabled).toBe(false);
+      await act(async () => button().click());
+      expect(fetcher.mock.calls.slice(1).map(([url]) => String(url))).toEqual(Array(2).fill(`${baseUrl}/bots/${botId}/computer/open`));
     }, undefined, language, 11);
-  } finally {
-    fetcher.mockRestore();
-    restore();
-  }
-});
-
-test.each(["switch", "lost", "viewer"])("reconcile a queued open without replaying it (%s)", async outcome => {
-  const restore = installNativeFixture({ baseUrl });
-  const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
-  const queued = { botComputer: "available", screen: "queued", queue };
-  const idle = { botComputer: "available", screen: "idle" };
-  const reply = Promise.withResolvers<Response>();
-  const fetcher = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json(idle))
-    .mockReturnValueOnce(reply.promise);
-  if (outcome === "switch") fetcher.mockResolvedValueOnce(Response.json(idle));
-  fetcher.mockResolvedValueOnce(Response.json(queued))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }))
-    .mockResolvedValueOnce(Response.json(idle));
-  try {
-    await withPanel([], async (browser, switchPanel) => {
-      const panel = browser.document.querySelector("aside")!;
-      const button = (label: string) => [...browser.document.querySelectorAll("button")].find(b => b.textContent === label);
-      await act(async () => button(outcome === "viewer" ? "Watch live" : "Open screen")!.click());
-      if (outcome === "switch") {
-        await switchPanel("other-bot", scope);
-        await act(async () => reply.resolve(Response.json(queued)));
-        expect(button("Cancel request")).toBeUndefined();
-        await switchPanel(botId, scope);
-      } else if (outcome === "viewer") {
-        await act(async () => reply.reject(new Error("connection lost")));
-      } else {
-        jest.useFakeTimers();
-        try {
-          await act(async () => reply.reject(new Error("connection lost")));
-          await act(async () => { jest.advanceTimersByTime(5000); });
-        } finally { jest.useRealTimers(); }
-      }
-      const view = outcome === "viewer" ? browser.document.querySelector('[role="dialog"]') : panel;
-      expect(view?.textContent).toContain("Waiting for a screen");
-      expect(button("Cancel request")).toBeDefined();
-      await act(async () => button("Cancel request")!.click());
-      const calls = fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"));
-      expect(calls.map(([url]) => String(url))).toEqual([`${baseUrl}/bots/${botId}/computer/open`, `${baseUrl}/bots/${botId}/computer/cancel`]);
-      expect(JSON.parse(String(calls[1]![1]?.body))).toEqual(queue);
-    }, undefined, "en", 11);
-  } finally {
-    fetcher.mockRestore();
-    restore();
-  }
-});
-
-test("an open ticket survives a Bot switch and stays with its requesting connection", async () => {
-  const restore = installNativeFixture({ baseUrl });
-  const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
-  const queued = { botComputer: "available", screen: "queued" };
-  const fetcher = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
-    .mockResolvedValueOnce(Response.json({ ...queued, queue }))
-    .mockResolvedValueOnce(Response.json(queued))
-    .mockResolvedValueOnce(Response.json(queued))
-    .mockResolvedValueOnce(Response.json({ botComputer: "temporarily_unavailable" }))
-    .mockResolvedValueOnce(Response.json(queued))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }))
-    .mockResolvedValueOnce(Response.json(queued));
-  try {
-    await withPanel([], async (browser, switchPanel) => {
-      const panel = browser.document.querySelector("aside")!;
-      const cancel = () => [...panel.querySelectorAll("button")].find(b => b.textContent === "Cancel request");
-      const open = [...panel.querySelectorAll("button")].find(b => b.textContent === "Open screen")!;
-      await act(async () => open.click());
-      expect(cancel()).toBeDefined();
-      await switchPanel("other-bot", scope);
-      expect(cancel()).toBeUndefined();
-      const next = { ...scope, connectionGeneration: "1" };
-      const reset = installNativeFixture({ baseUrl, bootstrap: { connectionGeneration: next.connectionGeneration } });
-      try {
-        await switchPanel(botId, next);
-        expect(panel.textContent).toContain("Waiting for a screen");
-        expect(cancel()).toBeUndefined();
-      } finally { reset(); }
-      await switchPanel(botId, scope);
-      expect(panel.textContent).toContain("temporarily unavailable");
-      await act(async () => [...panel.querySelectorAll("button")].find(b => b.textContent === "Check again")!.click());
-      expect(cancel()).toBeDefined();
-      await act(async () => cancel()!.click());
-      const [url, options] = fetcher.mock.calls[6]!;
-      expect(String(url)).toBe(`${baseUrl}/bots/${botId}/computer/cancel`);
-      expect(JSON.parse(String(options?.body))).toEqual(queue);
-      expect(cancel()).toBeUndefined();
-    }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
     restore();
@@ -686,7 +577,6 @@ test("failed and paused screens allow a fresh check, never an automatic retry of
     .mockRejectedValueOnce(new Error("private diagnostic"))
     .mockResolvedValueOnce(Response.json({ botComputer: "paused" }))
     .mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "queued" }))
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }));
   try {
     await withPanel([], async browser => {
@@ -694,7 +584,7 @@ test("failed and paused screens allow a fresh check, never an automatic retry of
       const button = (text: string) => [...panel.querySelectorAll("button")].find(button => button.textContent === text)!;
       expect(panel.textContent).toContain("desktop stopped");
       await act(async () => button("Open screen").click());
-      for (const message of ["temporarily unavailable", "paused during takeover", "Waiting for a screen"]) {
+      for (const message of ["temporarily unavailable", "paused during takeover"]) {
         expect(panel.textContent).toContain(message);
         expect(panel.textContent).not.toContain("private diagnostic");
         expect(button("Open screen").disabled).toBe(true);

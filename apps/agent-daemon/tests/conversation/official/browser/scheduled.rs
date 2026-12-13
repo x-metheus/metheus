@@ -303,7 +303,7 @@ async fn unattended_navigation_uses_the_saved_rule_and_keeps_the_receipt_on_retr
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("executor.sock");
     let executor = Executor::start(&socket);
-    *executor.reply.lock().unwrap() = json!({"status":"available", "screen":"idle", "revision":Uuid::new_v4(), "browser_actions":true, "application":true});
+    *executor.reply.lock().unwrap() = json!({"status":"available", "screen":"idle", "revision":Uuid::new_v4(), "browser_actions":true, "screenshots":true});
     unattended(&socket, Some(&executor)).await;
 }
 

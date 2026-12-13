@@ -13,8 +13,6 @@ pub(crate) fn tool_name(name: &str) -> &'static str {
         "desktop_edit",
         "desktop_write",
         "desktop_shell",
-        "bot_computer_click",
-        "bot_computer_type_text",
         "bot_computer_browser_open",
         "bot_computer_browser_click",
         "bot_computer_browser_download",

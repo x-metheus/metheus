@@ -52,7 +52,7 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
       case "transfer": return operation;
     }
   }
-  // Native input uses stable operation IDs. Keep older free-form descriptions
+  // Screen reads use stable operation IDs. Keep older free-form descriptions
   // and external argument data intact when no structured details are available.
   if (target === "bot_computer" && tool.startsWith("bot_computer_")) {
     if (tool === "bot_computer_browser_read" || tool === "bot_computer_browser_fill") {
@@ -60,10 +60,7 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
     }
     switch (operation) {
       case "list_window_titles": return translate(locale, "conversation.approval.windows");
-      case "inspect_controls": return translate(locale, "conversation.approval.controls");
       case "capture_screen": return translate(locale, "conversation.approval.capture");
-      case "click_button": return translate(locale, "conversation.approval.click");
-      case "append_text": return translate(locale, "conversation.approval.append");
     }
   }
   return operation;

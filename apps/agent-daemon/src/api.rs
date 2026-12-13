@@ -53,7 +53,7 @@ use crate::store::{
     Message, MessageInput, Store,
 };
 use crate::updates::Updates;
-use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, QueuedOpen, ScreenState};
+use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
 
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
@@ -266,27 +266,22 @@ struct BotCapabilities {
     bot_computer: BotComputerStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     screen: Option<ScreenState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    queue: Option<QueuedOpen>,
 }
 
 async fn bot_capabilities(
     State(daemon): State<Daemon>,
     RequestPath(bot): RequestPath<Uuid>,
-    device: Option<Extension<PairedDevice>>,
 ) -> Result<Json<BotCapabilities>, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
-    let device = device.map(|Extension(PairedDevice(id))| id);
-    let (bot_computer, screen, queue) = match daemon.computer.screen_for_device(bot, device).await {
-        Ok((screen, queue)) => (BotComputerStatus::Available, screen, queue),
-        Err(status) => (status, None, None),
+    let (bot_computer, screen) = match daemon.computer.screen_state(bot).await {
+        Ok((_, screen)) => (BotComputerStatus::Available, screen),
+        Err(status) => (status, None),
     };
     Ok(Json(BotCapabilities {
         bot_computer,
         screen,
-        queue,
     }))
 }
 

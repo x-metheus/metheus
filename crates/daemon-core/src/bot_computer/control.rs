@@ -424,7 +424,10 @@ impl BotComputer {
                         current.status,
                         Status::Running | Status::Paused | Status::FailedToStop
                     ) && (matches!(action, Action::Takeover)
-                        || matches!(current.reason, Some(Failure::ScreenLost))) =>
+                        || matches!(
+                            current.reason,
+                            Some(Failure::ScreenLost | Failure::ScreenLimit)
+                        )) =>
                 {
                     screen
                         .state
@@ -558,7 +561,7 @@ impl BotComputer {
         let Some(State::Paused {
             revision: Some(revision),
             ..
-        }) = self.exchange(bot, probe.clone()).await
+        }) = self.exchange(bot, probe).await
         else {
             return Err(Failure::ExecutorUnavailable);
         };
@@ -566,48 +569,17 @@ impl BotComputer {
             return Err(Failure::ScreenLost);
         }
         let open = json!({"version":VERSION,"op":"open","bot":bot,"revision":revision});
-        let mut reply = self.exchange(bot, open).await;
-        let mut changes = state.subscribe();
-        // Bound even a half-open controller's place in the queue. Only the
-        // executor admits the waiter. Never repeat the open or follow a new target.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while let Some(State::Paused {
-            revision: Some(current),
-            screen: Some(screen),
-        }) = reply
-        {
-            if current != revision {
-                return Err(Failure::ExecutorUnavailable);
+        match self.exchange(bot, open).await {
+            Some(State::Busy { revision: current }) if current == revision => {
+                Err(Failure::ScreenLimit)
             }
-            match screen {
-                ScreenState::Active => return Ok(revision),
-                ScreenState::Lost | ScreenState::Idle => return Err(Failure::ScreenLost),
-                ScreenState::Queued => {}
-            }
-            if state.borrow().reason.is_none() {
-                state.send_modify(|s| s.reason = Some(Failure::ScreenLimit));
-            }
-            reply = tokio::select! {
-                biased;
-                _ = changes.wait_for(|s| s.owner.is_none()) => break,
-                _ = sleep_until(deadline) => break,
-                result = async {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    self.exchange(bot, probe.clone()).await
-                } => result,
-            };
-        }
-
-        // A disconnect, timeout or lost reply must not leave a queued open.
-        // If admission won the race, finish the stop without granting input.
-        state.send_if_modified(|s| s.owner.take().is_some());
-        let cancel = json!({"version":VERSION,"op":"cancel","bot":bot,"revision":revision});
-        match self.exchange(bot, cancel).await {
             Some(State::Paused {
-                screen: Some(ScreenState::Idle | ScreenState::Lost),
-                ..
-            }) => Err(Failure::ScreenLost),
-            Some(State::TemporarilyUnavailable { .. }) => Ok(revision),
+                revision: Some(current),
+                screen: Some(screen),
+            }) if current == revision => match screen {
+                ScreenState::Active => Ok(revision),
+                ScreenState::Lost | ScreenState::Idle => Err(Failure::ScreenLost),
+            },
             _ => Err(Failure::ExecutorUnavailable),
         }
     }

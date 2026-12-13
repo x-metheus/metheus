@@ -5,7 +5,7 @@ import sys
 import time
 
 operation = sys.argv[1] if __name__ == '__main__' else None
-if operation not in ('thumbnail', 'frame'):
+if operation not in ('thumbnail', 'frame', 'screenshot'):
     from Xlib import X, display
     from Xlib.error import BadWindow, XError
     from Xlib.ext import xtest
@@ -127,7 +127,7 @@ elif operation == "terminal":
 elif operation == 'browser-unavailable':
     from tkinter import messagebox
     messagebox.showerror('Chromium', 'Browser unavailable. Check the container sandbox and profile.')
-elif operation in ("thumbnail", "frame"):
+elif operation in ("thumbnail", "frame", "screenshot"):
     import base64
     import io
     import os
@@ -139,6 +139,11 @@ elif operation in ("thumbnail", "frame"):
         image = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
         if image.size != (1280, 800):
             raise OSError('Unexpected desktop size')
+        if operation == 'screenshot':
+            with io.BytesIO() as output:
+                image.save(output, format='PNG')
+                print(json.dumps(base64.b64encode(output.getvalue()).decode('ascii')))
+            return
         if not live:
             image = image.resize((320, 200), Image.Resampling.BOX)
         for quality in ((85, 60) if live else (70,)):
@@ -149,7 +154,7 @@ elif operation in ("thumbnail", "frame"):
                     return
         sys.exit(1)
 
-    if operation == "thumbnail":
+    if operation != "frame":
         capture(False)
     else:
         while sys.stdin.readline() == "frame\n":

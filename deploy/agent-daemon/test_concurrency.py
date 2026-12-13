@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import signal
+import time
 import socket
 import subprocess
 import sys
@@ -14,7 +14,7 @@ import tempfile
 import threading
 import uuid
 
-from test_application import GTK, TERMINALS, until
+from test_screens import TERMINALS
 from test_browser_actions import Screen, action
 
 
@@ -93,7 +93,15 @@ class Site(BaseHTTPRequestHandler):
                 raise
 
 
-def exercise(directory, site):
+def until(check):
+    deadline = time.monotonic() + 8
+    while not (result := check()):
+        assert time.monotonic() < deadline, check
+        time.sleep(0.02)
+    return result
+
+
+def exercise(site):
     base = f'http://127.0.0.1:{site.server_port}'
 
     def terminals():
@@ -104,122 +112,101 @@ def exercise(directory, site):
     first, second = [dict(action(a, 'web_open', url=base + path), account='demo', identity_path='/identity')
                      for path in ('/first', '/second')]
     env, = [env for env in terminals() if env not in before]
-    state = directory / 'A'
-    app = subprocess.Popen([sys.executable, '-I', '-c', GTK, 'A', state], env=dict(os.environ, **env))
-    try:
-        until(state.exists)
-        note = until(lambda: next((item for item in a.call('controls')['controls'] if item['name'] == 'Note A'), None))
-        with ThreadPoolExecutor() as pool:
-            # Stall the toolkit after delivery, before the accessibility readback.
-            state.with_suffix('.block').touch()
-            typing = pool.submit(a.call, 'type_text', element=note['element'], text='甲')
-            try:
-                until(lambda: json.loads(state.read_text())[0] == '甲')
-                for page, text in ((first, 'one'), (second, 'two')):
-                    field = action(a, 'web_read', **page)['elements'][0]
-                    assert action(a, 'web_fill', **page, element=field['element'], text=text) == {'effect': 'verified'}
-                    assert text in action(a, 'web_read', **page)['text']
-                assert not typing.done(), typing.result()
-            finally:
-                state.with_suffix('.block').unlink()
-                app.send_signal(signal.SIGCONT)
-            assert typing.result().get('effect') == 'verified', typing.result()
-            assert json.loads(state.read_text()) == ['甲', False]
-            print('Both pages progressed during GTK computation and retained their own text')
+    for page, text in ((first, 'one'), (second, 'two')):
+        field = action(a, 'web_read', **page)['elements'][0]
+        assert action(a, 'web_fill', **page, element=field['element'], text=text) == {'effect': 'verified'}
+        assert text in action(a, 'web_read', **page)['text']
 
-            visible = action(a, 'web_open', url=base + '/visible')
-            assert action(a, 'web_read', **visible, account='demo', identity_path='/identity') == {'effect': 'human'}
-            b = Screen()
-            action(b, 'web_open', url=base + '/login')
+    with ThreadPoolExecutor() as pool:
+        visible = action(a, 'web_open', url=base + '/visible')
+        assert action(a, 'web_read', **visible, account='demo', identity_path='/identity') == {'effect': 'human'}
+        b = Screen()
+        action(b, 'web_open', url=base + '/login')
+        button = action(a, 'web_read', **first)['elements'][1]['element']
+        with hold_identity(site) as entered:
+            click = pool.submit(action, a, 'web_click', **first, element=button)
+            assert entered.wait(5)
+            action(b, 'web_open', url=base + '/switch')
+            assert not click.done()
+        assert click.result() == {'effect': 'identity_changed'}, click.result()
+        assert not site.submissions, site.submissions
+        print('Rejected the old identity response after B changed the shared account')
+        other = dict(action(b, 'web_open', url=base + '/login'), account='demo', identity_path='/identity')
+
+        def foreground():
+            return subprocess.run(['xdotool', 'getactivewindow', 'getwindowname'], env=dict(os.environ, **env),
+                                  capture_output=True, text=True).stdout.strip()
+
+        # Give Chromium focus, then bring the terminal forward while the
+        # background page is waiting on its account check.
+        active = dict(action(a, 'web_open', url=base + '/other'), account='demo', identity_path='/identity')
+        until(lambda: foreground().endswith('Chromium'))
+        button = action(a, 'web_read', **first)['elements'][1]['element']
+        field = action(a, 'web_read', **second)['elements'][0]['element']
+        with hold_identity(site) as entered:
+            click = pool.submit(action, a, 'web_click', **first, element=button)
+            assert entered.wait(5)
+            duplicate = pool.submit(action, a, 'web_click', **first, element=button)
+            subprocess.run(['xdotool', 'search', '--name', '^Terminal$', 'windowactivate', '--sync'],
+                           env=dict(os.environ, **env), check=True, timeout=5)
+            until(lambda: foreground() == 'Terminal')
+            assert action(a, 'web_fill', **second, element=field, text='独立') == {'effect': 'verified'}
+            assert not click.done() and not duplicate.done()
+        assert click.result() == {'effect': 'uncertain'}, click.result()
+        assert duplicate.result() == {'effect': 'stale'}, duplicate.result()
+        assert until(lambda: site.submissions) == [('/submit/first', 'session=demo')]
+        assert foreground() == 'Terminal'
+        assert '独立' in action(a, 'web_read', **second)['text']
+        assert 'one' in action(a, 'web_read', **first)['text']
+        print('Focus changed during the account check, the second page accepted input and only one submission ran')
+
+        for change in ('replace', 'modal', 'custom', 'inert'):
             button = action(a, 'web_read', **first)['elements'][1]['element']
-            with hold_identity(site) as entered:
-                click = pool.submit(action, a, 'web_click', **first, element=button)
-                assert entered.wait(5)
-                action(b, 'web_open', url=base + '/switch')
-                assert not click.done()
-            assert click.result() == {'effect': 'identity_changed'}, click.result()
-            assert not site.submissions, site.submissions
-            print('Rejected the old identity response after B changed the shared account')
-            other = dict(action(b, 'web_open', url=base + '/login'), account='demo', identity_path='/identity')
-
-            def foreground():
-                return subprocess.run(['xdotool', 'getactivewindow', 'getwindowname'], env=dict(os.environ, **env),
-                                      capture_output=True, text=True).stdout.strip()
-
-            # Give Chromium focus, then bring the ledger forward while the
-            # background page is waiting on its account check.
-            active = dict(action(a, 'web_open', url=base + '/other'), account='demo', identity_path='/identity')
-            until(lambda: foreground().endswith('Chromium'))
-            button = action(a, 'web_read', **first)['elements'][1]['element']
-            field = action(a, 'web_read', **second)['elements'][0]['element']
-            with hold_identity(site) as entered:
-                click = pool.submit(action, a, 'web_click', **first, element=button)
-                assert entered.wait(5)
-                duplicate = pool.submit(action, a, 'web_click', **first, element=button)
-                state.with_suffix('.action').write_text('present')
-                until(lambda: foreground() == 'Ledger')
-                note = next(item for item in a.call('controls')['controls'] if item['name'] == 'Note A')
-                assert a.call('type_text', element=note['element'], text='乙')['effect'] == 'verified'
-                assert action(a, 'web_fill', **second, element=field, text='独立') == {'effect': 'verified'}
-                assert not click.done() and not duplicate.done()
-            assert click.result() == {'effect': 'uncertain'}, click.result()
-            assert duplicate.result() == {'effect': 'stale'}, duplicate.result()
-            assert until(lambda: site.submissions) == [('/submit/first', 'session=demo')]
-            assert json.loads(state.read_text()) == ['甲乙', False] and foreground() == 'Ledger'
-            assert '独立' in action(a, 'web_read', **second)['text']
-            assert 'one' in action(a, 'web_read', **first)['text']
-            print('Focus changed during the account check, both inputs arrived and only one submission ran')
-
-            for change in ('replace', 'modal', 'custom', 'inert'):
-                button = action(a, 'web_read', **first)['elements'][1]['element']
-                field = action(a, 'web_read', **second)['elements'][0]['element']
-                site.changed.clear()
-                with hold_identity(site) as entered:
-                    click = pool.submit(action, a, 'web_click', **first, element=button)
-                    assert entered.wait(5)
-                    assert action(a, 'web_fill', **second, element=field, text=change) == {'effect': 'verified'}
-                    assert site.changed.wait(3) and not click.done()
-                assert click.result() == {'effect': 'stale'}, (change, click.result())
-                assert len(site.submissions) == 1, site.submissions
-            print('Replaced, inert and transiently blocked controls invalidated the pending click')
-
-            button = action(a, 'web_read', **active)['elements'][1]['element']
             field = action(a, 'web_read', **second)['elements'][0]['element']
             site.changed.clear()
             with hold_identity(site) as entered:
-                click = pool.submit(action, a, 'web_click', **active, element=button)
+                click = pool.submit(action, a, 'web_click', **first, element=button)
                 assert entered.wait(5)
-                assert action(a, 'web_fill', **second, element=field, text='permission') == {'effect': 'verified'}
+                assert action(a, 'web_fill', **second, element=field, text=change) == {'effect': 'verified'}
                 assert site.changed.wait(3) and not click.done()
-            assert click.result() == {'effect': 'human'}, click.result()
+            assert click.result() == {'effect': 'stale'}, (change, click.result())
             assert len(site.submissions) == 1, site.submissions
-            print('A browser permission prompt opening during identity verification prevented the click')
+        print('Replaced, inert and transiently blocked controls invalidated the pending click')
 
-            field = action(a, 'web_read', **second)['elements'][0]['element']
-            discarded = action(a, 'web_fill', **second, element=field, text='discard')
-            assert discarded == {'effect': 'uncertain'}, discarded
-            print('An input detached by the change handler could not verify delivery')
+        button = action(a, 'web_read', **active)['elements'][1]['element']
+        field = action(a, 'web_read', **second)['elements'][0]['element']
+        site.changed.clear()
+        with hold_identity(site) as entered:
+            click = pool.submit(action, a, 'web_click', **active, element=button)
+            assert entered.wait(5)
+            assert action(a, 'web_fill', **second, element=field, text='permission') == {'effect': 'verified'}
+            assert site.changed.wait(3) and not click.done()
+        assert click.result() == {'effect': 'human'}, click.result()
+        assert len(site.submissions) == 1, site.submissions
+        print('A browser permission prompt opening during identity verification prevented the click')
 
-            button = action(a, 'web_read', **second)['elements'][1]['element']
-            with hold_identity(site) as entered:
-                click = pool.submit(a.call, 'web_click', **second, element=button)
-                assert entered.wait(5)
-                queued = pool.submit(a.call, 'web_click', **second, element=button)
-                field = action(b, 'web_read', **other)['elements'][0]['element']
-                assert not click.done() and not queued.done()
-                revision = str(uuid.uuid4())
-                stopped = a.call('stop', next_revision=revision)
-                assert stopped['status'] == 'stopped', stopped
-                assert 'web' not in click.result() and 'web' not in queued.result()
-                a.revision = revision
-                assert 'web' not in a.call('web_read', **second)
-                assert action(b, 'web_fill', **other, element=field, text='B') == {'effect': 'verified'}
-                assert 'B' in action(b, 'web_read', **other)['text']
-            assert site.submissions == [('/submit/first', 'session=demo')], site.submissions
-            print('Takeover cancelled both the pending and queued click while B kept working')
-    finally:
-        app.kill()
-        app.wait()
+        field = action(a, 'web_read', **second)['elements'][0]['element']
+        discarded = action(a, 'web_fill', **second, element=field, text='discard')
+        assert discarded == {'effect': 'uncertain'}, discarded
+        print('An input detached by the change handler could not verify delivery')
+
+        button = action(a, 'web_read', **second)['elements'][1]['element']
+        with hold_identity(site) as entered:
+            click = pool.submit(a.call, 'web_click', **second, element=button)
+            assert entered.wait(5)
+            queued = pool.submit(a.call, 'web_click', **second, element=button)
+            field = action(b, 'web_read', **other)['elements'][0]['element']
+            assert not click.done() and not queued.done()
+            revision = str(uuid.uuid4())
+            stopped = a.call('stop', next_revision=revision)
+            assert stopped['status'] == 'stopped', stopped
+            assert 'web' not in click.result() and 'web' not in queued.result()
+            a.revision = revision
+            assert 'web' not in a.call('web_read', **second)
+            assert action(b, 'web_fill', **other, element=field, text='B') == {'effect': 'verified'}
+            assert 'B' in action(b, 'web_read', **other)['text']
+        assert site.submissions == [('/submit/first', 'session=demo')], site.submissions
+        print('Takeover cancelled both the pending and queued click while B kept working')
 
 
 if __name__ == '__main__':
@@ -237,7 +224,7 @@ if __name__ == '__main__':
                               pass_fds=(listener.fileno(),)) as worker:
             try:
                 os.environ['METHEUS_BOT_COMPUTER_SOCKET'] = path
-                exercise(Path(scratch), site)
+                exercise(site)
             finally:
                 worker.terminate()
                 site.shutdown()

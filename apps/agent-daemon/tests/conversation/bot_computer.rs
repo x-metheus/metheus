@@ -81,9 +81,9 @@ async fn ordinary_and_marker_only_deployments_never_offer_tools_or_instructions(
 
 #[cfg(unix)]
 mod official {
-    mod application;
     mod browser;
     mod routing;
+    mod screenshot;
 
     use super::*;
     use crate::{BOOTSTRAP_KEY, MODEL, host_tools::review, tool_discovery_search::load_native};
@@ -198,7 +198,7 @@ mod official {
         let executor = Executor::start(&socket);
         let daemon = start(&db, &provider, &socket).await;
         let bot = daemon.create(&http_client()).await;
-        for state in ["idle", "active", "lost", "queued"] {
+        for state in ["idle", "active", "lost"] {
             executor.reply.lock().unwrap()["screen"] = json!(state);
             assert_eq!(
                 capabilities(&daemon, bot_id(&bot)).await,

@@ -423,8 +423,10 @@ async def dispatch(screen, message, reader):
             if parsed.scheme not in ('http', 'https') or parsed.username is not None or '\\' in url:
                 raise ValueError('Unsupported URL')
             if not screen.desktop:
-                if screen.state == 'lost' or not await screen.pool.reserve(screen):
-                    raise OSError('Screen not admitted')
+                if screen.state == 'lost':
+                    raise OSError('Screen lost')
+                if not await screen.pool.reserve(screen):
+                    return screen.busy()
                 await screen.open()
             try:
                 attempt.check()
@@ -451,4 +453,4 @@ async def dispatch(screen, message, reader):
         raise
     finally:
         screen.web_work.discard(asyncio.current_task())
-        screen.pool.released(screen)
+        screen.pool.activity(screen)

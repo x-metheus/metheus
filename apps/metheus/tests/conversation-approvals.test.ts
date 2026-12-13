@@ -148,6 +148,23 @@ test.each([
 });
 
 test.each([
+  ["windows", "list_window_titles", "List window titles"],
+  ["screenshot", "capture_screen", "Capture the screen"],
+  ["controls", "inspect_controls", "inspect_controls"],
+  ["click", "click_button", "click_button"],
+  ["type_text", "append_text", "append_text"],
+])("Bot Screen approvals localize supported operations and preserve historical text for %s", (kind, operation, expected) => {
+  const html = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: ["en"], children: createElement(ConversationApproval, {
+      approval: { id: "screen", bot: "bot", botName: "Demo", tool: `bot_computer_${kind}`,
+        target: "bot_computer", status: "allowed", operation, reason: "" },
+      disabled: false, respond: async () => true,
+    }),
+  }));
+  expect(html).toContain(expected);
+});
+
+test.each([
   ["en", "anonymous text only", "[omitted]"],
   ["zh-Hans", "仅匿名读取文本", "[已省略]"],
   ["zh-Hant", "僅匿名讀取文字", "[已省略]"],

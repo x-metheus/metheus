@@ -263,8 +263,7 @@ pub enum ReviewArguments {
     BotComputerWindows,
     WorkspaceAttach,
     BotComputerExplicit,
-    BotComputerControls,
-    BotComputerApplication(Value),
+    BotComputerScreenshot,
     /// A Run may navigate or inspect only with a matching rule or confirmation.
     ScheduledBrowser(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
@@ -410,9 +409,7 @@ impl Review<'_> {
 fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
     let verified_read = matches!(
         &proposal.arguments,
-        ReviewArguments::PublicWeb(_)
-            | ReviewArguments::BotComputerWindows
-            | ReviewArguments::BotComputerControls
+        ReviewArguments::PublicWeb(_) | ReviewArguments::BotComputerWindows
     ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
         && proposal.tool == WORKSPACE_READ);
     match matches {
