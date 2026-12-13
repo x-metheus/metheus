@@ -19,7 +19,7 @@ use super::Daemon;
 use super::pairing::PairedDevice;
 use super::request::{RequestJson, RequestPath, RequestQuery};
 use crate::desktop_tools::AuthorizeError;
-use crate::https::TrustedHttps;
+use crate::remote::TrustedHttps;
 
 pub(super) fn routes(routes: &mut super::Routes<'_>) {
     use super::Shared::{DesktopRegistration, Device};

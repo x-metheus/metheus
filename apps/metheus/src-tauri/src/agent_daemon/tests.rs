@@ -960,16 +960,26 @@ async fn an_http_pairing_link_outside_the_local_endpoint_ignores_local_configura
     let home = tempfile::tempdir().unwrap();
     configure(home.path(), 0);
     let daemon = launcher(home.path(), home.path());
-    let link = crate::pairing_request(
-        "metheus://pair?service=http%3A%2F%2F127.0.0.2%3A8765&code=fixture-code",
-    )
+    let listener = AsyncTcpListener::bind("[::1]:0").await.unwrap();
+    let link = crate::pairing_request(&format!(
+        "metheus://pair?service=http://{}&code=fixture-code",
+        listener.local_addr().unwrap()
+    ))
     .unwrap();
-    let Err(error) = daemon.exchange_pairing_link(link).await else {
-        panic!("remote HTTP is not enabled");
+    let (paired, ()) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+        tokio::join!(daemon.exchange_pairing_link(link), async {
+            let mut stream = accept_health_request(&listener).await;
+            write_health(&mut stream, r#"{"service":"other-service"}"#).await;
+        })
+    })
+    .await
+    .expect("probe the remote listener");
+    let Err(error) = paired else {
+        panic!("paired to another service")
     };
     assert_eq!(
         serde_json::to_value(error).unwrap()["code"],
-        "shell_daemon_address_invalid"
+        "shell_daemon_response_invalid"
     );
 }
 

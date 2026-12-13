@@ -537,10 +537,10 @@ fn same_origin_replacement_uses_the_new_token_and_rejects_the_old_generation() {
 }
 
 #[test]
-fn health_probes_without_a_local_identity_obey_remote_transport_policy() {
+fn remote_health_probes_reject_plain_http_to_public_ips() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.toml"), "listen_port = 19123\n").unwrap();
-    let origin = "http://127.0.0.1:8765";
+    let origin = "http://8.8.8.8:8766";
     let remote = crate::Connection {
         base_url: origin.into(),
         token: "fixture".into(),
@@ -559,9 +559,39 @@ fn health_probes_without_a_local_identity_obey_remote_transport_policy() {
             "probe_daemon_protocol",
             json!({"scope": {"expectedOrigin": origin, "connectionGeneration": "0"}}),
         )
-        .expect_err("remote HTTP is not enabled");
+        .expect_err("public IP addresses require HTTPS");
         assert_eq!(error["code"], "shell_daemon_address_invalid");
     }
+}
+
+#[test]
+fn restored_remote_http_pairing_probes_and_fetches_bots_without_a_local_identity() {
+    let fixture = LocalFixture::new();
+    let saved = json!({"baseUrl": fixture.origin, "token": "fixture"});
+    let connection = decode_connection(&saved.to_string()).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let daemon = LocalDaemon::new(home.path().into(), None, DaemonHome::at(home.path()), None);
+    let (_app, window) = mock_window(
+        "main",
+        Proxy::new(Some(connection), ConnectionGeneration::INITIAL),
+        Some(daemon),
+    );
+    let server = fixture.reply("GET /bots HTTP/1.1", "200 OK", "[]");
+    let health = invoke_window(
+        &window,
+        "probe_daemon_protocol",
+        json!({"scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"}}),
+    )
+    .unwrap();
+    assert_eq!(health["instanceId"], fixture.id.to_string());
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method": "GET", "path": "/bots"}),
+    )
+    .unwrap();
+    assert_eq!(response["status"], 200);
+    server.join().unwrap();
 }
 
 #[test]

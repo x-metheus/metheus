@@ -1,8 +1,8 @@
 mod api;
 #[cfg(test)]
 mod bindings_tests;
-mod https;
 mod managed_session;
+mod remote;
 mod startup;
 mod updates;
 
@@ -196,7 +196,7 @@ fn serve(
     launch: &Launch,
 ) -> Result<ExitCode> {
     let started_at = Instant::now();
-    let https = options.https.take();
+    let remote = options.remote.take();
     let screen_executor = options.screen_executor.take();
     let config = options.apply(home.read_config()?);
     let instance = Instance::initialize_with_config(&mut home, config)?;
@@ -211,8 +211,8 @@ fn serve(
         )))
         .context("http_bind_failed")?;
     let address = listener.local_addr().context("http_address_failed")?;
-    let https = https
-        .map(|config| runtime.block_on(https::Listener::bind(config)))
+    let remote = remote
+        .map(|config| runtime.block_on(remote::Listener::bind(config)))
         .transpose()?;
     let store =
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
@@ -318,7 +318,7 @@ fn serve(
         .router(api::Audience::Local, managed)
         .layer(axum::Extension(mcp.clone()));
     let (close_http, mut http_closed) = watch::channel(());
-    let remote = https.map(|listener| {
+    let remote = remote.map(|listener| {
         let router = api
             .router(api::Audience::Remote, None)
             .layer(axum::Extension(mcp.clone()));

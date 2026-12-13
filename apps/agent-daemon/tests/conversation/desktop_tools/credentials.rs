@@ -4,6 +4,15 @@ use metheus_protocol::target_device::CredentialPayload;
 
 #[tokio::test]
 async fn desktop_credentials_require_fresh_native_consent_on_the_original_session() {
+    credential_delivery(Some(crate::https::Https::new())).await;
+}
+
+#[tokio::test]
+async fn remote_http_refuses_credentials_even_with_native_proof_and_forwarded_https() {
+    credential_delivery(None).await;
+}
+
+async fn credential_delivery(tls: Option<crate::https::Https>) {
     const SAMPLE: &str = "simulated-desktop-sample";
     const ROTATED: &str = "rotated-desktop-sample";
     const NATIVE: &str = "native-consent-fixture";
@@ -13,8 +22,17 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     use crate::{BOOTSTRAP_KEY, MODEL, settings_command};
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let mut launch = settings_command(&db, &provider);
-    let tls = crate::https::Https::new();
-    tls.configure(&mut launch, directory.path());
+    let origin = if let Some(tls) = &tls {
+        tls.configure(&mut launch, directory.path());
+        tls.url()
+    } else {
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        launch.arg("--remote-listen").arg(address.to_string());
+        format!("http://{address}")
+    };
     launch
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_AGENT_MODEL", MODEL);
@@ -24,7 +42,10 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         json!({"mode":"run_all", "alwaysAsk":[], "allowWithoutAsking":[]}),
     )
     .await;
-    let client = crate::versioned_client(tls.client().timeout(crate::DEADLINE));
+    let client =
+        crate::versioned_client(tls.as_ref().map_or_else(crate::http_client_builder, |tls| {
+            tls.client().timeout(crate::DEADLINE)
+        }));
     let digest = ring::digest::digest(&ring::digest::SHA256, NATIVE.as_bytes());
     let owner = pair_exchange(&daemon, &client, "Mac mini", Some(digest.as_ref())).await;
     assert_eq!(owner["nativeCredentialEnrolled"], true);
@@ -64,13 +85,13 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     .await;
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
-    let url = format!("{}/api/desktop-tools", tls.url());
+    let url = format!("{origin}/api/desktop-tools");
     let plaintext = format!("{}/api/desktop-tools", daemon.url);
     let connect = |endpoint: &str, proof: Option<&str>| {
         let mut request = client
             .get(format!("{endpoint}?credentials=true"))
             .bearer_auth(owner);
-        if endpoint == plaintext {
+        if endpoint.starts_with("http://") {
             request = request
                 .header("forwarded", "proto=https")
                 .header("x-forwarded-proto", "https");
@@ -138,7 +159,8 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         assert!(!request.to_string().contains(ROTATED));
     };
 
-    for (index, endpoint, proof) in [(1, &plaintext, Some(NATIVE)), (5, &url, None)] {
+    let insecure = if tls.is_some() { &plaintext } else { &url };
+    for (index, endpoint, proof) in [(1, insecure, Some(NATIVE)), (5, &url, None)] {
         let response = connect(endpoint, proof).await.unwrap();
         assert_eq!(response.headers()["cache-control"], "no-store");
         let mut local = ReplyStream::new(response);
@@ -155,6 +177,9 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         .await;
     }
 
+    if tls.is_none() {
+        return;
+    }
     let mut desktop = ReplyStream::new(connect(&url, Some(NATIVE)).await.unwrap());
     let session = desktop.expect("ready").await["session"].clone();
     let mut reply = ReplyStream::new(send().await.unwrap());

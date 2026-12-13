@@ -28,7 +28,7 @@ impl Https {
         )
         .unwrap();
         command
-            .arg("--https-listen")
+            .arg("--remote-listen")
             .arg(self.address.to_string())
             .arg("--tls-cert")
             .arg(pem);

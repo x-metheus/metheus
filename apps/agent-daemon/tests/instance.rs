@@ -1685,11 +1685,14 @@ async fn startup_rejects_ambiguous_or_invalid_overrides_before_readiness() {
         (&["--listen-port", "65536"], "invalid_listen_port"),
         (&["--workspace", "--host-tools"], "missing_startup_value"),
         (&["--vault-key-file", "relative"], "invalid_vault_key_file"),
-        (&["--tls-key", "server.key"], "https_listen_required"),
-        (&["--https-listen", "0.0.0.0:8443"], "tls_cert_required"),
+        (&["--tls-key", "server.key"], "remote_listen_required"),
         (
-            &["--https-listen", "invalid", "--tls-cert", "server.pem"],
-            "invalid_https_listen",
+            &["--remote-listen", "0.0.0.0:8766", "--tls-key", "server.key"],
+            "tls_cert_required",
+        ),
+        (
+            &["--remote-listen", "invalid", "--tls-cert", "server.pem"],
+            "invalid_remote_listen",
         ),
     ] {
         let mut command = daemon(profile.path());
@@ -1714,11 +1717,16 @@ async fn configured_https_never_falls_back_to_plaintext() {
     let profile = tempfile::tempdir().unwrap();
     configured_home(profile.path());
     let mut combined = daemon(profile.path());
-    combined.args(["--https-listen", "0.0.0.0:8443", "--tls-cert", "server.pem"]);
+    combined.args([
+        "--remote-listen",
+        "0.0.0.0:8443",
+        "--tls-cert",
+        "server.pem",
+    ]);
     failed(combined, "tls_cert_read_failed").await;
     let mut separate = daemon(profile.path());
     separate
-        .env("METHEUS_HTTPS_LISTEN", "[::]:8443")
+        .env("METHEUS_REMOTE_LISTEN", "[::]:8443")
         .env("METHEUS_TLS_CERT", "cert.pem")
         .env("METHEUS_TLS_KEY", "key.pem");
     failed(separate, "tls_cert_read_failed").await;
@@ -1748,13 +1756,13 @@ async fn invalid_tls_material_fails_before_readiness() {
         )
         .unwrap();
         let mut command = daemon(profile.path());
-        command.args(["--https-listen", "127.0.0.1:0", "--tls-cert", "server.pem"]);
+        command.args(["--remote-listen", "127.0.0.1:0", "--tls-cert", "server.pem"]);
         failed(command, reason).await;
     }
     fs::write(profile.path().join("cert.pem"), cert).unwrap();
     let mut command = daemon(profile.path());
     command.args([
-        "--https-listen",
+        "--remote-listen",
         "127.0.0.1:0",
         "--tls-cert",
         "cert.pem",
@@ -1798,7 +1806,7 @@ async fn tls_handshake_negotiates_only_http1_and_serves_the_same_daemon() {
     )
     .unwrap();
     command
-        .env("METHEUS_HTTPS_LISTEN", tls.address.to_string())
+        .env("METHEUS_REMOTE_LISTEN", tls.address.to_string())
         .env("METHEUS_TLS_CERT", "cert.pem")
         .env("METHEUS_TLS_KEY", "key.pem");
     let (_child, local) = listening(command).await;
@@ -1894,12 +1902,12 @@ async fn occupied_https_port_prevents_loopback_readiness() {
     let mut command = daemon(profile.path());
     command
         .env(
-            "METHEUS_HTTPS_LISTEN",
+            "METHEUS_REMOTE_LISTEN",
             occupied.local_addr().unwrap().to_string(),
         )
         .env("METHEUS_TLS_CERT", "cert.pem")
         .env("METHEUS_TLS_KEY", "key.pem");
-    failed(command, "https_bind_failed").await;
+    failed(command, "remote_bind_failed").await;
 }
 
 #[tokio::test]
