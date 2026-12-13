@@ -81,7 +81,7 @@ The directory on the **Agent Daemon** host that serves as the shared root for fi
 
 **Bot Computer**
 
-An optional work environment provided by the **Agent Daemon** where **Bots** share installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own browser profile and browser sign-ins. These profiles separate browsing sessions but provide no security boundary against shell commands running as the same OS user. The user enters through a **Bot Screen**, even when the **Bot** is idle.
+A Linux environment that belongs to its **Bots** and hosts their **Agent Daemon**, whether in the container image or directly on a Linux host. **Bots** share its installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own **Bot Screen** and browser sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.
 
 **Bot Screen**
 
@@ -184,6 +184,11 @@ The token ceilings for a model offered by a provider. The context window limits 
 **Target Device**
 
 A device paired with the **Agent Daemon** that the user names in a **Conversation** as the place to carry out an operation. “This computer” refers to the device that sent the request.
+
+**Execution Target**
+
+The machine on which a **Bot** carries out a file or command operation: the **Agent Daemon** host or a **Target Device**. Every operation names its **Execution Target**.
+_Avoid_: route, destination, location
 
 **MCP App Store**
 

@@ -8,4 +8,4 @@ Allow concurrent operations on the Bot Computer. Watching a Bot Screen leaves th
 
 The Agent Daemon must establish that automation has stopped before it accepts user input. On handback the Bot needs to observe the current state and reconcile any pending effects before continuing. A user may already have completed the step. Treating takeover as task cancellation would lose the work to resume.
 
-This decision applies to the official container’s Bot Computer. Routing and approval for a paired Target Device continue to follow [ADR 0018](0018-route-tools-through-agent-daemon.md).
+This decision applies to the Bot Computer. Routing and approval for a paired Target Device continue to follow [ADR 0018](0018-route-tools-through-agent-daemon.md).
