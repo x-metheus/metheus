@@ -223,6 +223,7 @@ async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
     let token = pair(&daemon, &client, "helper").await;
     let (_stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
     let control = Control::subscribe(&daemon, bot, &token, "controller").await;
+    let _lease = executor.help_leases.try_recv().unwrap();
     for (screen, status) in [
         ("lost", StatusCode::SERVICE_UNAVAILABLE),
         ("active", StatusCode::CONFLICT),
@@ -232,6 +233,7 @@ async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
             json!({"status":"available","screen":screen,"revision":super::Uuid::new_v4()}),
         );
         assert_eq!(assist(&control, &request).await, status);
+        assert_eq!(cancel(&daemon, bot, &token, &request).await, status);
     }
     assert_eq!(
         Control::open(&daemon, bot, &token).await.state["status"],

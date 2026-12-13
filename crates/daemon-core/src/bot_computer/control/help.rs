@@ -1,5 +1,5 @@
 //! Waiting for a person retains the active screen without watching or controlling it.
-use super::{BotComputer, ControlError, Controls, Status};
+use super::{BotComputer, ControlError, Controls, ScreenState, Status};
 use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -132,14 +132,28 @@ impl BotComputer {
 
     pub async fn cancel_help(&self, bot: Uuid, request: Uuid) -> Result<(), ControlError> {
         let controls = self.controls().ok_or(ControlError::Unavailable)?;
-        let pending = controls
-            .screen(bot, |screen| screen.help.remove(&request))
-            .ok_or(ControlError::Conflict)?;
+        if !controls.screen(bot, |screen| screen.help.contains_key(&request)) {
+            return Err(ControlError::Conflict);
+        }
+        let Ok((target, Some(ScreenState::Active))) = self.screen_state(bot).await else {
+            return Err(ControlError::Unavailable);
+        };
         let (ack, receive) = oneshot::channel();
-        pending
-            .answer
-            .send(Decision::Cancel(ack))
-            .map_err(|_| ControlError::Conflict)?;
+        controls.screen(bot, |screen| {
+            let state = *screen.state.borrow();
+            let std::collections::hash_map::Entry::Occupied(entry) = screen.help.entry(request)
+            else {
+                return Err(ControlError::Conflict);
+            };
+            if state.status != Status::Running || !entry.get().matches(state.revision, target) {
+                return Err(ControlError::Conflict);
+            }
+            entry
+                .remove()
+                .answer
+                .send(Decision::Cancel(ack))
+                .map_err(|_| ControlError::Conflict)
+        })?;
         receive.await.map_err(|_| ControlError::Unavailable)
     }
 }
