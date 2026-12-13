@@ -105,7 +105,12 @@ pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
     app.insert_resource(Desktops { sessions, store })
         .add_systems(
             AgentPass,
-            (guide, select_target).in_set(super::tool_discovery::Eligibility),
+            // Append target guidance after reply guidance on every daemon start.
+            (
+                guide.after(super::staged_reply::restrict_card_tools),
+                select_target,
+            )
+                .in_set(super::tool_discovery::Eligibility),
         );
 }
 
