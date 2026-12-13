@@ -34,8 +34,13 @@ impl Options {
         let mut flags = HashMap::new();
         while let Some(flag) = args.next() {
             let flag = flag.to_str().context("unknown_or_duplicate_argument")?;
+            let (flag, inline) = match flag.split_once('=') {
+                Some(("--host-tools", value)) => ("--host-tools", Some(value)),
+                _ => (flag, None),
+            };
             let value = match flag {
-                "--file-logs" | "--no-self-update" | "--host-tools" => OsString::from("true"),
+                "--file-logs" | "--no-self-update" => OsString::from("true"),
+                "--host-tools" => OsString::from(inline.unwrap_or("true")),
                 "--listen-port"
                 | "--workspace"
                 | "--vault-key-file"
