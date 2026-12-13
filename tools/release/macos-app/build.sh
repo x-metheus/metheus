@@ -52,6 +52,7 @@ dmgs=("$bundle"/dmg/*.dmg)
 artifact="$root/.lane/dist/metheus_${version}_${architecture}.dmg"
 daemon="$app/Contents/MacOS/metheus-agent-daemon"
 "$daemon" --verify-recall-model "$app/Contents/Resources/recall-model"
+bun tools/release/verify-notices.ts "$daemon" "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 if [[ $mode == --signed ]]; then
   codesign --verify --deep --strict --verbose=2 "$app"
   daemon_requirement="identifier \"metheus-agent-daemon\" and anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""

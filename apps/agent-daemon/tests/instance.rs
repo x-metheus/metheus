@@ -160,6 +160,25 @@ async fn version_exits_without_creating_or_locking_a_daemon_home() {
     assert_eq!(locked.stdout, pristine.stdout);
 }
 
+#[tokio::test]
+async fn notices_print_without_opening_a_daemon_home() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut command = tokio::process::Command::from(daemon(profile.path()));
+    command.arg("--notices").kill_on_drop(true);
+    let output = timeout(DEADLINE, command.output()).await.unwrap().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(!profile.path().join(".metheus").exists());
+    if let Some(path) = option_env!("METHEUS_DAEMON_NOTICES") {
+        assert_eq!(output.stdout, fs::read(path).unwrap());
+    } else {
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("development build")
+        );
+    }
+}
+
 // Build an archive containing a daemon compiled with METHEUS_DAEMON_BUILD_VERSION=2.0.0.
 // Sign metheus-agent-daemon_2.0.0_<target>.tar.gz using `tauri signer sign --app-version 2.0.0`.
 // Set METHEUS_TEST_DAEMON_UPDATE_ARCHIVE to its path and build the test with the matching

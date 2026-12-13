@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Metheus desktop application"
+publish = false
 
 [build-dependencies]
 tauri-build = { version = "=2.7.4", features = [] }
