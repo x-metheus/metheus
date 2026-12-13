@@ -37,12 +37,11 @@ pub(super) async fn authorize_attempt(
     let matches = match (model, request.as_ref()) {
         (Some(model), Some(request))
             if !approvals::bypasses_review(&settings, &proposal)
-                && !matches!(
-                    proposal.arguments,
-                    ReviewArguments::BotComputerExplicit | ReviewArguments::WorkspaceAttach
-                )
-                && (!matches!(proposal.arguments, ReviewArguments::ScheduledBrowser(_))
-                    || !settings.allow_without_asking.is_empty()) =>
+                && match &proposal.arguments {
+                    ReviewArguments::WorkspaceAttach => false,
+                    ReviewArguments::BotComputer(review) => review.allows_review(&settings),
+                    _ => true,
+                } =>
         {
             review(store, &model, request, &settings, &proposal)
                 .await
@@ -101,12 +100,6 @@ async fn review(
         },
     });
     let prompt = match &proposal.arguments {
-        ReviewArguments::ScheduledBrowser(_) => {
-            input["review_context"] = json!(
-                "This is a Scheduled Task on the shared Bot Computer. Opening a URL can send signed-in cookies and execute scripts."
-            );
-            REVIEW_PROMPT
-        }
         ReviewArguments::Mcp { description, .. } => {
             input["proposed_call"]["tool_description"] = json!(description);
             MCP_REVIEW_PROMPT
@@ -115,15 +108,16 @@ async fn review(
         | ReviewArguments::WorkspaceEdit(_)
         | ReviewArguments::WorkspaceWrite(_)
         | ReviewArguments::WorkspaceShell(_)
-        | ReviewArguments::BotComputerWindows
+        | ReviewArguments::BotComputer(_)
         | ReviewArguments::WorkspaceAttach
-        | ReviewArguments::BotComputerExplicit
-        | ReviewArguments::BotComputerScreenshot
         | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
     };
     let mut prompt = Cow::Borrowed(prompt);
-    if matches!(proposal.arguments, ReviewArguments::ScheduledBrowser(_)) {
-        prompt.to_mut().push_str(" Only match allow_without_asking if a saved rule explicitly covers unattended browser use for the proposed operation and site. Permission to read anonymous text alone does not authorize opening it.");
+    if let ReviewArguments::BotComputer(review) = &proposal.arguments
+        && let Some((context, guidance)) = review.guidance()
+    {
+        input["review_context"] = json!(context);
+        prompt.to_mut().push_str(guidance);
     }
     if let Some(response) = quoted {
         input["request"] =
@@ -176,13 +170,8 @@ fn arguments_for_request<'args>(
     let value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
-        ReviewArguments::BotComputerWindows
-        | ReviewArguments::BotComputerScreenshot
-        | ReviewArguments::WorkspaceAttach
-        | ReviewArguments::BotComputerExplicit => {
-            return Cow::Owned(json!({}));
-        }
-        ReviewArguments::ScheduledBrowser(value) => return Cow::Borrowed(value),
+        ReviewArguments::BotComputer(review) => return review.arguments(),
+        ReviewArguments::WorkspaceAttach => return Cow::Owned(json!({})),
         ReviewArguments::WorkspaceShell(shell) => {
             let args = shell.args();
             return Cow::Owned(

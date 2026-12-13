@@ -7,7 +7,7 @@ use crate::{
 };
 use std::fs;
 
-pub(super) async fn container(directory: &Path, provider: &Provider) -> (Daemon, Executor) {
+pub(super) async fn with_screen(directory: &Path, provider: &Provider) -> (Daemon, Executor) {
     let work = directory.join("workspace");
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("private.txt"), "workspace only").unwrap();
@@ -28,8 +28,7 @@ pub(super) async fn container(directory: &Path, provider: &Provider) -> (Daemon,
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_COMPUTER", "official")
-        .env("METHEUS_BOT_COMPUTER_SOCKET", socket);
+        .env("METHEUS_BOT_SCREEN_SOCKET", socket);
     let daemon = Daemon::launch(command).await;
     set_permissions(
         &daemon,
@@ -57,7 +56,7 @@ pub(super) async fn send(daemon: &Daemon, bot: &str, token: &str, text: &str) ->
 async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed_read() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
     pair(&daemon, &client, "Mac mini").await;
@@ -87,9 +86,8 @@ async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_COMPUTER", "official")
         .env(
-            "METHEUS_BOT_COMPUTER_SOCKET",
+            "METHEUS_BOT_SCREEN_SOCKET",
             dir.path().join("executor.sock"),
         );
     let daemon = Daemon::launch(command).await;
@@ -153,7 +151,7 @@ async fn transfer_is_a_separate_decision_even_when_workspace_permissions_allow_e
     use metheus_protocol::target_device::{ContentItem, Execution};
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
     let bot = daemon.create(&client).await;
@@ -274,7 +272,7 @@ async fn transfer_is_a_separate_decision_even_when_workspace_permissions_allow_e
 async fn a_workspace_step_does_not_open_workspace_access_for_a_computer_step() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
     let bot = daemon.create(&client).await;
@@ -310,7 +308,7 @@ async fn a_workspace_step_does_not_open_workspace_access_for_a_computer_step() {
 async fn ask_before_a_guessed_target_copy_or_account_reaches_any_executor() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
     pair(&daemon, &client, "Mac mini").await;
@@ -377,7 +375,7 @@ async fn ask_before_a_guessed_target_copy_or_account_reaches_any_executor() {
 async fn a_preposed_target_applies_to_the_group_of_reads_across_a_comma() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
     let bot = daemon.create(&client).await;
@@ -462,7 +460,7 @@ async fn a_preposed_target_applies_to_the_group_of_reads_across_a_comma() {
 async fn mixed_steps_never_substitute_a_different_computer_or_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
     pair(&daemon, &client, "Mac mini").await;
@@ -553,7 +551,7 @@ async fn mixed_steps_never_substitute_a_different_computer_or_file() {
 async fn unqualified_file_work_uses_the_workspace_even_with_a_screen_executor() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -569,10 +567,60 @@ async fn unqualified_file_work_uses_the_workspace_even_with_a_screen_executor() 
 }
 
 #[tokio::test]
+async fn a_saved_graphical_target_never_becomes_workspace_or_paired_device_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    daemon.stop().await;
+
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    assert_eq!(
+        capabilities(&daemon, id).await["botComputer"],
+        "unsupported"
+    );
+    let mut reply = send(
+        &daemon,
+        id,
+        &sender,
+        "Read the open windows on the Bot Computer.",
+    )
+    .await;
+    let call = provider.next().await;
+    tool(call, 1, "read", json!({"path":"private.txt"})).await;
+    let call = provider.next().await;
+    assert!(
+        latest_result(&call).contains("Bot Computer"),
+        "{}",
+        latest_result(&call)
+    );
+    tool(
+        call,
+        2,
+        "desktop_read",
+        json!({"device":"Laptop","path":"Documents/private.txt"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(
+        latest_result(&call).contains("Bot Computer"),
+        "{}",
+        latest_result(&call)
+    );
+    chat_reply(call, &mut reply, "Bot Computer unavailable.").await;
+    assert!(executor.actions.lock().unwrap().is_empty());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn unqualified_computer_work_stays_on_the_selected_computer_after_service_loss() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = container(dir.path(), &provider).await;
+    let (daemon, executor) = with_screen(dir.path(), &provider).await;
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
     let bot = daemon.create(&client).await;

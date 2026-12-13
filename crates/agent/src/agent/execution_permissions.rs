@@ -20,7 +20,7 @@ pub(super) struct RunScope(pub(super) ExecutionScope);
 fn allows_tool(mode: PermissionMode, name: &str) -> bool {
     mode == PermissionMode::Normal
         || CARD_TOOLS.contains(&name)
-        || super::bot_computer::browser::is_read(name)
+        || super::bot_computer::allows_read_only(name)
         || matches!(
             name,
             TASK | MESSAGE

@@ -72,7 +72,7 @@ async fn a_workspace_read_does_not_authorize_a_browser_form_transfer() {
     use crate::{desktop_tools::pair, host_tools::tool};
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, executor) = routing::container(directory.path(), &provider).await;
+    let (daemon, executor) = routing::with_screen(directory.path(), &provider).await;
     executor.reply.lock().unwrap()["browser_actions"] = json!(true);
     let client = http_client();
     let sender = pair(&daemon, &client, "Laptop").await;
@@ -265,7 +265,7 @@ async fn browser_download_returns_the_path_and_guides_the_bot_to_workspace_tools
 }
 
 #[tokio::test]
-#[ignore = "run test_browser_actions.py CONTAINER --conversation against the offline fixture"]
+#[ignore = "run test_browser_actions.py FIXTURE --conversation against the offline fixture"]
 async fn linux_browser_download() {
     let socket = std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap();
     access(Path::new(&socket), None).await;
@@ -274,7 +274,7 @@ async fn linux_browser_download() {
 }
 
 #[tokio::test]
-#[ignore = "run test_browser_actions.py CONTAINER --conversation against the offline fixture"]
+#[ignore = "run test_browser_actions.py FIXTURE --conversation against the offline fixture"]
 async fn linux_browser_verification() {
     let socket = std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -331,8 +331,7 @@ async fn text_browser(directory: &tempfile::TempDir, provider: &Provider, socket
     command
         .env("METHEUS_AGENT_MODEL", "gpt-4-0125-preview")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_COMPUTER", "official")
-        .env("METHEUS_BOT_COMPUTER_SOCKET", socket);
+        .env("METHEUS_BOT_SCREEN_SOCKET", socket);
     Daemon::launch(command).await
 }
 
