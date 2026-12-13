@@ -32,8 +32,8 @@ docker create --name "$name" --label metheus.ephemeral=true --hostname metheus-s
 docker run --rm --label metheus.ephemeral=true --volumes-from "$name" --entrypoint true "$image"
 docker run -d --name "$name-monitor" --label metheus.ephemeral=true --network none --user 12000 --cap-drop ALL \
     --volumes-from "$name:ro" "$busybox" sh -ec '
-        set -- /opt/desktop/python/cpython-*/bin/python3.13
-        test -x "$1" && exec inotifyd - "$1:r"' >/dev/null
+        interpreter=/opt/desktop/python/bin/python3.13
+        test -x "$interpreter" && exec inotifyd - "$interpreter:r"' >/dev/null
 docker exec "$name-monitor" sh -ec 'grep -q ^inotify /proc/1/fdinfo/*'
 docker start "$name" >/dev/null
 origin="http://$(docker port "$name" 8766/tcp)"
@@ -63,6 +63,10 @@ docker exec -i "$name" sh -es <<'SH'
 test "$(id -u)" = 12000
 test "$(readlink /proc/1/exe)" = /usr/bin/tini
 test -z "$(find /usr/local -name '*.py')"
+# Every Python command on PATH must resolve to the monitored executable.
+for bin in python python3 python3.13; do
+    test "$(readlink -f "$(command -v "$bin")")" = /opt/desktop/python/bin/python3.13
+done
 for bin in metheus-agent-daemon pair-device metheus-bot-screen-executor; do
     test "$(head -c 4 /usr/local/bin/$bin)" = "$(printf '\177ELF')"
 done
@@ -102,7 +106,8 @@ chat() {
 [[ -z $(docker logs "$name-monitor") ]]
 chat 'Run a shell command in the Agent Workspace to check mise, uv and Python' 'tools finished'
 project_use=$(docker logs "$name-monitor")
-[[ -n $project_use ]]
+# The single explicit python3 command should account for exactly one open.
+[[ -n $project_use && $project_use != *$'\n'* ]]
 echo 'Verified host_tools shell with mise, uv and project Python'
 
 screen=/bots/$bot/computer
