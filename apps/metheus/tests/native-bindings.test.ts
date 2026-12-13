@@ -340,6 +340,15 @@ test("switching to Remote shows only HTTPS pairing and makes no Local IPC calls"
   });
 });
 
+test("a loopback URL without a local pairing identity uses the remote exchange", async () => {
+  const calls = recordNative();
+  await bootstrapConnection();
+  await pairService({ serviceUrl: localDaemon.baseUrl, code: "fixture-code" });
+  expect(calls).toEqual([
+    { command: "pair_remote_connection", args: { baseUrl: localDaemon.baseUrl, code: "fixture-code", connectionGeneration: "0" } },
+  ]);
+});
+
 test("a blank manual pairing code is reported on the pairing code field", async () => {
   const calls = recordNative();
   const bootstrap = await bootstrapConnection();

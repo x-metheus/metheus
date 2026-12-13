@@ -453,7 +453,7 @@ async fn manually_paired_selected_instance_opens_its_desktop_channel() {
 }
 
 #[tokio::test]
-async fn manual_pairing_does_not_send_the_code_to_a_listener_with_the_wrong_id() {
+async fn manual_and_link_pairing_do_not_send_the_code_to_a_listener_with_the_wrong_id() {
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         let listener = listen((Ipv4Addr::LOCALHOST, 0).into());
         let fixture = Fixture::new(listener.local_addr().unwrap());
@@ -461,6 +461,16 @@ async fn manual_pairing_does_not_send_the_code_to_a_listener_with_the_wrong_id()
             fixture
                 .local
                 .exchange_pairing_code(&fixture.connection.base_url, "fixture-code", None),
+            report_health(&listener, Uuid::nil()),
+        );
+        assert!(paired.is_err());
+        let link = crate::pairing_request(&format!(
+            "metheus://pair?service={}&code=fixture-code",
+            fixture.connection.base_url
+        ))
+        .unwrap();
+        let (paired, ()) = tokio::join!(
+            fixture.local.exchange_pairing_link(link),
             report_health(&listener, Uuid::nil()),
         );
         assert!(paired.is_err());

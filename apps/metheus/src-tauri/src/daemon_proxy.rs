@@ -788,7 +788,18 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
     proxy
         .run(&scope, cancellation_id, async {
             let url = proxy.probe_origin(&scope)?;
-            let health = if url.scheme() == "https" {
+            let local_id = proxy
+                .connection
+                .as_ref()
+                .and_then(|active| active.local_instance_id);
+            let health = if let Some(id) = local_id {
+                webview
+                    .state::<LocalDaemon>()
+                    .verified_connection(&scope.expected_origin, id)
+                    .await?
+                    .1
+            } else {
+                crate::connection::require_remote_origin(&url)?;
                 let health = probe_remote_health(
                     proxy.https().await?,
                     &scope.expected_origin,
@@ -799,17 +810,6 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
                     proxy.observe_remote_protocol(health.protocol_version);
                 }
                 health
-            } else {
-                let id = proxy
-                    .connection
-                    .as_ref()
-                    .filter(|connection| connection.base_url == scope.expected_origin)
-                    .and_then(|connection| connection.local_instance_id);
-                webview
-                    .state::<LocalDaemon>()
-                    .verified_connection(&scope.expected_origin, id)
-                    .await?
-                    .1
             };
             Ok(DaemonHealthObservation {
                 connection_generation: scope.connection_generation,

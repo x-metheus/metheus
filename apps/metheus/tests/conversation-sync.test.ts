@@ -2694,10 +2694,10 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 
 test.each([
   { name: "protocol-6 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
-  { name: "version-0 local on first stream connection", local: true, reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
+  { name: "remote pairing at the local address", local: false, baseUrl: "http://127.0.0.1:8765", reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
+  { name: "version-0 local on first stream connection", local: true, baseUrl: "http://127.0.0.1:8765", reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
   { name: "protocol-7 daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "On the computer running the Agent Daemon" },
-])("$name blocks the desktop", async ({ local, reconnect, health, version, guidance }) => {
-  const baseUrl = local ? "http://127.0.0.1:8765" : "https://daemon.example";
+])("$name blocks the desktop", async ({ local, baseUrl = "https://daemon.example", reconnect, health, version, guidance }) => {
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;
   const restoreNative = installNativeFixture({ protocol, baseUrl });
   const fetcher = spyOn(globalThis, "fetch");
