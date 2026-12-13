@@ -217,6 +217,40 @@ pub struct Reply {
     pub state: State,
 }
 
+/// Keep the v1 wire fields private. An incomplete attestation must fail the
+/// matching Stop without disconnecting other Bots on the shared transport.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopEvidence {
+    revision: Uuid,
+    input_idle: bool,
+    observation_idle: bool,
+    cleanup_complete: bool,
+    target_verified: bool,
+}
+
+impl StopEvidence {
+    /// Construct only after input, observation, cleanup and focus checks pass.
+    pub fn verified(revision: Uuid) -> Self {
+        Self {
+            revision,
+            input_idle: true,
+            observation_idle: true,
+            cleanup_complete: true,
+            target_verified: true,
+        }
+    }
+
+    pub fn confirms(&self, expected: Uuid) -> bool {
+        self.revision == expected
+            && !expected.is_nil()
+            && self.input_idle
+            && self.observation_idle
+            && self.cleanup_complete
+            && self.target_verified
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
@@ -239,13 +273,7 @@ pub enum State {
         revision: Uuid,
         screen: Option<ScreenState>,
     },
-    Stopped {
-        revision: Uuid,
-        input_idle: bool,
-        observation_idle: bool,
-        cleanup_complete: bool,
-        target_verified: bool,
-    },
+    Stopped(StopEvidence),
     Delivered {
         revision: Uuid,
     },
@@ -284,16 +312,9 @@ impl Reply {
                 op.revision() == Some(*revision)
             }
             (_, State::Paused { revision, .. }) => current(revision),
-            (
-                Operation::Stop { next_revision, .. },
-                State::Stopped {
-                    revision,
-                    input_idle: true,
-                    observation_idle: true,
-                    cleanup_complete: true,
-                    target_verified: true,
-                },
-            ) => revision == next_revision,
+            (Operation::Stop { next_revision, .. }, State::Stopped(stop)) => {
+                stop.confirms(*next_revision)
+            }
             (Operation::Input { .. }, State::Delivered { revision }) => current(revision),
             (Operation::ControlFrame { .. }, State::ControlFrame { revision, jpeg }) => {
                 current(revision) && image(jpeg, MAX_JPEG_BYTES)

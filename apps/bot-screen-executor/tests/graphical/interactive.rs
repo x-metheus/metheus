@@ -328,13 +328,7 @@ fn takeover_interrupts_a_pending_navigation_before_granting_control() {
         executor.receive(&request),
         State::Interrupted { .. }
     ));
-    assert!(matches!(
-        executor.receive(&transition),
-        State::Stopped {
-            cleanup_complete: true,
-            ..
-        }
-    ));
+    assert!(matches!(executor.receive(&transition), State::Stopped(_)));
     assert!(start.elapsed() < Duration::from_secs(3));
     let action = Action::WebRead(Inspection::SignedIn(doc));
     assert!(matches!(
@@ -448,13 +442,7 @@ fn takeover_cancels_incomplete_automated_downloads() {
         executor.receive(&request),
         State::Interrupted { .. }
     ));
-    assert!(matches!(
-        executor.receive(&transition),
-        State::Stopped {
-            cleanup_complete: true,
-            ..
-        }
-    ));
+    assert!(matches!(executor.receive(&transition), State::Stopped(_)));
     assert_eq!(client.read(&mut [0]).unwrap(), 0);
     assert_eq!(
         fs::read_dir(root.path().join(format!("work/Downloads/{bot}")))

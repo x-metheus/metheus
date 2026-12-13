@@ -6,7 +6,7 @@ use super::{
     display::Display,
     session::{Desktop, Session},
 };
-use metheus_bot_screen_protocol::{Operation, Request, State};
+use metheus_bot_screen_protocol::{Operation, Request, State, StopEvidence};
 use std::time::Instant;
 use x11rb::{
     connection::Connection,
@@ -136,13 +136,7 @@ impl Session {
                     return self.unavailable();
                 }
                 self.control = Control::Stopped;
-                State::Stopped {
-                    revision: self.revision,
-                    input_idle: true,
-                    observation_idle: true,
-                    cleanup_complete: true,
-                    target_verified: true,
-                }
+                State::Stopped(StopEvidence::verified(self.revision))
             }
             Operation::Resume { next_revision, .. } if self.control == Control::Stopped => {
                 let Desktop::Active(display) = &mut self.desktop else {

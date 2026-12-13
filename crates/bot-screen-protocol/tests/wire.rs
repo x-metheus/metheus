@@ -17,16 +17,25 @@ fn stop_requires_new_revision_and_all_attestations() {
             next_revision,
         },
     );
-    let stopped = |revision, input_idle| State::Stopped {
-        revision,
-        input_idle,
-        observation_idle: true,
-        cleanup_complete: true,
-        target_verified: true,
+    let stopped = |revision| {
+        State::Stopped(metheus_bot_screen_protocol::StopEvidence::verified(
+            revision,
+        ))
     };
-    assert!(stop.reply(stopped(revision, true)).is_err());
-    assert!(stop.reply(stopped(next_revision, false)).is_err());
-    let wire = stop.reply(stopped(next_revision, true)).unwrap();
+    assert!(stop.reply(stopped(revision)).is_err());
+    let wire = stop.reply(stopped(next_revision)).unwrap();
+    for field in [
+        "input_idle",
+        "observation_idle",
+        "cleanup_complete",
+        "target_verified",
+    ] {
+        let mut invalid: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+        invalid["state"][field] = json!(false);
+        // An unconfirmed stop fails this request, not the shared channel.
+        let incomplete = Reply::decode(format!("{invalid}\n").as_bytes()).unwrap();
+        assert!(!incomplete.matches(&stop), "{field}");
+    }
     let reply = Reply::decode(&wire).unwrap();
     assert!(reply.matches(&stop));
     assert!(!reply.matches(&Request::new(bot, Operation::Probe {})));

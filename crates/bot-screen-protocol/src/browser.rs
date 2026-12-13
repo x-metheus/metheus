@@ -94,7 +94,8 @@ pub enum Output {
     },
 }
 
-fn valid_url(value: &str) -> bool {
+/// Validate browser destinations before approval and again at the wire boundary.
+pub fn valid_url(value: &str) -> bool {
     value.len() <= 8192
         && !value.contains('\\')
         && !value.chars().any(char::is_control)
@@ -122,10 +123,11 @@ pub fn owned_download(bot: Uuid, path: &str) -> bool {
 }
 
 impl Document {
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         !self.page.is_nil()
             && valid_url(&self.url)
-            && (1..=256).contains(&self.account.len())
+            && !self.account.trim().is_empty()
+            && self.account.len() <= 256
             && !self.account.contains('\0')
             && self.identity_path.starts_with('/')
             && !self.identity_path.starts_with("//")

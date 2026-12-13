@@ -4,7 +4,7 @@ use super::super::effect_owners::EffectOwners;
 use super::*;
 use metheus_daemon_core::bot_computer::browser::{
     Action, CLICK, DOWNLOAD, Document, Effect, FILL, Inspection, OPEN, Output, PAGES, READ, UPLOAD,
-    owned_download,
+    owned_download, valid_url,
 };
 use metheus_daemon_core::store::recovery::{
     ReceiptOwner,
@@ -147,16 +147,6 @@ trait Operation: Clone + Send + Sync + 'static {
     fn prepare(self, bot: Uuid) -> Option<Action>;
 }
 
-fn valid_url(value: &str) -> bool {
-    value.len() <= 8192
-        && !value.contains('\\')
-        && url::Url::parse(value).is_ok_and(|url| {
-            matches!(url.scheme(), "https" | "http")
-                && url.username().is_empty()
-                && url.password().is_none()
-        })
-}
-
 // A page inventory or anonymous fetch cannot confirm a signed-in destination.
 // Retain only the successful read's binding for this Turn, never its contents.
 #[derive(Default)]
@@ -194,20 +184,13 @@ impl Inspections {
 
 impl Read {
     fn document(self) -> Option<Document> {
-        let page = self.page.parse().ok()?;
-        (valid_url(&self.url)
-            && self.identity_path.starts_with('/')
-            && !self.identity_path.starts_with("//")
-            && !self.identity_path.contains('\\')
-            && self.identity_path.len() <= 512
-            && !self.account.trim().is_empty()
-            && self.account.len() <= 256)
-            .then_some(Document {
-                page,
-                url: self.url,
-                account: self.account,
-                identity_path: self.identity_path,
-            })
+        let document = Document {
+            page: self.page.parse().ok()?,
+            url: self.url,
+            account: self.account,
+            identity_path: self.identity_path,
+        };
+        document.valid().then_some(document)
     }
 }
 
@@ -289,6 +272,22 @@ impl Operation for Upload {
             path: self.path,
         })
     }
+}
+
+#[test]
+fn browser_approval_rejects_control_characters_before_dispatch() {
+    let bot = Uuid::new_v4();
+    let open = Open {
+        url: "https://example.org/\npath".into(),
+    };
+    assert!(open.prepare(bot).is_none());
+    let read = Inspect {
+        page: Uuid::new_v4().to_string(),
+        url: "https://example.org/".into(),
+        account: Some("user".into()),
+        identity_path: Some("/account\t".into()),
+    };
+    assert!(read.prepare(bot).is_none());
 }
 
 fn called<T: Operation>(
