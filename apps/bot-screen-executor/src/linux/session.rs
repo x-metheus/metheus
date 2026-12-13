@@ -1,4 +1,4 @@
-use super::display::Display;
+use super::{browser::Browser, display::Display};
 use metheus_bot_screen_protocol::{LeaseKind, Observation, Operation, Request, ScreenState, State};
 use std::{
     collections::HashMap,
@@ -17,6 +17,7 @@ pub(super) enum Desktop {
 
 pub(super) struct Session {
     pub revision: Uuid,
+    pub browser: Option<Browser>,
     pub desktop: Desktop,
     pub leases: HashMap<Uuid, Request>,
     pub last_used: Instant,
@@ -26,6 +27,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             revision: Uuid::new_v4(),
+            browser: None,
             desktop: Desktop::Idle,
             leases: HashMap::new(),
             last_used: Instant::now(),
@@ -50,6 +52,7 @@ impl Session {
         Observation {
             screen: Some(self.state()),
             screenshots: true,
+            browser_actions: Browser::configured(),
             ..Default::default()
         }
     }

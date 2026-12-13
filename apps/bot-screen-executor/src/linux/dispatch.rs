@@ -2,7 +2,7 @@ use super::{
     display::Display,
     session::{Desktop, Session},
 };
-use metheus_bot_screen_protocol::{Operation, Request, ScreenState, State};
+use metheus_bot_screen_protocol::{Operation, Request, ScreenState, State, browser::Action};
 use std::{
     collections::HashMap,
     env,
@@ -41,7 +41,13 @@ impl Screens {
             let Desktop::Active(display) = &mut session.desktop else {
                 continue;
             };
-            if !display.alive() {
+            if !display.alive(|pid| {
+                // A closed browser ends only its page handles. Keep the desktop,
+                // revision, leases and any Takeover until explicit Handback.
+                if session.browser.as_ref().is_some_and(|b| b.exited(pid)) {
+                    session.browser = None;
+                }
+            }) {
                 session.release_all(writer)?;
                 *session = Session {
                     desktop: Desktop::Lost,
@@ -93,8 +99,15 @@ impl Screens {
         if op.revision().is_some_and(|r| r != revision) {
             return Some(session.unavailable());
         }
-        let lazy = matches!(op, Operation::Windows { .. } | Operation::Screenshot { .. })
-            && session.state() == ScreenState::Idle;
+        let lazy = matches!(
+            op,
+            Operation::Windows { .. }
+                | Operation::Screenshot { .. }
+                | Operation::Browser {
+                    action: Action::WebOpen { .. },
+                    ..
+                }
+        ) && session.state() == ScreenState::Idle;
         if lazy || (matches!(op, Operation::Open { .. }) && session.state() != ScreenState::Active)
         {
             if !self.make_room() {
@@ -116,7 +129,10 @@ impl Screens {
             Operation::Browser { ref action, .. } => {
                 return Some(session.browser(request.bot, action));
             }
-            Operation::Open { .. } => session.last_used = Instant::now(),
+            Operation::Open { .. } => {
+                session.start_browser(request.bot);
+                session.last_used = Instant::now();
+            }
             Operation::Windows { .. }
             | Operation::Screenshot { .. }
             | Operation::Thumbnail { .. }

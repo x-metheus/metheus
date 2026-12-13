@@ -15,6 +15,9 @@ use metheus_bot_screen_protocol::{
 };
 use uuid::Uuid;
 
+#[path = "graphical/chromium.rs"]
+mod chromium;
+
 struct Executor {
     child: Child,
     wire: BufReader<UnixStream>,

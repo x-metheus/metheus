@@ -9,10 +9,12 @@ publish = false
 base64.workspace = true
 jpeg-encoder = "0.7"
 metheus-bot-screen-protocol.workspace = true
-nix = { version = "0.32", features = ["hostname", "poll", "process", "signal", "user"] }
+nix = { version = "0.32", features = ["fs", "hostname", "poll", "process", "signal", "user"] }
 png = "0.18"
+serde_json.workspace = true
 signal-hook = "0.4"
 tempfile.workspace = true
+url.workspace = true
 uuid.workspace = true
 x11rb = "0.13"
 

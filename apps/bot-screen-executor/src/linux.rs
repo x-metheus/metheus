@@ -38,6 +38,7 @@ pub fn run() -> io::Result<()> {
     prctl::set_child_subreaper(true)?;
     let mut screens = dispatch::Screens::new()?;
     locks::clean_stale();
+    browser::clean_stale();
     let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     socket.set_write_timeout(Some(Duration::from_secs(1)))?;

@@ -171,7 +171,7 @@ impl Display {
         })
     }
 
-    pub fn alive(&mut self) -> bool {
+    pub fn alive(&mut self, mut client_exited: impl FnMut(u32)) -> bool {
         // Reap adopted descendants as they exit. Only this group belongs to us.
         let group = Pid::from_raw(-self.clients.group.0.as_raw());
         loop {
@@ -180,10 +180,12 @@ impl Display {
                 Err(Errno::EINTR) => continue,
                 Err(_) => return false,
                 Ok(status) => {
-                    if status.pid().is_some_and(|pid| {
-                        [self.server.id(), self.manager.id()].contains(&(pid.as_raw() as u32))
-                    }) {
-                        return false;
+                    if let Some(pid) = status.pid() {
+                        let pid = pid.as_raw() as u32;
+                        if [self.server.id(), self.manager.id()].contains(&pid) {
+                            return false;
+                        }
+                        client_exited(pid);
                     }
                 }
             }
