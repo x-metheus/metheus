@@ -151,6 +151,32 @@ class Sessions(SessionTest):
             self.assertNotIn('result', reply)
         self.assertEqual(await self.request(bot), idle)
 
+    async def test_screenshots_and_windows_without_native_app_automation(self):
+        import base64
+        import io
+        from PIL import Image
+
+        await self.start()
+        bot = identifier()
+        idle = await self.request(bot)
+        revision = idle['revision']
+        for op in ('controls', 'type_text', 'click'):
+            result = await self.request(bot, op, revision, element='field', text='test')
+            self.assertEqual(result['status'], 'temporarily_unavailable')
+            self.assertEqual(await self.request(bot), idle)
+        self.assertTrue(idle['screenshots'])
+        self.assertNotIn('application', idle)
+        capture = await self.request(bot, 'screenshot', revision)
+        with Image.open(io.BytesIO(base64.b64decode(capture['screenshot']))) as image:
+            self.assertEqual((image.format, image.size), ('PNG', (1280, 800)))
+            image.load()
+        self.assertIn('Terminal', (await self.request(bot, 'windows', revision))['windows'])
+        controlled = identifier()
+        stopped = await self.request(bot, 'stop', revision, next_revision=controlled)
+        self.assertEqual(stopped['status'], 'stopped')
+        for current in (revision, controlled):
+            self.assertNotIn('screenshot', await self.request(bot, 'screenshot', current))
+
     async def test_stop_cannot_confirm_idle_while_an_upload_is_reading(self):
         await self.start(limit=2)
         bot, other = identifier(), identifier()
@@ -213,13 +239,14 @@ class Sessions(SessionTest):
         rb = idle['revision']
         self.assertNotIn('jpeg', await self.request(b, 'thumbnail', rb))
         self.assertEqual(await self.request(b), idle)
-        queued = await self.request(b, 'open', rb)
-        self.assertEqual(queued['screen'], 'queued')
+        busy = await self.request(b, 'open', rb, device=identifier(), request=identifier())
+        self.assertEqual(busy, dict(version=1, bot=b, status='busy', revision=rb))
         self.assertNotIn('jpeg', await self.request(b, 'thumbnail', rb))
-        self.assertEqual(await self.request(b), queued)
+        self.assertEqual(await self.request(b), idle)
 
         await self.request(a, 'release', ra, lease=lease)
-        self.assertEqual((await self.wait_screen(b, 'active'))['revision'], rb)
+        self.assertEqual(await self.request(b), idle)
+        self.assertEqual(await self.open(b), rb)
         self.clock.advance(11)
         frame = await self.request(b, 'thumbnail', rb)
         self.assertEqual((frame['screen'], frame['revision']), ('active', rb))
@@ -250,7 +277,7 @@ class Sessions(SessionTest):
             retained = await send('retain', kind='viewer', stream=True)
             self.assertEqual(retained['screen'], 'active')
             self.clock.advance(60)
-            self.assertEqual((await self.request(b, 'open', rb))['screen'], 'queued')
+            self.assertEqual((await self.request(b, 'open', rb))['status'], 'busy')
             frame = await send('frame')
             self.assertEqual((frame['bot'], frame['revision']), (a, ra))
             with Image.open(io.BytesIO(base64.b64decode(frame['jpeg']))) as image:
@@ -258,7 +285,7 @@ class Sessions(SessionTest):
                 image.load()
             writer.close()
             await writer.wait_closed()
-            self.assertEqual((await self.wait_screen(b, 'active'))['revision'], rb)
+            self.assertEqual(await self.open(b), rb)
             self.assertNotIn('jpeg', await self.request(a, 'frame', ra, lease=lease))
 
     async def test_help_holds_only_the_original_screen_until_disconnect_or_stop(self):
@@ -277,12 +304,12 @@ class Sessions(SessionTest):
             self.assertNotIn('jpeg', await self.request(bot, 'frame', revision, lease=lease))
             if bot == a:
                 rb = (await self.request(b))['revision']
-                self.assertEqual((await self.request(b, 'open', rb))['screen'], 'queued')
+                self.assertEqual((await self.request(b, 'open', rb))['status'], 'busy')
                 self.clock.advance(3600)
                 self.assertEqual((await self.request(a))['screen'], 'active')
                 writer.close()
                 await writer.wait_closed()
-                revision = (await self.wait_screen(b, 'active'))['revision']
+                revision = await self.open(b)
                 self.assertEqual((await self.request(a))['screen'], 'idle')
             else:
                 stopped = await self.request(b, 'stop', revision, next_revision=identifier())
@@ -425,7 +452,7 @@ class Sessions(SessionTest):
         self.clock.advance(12)
         await self.wait_screen(bot, 'idle')
 
-    async def test_default_limit_reclaims_idle_and_queues_a_third_open_until_release(self):
+    async def test_default_limit_reclaims_idle_but_protects_viewers_and_takeover(self):
         await self.start()
         a, b, c, d = (identifier() for _ in range(4))
         ra, rb = await self.open(a), await self.open(b)
@@ -436,29 +463,23 @@ class Sessions(SessionTest):
         self.assertIn('Terminal', (await self.request(a, 'windows', ra))['windows'])
         controlled = identifier()
         self.assertEqual((await self.request(c, 'stop', rc, next_revision=controlled))['status'], 'stopped')
-        rd = (await self.request(d))['revision']
-        queued = await self.request(d, 'open', rd)
-        self.assertEqual((queued['status'], queued['screen'], queued['reason']),
-                         ('available', 'queued', 'screen_limit'))
-        self.assertEqual(await self.request(d), queued)
-        self.assertEqual(await self.request(d, 'open', rd), queued)
+        idle = await self.request(d)
+        for _ in range(2):
+            self.assertEqual((await self.request(d, 'open', idle['revision']))['status'], 'busy')
+        self.assertEqual(await self.request(d), idle)
         self.assertEqual((await self.request(c, 'input', controlled, text='c'))['status'], 'delivered')
-        self.assertEqual((await self.request(d, 'cancel', rb))['status'], 'temporarily_unavailable')
-        cancelled = await self.request(d, 'cancel', rd)
-        self.assertEqual(cancelled['screen'], 'idle')
-        self.assertNotEqual(cancelled['revision'], rd)
         rb = (await self.request(b))['revision']
         result = await self.request(b, 'windows', rb)
-        self.assertEqual(result['screen'], 'queued')
+        self.assertEqual(result['status'], 'busy')
         self.assertNotIn('windows', result)
         await self.request(a, 'release', ra, lease=lease)
-        self.assertEqual((await self.wait_screen(b, 'active'))['revision'], rb)
+        self.assertEqual(await self.open(b), rb)
         self.assertEqual((await self.request(a))['screen'], 'idle')
-        self.assertEqual(await self.request(d), cancelled)
+        self.assertEqual(await self.request(d), idle)
         self.assertEqual((await self.request(c, 'input', controlled, text='d'))['status'], 'delivered')
         await self.request(c, 'resume', controlled, next_revision=identifier())
 
-    async def test_last_browser_operation_admits_an_existing_waiter(self):
+    async def test_browser_work_protects_a_screen_until_the_next_explicit_open(self):
         await self.start(limit=1)
         a, b, lease = identifier(), identifier(), identifier()
         revision = await self.open(a)
@@ -480,17 +501,18 @@ class Sessions(SessionTest):
         slow = asyncio.create_task(self.request(a, 'web_open', revision, url=url + '/slow'))
         try:
             await asyncio.wait_for(entered.wait(), 5)
-            self.assertEqual((await self.request(b, 'open', (await self.request(b))['revision']))['screen'], 'queued')
+            self.assertEqual((await self.request(b, 'open', (await self.request(b))['revision']))['status'], 'busy')
             self.assertIn('web', await self.request(a, 'web_open', revision, url=url + '/fast'))
             await self.request(a, 'release', revision, lease=lease)
-            self.assertEqual((await self.request(b))['screen'], 'queued')
+            self.assertEqual((await self.request(b))['screen'], 'idle')
         finally:
             release.set()
         self.assertIn('web', await slow)
-        await self.wait_screen(b, 'active')
+        self.assertEqual((await self.request(b))['screen'], 'idle')
+        await self.open(b)
         self.assertEqual((await self.request(a))['screen'], 'idle')
 
-    async def test_stop_invalidates_pending_open_and_keeps_other_bots_running(self):
+    async def test_busy_reopen_preserves_pause_and_keeps_other_bots_running(self):
         await self.start(limit=1)
         a, b, c = identifier(), identifier(), identifier()
         ra = await self.open(a)
@@ -499,72 +521,21 @@ class Sessions(SessionTest):
         one, two = identifier(), identifier()
         await self.request(a, 'retain', ra, kind='viewer', lease=one)
         await self.request(a, 'retain', ra, kind='viewer', lease=two)
-        self.assertEqual((await self.request(b, 'windows', rb))['screen'], 'queued')
-        self.assertEqual((await self.request(c, 'open', rc))['screen'], 'queued')
+        self.assertEqual((await self.request(b, 'windows', rb))['status'], 'busy')
+        self.assertEqual((await self.request(c, 'open', rc))['status'], 'busy')
         stopped = identifier()
         self.assertEqual((await self.request(b, 'stop', rb, next_revision=stopped))['status'],
                          'temporarily_unavailable')
         self.assertEqual((await self.request(b, 'open', rb))['status'], 'temporarily_unavailable')
+        self.assertEqual((await self.request(b, 'open', stopped))['status'], 'busy')
         await self.request(a, 'release', ra, lease=one)
         self.clock.advance(900)
         self.assertEqual((await self.request(a, 'close', ra))['status'], 'temporarily_unavailable')
         self.assertIn('Terminal', (await self.request(a, 'windows', ra))['windows'])
         await self.request(a, 'release', ra, lease=two)
-        await self.wait_screen(c, 'active')
+        await self.open(c)
         paused = await self.request(b)
         self.assertEqual((paused['screen'], paused['status'], paused['revision']), ('idle', 'paused', stopped))
-
-    async def test_cancel_open_only_withdraws_its_own_queued_request(self):
-        await self.start(limit=1)
-        a, b, lease = identifier(), identifier(), identifier()
-        ra = await self.open(a)
-        await self.request(a, 'retain', ra, kind='viewer', lease=lease)
-        rb = (await self.request(b))['revision']
-        first, second = [dict(device=identifier(), request=identifier()) for _ in range(2)]
-        results = await asyncio.gather(*(self.request(b, 'open', rb, **owner) for owner in (first, second)))
-        for result, owner in zip(results, (first, second)):
-            self.assertEqual(result.get('request'), owner['request'])
-        self.assertNotIn('request', await self.request(b))
-        self.assertNotIn('request', await self.request(b, device=identifier()))
-        for owner in (first, second):
-            recovered = await self.request(b, device=owner['device'])
-            self.assertEqual(recovered.get('request'), owner['request'])
-            self.assertEqual(recovered.get('device'), owner['device'])
-            self.assertEqual(recovered['revision'], rb)
-            duplicate = await self.request(b, 'open', rb, device=owner['device'], request=identifier())
-            self.assertEqual(duplicate.get('request'), owner['request'])
-        wrong = dict(first, device=second['device'])
-        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **wrong))
-        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', identifier(), **first))
-        self.assertTrue((await self.request(b, 'cancel_open', rb, **first))['cancelled'])
-        self.assertEqual((await self.request(b))['screen'], 'queued')
-        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **first))
-        self.assertTrue((await self.request(b, 'cancel_open', rb, **second))['cancelled'])
-        idle = await self.request(b)
-        self.assertEqual(idle['screen'], 'idle')
-        self.assertNotEqual(idle['revision'], rb)
-        new = dict(second, request=identifier())
-        rb = idle['revision']
-        await self.request(b, 'open', rb, **new)
-        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **second))
-        await self.request(a, 'release', ra, lease=lease)
-        await self.wait_screen(b, 'active')
-        self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **new))
-        self.assertNotIn('request', await self.request(b, device=new['device']))
-        self.assertEqual((await self.request(b))['screen'], 'active')
-
-    async def test_simultaneous_release_only_reclaims_one_screen_per_waiter(self):
-        await self.start(limit=2)
-        a, b, c = identifier(), identifier(), identifier()
-        ra, rb, rc = await self.open(a), await self.open(b), (await self.request(c))['revision']
-        viewer, other = identifier(), identifier()
-        await self.request(a, 'retain', ra, kind='viewer', lease=viewer)
-        await self.request(b, 'retain', rb, kind='viewer', lease=other)
-        self.assertEqual((await self.request(c, 'open', rc))['screen'], 'queued')
-        await asyncio.gather(self.request(a, 'release', ra, lease=viewer),
-                             self.request(b, 'release', rb, lease=other))
-        await self.wait_screen(c, 'active')
-        self.assertCountEqual([(await self.request(bot))['screen'] for bot in (a, b)], ['idle', 'active'])
 
     async def test_concurrent_opens_and_repeated_release(self):
         await self.start(limit=2)
@@ -572,23 +543,16 @@ class Sessions(SessionTest):
         probes = await asyncio.gather(*(self.request(bot) for bot in bots))
         results = await asyncio.gather(*(self.request(p['bot'], 'open', p['revision']) for p in probes))
         active = [r for r in results if r.get('screen') == 'active']
-        queued = [r for r in results if r.get('screen') == 'queued']
-        self.assertEqual((len(active), len(queued)), (2, 3), results)
+        busy = [r for r in results if r['status'] == 'busy']
+        self.assertEqual((len(active), len(busy)), (2, 3), results)
         first, second = active
         protected = identifier()
         await self.request(second['bot'], 'retain', second['revision'], kind='viewer', lease=protected)
         closes = await asyncio.gather(*(self.request(first['bot'], 'close', first['revision']) for _ in range(2)))
         self.assertCountEqual([r['status'] for r in closes], ['available', 'temporarily_unavailable'])
-        async with asyncio.timeout(10):
-            while True:
-                statuses = await asyncio.gather(*(self.request(q['bot']) for q in queued))
-                self.assertTrue(all(s['screen'] in ('queued', 'active') for s in statuses), statuses)
-                if any(s['screen'] == 'active' for s in statuses):
-                    break
-        self.assertEqual(sum(s['screen'] == 'active' for s in statuses), 1)
-        for status in statuses:
-            if status['screen'] == 'queued':
-                await self.request(status['bot'], 'cancel', status['revision'])
+        statuses = await asyncio.gather(*(self.request(r['bot']) for r in busy))
+        self.assertTrue(all(s['screen'] == 'idle' for s in statuses), statuses)
+        await self.open(busy[0]['bot'])
         self.assertIn('Terminal', (await self.request(second['bot'], 'windows', second['revision']))['windows'])
         await self.request(second['bot'], 'release', second['revision'], lease=protected)
         self.assertEqual((await self.request(second['bot']))['revision'], second['revision'])

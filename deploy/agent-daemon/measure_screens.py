@@ -160,15 +160,9 @@ class Client:
     def capabilities(self):
         return self.request(f'/bots/{self.bot}/capabilities')
 
-    def open(self, expected='active'):
+    def open(self):
         state = self.request(self.path + 'open', 'POST')
-        ticket = state.pop('queue') if expected == 'queued' else None
-        assert state == {'botComputer': 'available', 'screen': expected}, state
-        if expected == 'queued':
-            assert set(ticket) == {'request', 'revision'}, ticket
-            for value in ticket.values():
-                assert str(uuid.UUID(value)) == value, ticket
-        return ticket
+        assert state == {'botComputer': 'available', 'screen': 'active'}, state
 
     @contextmanager
     def stream(self, route):
@@ -196,11 +190,11 @@ class Events:
                 return json.loads(line[5:])
         raise AssertionError(f'Screen {self.side} stream disconnected')
 
-    def expect(self, status):
+    def expect(self, status, *alternatives):
         start = time.monotonic()
         while elapsed(start) < 10000:
             data = self.read()
-            if data.get('status') == status:
+            if data.get('status') in (status, *alternatives):
                 return data
             # A new subscriber can see the old owner until ingress propagates
             # its disconnect. Wait for the actual pause before doing anything.
@@ -294,20 +288,10 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
         with measure('control', sample):
             states = parallel(clients, lambda c: takeover(c, streams[c], running[c]))
         owners = dict(zip(clients, states))
-        # Only the requesting device receives the cancellation ticket. An old
-        # ticket cannot withdraw a new request for the same Bot and revision.
-        queued = {'botComputer': 'available', 'screen': 'queued'}
-        ticket = extra.open('queued')
-        assert clients[0].request(f'/bots/{extra.bot}/capabilities') == queued
-        clients[0].request(extra.path + 'cancel', 'POST', 409, ticket)
-        recovered = extra.capabilities()
-        assert recovered == dict(queued, queue=ticket), recovered
-        extra.request(extra.path + 'cancel', 'POST', 204, recovered['queue'])
-        assert extra.capabilities() == {'botComputer': 'available', 'screen': 'idle'}
-        replacement = extra.open('queued')
-        assert replacement['request'] != ticket['request']
-        extra.request(extra.path + 'cancel', 'POST', 409, ticket)
-        assert extra.capabilities() == dict(queued, queue=replacement)
+        idle = {'botComputer': 'available', 'screen': 'idle'}
+        assert extra.request(extra.path + 'open', 'POST') == {'botComputer': 'busy'}
+        assert clients[0].request(f'/bots/{extra.bot}/capabilities') == idle
+        assert extra.capabilities() == idle
 
         def type_text(c):
             if step == 1:
@@ -328,16 +312,13 @@ def exercise(name, connect, pair, protocol, count, sample, seconds):
         paused = {c: streams[c].expect('paused') for c in clients}
         with measure('waiting for handback', sample):
             time.sleep(seconds)
-        assert extra.capabilities() == dict(queued, queue=replacement)
+        assert extra.capabilities() == idle
         first, *others = clients
         with measure('reclaim and admit', sample):
             first.change(paused[first], 'handback')
             streams[first].expect('running')
-            deadline = time.monotonic() + 10
-            while (state := extra.capabilities()).get('screen') != 'active':
-                assert state.get('screen') == 'queued' and time.monotonic() < deadline, state
-                time.sleep(0.05)
-            assert state == {'botComputer': 'available', 'screen': 'active'}, state
+            assert extra.capabilities() == idle
+            extra.open()
             assert first.capabilities()['screen'] == 'idle'
             # A thumbnail verifies delivery without introducing another lease
             # whose asynchronous disconnect could change eviction order.

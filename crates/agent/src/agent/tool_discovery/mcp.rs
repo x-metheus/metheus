@@ -194,13 +194,13 @@ pub(super) fn search(
     let probe = async move {
         let (computer, bot) = computer?;
         let control = computer.automation_revision(bot)?;
-        let (revision, application, browser) = computer.probe_tools(bot).await.ok()?;
+        let (revision, screenshots, browser) = computer.probe_tools(bot).await.ok()?;
         (computer.automation_revision(bot) == Some(control)).then_some(Access {
             bot,
             scope,
             revision,
             control,
-            application,
+            screenshots,
             browser,
         })
     };

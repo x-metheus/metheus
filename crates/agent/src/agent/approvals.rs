@@ -118,8 +118,7 @@ async fn review(
         | ReviewArguments::BotComputerWindows
         | ReviewArguments::WorkspaceAttach
         | ReviewArguments::BotComputerExplicit
-        | ReviewArguments::BotComputerControls
-        | ReviewArguments::BotComputerApplication(_)
+        | ReviewArguments::BotComputerScreenshot
         | ReviewArguments::PublicWeb(_) => REVIEW_PROMPT,
     };
     let mut prompt = Cow::Borrowed(prompt);
@@ -178,13 +177,12 @@ fn arguments_for_request<'args>(
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
         ReviewArguments::BotComputerWindows
-        | ReviewArguments::BotComputerControls
+        | ReviewArguments::BotComputerScreenshot
         | ReviewArguments::WorkspaceAttach
         | ReviewArguments::BotComputerExplicit => {
             return Cow::Owned(json!({}));
         }
-        ReviewArguments::BotComputerApplication(value)
-        | ReviewArguments::ScheduledBrowser(value) => return Cow::Borrowed(value),
+        ReviewArguments::ScheduledBrowser(value) => return Cow::Borrowed(value),
         ReviewArguments::WorkspaceShell(shell) => {
             let args = shell.args();
             return Cow::Owned(

@@ -103,7 +103,7 @@ impl BotComputer {
         let request = json!({"version": VERSION, "op":"probe", "bot":bot});
         self.request(bot, request)
             .await
-            .map(|(revision, obs)| (revision, obs.application, obs.browser_actions))
+            .map(|(revision, obs)| (revision, obs.screenshots, obs.browser_actions))
     }
 
     pub async fn browser(&self, bot: Uuid, revision: Uuid, action: &Action) -> Option<Output> {

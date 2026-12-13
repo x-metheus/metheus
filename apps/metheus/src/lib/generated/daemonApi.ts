@@ -94,7 +94,6 @@ export type BotAuthored = { prompt: string; optionLabel: string } | QuestionCont
 export type BotCapabilities = {
 	botComputer: BotComputerStatus,
 	screen?: ScreenState,
-	queue?: QueuedOpen,
 };
 
 /**  A catalog component with its catalog-specific properties at the same level. */
@@ -109,7 +108,7 @@ export type BotCardComponent = {
  */
 export type BotCardMessages = SurfaceMessage[];
 
-export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "paused" | "available";
+export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "busy" | "paused" | "available";
 
 export type BotPermissionMode = "automatic_review" | "run_all";
 
@@ -504,12 +503,6 @@ export type QuestionSelection = {
 	optionIds: string[],
 };
 
-/**  A single paired open waiting for capacity on a particular Bot Screen. */
-export type QueuedOpen = {
-	request: string,
-	revision: string,
-};
-
 export type Reason = ProblemBody | string;
 
 export type RecallAvailability = { status: "loading" } | { status: "ready" } | { status: "unavailable"; reason: RecallUnavailable };
@@ -632,7 +625,7 @@ export type ScreenControlStatus = "running" | "stopping" | "controlled" | "pause
 export type ScreenInputEvent = { kind: "move"; x: number; y: number } | { kind: "button"; x: number; y: number; button: number; pressed: boolean } | { kind: "wheel"; x: number; y: number; dx: number; dy: number } | { kind: "key"; code: string; pressed: boolean };
 
 /**  Lifecycle of one Bot Screen reported by the graphical executor. */
-export type ScreenState = "idle" | "active" | "lost" | "queued";
+export type ScreenState = "idle" | "active" | "lost";
 
 export type Script = {
 	/**  One to four workspace files of up to 64 KiB each. */

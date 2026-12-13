@@ -1,5 +1,4 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ScreenController, type Intent, useTakeoverAction } from "./ScreenController.tsx";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -14,10 +13,10 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 function screenStatus(capabilities: BotCapabilities, scope: ConnectionScope) {
   if (!supportsBotCapabilities(scope)) return "incompatible";
   switch (capabilities.botComputer) {
-    case "unsupported": case "paused": case "temporarily_unavailable": return capabilities.botComputer;
+    case "busy": case "unsupported": case "paused": case "temporarily_unavailable": return capabilities.botComputer;
     case "available":
       switch (capabilities.screen) {
-        case "idle": case "active": case "lost": case "queued": return capabilities.screen;
+        case "idle": case "active": case "lost": return capabilities.screen;
         default: return "incompatible";
       }
     default: return "temporarily_unavailable";
@@ -29,51 +28,7 @@ type View = { status: Status; preview?: string };
 
 type Props = { botId: string; scope: ConnectionScope };
 
-type Queue = { queue: BotCapabilities["queue"]; setQueue: (ticket: BotCapabilities["queue"]) => void };
-
-function CancelOpen({ botId, scope, queue, setQueue, refresh }: Props & Queue & { refresh: () => void }) {
-  const { locale } = useDisplayLanguage();
-  const [pending, setPending] = useState(false);
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), [queue?.request, queue?.revision]);
-  if (!queue) return null;
-  async function cancel() {
-    if (!queue || pending) return;
-    setPending(true);
-    const operation = new AbortController();
-    controller.current = operation;
-    try {
-      await agentDaemon.cancelScreenOpen(botId, queue, AbortSignal.any([operation.signal, AbortSignal.timeout(10_000)]), scope);
-      if (!operation.signal.aborted) setQueue(undefined);
-    } catch {
-      // Admission may have won. Probe the screen without replaying the open.
-    }
-    if (!operation.signal.aborted) {
-      setPending(false);
-      refresh();
-    }
-  }
-  return <Button size="sm" variant="outline" disabled={pending} onClick={cancel}>{translate(locale, "botScreen.cancelOpen")}</Button>;
-}
-
-// Tickets must survive drawer remounts but expire with the connection's QueryClient.
-// Frames and control grants stay out of this cache.
-const openTickets = new WeakMap<QueryClient, Map<string, NonNullable<BotCapabilities["queue"]>>>();
-
 export function BotScreen(props: Props) {
-  const client = useQueryClient();
-  const key = JSON.stringify([props.scope.expectedOrigin, props.scope.connectionGeneration, props.botId]);
-  const [queue, updateQueue] = useState(() => openTickets.get(client)?.get(key));
-  const setQueue = useCallback((ticket: BotCapabilities["queue"]) => {
-    if (ticket) {
-      const tickets = openTickets.get(client) ?? new Map();
-      tickets.set(key, ticket);
-      openTickets.set(client, tickets);
-    } else {
-      openTickets.get(client)?.delete(key);
-    }
-    updateQueue(ticket);
-  }, [client, key]);
   const panel = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(() => !document.hidden);
   const [viewer, setViewer] = useState<{ open: boolean } | Intent | null>(null);
@@ -93,12 +48,12 @@ export function BotScreen(props: Props) {
   }, []);
   return <div ref={panel} className="min-h-16 shrink-0">
     {typeof viewer === "string" ? <ScreenController {...props} intent={viewer} close={() => setViewer(null)} />
-      : viewer ? <LiveViewer {...props} queue={queue} setQueue={setQueue} startDesktop={viewer.open} close={() => setViewer(null)} takeover={() => setViewer("takeover")} />
-      : visible && <ScreenView {...props} queue={queue} setQueue={setQueue} watch={open => setViewer({ open })} control={setViewer} />}
+      : viewer ? <LiveViewer {...props} startDesktop={viewer.open} close={() => setViewer(null)} takeover={() => setViewer("takeover")} />
+      : visible && <ScreenView {...props} watch={open => setViewer({ open })} control={setViewer} />}
   </div>;
 }
 
-function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeover }: Props & Queue & { startDesktop: boolean; close: () => void; takeover: () => void }) {
+function LiveViewer({ botId, scope, startDesktop, close, takeover }: Props & { startDesktop: boolean; close: () => void; takeover: () => void }) {
   const { locale } = useDisplayLanguage();
   const [actualSize, setActualSize] = useState(false);
   const [attempt, setAttempt] = useState({ open: startDesktop });
@@ -138,17 +93,9 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
       if (!result || result.botComputer === "temporarily_unavailable") {
         result = await agentDaemon.capabilities(botId, bounded(), scope);
       }
-      while (!signal.aborted) {
-        const status = screenStatus(result, scope);
-        if (result.queue || (status !== "queued" && status !== "temporarily_unavailable")) setQueue(result.queue);
-        if (status === "active") break;
-        setView({ status });
-        if (status !== "queued") return;
-        await waitFor(2000, signal);
-        if (signal.aborted) return;
-        result = await agentDaemon.capabilities(botId, bounded(), scope);
-      }
       if (signal.aborted) return;
+      const status = screenStatus(result, scope);
+      if (status !== "active") return setView({ status });
       setView({ status: "checking" });
       resetDeadline();
       await agentDaemon.watchScreen(botId, signal, scope, jpeg => {
@@ -160,7 +107,7 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
     }
     void connect().catch(disconnected);
     return () => { controller.abort(); clearTimeout(deadline); };
-  }, [attempt, botId, scope, hidden, setQueue]);
+  }, [attempt, botId, scope, hidden]);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
       <div className="flex flex-wrap items-center gap-3 pe-12">
@@ -179,10 +126,9 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
             setView({ status: "temporarily_unavailable" });
           }} /> : <div className="m-auto flex flex-col items-center gap-3" role="status">
           {translate(locale, `botScreen.${view.status}`)}
-          {view.status === "queued" && <CancelOpen {...{ botId, scope, queue, setQueue }} refresh={close} />}
-          {view.status === "checking" || view.status === "queued" ? <Spinner aria-hidden /> :
+          {view.status === "checking" ? <Spinner aria-hidden /> :
             <Button variant="outline" onClick={() => {
-              setAttempt({ open: view.status === "lost" || view.status === "idle" });
+              setAttempt({ open: view.status === "lost" || view.status === "idle" || view.status === "busy" });
               setView({ status: "checking" });
             }}>{translate(locale, "botScreen.reconnect")}</Button>}
         </div>}
@@ -192,7 +138,7 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
 }
 
 // Keyed by Bot and connection in the drawer. Frames never enter the query or timeline caches.
-function ScreenView({ botId, scope, queue, setQueue, watch, control }: Props & Queue & { watch: (open: boolean) => void; control: (intent: Intent) => void }) {
+function ScreenView({ botId, scope, watch, control }: Props & { watch: (open: boolean) => void; control: (intent: Intent) => void }) {
   const { locale } = useDisplayLanguage();
   const [{ status, preview }, setView] = useState<View>({ status: "checking" });
   const [request, setRequest] = useState<{ action: "probe" | "open" } | null>({ action: "probe" });
@@ -203,14 +149,11 @@ function ScreenView({ botId, scope, queue, setQueue, watch, control }: Props & Q
     const { signal } = controller;
     const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     async function update() {
-      // An accepted open may have lost its reply. Keep polling status only,
-      // so this device can recover its ticket without registering another open.
       const capabilities: BotCapabilities = open
         ? await agentDaemon.openScreen(botId, bounded(), scope).catch(() => ({ botComputer: "temporarily_unavailable" as const }))
         : await agentDaemon.capabilities(botId, bounded(), scope);
       if (signal.aborted) return;
       const status = screenStatus(capabilities, scope);
-      if (capabilities.queue || (status !== "queued" && status !== "temporarily_unavailable")) setQueue(capabilities.queue);
       setView({ status });
       if (open && status === "active") {
         while (!signal.aborted) {
@@ -223,14 +166,14 @@ function ScreenView({ botId, scope, queue, setQueue, watch, control }: Props & Q
           setView({ status, preview: jpeg });
           await waitFor(2000, signal);
         }
-      } else if (status !== "incompatible" && status !== "unsupported") {
+      } else if (status !== "incompatible" && status !== "unsupported" && status !== "busy") {
         await waitFor(5000, signal);
         if (!signal.aborted) setRequest({ action: "probe" });
       }
     }
     void update().catch(() => { if (!signal.aborted) setView({ status: "temporarily_unavailable" }); });
     return () => controller.abort();
-  }, [botId, scope, request, setQueue]);
+  }, [botId, scope, request]);
 
   function checkAgain() {
     setView({ status: status === "paused" ? "checking" : status });
@@ -246,13 +189,12 @@ function ScreenView({ botId, scope, queue, setQueue, watch, control }: Props & Q
       {(status === "active" || status === "idle" || status === "lost") &&
         <Button size="sm" onClick={() => watch(status !== "active")}>{translate(locale, "botScreen.watch")}</Button>}
       {watching ? <Button size="sm" variant="outline" onClick={checkAgain}>{translate(locale, "botScreen.stop")}</Button>
-        : <Button size="sm" variant="outline" disabled={status !== "idle" && status !== "active" && status !== "lost"}
+        : <Button size="sm" variant="outline" disabled={status !== "idle" && status !== "active" && status !== "lost" && status !== "busy"}
           onClick={() => { setView({ status: "checking" }); setRequest({ action: "open" }); }}>
           {status === "checking" && <Spinner data-icon="inline-start" aria-hidden />}
           {translate(locale, "botScreen.open")}
         </Button>}
-      {status === "queued" && <CancelOpen {...{ botId, scope, queue, setQueue }} refresh={checkAgain} />}
-      {(status === "paused" || status === "temporarily_unavailable" || status === "queued") &&
+      {(status === "paused" || status === "temporarily_unavailable") &&
         <Button size="sm" variant="ghost" onClick={checkAgain}>{translate(locale, "botScreen.retry")}</Button>}
     </div>
   </div>;

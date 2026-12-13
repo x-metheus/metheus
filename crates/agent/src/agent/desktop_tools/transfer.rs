@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{
     AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, WINDOWS, native_tool,
 };
-use crate::agent::bot_computer::{CLICK, TYPE_TEXT, browser, is_application};
+use crate::agent::bot_computer::{SCREENSHOT, browser};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
@@ -91,7 +91,7 @@ fn observed(
         return;
     };
     let name = request.call.function.name.as_str();
-    if (is_application(name)
+    if (name == SCREENSHOT
         || browser::contains(name)
         || matches!(
             native_tool(name).unwrap_or(name),
@@ -281,10 +281,7 @@ fn gate(
         let operation = native_tool(name).unwrap_or(name);
         if decision.is_decided()
             || !(browser::sends(name)
-                || matches!(
-                    operation,
-                    Write::NAME | Edit::NAME | Shell::NAME | TYPE_TEXT | CLICK
-                ))
+                || matches!(operation, Write::NAME | Edit::NAME | Shell::NAME))
         {
             continue;
         }
