@@ -295,6 +295,53 @@ class RepoInvariants(unittest.TestCase):
                         broken.append(f"docs/README.md code map -> {candidate}")
         self.assertEqual(broken, [], "Broken doc links or code-map paths:\n" + "\n".join(broken))
 
+    def test_docker_scripts_clean_up_containers(self):
+        violations = []
+        for folder in ("deploy", "tools"):
+            base = ROOT / folder
+            if not base.exists():
+                continue
+            for path in sorted(base.rglob("*.sh")):
+                rel = path.relative_to(ROOT)
+                if any(part in EXCLUDED_DIRS for part in rel.parts):
+                    continue
+                text = path.read_text(encoding="utf-8")
+                code_lines = [
+                    line for line in text.splitlines()
+                    if not line.lstrip().startswith("#")
+                ]
+                code = "\n".join(code_lines)
+                creates_persistent = bool(re.search(r"\bdocker\s+create\b", code))
+                for match in re.finditer(r"\bdocker\s+run\b([^\n\\]*(?:\\\n[^\n\\]*)*)", code):
+                    if "--rm" not in match.group(1):
+                        creates_persistent = True
+                        break
+                if not creates_persistent:
+                    continue
+                has_exit_trap = bool(re.search(r"\btrap\b[^\n]*\bEXIT\b", code))
+                has_int_trap = bool(re.search(r"\btrap\b[^\n]*\bINT\b", code))
+                has_term_trap = bool(re.search(r"\btrap\b[^\n]*\bTERM\b", code))
+                has_docker_rm = bool(re.search(r"\bdocker\s+rm\b", code))
+                if not (has_exit_trap and has_int_trap and has_term_trap and has_docker_rm):
+                    violations.append(
+                        f"{rel}: creates non---rm Docker container without EXIT/INT/TERM traps and docker rm cleanup"
+                    )
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_bot_computer_library_reads_no_metheus_env_vars(self):
+        violations = []
+        base = ROOT / "crates/daemon-core/src/bot_computer"
+        if not base.exists():
+            return
+        for path in sorted(base.rglob("*.rs")):
+            rel = path.relative_to(ROOT)
+            if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
+                continue
+            source = strip_cfg_test_blocks(path.read_text(encoding="utf-8"))
+            for match in re.finditer(r'\benv::var(?:_os)?\s*\(\s*"METHEUS_[^"]*"\s*\)', source):
+                violations.append(f"{rel}: direct library config read `{match.group(0)}` (inject from startup)")
+        self.assertEqual(violations, [], "\n".join(violations))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

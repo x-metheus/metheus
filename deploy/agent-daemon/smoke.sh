@@ -7,11 +7,18 @@ scratch=$(mktemp -d)
 name=metheus-smoke-$$
 busybox=busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 cleanup() {
-    if [[ $? != 0 ]]; then docker logs "$name" >&2 || true; fi
+    local status=$?
+    if [[ $status != 0 ]]; then docker logs "$name" >&2 || true; fi
+    if [[ -n ${subscription:-} ]]; then
+        kill "$subscription" 2>/dev/null || true
+        wait "$subscription" 2>/dev/null || true
+    fi
     docker rm -f "$name-provider" "$name-monitor" >/dev/null 2>&1 || true
     docker rm -fv "$name" >/dev/null 2>&1 || true
     rm -rf "$scratch"
 }
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap cleanup EXIT
 
 docker image inspect "$image" | jq -e '.[0].Config | .User == "metheus" and .Entrypoint == ["tini", "--", "metheus-agent-daemon"]' >/dev/null
@@ -20,7 +27,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
 cat "$scratch/cert" "$scratch/key" > "$scratch/server.pem"
 # The temporary directory and the destination TLS directory are both private.
 chmod 444 "$scratch/server.pem"
-docker create --name "$name" --hostname metheus-smoke -p 127.0.0.1::8443 \
+docker create --name "$name" --label metheus.ephemeral=true --hostname metheus-smoke -p 127.0.0.1::8443 \
     --shm-size=1g --cap-drop ALL --security-opt no-new-privileges \
     --security-opt seccomp=browser-seccomp.json \
     -v /opt/desktop/python -e OPENAI_BASE_URL=http://127.0.0.1:5800/v1 "$image" >/dev/null
@@ -28,8 +35,8 @@ docker cp "$scratch/server.pem" "$name:/home/daemon/tls/server.pem"
 # Watch the interpreter itself from before startup through shutdown, including
 # short-lived invocations that a process snapshot would miss. Docker seeds
 # this anonymous volume with the image's unmodified project Python on start.
-docker run --rm --volumes-from "$name" --entrypoint true "$image"
-docker run -d --name "$name-monitor" --network none --user 12000 --cap-drop ALL \
+docker run --rm --label metheus.ephemeral=true --volumes-from "$name" --entrypoint true "$image"
+docker run -d --name "$name-monitor" --label metheus.ephemeral=true --network none --user 12000 --cap-drop ALL \
     --volumes-from "$name:ro" "$busybox" sh -ec '
         set -- /opt/desktop/python/cpython-*/bin/python3.13
         test -x "$1" && exec inotifyd - "$1:r"' >/dev/null
@@ -81,7 +88,7 @@ tool_call() {
         '{role:"assistant",tool_calls:[{index:0,id:$id,type:"function",function:{name:$name,arguments:$args}}]}'
 }
 command="mise --version && uv --version && python3 -c 'print(\"project-\" + \"python-ok\")'"
-docker run -d --name "$name-provider" --network "container:$name" --cap-drop ALL \
+docker run -d --name "$name-provider" --label metheus.ephemeral=true --network "container:$name" --cap-drop ALL \
     -e DISCOVER="$(tool_call load_shell tool_search '{"query":"shell","source":"builtin"}')" \
     -e SHELL_CALL="$(tool_call call_shell shell "$(jq -cn --arg command "$command" '{command:$command}')")" \
     "$busybox" nc -lk -s 127.0.0.1 -p 5800 -e sh -c "$(<smoke-provider.sh)" >/dev/null
