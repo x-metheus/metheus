@@ -17,8 +17,7 @@ async fn text_only_models_can_list_windows_but_cannot_request_pixels_or_native_i
     command
         .env("METHEUS_AGENT_MODEL", "gpt-4-0125-preview")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_COMPUTER", "official")
-        .env("METHEUS_BOT_COMPUTER_SOCKET", socket);
+        .env("METHEUS_BOT_SCREEN_SOCKET", socket);
     let daemon = Daemon::launch(command).await;
     let client = http_client();
     let bot = daemon.create(&client).await;

@@ -211,9 +211,12 @@ fn serve(
     let address = listener.local_addr().context("http_address_failed")?;
     let store =
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
-    let computer = runtime
-        .block_on(metheus_daemon_core::bot_computer::BotComputer::from_env().restore(&store))
-        .context("computer_control_recovery_failed")?;
+    let screen_socket = env::var_os("METHEUS_BOT_SCREEN_SOCKET").map(PathBuf::from);
+    let computer = metheus_daemon_core::bot_computer::BotComputer::new(
+        screen_socket,
+        &store,
+        runtime.handle(),
+    );
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;

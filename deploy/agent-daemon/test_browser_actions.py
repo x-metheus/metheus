@@ -135,7 +135,7 @@ class Screen:
         message = dict(version=1, bot=self.bot, revision=self.revision, op=op, **args)
         with socket.socket(socket.AF_UNIX) as peer:
             peer.settimeout(20)
-            peer.connect(os.environ['METHEUS_BOT_COMPUTER_SOCKET'])
+            peer.connect(os.environ['METHEUS_BOT_SCREEN_SOCKET'])
             peer.sendall(json.dumps(message).encode() + b'\n')
             reply = json.loads(peer.makefile('rb').readline())
             assert reply['bot'] == self.bot and reply['version'] == 1, reply
@@ -294,7 +294,7 @@ print('ready', flush=True)
 for line in sys.stdin.buffer:
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(35)
-        peer.connect(os.environ['METHEUS_BOT_COMPUTER_SOCKET'])
+        peer.connect(os.environ['METHEUS_BOT_SCREEN_SOCKET'])
         peer.sendall(line)
         sys.stdout.buffer.write(peer.makefile('rb').readline() or b'\\n')
         sys.stdout.buffer.flush()
@@ -362,9 +362,9 @@ elif __name__ == '__main__':
                 assert json.loads(recorded) == ['accepted', 'rejected', 'unknown'], recorded
                 print('Exactly one human submission, one rejection and one submission with lost acknowledgement')
             elif '--conversation' in sys.argv:
-                conversation(fixture.container, 'bot_computer::official::browser::linux_browser_download',
+                conversation(fixture.container, 'bot_computer::graphical::browser::linux_browser_download',
                              'METHEUS_TEST_BROWSER_SOCKET')
-                conversation(fixture.container, 'bot_computer::official::browser::linux_browser_verification',
+                conversation(fixture.container, 'bot_computer::graphical::browser::linux_browser_verification',
                              'METHEUS_TEST_BROWSER_SOCKET')
             else:
                 # Keep the test on the Unix peer. Multiple Docker launches

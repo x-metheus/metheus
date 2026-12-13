@@ -1,6 +1,5 @@
-//! Private, local Bot Computer executor. A deployment declaration enables probing only.
-//! With `METHEUS_BOT_COMPUTER=official`, `METHEUS_BOT_COMPUTER_SOCKET` names an
-//! absolute Unix socket in a daemon-owned directory inaccessible to desktop processes.
+//! Optional Bot Screen capability. The daemon supplies an absolute Unix socket
+//! in a daemon-owned directory inaccessible to desktop processes.
 //! Except for socket-bound viewers and help requests, each connection exchanges one
 //! newline-delimited JSON request and reply. Both carry
 //! `version: 1` and the daemon-selected `bot` UUID. `op: "probe"` must never start or
@@ -28,10 +27,11 @@
 //! `frame` and `thumbnail` stay unavailable throughout the pause.
 //! On resume drain human input before replying `available` with the new revision.
 
+pub mod approval;
 pub mod browser;
 mod control;
 mod viewer;
-pub use control::{Action, ControlError, ControlFeed, Controls, ScreenControl};
+pub use control::{Action, ControlError, ControlFeed, ScreenControl};
 
 use crate::{
     approvals::{Authorization, Check},
@@ -39,17 +39,12 @@ use crate::{
     store::Store,
 };
 use serde::{Deserialize, Serialize};
-use std::{io, path::PathBuf};
+use std::{io, sync::Arc};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
-pub enum BotComputer {
-    #[default]
-    Unsupported,
-    Official {
-        socket: Option<PathBuf>,
-        controls: Controls,
-    },
+pub struct BotComputer {
+    controls: Option<Arc<control::Controls>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -131,16 +126,8 @@ enum State {
 const VERSION: u32 = 1;
 
 impl BotComputer {
-    pub fn from_env() -> Self {
-        if std::env::var("METHEUS_BOT_COMPUTER").as_deref() != Ok("official") {
-            return Self::Unsupported;
-        }
-        Self::Official {
-            controls: Controls::default(),
-            socket: std::env::var_os("METHEUS_BOT_COMPUTER_SOCKET")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute()),
-        }
+    pub fn is_configured(&self) -> bool {
+        self.controls.is_some()
     }
 
     /// Check readiness without allocating or observing a desktop. The revision identifies
@@ -224,7 +211,7 @@ impl BotComputer {
         bot: Uuid,
         request: serde_json::Value,
     ) -> Result<(Uuid, Observation), BotComputerStatus> {
-        if matches!(self, Self::Unsupported) {
+        if !self.is_configured() {
             return Err(BotComputerStatus::Unsupported);
         }
         let control = self
@@ -257,11 +244,7 @@ impl BotComputer {
         bot: Uuid,
         request: &serde_json::Value,
     ) -> io::Result<Option<State>> {
-        let Self::Official {
-            socket: Some(socket),
-            ..
-        } = self
-        else {
+        let Some(socket) = self.endpoint() else {
             return Ok(None);
         };
         let reply = exchange(socket, request).await?;

@@ -795,7 +795,9 @@ fn limit_subagent_tools(
         let scheduled = parents
             .get(added.entity)
             .is_ok_and(|parent| scopes.for_call(added.entity, parent.0).is_some());
-        let routing = computer.and(input).map(RoutingInput::delegated_tools);
+        let routing = input
+            .filter(|input| input.routes_computer(computer.as_deref()))
+            .map(RoutingInput::delegated_tools);
         let allowed = tools
             .shared()
             .filter(|name| routing.as_ref().is_none_or(|permits| permits(name)))

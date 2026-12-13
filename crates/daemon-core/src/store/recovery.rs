@@ -397,16 +397,6 @@ fn require_confirmation(
     Ok(())
 }
 
-/// Handback invalidates assumptions about this Bot's shared computer only.
-pub(crate) fn protect_computer_receipts(tx: &Transaction<'_>, bot: Uuid) -> Result<()> {
-    tx.execute(
-        "UPDATE completed_effect_receipts SET requires_confirmation = 1
-         WHERE bot_id = ?1 AND json_extract(effect_key, '$.scope.kind') = 'bot_computer'",
-        [bot.as_bytes()],
-    )?;
-    Ok(())
-}
-
 /// Protect all completed effects when an Action retries under the same Run ID.
 pub(super) fn require_completed_effect_confirmation(
     db: &Connection,

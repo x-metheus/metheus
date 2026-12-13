@@ -2,7 +2,7 @@
 
 Standalone Rust daemon running Metheus Bots, durable Conversation state, Scheduled Tasks, MCP connections, and the Credential Vault.
 
-For a self-hosted Linux deployment, follow the [official container guide](../../deploy/agent-daemon/README.md) for private HTTPS, pairing, persistent storage and image replacement.
+For a self-hosted Linux deployment, follow the [deployment guide](../../deploy/agent-daemon/README.md) for private HTTPS, pairing, persistent storage and image replacement.
 
 ## Headless startup
 

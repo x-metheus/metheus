@@ -69,8 +69,8 @@ impl Drop for Waiting<'_> {
         if matches!(
             self.help.status,
             HelpStatus::Pending | HelpStatus::WaitingForHandback
-        ) && let Some(store) = self.controls.store.clone()
-        {
+        ) {
+            let store = self.controls.store.clone();
             let bot = self.bot;
             let mut help = self.help.clone();
             help.status = HelpStatus::Stale;
@@ -90,9 +90,7 @@ impl BotComputer {
         let Some(controls) = self.controls() else {
             return HelpStatus::Stale;
         };
-        let Some(store) = &controls.store else {
-            return HelpStatus::Stale;
-        };
+        let store = &controls.store;
         let Some(lost) = self.retain_help(bot, revision).await else {
             return HelpStatus::Stale;
         };

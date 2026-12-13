@@ -3,7 +3,8 @@
 use super::super::effect_owners::EffectOwners;
 use super::*;
 use metheus_daemon_core::bot_computer::browser::{
-    Action, Document, Effect, Inspection, Output, owned_download,
+    Action, CLICK, DOWNLOAD, Document, Effect, FILL, Inspection, OPEN, Output, PAGES, READ, UPLOAD,
+    owned_download,
 };
 use metheus_daemon_core::store::recovery::{
     ReceiptOwner,
@@ -11,13 +12,6 @@ use metheus_daemon_core::store::recovery::{
 };
 use rig_core::tool::Scope;
 
-const PAGES: &str = "bot_computer_browser_pages";
-const OPEN: &str = "bot_computer_browser_open";
-const READ: &str = "bot_computer_browser_read";
-const CLICK: &str = "bot_computer_browser_click";
-const DOWNLOAD: &str = "bot_computer_browser_download";
-const FILL: &str = "bot_computer_browser_fill";
-const UPLOAD: &str = "bot_computer_browser_upload";
 const UNKNOWN: &str = "Browser effect uncertain. Inspect the page and verify the account and previous effects. Ask before repeating a submission. Do not change targets.";
 const DENIED: &str = "Browser operation denied or approval expired. Do not change targets.";
 
@@ -33,7 +27,7 @@ pub(in crate::agent) fn sends(name: &str) -> bool {
     name == READ || changes_state(name)
 }
 
-pub(in crate::agent) fn contains(name: &str) -> bool {
+pub(super) fn contains(name: &str) -> bool {
     name == PAGES || sends(name)
 }
 
@@ -386,13 +380,7 @@ async fn execute(
     if !current().await {
         return Err(UNAVAILABLE);
     }
-    let mut description = serde_json::to_value(&action).map_err(|_| UNAVAILABLE)?;
-    if matches!(action, Action::WebRead(Inspection::Anonymous { .. })) {
-        description["access"] = "anonymous text only".into();
-    }
-    if let Some(text) = description.get_mut("text") {
-        *text = "[omitted]".into();
-    }
+    let (operation, review) = approval::Review::browser(&action, owner).map_err(|_| UNAVAILABLE)?;
     let effect = store.prepare_browser_effect(bot, owner, &action).await.map_err(|error| match error {
         DispatchError::AlreadyRunning => "A matching browser operation is already running. Do not repeat it.",
         DispatchError::OutcomeUnknown => "The browser operation may have taken effect. Inspect the page and ask before repeating.",
@@ -404,16 +392,8 @@ async fn execute(
         source,
         target: "bot_computer".into(),
         tool: name.into(),
-        operation: description.to_string(),
-        arguments: match (&owner, &action) {
-            // A Run is not consent. Only navigation and anonymous inspection
-            // can use a saved rule. All other browser steps still ask once.
-            (
-                Some(ReceiptOwner::ScheduledRun(_)),
-                Action::WebOpen { .. } | Action::WebRead(Inspection::Anonymous { .. }),
-            ) => ReviewArguments::ScheduledBrowser(description),
-            _ => ReviewArguments::BotComputerExplicit,
-        },
+        operation,
+        arguments: ReviewArguments::BotComputer(review),
     };
     let (session, reservation) =
         authorize(store, computer, access, proposal, effect, current(), DENIED).await?;

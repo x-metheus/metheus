@@ -3,7 +3,7 @@
 mod routing;
 mod transfer;
 
-use super::bot_computer::{Computer, WINDOWS, is_computer_tool};
+use super::bot_computer::{Computer, is_computer_tool};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
@@ -140,6 +140,12 @@ impl RoutingInput {
             original: text.into(),
             normalized: text.to_lowercase().into(),
         }
+    }
+
+    // Explicit Bot Screen destinations survive restarts without an executor.
+    // Ordinary deployments keep their existing routing for unqualified requests.
+    pub(super) fn routes_computer(&self, computer: Option<&Computer>) -> bool {
+        computer.is_some() || names_computer(&self.normalized)
     }
 
     // Subagents do not receive the paired desktop directory. Keep the
@@ -284,10 +290,13 @@ fn guide(
         let desktop_request = (source.is_some()
             && chinese_desktop_selectors(text, &devices).next().is_some())
             || names_desktop(text, &devices);
-        let selection =
-            (computer.is_some() && input.is_some()).then(|| Selection::new(text, &devices));
+        let selection = input
+            .filter(|input| input.routes_computer(computer.as_deref()))
+            .map(|_| Selection::new(text, &devices));
         if let (Some(selected), Some(prompt)) = (&selection, &mut request.prompt) {
-            let guidance = if selected.allows(Environment::Computer) {
+            let guidance = if computer.is_none() {
+                super::bot_computer::UNAVAILABLE
+            } else if selected.allows(Environment::Computer) {
                 use metheus_daemon_core::execution_scope::PermissionMode;
                 match scope.map(|s| s.mode) {
                     Some(PermissionMode::ReadOnly) => READ_ONLY_COMPUTER,
@@ -1065,9 +1074,8 @@ fn route(
             });
             continue;
         }
-        if computer.is_some()
-            && let Some(text) = text
-        {
+        if let Some(input) = input.filter(|input| input.routes_computer(computer.as_deref())) {
+            let text = &input.normalized;
             let selection = Selection::new(text, &devices);
             if matches!(name, TASK | MESSAGE) {
                 if !matches!(
@@ -1098,7 +1106,7 @@ fn route(
             if scopes.for_call(entity, agent).is_some()
                 && let Some(service) = &computer
                 && let Some(bot) = super::conversation::owning_bot(agent, &agents)
-                && service.0.automation_revision(bot).is_none()
+                && service.paused(bot)
             {
                 call.insert(Outcome::refused(super::bot_computer::PAUSED));
             }

@@ -176,8 +176,7 @@ fn command(dir: &Path, provider: &Provider) -> std::process::Command {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_COMPUTER", "official")
-        .env("METHEUS_BOT_COMPUTER_SOCKET", dir.join("executor.sock"));
+        .env("METHEUS_BOT_SCREEN_SOCKET", dir.join("executor.sock"));
     command
 }
 
@@ -1282,6 +1281,33 @@ async fn revocation_during_input_and_disconnect_require_new_control_grants() {
     watcher.expect("paused").await;
     assert_eq!(watcher.change("input").await, StatusCode::CONFLICT);
     watcher.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn two_devices_cannot_exchange_grants_or_release_the_other_bots_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let a = daemon.create(&client).await;
+    let b = daemon.create(&client).await;
+    let first = pair(&daemon, &client, "first").await;
+    let second = pair(&daemon, &client, "second").await;
+    let mut left = Control::open(&daemon, bot_id(&a), &first).await;
+    let mut right = Control::open(&daemon, bot_id(&b), &second).await;
+    left.takeover(&mut executor, bot_id(&a)).await;
+    right.takeover(&mut executor, bot_id(&b)).await;
+    std::mem::swap(&mut left.token, &mut right.token);
+    assert_eq!(left.change("input").await, StatusCode::CONFLICT);
+    assert_eq!(right.change("handback").await, StatusCode::CONFLICT);
+    std::mem::swap(&mut left.token, &mut right.token);
+    assert!(executor.incoming.try_recv().is_err());
+    left.handback(&mut executor, bot_id(&a)).await;
+    assert_eq!(capability(&daemon, bot_id(&a)).await, "available");
+    assert_eq!(capability(&daemon, bot_id(&b)).await, "paused");
+    right.handback(&mut executor, bot_id(&b)).await;
     daemon.stop().await;
 }
 

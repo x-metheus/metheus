@@ -156,10 +156,10 @@ impl Default for Screen {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct Controls {
-    screens: Arc<Mutex<HashMap<Uuid, Screen>>>,
-    store: Option<Store>,
+pub(super) struct Controls {
+    socket: std::path::PathBuf,
+    screens: Mutex<HashMap<Uuid, Screen>>,
+    store: Store,
 }
 
 impl Controls {
@@ -255,50 +255,51 @@ pub enum ControlError {
 impl BotComputer {
     /// Install all pause fences before recovery starts. Never restore a human grant.
     /// A surviving executor still needs to release any old input and confirm cleanup.
-    pub async fn restore(mut self, store: &Store) -> anyhow::Result<Self> {
-        let Self::Official { controls, .. } = &mut self else {
-            return Ok(self);
+    pub fn new(
+        socket: Option<std::path::PathBuf>,
+        store: &Store,
+        runtime: &tokio::runtime::Handle,
+    ) -> Self {
+        let Some(socket) = socket else {
+            return Self::default();
         };
-        let paused = store
-            .with_connection(|db| {
-                let mut query =
-                    db.prepare("SELECT bot_id FROM bot_computer_pauses WHERE handed_back = 0")?;
-                Ok(query
-                    .query_map([], |row| Ok(Uuid::from_bytes(row.get(0)?)))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
-            })
-            .await?;
-        controls.store = Some(store.clone());
-        let controls = controls.clone();
-        for bot in paused {
-            store.scheduled_pauses.restore(bot);
+        let controls = Arc::new(Controls {
+            socket,
+            screens: Mutex::default(),
+            store: store.clone(),
+        });
+        let computer = Self {
+            controls: Some(controls.clone()),
+        };
+        for bot in store.scheduled_pauses.active() {
             let state = controls.screen(bot, |screen| {
                 screen
                     .state
                     .send_replace(Snapshot::new(Status::Stopping, None));
                 screen.state.clone()
             });
-            let computer = self.clone();
-            tokio::spawn(async move { computer.stop(bot, state).await });
+            let computer = computer.clone();
+            runtime.spawn(async move { computer.stop(bot, state).await });
         }
-        Ok(self)
+        computer
+    }
+
+    pub(super) fn endpoint(&self) -> Option<&std::path::Path> {
+        let socket = &self.controls.as_ref()?.socket;
+        socket.is_absolute().then_some(socket)
     }
 
     fn controls(&self) -> Option<&Controls> {
-        match self {
-            Self::Official {
-                socket: Some(_),
-                controls,
-            } if controls.store.is_some() => Some(controls),
-            _ => None,
-        }
+        self.endpoint()?;
+        self.controls.as_deref()
     }
 
     fn watch(&self, bot: Uuid) -> Option<watch::Receiver<Snapshot>> {
-        let Self::Official { controls, .. } = self else {
-            return None;
-        };
-        Some(controls.screen(bot, |screen| screen.state.subscribe()))
+        Some(
+            self.controls
+                .as_ref()?
+                .screen(bot, |screen| screen.state.subscribe()),
+        )
     }
 
     /// Capture before discovery or queueing. This changes even if a restarted
@@ -454,9 +455,7 @@ impl BotComputer {
                 action,
                 Action::Assist { .. } | Action::Takeover | Action::Reopen
             ) {
-                if let Some(store) = &controls.store {
-                    store.scheduled_pauses.pause(bot);
-                }
+                controls.store.scheduled_pauses.pause(bot);
                 // Both the drawer and a Conversation action invalidate the
                 // whole Bot's control revision. No old request can grant input
                 // again. Wake its caller only after explicit handback so it
@@ -468,9 +467,10 @@ impl BotComputer {
             Ok(screen.state.clone())
         })?;
         let computer = self.clone();
+        let store = controls.store.clone();
         match action {
             Action::Assist { .. } | Action::Takeover | Action::Reopen => tokio::spawn(async move {
-                if computer.persist(bot, true).await.is_err() {
+                if store.record_takeover(bot).await.is_err() {
                     // Storage failure must never leave previously dispatched input running
                     // unchecked or turn a successful drain into a human grant.
                     let _ = computer.drain(bot).await;
@@ -519,35 +519,6 @@ impl BotComputer {
                 }
             }
         }
-    }
-
-    async fn persist(&self, bot: Uuid, paused: bool) -> anyhow::Result<()> {
-        let store = self
-            .controls()
-            .and_then(|controls| controls.store.as_ref())
-            .ok_or_else(|| anyhow::anyhow!("unsupported computer"))?;
-        store
-            .with_connection(move |db| {
-                if paused {
-                    db.execute(
-                        "INSERT INTO bot_computer_pauses(bot_id) VALUES (?) ON CONFLICT DO UPDATE SET handed_back = 0",
-                        [bot.as_bytes()],
-                    )?;
-                } else {
-                    // A continuing Turn or Run keeps its owner across Takeover.
-                    // Protect its completed work just like a recovered attempt,
-                    // before making the handback visible to any waiting caller.
-                    let tx = db.transaction()?;
-                    crate::store::recovery::protect_computer_receipts(&tx, bot)?;
-                    tx.execute(
-                        "UPDATE bot_computer_pauses SET handed_back = 1 WHERE bot_id = ?",
-                        [bot.as_bytes()],
-                    )?;
-                    tx.commit()?;
-                }
-                Ok(())
-            })
-            .await
     }
 
     // Replacing a lost desktop is explicit. An open is never proof that the
@@ -654,18 +625,20 @@ impl BotComputer {
             }) if revision == next
                 && matches!(observation.screen, None | Some(ScreenState::Active)) =>
             {
-                if self.persist(bot, false).await.is_err() {
+                let Some(controls) = self.controls() else {
+                    return failed(&state, Failure::ExecutorUnavailable);
+                };
+                if controls.store.record_handback(bot).await.is_err() {
                     return failed(&state, Failure::Storage);
                 }
-                if let Some(controls) = self.controls() {
-                    controls.screen(bot, |_| {
-                        let running = Snapshot::new(Status::Running, None);
-                        state.send_replace(running);
-                        if let Some(store) = &controls.store {
-                            store.scheduled_pauses.handback(bot, running.revision);
-                        }
-                    });
-                }
+                controls.screen(bot, |_| {
+                    let running = Snapshot::new(Status::Running, None);
+                    state.send_replace(running);
+                    controls
+                        .store
+                        .scheduled_pauses
+                        .handback(bot, running.revision);
+                });
             }
             _ => failed(&state, Failure::HandbackUnconfirmed),
         }

@@ -43,7 +43,6 @@ RUN dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Versio
 # as UID 0 with SETUID/SETGID only and drops both before serving requests.
 USER metheus
 ENV HOME=/home/daemon TMPDIR=/home/daemon/tmp \
-    METHEUS_BOT_COMPUTER=official \
-    METHEUS_BOT_COMPUTER_SOCKET=/home/daemon/bot-computer.sock
+    METHEUS_BOT_SCREEN_SOCKET=/home/daemon/bot-computer.sock
 EXPOSE 8443
 ENTRYPOINT ["python3", "-I", "/usr/local/lib/metheus/serve.py"]

@@ -13,7 +13,7 @@ EXCHANGE = '''
 import os, socket, sys
 with socket.socket(socket.AF_UNIX) as peer:
     peer.settimeout(10)
-    peer.connect(os.environ["METHEUS_BOT_COMPUTER_SOCKET"])
+    peer.connect(os.environ["METHEUS_BOT_SCREEN_SOCKET"])
     peer.sendall(sys.stdin.buffer.read() + b"\\n")
     sys.stdout.buffer.write(peer.makefile("rb").readline())
 '''
