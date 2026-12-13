@@ -125,8 +125,11 @@ fn previews_are_lease_and_revision_bound_and_never_part_of_a_probe() {
         Operation::Windows { revision },
         Operation::Thumbnail { revision },
         Operation::Screenshot { revision },
-        Operation::Frame { revision, lease },
-        Operation::ControlFrame { revision },
+        Operation::Retain {
+            revision,
+            lease,
+            kind: LeaseKind::Controller,
+        },
         Operation::Retain {
             revision,
             lease,

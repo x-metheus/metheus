@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { agentDaemon, followConversation, followConversationSync } from "../src/lib/agentDaemon.ts";
 import { clearProtocolMismatch, daemonHealthProtocol, daemonSupportsProtocol, observePairedDaemonHealth, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
 import { commands, events, type BootstrapState, type StreamFrame } from "../src/lib/generated/bindings.ts";
+import { ScreenChannel } from "../src/lib/screenChannel.ts";
 import { initializeConnection, watchConnection } from "../src/lib/pairing.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 
@@ -313,7 +314,46 @@ test.each([
   }
 });
 
-test.each(["watchScreen", "controlScreen"] as const)("%s rejects invalid frames before delivery or acknowledgment", async method => {
+test("RFB acknowledgments stay consecutive when the next chunk arrives before the previous invocation resolves", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const stream = spyOn(commands, "watchBotScreen").mockImplementation(async (_, __, ___, frames) => {
+    frames.onmessage(new Uint8Array([1]).buffer);
+    await first.promise;
+    frames.onmessage(new Uint8Array([2]).buffer);
+    await second.promise;
+    return { status: "ok", data: { connectionGeneration: "12", status: 101, outcome: { kind: "empty" } } };
+  });
+  const sequences: number[] = [];
+  const ack = spyOn(commands, "acknowledgeDaemonStream").mockImplementation(async (_, sequence) => {
+    sequences.push(sequence);
+    if (sequences.length === 1) {
+      first.resolve();
+      await second.promise;
+    } else second.resolve();
+    return { status: "ok", data: null };
+  });
+  const channel = new ScreenChannel();
+  const received: number[] = [];
+  channel.onmessage = ({ data }) => received.push(...new Uint8Array(data));
+  recordDaemonHealthProtocol(scope, 13);
+  try {
+    await agentDaemon.watchScreen(botId, scope, null, channel);
+    expect(received).toEqual([1, 2]);
+    expect(sequences).toEqual([0, 1]);
+  } finally {
+    channel.close();
+    recordDaemonHealthProtocol(scope, daemonHealth.protocolVersion);
+    bootstrap.mockRestore();
+    register.mockRestore();
+    stream.mockRestore();
+    ack.mockRestore();
+  }
+});
+
+test("controlScreen rejects non-control events and invalid grants before delivery or acknowledgment", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
   const stream = spyOn(commands, "streamDaemonEvents");
@@ -323,11 +363,9 @@ test.each(["watchScreen", "controlScreen"] as const)("%s rejects invalid frames 
   recordDaemonHealthProtocol(scope, 11);
   try {
     const invalid = [
-      { event: "frame", id: "1", data: '{"jpeg":"/9j/QQ=="}' },
-      { event: "unchanged", id: "1", data: "{}" },
-      { event: "frame", id: null, data: '{"jpeg":"invalid"}' },
-      { event: "frame", id: null, data: JSON.stringify({ jpeg: "/9j/" + "A".repeat(1_398_101) }) },
-      { event: "control", id: null, data: method === "watchScreen" ? '{"controller":true,"connection":"x","revision":"y","status":"controlled"}' : "{}" },
+      { event: "frame", id: null, data: "{}" },
+      { event: "control", id: "1", data: '{"controller":true,"connection":"x","revision":"y","status":"controlled"}' },
+      { event: "control", id: null, data: "{}" },
       { event: "control", id: null, data: '{"controller":false,"connection":"x","revision":"y","status":"failed_to_stop","reason":"unexpected"}' },
       { event: "control", id: null, data: '{"controller":false,"connection":"x","revision":"y","status":"toString"}' },
     ];
@@ -341,7 +379,7 @@ test.each(["watchScreen", "controlScreen"] as const)("%s rejects invalid frames 
         ended.resolve({ status: "error", error: { code: "shell_daemon_request_cancelled", message: "Cancelled" } });
         return { status: "ok", data: null };
       });
-      await expect(agentDaemon[method]("bot", AbortSignal.timeout(1500), scope, data => received.push(data)))
+      await expect(agentDaemon.controlScreen("bot", AbortSignal.timeout(1500), scope, data => received.push(data)))
         .rejects.toMatchObject({ code: "shell_daemon_response_invalid" });
     }
     expect(received).toEqual([]);

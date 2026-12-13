@@ -25,7 +25,7 @@ export const commands = {
 	 *  Stream raw RFB chunks. Acknowledge each chunk with acknowledgeDaemonStream
 	 *  on the same handle, using consecutive sequence numbers starting at zero.
 	 */
-	watchBotScreen: (handle: CancellationHandle, bot: string, frames: Channel<ArrayBuffer>, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("watch_bot_screen", { handle, bot, frames }, options)),
+	watchBotScreen: (handle: CancellationHandle, bot: string, grant: ScreenGrant | null, frames: Channel<ArrayBuffer>, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("watch_bot_screen", { handle, bot, grant, frames }, options)),
 	/**  Send up to 64 KiB of RFB protocol bytes. Await each write before sending the next. */
 	writeBotScreen: (handle: CancellationHandle, bytes: number[], options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("write_bot_screen", { handle, bytes }, options)),
 	/**  Release the next frame only after the WebView has processed this delivery. */
@@ -827,6 +827,11 @@ export type ReadyUpdate = {
 	protocolVersion: number | null,
 	/**  Unsigned minimum Agent Daemon protocol accepted by this release. */
 	minDaemonProtocol: number | null,
+};
+
+export type ScreenGrant = {
+	connection: string,
+	revision: string,
 };
 
 /**  A command failure or the frozen protocol-mismatch response. */

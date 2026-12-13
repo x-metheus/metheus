@@ -42,6 +42,12 @@ pub(super) struct Write {
     written: oneshot::Sender<()>,
 }
 
+#[derive(serde::Deserialize, specta::Type)]
+pub(crate) struct ScreenGrant {
+    connection: uuid::Uuid,
+    revision: uuid::Uuid,
+}
+
 /// Stream raw RFB chunks. Acknowledge each chunk with acknowledgeDaemonStream
 /// on the same handle, using consecutive sequence numbers starting at zero.
 #[tauri::command]
@@ -51,6 +57,7 @@ pub(crate) async fn watch_bot_screen<R: Runtime>(
     proxy: State<'_, CurrentProxy>,
     handle: CancellationHandle,
     bot: String,
+    grant: Option<ScreenGrant>,
     frames: Channel<ScreenBytes>,
 ) -> Result<JsonResponse, ShellError> {
     require_main(&webview)?;
@@ -59,7 +66,15 @@ pub(crate) async fn watch_bot_screen<R: Runtime>(
         .run(&handle.scope, Some(handle.cancellation_id), async {
             let connection = proxy.paired_connection(&handle.scope)?;
             let bot = uuid::Uuid::parse_str(&bot).map_err(|_| request_denied("bot"))?;
-            let path = format!("/bots/{bot}/computer/watch");
+            let path = match grant {
+                Some(ScreenGrant {
+                    connection,
+                    revision,
+                }) => format!(
+                    "/bots/{bot}/computer/watch?connection={connection}&revision={revision}"
+                ),
+                None => format!("/bots/{bot}/computer/watch"),
+            };
             let request =
                 match paired_request(&webview, &proxy, connection, Method::GET, &path).await? {
                     ControlFlow::Continue(request) => request,
@@ -85,7 +100,7 @@ pub(crate) async fn watch_bot_screen<R: Runtime>(
                 relay(&proxy, &handle, &frames, stream).await?;
                 JsonOutcome::Empty
             } else if status.is_success() || status.is_informational() {
-                // In particular, never try to buffer an older daemon's JPEG SSE body.
+                // Never buffer a non-upgraded stream.
                 return Err(ShellError::new(
                     ShellProblem::ShellDaemonResponseInvalid,
                     "Expected a Bot Screen upgrade",

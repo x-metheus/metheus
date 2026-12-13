@@ -41,26 +41,49 @@ impl BotComputer {
         Some((call, observation.rfb_socket))
     }
 
-    /// Watch only an already open screen, for the lifetime of this automation grant.
-    pub async fn watch_screen(&self, bot: Uuid, client: impl AsyncRead + AsyncWrite + Unpin) {
+    /// Never promote an existing viewer. A controller opens its own display
+    /// after the stop acknowledgment and loses it with that exact grant.
+    pub async fn watch_screen(
+        &self,
+        bot: Uuid,
+        device: Uuid,
+        grant: Option<(Uuid, Uuid)>,
+        client: impl AsyncRead + AsyncWrite + Unpin,
+    ) {
         #[cfg(unix)]
-        if let Some(control) = self.automation_revision(bot) {
-            self.while_running(bot, control, self.view(bot, client))
+        if let Some((connection, revision)) = grant {
+            self.while_controlled(bot, device, connection, revision, async {
+                self.view(bot, Some(revision), client).await;
+            })
+            .await;
+        } else if let Some(control) = self.automation_revision(bot) {
+            self.while_running(bot, control, self.view(bot, None, client))
                 .await;
         }
         #[cfg(not(unix))]
-        let _ = (bot, client); // The graphical executor requires a Unix socket.
+        let _ = (bot, device, grant, client); // The graphical executor requires a Unix socket.
     }
 
     #[cfg(unix)]
-    async fn view(&self, bot: Uuid, mut client: impl AsyncRead + AsyncWrite + Unpin) -> Option<()> {
+    async fn view(
+        &self,
+        bot: Uuid,
+        grant: Option<Uuid>,
+        mut client: impl AsyncRead + AsyncWrite + Unpin,
+    ) -> Option<()> {
         use tokio::io::AsyncReadExt;
         let acquire = async {
-            let (revision, Some(super::ScreenState::Active)) = self.screen_state(bot).await.ok()?
-            else {
-                return None;
+            let (revision, kind) = if let Some(revision) = grant {
+                (revision, LeaseKind::Controller)
+            } else {
+                let (revision, Some(super::ScreenState::Active)) =
+                    self.screen_state(bot).await.ok()?
+                else {
+                    return None;
+                };
+                (revision, LeaseKind::Viewer)
             };
-            let (lease, path) = self.retain(bot, revision, LeaseKind::Viewer).await?;
+            let (lease, path) = self.retain(bot, revision, kind).await?;
             let display = tokio::net::UnixStream::connect(path?).await.ok()?;
             Some((lease, display))
         };

@@ -567,7 +567,7 @@ fn only_viewer_leases_receive_the_private_xvnc_socket() {
         );
         match kind {
             LeaseKind::Help => assert!(observation.rfb_socket.is_none()),
-            LeaseKind::Viewer => {
+            LeaseKind::Viewer | LeaseKind::Controller => {
                 let path = observation.rfb_socket.unwrap();
                 assert_eq!(
                     fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -586,48 +586,11 @@ fn only_viewer_leases_receive_the_private_xvnc_socket() {
     }
 }
 
-#[test]
-fn frames_require_the_exact_live_viewer_lease() {
-    let mut executor = Executor::start();
-    let bot = Uuid::new_v4();
-    let revision = executor.open(bot);
-    for kind in [LeaseKind::Help, LeaseKind::Viewer] {
-        let lease = Uuid::new_v4();
-        let frame = Operation::Frame { revision, lease };
-        executor.observe(
-            bot,
-            Operation::Retain {
-                revision,
-                lease,
-                kind,
-            },
-        );
-        assert!(matches!(
-            executor.call(
-                bot,
-                Operation::Frame {
-                    revision,
-                    lease: Uuid::new_v4()
-                }
-            ),
-            State::TemporarilyUnavailable { .. }
-        ));
-        match kind {
-            LeaseKind::Help => assert!(matches!(
-                executor.call(bot, frame.clone()),
-                State::TemporarilyUnavailable { .. }
-            )),
-            LeaseKind::Viewer => assert_jpeg(
-                executor.observe(bot, frame.clone()).jpeg.unwrap(),
-                (1280, 800),
-                1024 * 1024,
-            ),
-        }
-        executor.send(bot, Operation::Release { revision, lease });
-        assert!(matches!(
-            executor.call(bot, frame),
-            State::TemporarilyUnavailable { .. }
-        ));
+fn controller_view(revision: Uuid) -> Operation {
+    Operation::Retain {
+        revision,
+        lease: Uuid::new_v4(),
+        kind: LeaseKind::Controller,
     }
 }
 

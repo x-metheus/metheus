@@ -15,14 +15,14 @@ use axum::{
 };
 use futures::StreamExt;
 use hyper_util::rt::TokioIo;
-use metheus_daemon_core::bot_computer::{Action, BotComputerStatus, ControlError, ControlFeed};
+use metheus_daemon_core::bot_computer::{Action, BotComputerStatus, ControlError};
 use metheus_protocol::RFB_UPGRADE;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
     ApiError, BOT_NOT_FOUND, BotCapabilities, Daemon, PairedDevice, RequestJson, RequestPath,
-    pairing::Revocation, sse_event, store_error,
+    pairing::Revocation, request::RequestQuery, sse_event, store_error,
 };
 
 pub(super) fn routes(routes: &mut super::Routes<'_>) {
@@ -30,15 +30,9 @@ pub(super) fn routes(routes: &mut super::Routes<'_>) {
     routes.both(
         Device,
         "/bots/{bot}/computer/control",
-        get(connect)
-            .post(change)
-            .layer(Extension(ControlFeed::Status)),
+        get(connect).post(change),
     );
-    routes.both(
-        Device,
-        "/bots/{bot}/computer/controller",
-        get(connect).layer(Extension(ControlFeed::WithFrames)),
-    );
+    routes.both(Device, "/bots/{bot}/computer/controller", get(connect));
     routes.both(Device, "/bots/{bot}/computer/cancel", post(cancel));
     routes.both(Device, "/bots/{bot}/computer/open", post(open));
     routes.both(Device, "/bots/{bot}/computer/thumbnail", get(thumbnail));
@@ -108,12 +102,26 @@ async fn thumbnail(
     Ok(Json(BotScreenPreview { bot_computer, jpeg }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Watch {
+    connection: Option<Uuid>,
+    revision: Option<Uuid>,
+}
+
 async fn watch(
     State(daemon): State<Daemon>,
+    Extension(PairedDevice(device)): Extension<PairedDevice>,
+    RequestQuery(query): RequestQuery<Watch>,
     Extension(Revocation(mut revoked)): Extension<Revocation>,
     RequestPath(bot): RequestPath<Uuid>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    let grant = match (query.connection, query.revision) {
+        (None, None) => None,
+        (Some(connection), Some(revision)) => Some((connection, revision)),
+        _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
+    };
     let headers = request.headers();
     if request.method() != Method::GET
         || request.version() != Version::HTTP_11
@@ -140,7 +148,7 @@ async fn watch(
             _ = revoked.changed() => (),
             _ = async {
                 if let Ok(stream) = upgrade.await {
-                    computer.watch_screen(bot, TokioIo::new(stream)).await;
+                    computer.watch_screen(bot, device, grant, TokioIo::new(stream)).await;
                 }
             } => (),
         }
@@ -157,14 +165,13 @@ async fn watch(
 
 async fn connect(
     State(daemon): State<Daemon>,
-    Extension(feed): Extension<ControlFeed>,
     Extension(PairedDevice(device)): Extension<PairedDevice>,
     RequestPath(bot): RequestPath<Uuid>,
 ) -> Result<Response, ApiError> {
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
-    let Some(events) = daemon.computer.connect_feed(bot, device, feed) else {
+    let Some(events) = daemon.computer.connect(bot, device) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     Ok(Sse::new(events.map(sse_event))

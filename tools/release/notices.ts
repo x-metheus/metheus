@@ -31,6 +31,22 @@ if (import.meta.main) {
     assert.ok(file, `Missing license for ${name} ${version}`);
     frontend.push({ name, version, identifier: license, text: await Bun.file(path.join(dir, file)).text() });
   }
+  // Vite collects noVNC's LICENSE.txt summary. The full MPL, vendored
+  // pako license and DES attribution ship separately in the npm tarball.
+  const novnc = frontend.find(entry => entry.name === "@novnc/novnc");
+  assert.ok(novnc && novnc.text?.trim() && novnc.identifier === "MPL-2.0", "Missing noVNC license");
+  const dir = path.join(app, "node_modules", novnc.name);
+  const { version } = await Bun.file(path.join(dir, "package.json")).json();
+  assert.equal(version, novnc.version, "Mismatched noVNC source version");
+  const des = await Bun.file(path.join(dir, "core/crypto/des.js")).text();
+  const attribution = des.match(/^\/\*[\s\S]*?\*\//)?.[0];
+  assert.ok(attribution?.includes("Widget Workshop") && attribution.includes("Jef Poskanzer"), "Missing DES attribution");
+  novnc.text += `\nSource code for noVNC ${version} is available at https://registry.npmjs.org/@novnc/novnc/-/novnc-${version}.tgz\n\n${attribution}`;
+  for (const file of ["AUTHORS", "docs/LICENSE.MPL-2.0", "vendor/pako/LICENSE"]) {
+    const text = await Bun.file(path.join(dir, file)).text();
+    assert.ok(text.trim(), `Missing noVNC ${file}`);
+    novnc.text += `\n\n${file}\n${text}`;
+  }
   const rust = await Bun.file(path.join(binaries, "rust-notices.txt")).text();
   const icons = await Bun.file(path.join(app, "src/components/icons/LICENSE")).text();
   assert.ok(icons.trim(), "Missing icon license");

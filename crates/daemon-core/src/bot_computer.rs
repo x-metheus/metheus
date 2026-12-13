@@ -8,7 +8,7 @@ mod executor;
 #[cfg(unix)]
 mod rfb;
 mod viewer;
-pub use control::{Action, ControlError, ControlFeed, ScreenControl};
+pub use control::{Action, ControlError, ScreenControl};
 pub use executor::{Executor, ExecutorSettings};
 pub use metheus_bot_screen_protocol::ScreenState;
 

@@ -1,5 +1,5 @@
 use super::{browser::Browser, control::Control, display::Display};
-use metheus_bot_screen_protocol::{LeaseKind, Observation, Operation, Request, ScreenState, State};
+use metheus_bot_screen_protocol::{Observation, Operation, Request, ScreenState, State};
 use std::{
     collections::HashMap,
     io::{self, Write},
@@ -86,19 +86,6 @@ impl Session {
             Operation::Thumbnail { .. } => display
                 .thumbnail()
                 .map(|jpeg| observation.jpeg = Some(jpeg)),
-            Operation::Frame { lease, .. }
-                if self.leases.get(lease).is_some_and(|request| {
-                    matches!(
-                        request.operation,
-                        Operation::Retain {
-                            kind: LeaseKind::Viewer,
-                            ..
-                        }
-                    )
-                }) =>
-            {
-                display.frame().map(|jpeg| observation.jpeg = Some(jpeg))
-            }
             Operation::Windows { .. } => display
                 .windows()
                 .map(|titles| observation.windows = Some(titles)),

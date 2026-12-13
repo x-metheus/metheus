@@ -129,9 +129,7 @@ impl Screens {
             }
             Operation::Stop { next_revision, .. } | Operation::Resume { next_revision, .. } => {
                 self.control_revisions.extend([revision, next_revision]);
-                if matches!(op, Operation::Stop { .. }) {
-                    session.release_all(writer)?;
-                }
+                session.release_all(writer)?;
                 if session.state() == ScreenState::Active {
                     let session = self.sessions.remove(&bot).expect("ready session");
                     self.busy
@@ -140,17 +138,20 @@ impl Screens {
                 }
                 session.control(&request)
             }
-            Operation::Input { .. } | Operation::ControlFrame { .. }
-                if session.control != Control::Stopped =>
-            {
-                session.unavailable()
-            }
+            Operation::Input { .. }
+            | Operation::Retain {
+                kind: LeaseKind::Controller,
+                ..
+            } if session.control != Control::Stopped => session.unavailable(),
             _ if session.control != Control::Running
                 && !matches!(
                     op,
                     Operation::Open { .. }
                         | Operation::Input { .. }
-                        | Operation::ControlFrame { .. }
+                        | Operation::Retain {
+                            kind: LeaseKind::Controller,
+                            ..
+                        }
                 ) =>
             {
                 session.paused()
@@ -164,7 +165,7 @@ impl Screens {
                     && !session.leases.contains_key(&lease) =>
             {
                 let mut observation = session.observation();
-                if matches!(kind, LeaseKind::Viewer) {
+                if matches!(kind, LeaseKind::Viewer | LeaseKind::Controller) {
                     observation.rfb_socket = Some(display.rfb_socket());
                 }
                 session.leases.insert(lease, request.clone());
