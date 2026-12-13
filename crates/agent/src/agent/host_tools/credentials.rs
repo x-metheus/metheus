@@ -4,8 +4,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::agent::execution::Handler;
 use metheus_credential_redaction::Scrubber;
-use rig_core::tool::{Tool, ToolContext, ToolExecutionError, args_schema};
+use metheus_daemon_core::execution_target::Place;
+use metheus_protocol::operation::ShellArgs;
+use rig_core::tool::{Tool, ToolContext, ToolExecutionError, ToolOutput, args_schema};
 use rig_harness::prelude::CallPlace;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -67,7 +70,7 @@ pub(crate) struct CredentialShell {
 impl Tool for CredentialShell {
     const NAME: &'static str = SHELL;
     type Args = Args;
-    type Output = String;
+    type Output = ToolOutput;
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
@@ -82,13 +85,27 @@ impl Tool for CredentialShell {
         &self,
         context: &mut ToolContext,
         args: Args,
+    ) -> Result<ToolOutput, ToolExecutionError> {
+        let (operation, credentials) = args.split();
+        Handler::CredentialShell(self, context, credentials)
+            .run(Place::resolve_host(), operation)
+            .await
+    }
+}
+
+impl CredentialShell {
+    pub(in crate::agent) async fn run(
+        &self,
+        context: &mut ToolContext,
+        args: ShellArgs,
+        credentials: Vec<Attachment>,
     ) -> Result<String, ToolExecutionError> {
         if self.place.overlaid {
             return Err(ToolExecutionError::refused(
                 "Shell cannot run in a Workspace overlay.",
             ));
         }
-        if args.credentials.is_empty() {
+        if credentials.is_empty() {
             return Err(ToolExecutionError::invalid_args(
                 "Expected credential attachments.",
             ));
@@ -105,7 +122,7 @@ impl Tool for CredentialShell {
                 ));
         }
         let files = self.files.as_ref().ok_or_else(files_unavailable)?;
-        let (command, credentials) = args.into_shell()?;
+        let command = super::shell::workspace_shell(args)?;
         let references = references(&credentials).map_err(reference_error)?;
         let path = command.directory().to_owned();
         let canonical = resolve(&self.place, &path)?;
@@ -228,9 +245,7 @@ impl Tool for CredentialShell {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
         })
     }
-}
 
-impl CredentialShell {
     async fn authorize(
         &self,
         mut references: References,

@@ -14,6 +14,13 @@ pub enum Place {
     Device(DeviceSession),
 }
 
+impl Place {
+    /// Resolve an explicit host selection without requiring a device directory.
+    pub fn resolve_host() -> Self {
+        Self::Host(Host(()))
+    }
+}
+
 /// Proof that the caller selected the Agent Daemon host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Host(());
@@ -84,13 +91,24 @@ impl TargetDevices {
         sender: Option<Uuid>,
     ) -> Result<Place, ResolveError> {
         if target.trim().eq_ignore_ascii_case("host") {
-            return Ok(Place::Host(Host(())));
+            return Ok(Place::resolve_host());
         }
         let devices = self.paired_devices();
         let index = resolve_device(&devices, target, sender)?;
-        let id = devices[index].id;
+        self.resolve_session(&devices[index]).map(Place::Device)
+    }
+
+    /// Pin the connection of a device selected from the paired-device snapshot.
+    ///
+    /// # Errors
+    /// Rejects revoked or offline devices.
+    pub fn resolve_session(&self, device: &Device) -> Result<DeviceSession, ResolveError> {
+        if device.revoked_at.is_some() {
+            return Err(ResolveError::Unknown);
+        }
+        let id = device.id;
         let (session, _) = self.presence(id).ok_or(ResolveError::Offline)?;
-        Ok(Place::Device(DeviceSession { id, session }))
+        Ok(DeviceSession { id, session })
     }
 }
 
