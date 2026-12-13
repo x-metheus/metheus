@@ -37,7 +37,10 @@ pub(super) async fn authorize_attempt(
     let matches = match (model, request.as_ref()) {
         (Some(model), Some(request))
             if !approvals::bypasses_review(&settings, &proposal)
-                && !matches!(proposal.arguments, ReviewArguments::BotComputerExplicit)
+                && !matches!(
+                    proposal.arguments,
+                    ReviewArguments::BotComputerExplicit | ReviewArguments::WorkspaceAttach
+                )
                 && (!matches!(proposal.arguments, ReviewArguments::ScheduledBrowser(_))
                     || !settings.allow_without_asking.is_empty()) =>
         {
@@ -113,8 +116,7 @@ async fn review(
         | ReviewArguments::WorkspaceWrite(_)
         | ReviewArguments::WorkspaceShell(_)
         | ReviewArguments::BotComputerWindows
-        | ReviewArguments::BotComputerRead(_)
-        | ReviewArguments::BotComputerProject(_)
+        | ReviewArguments::WorkspaceAttach
         | ReviewArguments::BotComputerExplicit
         | ReviewArguments::BotComputerControls
         | ReviewArguments::BotComputerApplication(_)
@@ -175,9 +177,9 @@ fn arguments_for_request<'args>(
     let value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
-        ReviewArguments::BotComputerRead(file) => return Cow::Owned(json!(file)),
         ReviewArguments::BotComputerWindows
         | ReviewArguments::BotComputerControls
+        | ReviewArguments::WorkspaceAttach
         | ReviewArguments::BotComputerExplicit => {
             return Cow::Owned(json!({}));
         }
@@ -220,16 +222,11 @@ fn arguments_for_request<'args>(
                 .collect::<Vec<_>>();
             return Cow::Owned(json!({"path": edit.path, "edits": replacements}));
         }
-        ReviewArguments::DaemonHost(value) | ReviewArguments::BotComputerProject(value) => value,
+        ReviewArguments::DaemonHost(value) => value,
     };
-    let project = matches!(arguments, ReviewArguments::BotComputerProject(_));
     let mut value = value.clone();
     if let Some(arguments) = value.as_object_mut() {
         omit_unauthored_text(arguments, "content", "content_omitted", request);
-        if project {
-            omit_unauthored_text(arguments, "old_text", "old_text_omitted", request);
-            omit_unauthored_text(arguments, "new_text", "new_text_omitted", request);
-        }
         // Other host tools never accept edit batches. Do not expose unvalidated text.
         if arguments.remove("edits").is_some() {
             arguments.insert("edits_omitted".to_owned(), Value::Bool(true));

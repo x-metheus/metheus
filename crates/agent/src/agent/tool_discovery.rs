@@ -113,7 +113,7 @@ impl Availability<'_, '_> {
         move |name| {
             if super::desktop_tools::is_desktop_tool(name) {
                 *desktop
-            } else if name == super::reply_images::NAME
+            } else if name == super::reply_files::NAME
                 || metheus_daemon_core::host_tools::NAMES.contains(&name)
             {
                 *workspace

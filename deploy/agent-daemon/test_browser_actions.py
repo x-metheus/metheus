@@ -228,11 +228,8 @@ def exercise():
     saved = action(a, 'web_download', **download)
     path = 'Downloads/' + a.bot + '/report.txt'
     assert saved == {'path': path}, saved
-    assert a.call('read', path=path)['result']['content'] == 'owner-A'
-    assert 'result' not in b.call('attach', path=path)
-    assert 'result' not in b.call('read', path=path)
     assert action(a, 'web_download', **download) == {'effect': 'stale'}
-    print('Owned download, file inspection and single-use link')
+    print('Owned download and single-use link')
 
     def element(index):
         read = action(a, 'web_read', **form, **account)
@@ -284,6 +281,68 @@ def exercise():
     print('Human verification, concurrent page progress and Takeover during read and before click')
 
 
+def conversation(name, test, socket_variable):
+    import select, socketserver, tempfile
+    from threading import Lock, Thread
+    # Let the paired daemon test use the real peer on Linux, including from a
+    # macOS development checkout. No container port or host profile is exposed.
+    # Start Docker once. Launching docker exec for every discovery probe can
+    # exhaust the one-second deadline before the real worker sees the request.
+    relay = '''
+import json, os, select, socket, sys
+print('ready', flush=True)
+for line in sys.stdin.buffer:
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(35)
+        peer.connect(os.environ['METHEUS_BOT_COMPUTER_SOCKET'])
+        peer.sendall(line)
+        sys.stdout.buffer.write(peer.makefile('rb').readline() or b'\\n')
+        sys.stdout.buffer.flush()
+        if json.loads(line).get('kind') == 'help':
+            select.select([peer, sys.stdin], [], [])
+            break
+'''
+    exchange = Lock()
+
+    class Bridge(socketserver.StreamRequestHandler):
+        def handle(self):
+            line = self.rfile.readline()
+            if not line:
+                return
+            if json.loads(line).get('kind') == 'help':
+                # A help lease is silent until either peer disconnects. Keep it
+                # separate so the same test can still take over the desktop.
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lease:
+                    assert lease.stdout.readline() == b'ready\n'
+                    lease.stdin.write(line)
+                    lease.stdin.flush()
+                    self.wfile.write(lease.stdout.readline())
+                    select.select([self.connection, lease.stdout], [], [])
+                return
+            with exchange:
+                process.stdin.write(line)
+                process.stdin.flush()
+                self.wfile.write(process.stdout.readline())
+
+    command = ['docker', 'exec', '-i', '-u', 'metheus', name, 'python3', '-I', '-u', '-c', relay]
+    with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        assert process.stdout.readline() == b'ready\n'
+        path = str(Path(directory) / 'screen.sock')
+        with socketserver.ThreadingUnixStreamServer(path, Bridge) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                subprocess.run(['cargo', 'test', '--locked', '-p', 'metheus-agent-daemon',
+                                '--no-default-features', '--test', 'conversation', '--', '--ignored',
+                                '--exact', test],
+                               cwd=Path(__file__).resolve().parents[2],
+                               env={**os.environ, socket_variable: path}, check=True)
+            finally:
+                server.shutdown()
+                thread.join()
+
+
 if __name__ == '__main__' and sys.argv[1] == '--inside':
     exercise()
 elif __name__ == '__main__':
@@ -296,7 +355,6 @@ elif __name__ == '__main__':
         try:
             assert server.stdout.readline().strip() == 'ready'
             if '--handback' in sys.argv:
-                from test_work import conversation
                 conversation(fixture.container, 'computer_control::browser_control::linux_counted_handback',
                              'METHEUS_TEST_BROWSER_SOCKET')
                 recorded = fixture.run({}, 'python3', '-I', '-c',
@@ -304,7 +362,6 @@ elif __name__ == '__main__':
                 assert json.loads(recorded) == ['accepted', 'rejected', 'unknown'], recorded
                 print('Exactly one human submission, one rejection and one submission with lost acknowledgement')
             elif '--conversation' in sys.argv:
-                from test_work import conversation
                 conversation(fixture.container, 'bot_computer::official::browser::linux_browser_download',
                              'METHEUS_TEST_BROWSER_SOCKET')
                 conversation(fixture.container, 'bot_computer::official::browser::linux_browser_verification',

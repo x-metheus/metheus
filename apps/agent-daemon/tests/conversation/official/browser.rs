@@ -256,7 +256,7 @@ async fn access(socket: &Path, executor: Option<&Executor>) {
 }
 
 #[tokio::test]
-async fn a_text_model_returns_an_inspected_download_to_the_paired_conversation() {
+async fn browser_download_returns_the_path_and_guides_the_bot_to_workspace_tools() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("executor.sock");
     let executor = Executor::start(&socket);
@@ -345,7 +345,13 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut events = daemon.events(&client, id, 0).await;
-    let _stream = daemon.send(&client, id, "On the Bot Computer, download report.txt in Chromium for demo, read report.txt and attach report.txt here.").await;
+    let _stream = daemon
+        .send(
+            &client,
+            id,
+            "On the Bot Computer, download report.txt in Chromium for demo.",
+        )
+        .await;
     let url = "http://127.0.0.1:8703/report";
     let mut page = json!(Uuid::new_v4());
     let mut element = json!(Uuid::new_v4());
@@ -359,15 +365,9 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
     )
     .await;
     assert_eq!(shot["status"], "no_match");
-    for (index, name) in [
-        OPEN,
-        READ,
-        "bot_computer_browser_download",
-        "bot_computer_read",
-        "bot_computer_attach",
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, name) in [OPEN, READ, "bot_computer_browser_download"]
+        .into_iter()
+        .enumerate()
     {
         let mut document =
             json!({"page":page,"url":url,"account":"demo","identity_path":"/identity"});
@@ -381,66 +381,35 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
                 document["element"] = element.clone();
                 (document, json!({"path":path}))
             }
-            3 => (
-                json!({"path":path}),
-                json!({"kind":"read","content":"owner-A"}),
-            ),
-            _ => (
-                json!({"path":path}),
-                json!({"kind":"attach","data":"b3duZXItQQ=="}),
-            ),
+            _ => unreachable!(),
         };
         if let Some(executor) = executor {
-            executor.reply.lock().unwrap()[if index < 3 { "web" } else { "result" }] = output;
+            executor.reply.lock().unwrap()["web"] = output;
         }
         call = load_native(&mut provider, call, name).await;
+        if index == 2 {
+            let definition = crate::scheduled_tasks::tool_definition(&call, name).unwrap();
+            let guidance = definition["description"].as_str().unwrap();
+            assert!(guidance.contains("host_tools") && guidance.contains("attach_images"));
+        }
         tool(call, index, name, args).await;
-        if index == 3 {
-            review(
-                &mut provider,
-                r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
-            )
-            .await;
-        } else {
-            tokio::select! {
-                _ = decide(&daemon, id, &mut events, name, "approve") => (),
-                response = provider.next() => panic!("{name} continued without its approval: {}", response.last_message()),
-            }
+        tokio::select! {
+            _ = decide(&daemon, id, &mut events, name, "approve") => (),
+            response = provider.next() => panic!("{name} continued without its approval: {}", response.last_message()),
         }
         call = provider.next().await;
         let result = latest_result(&call);
-        assert!(!result.contains("b3duZXItQQ=="));
         let field =
             || serde_json::from_str::<Value>(result).unwrap_or_else(|_| panic!("{name}: {result}"));
         match index {
             0 => page = field()["page"].clone(),
             1 => element = field()["elements"][0]["element"].clone(),
-            2 => assert_eq!(field()["path"], path),
-            3 => assert!(result.contains("owner-A")),
-            _ => assert!(result.contains("Attached")),
+            _ => assert_eq!(field()["path"], path),
         }
     }
-    call.text("Your report is attached.").await;
+    call.text("The report is downloaded.").await;
     call.finish().await;
     events.until("committed").await;
-    let conversation = daemon.read(&client, id).await;
-    let file = &conversation["messages"][1]["attachments"][0];
-    assert_eq!(file["name"], "report.txt");
-    let attachment = file["id"].as_str().unwrap();
-    let fetch = |bot: &str| {
-        client
-            .get(format!(
-                "{}/bots/{bot}/attachments/{attachment}",
-                daemon.url
-            ))
-            .send()
-    };
-    assert_eq!(fetch(id).await.unwrap().text().await.unwrap(), "owner-A");
-    let other = daemon.create(&client).await;
-    assert_eq!(
-        fetch(bot_id(&other)).await.unwrap().status(),
-        StatusCode::NOT_FOUND
-    );
     daemon.stop().await;
 }
 

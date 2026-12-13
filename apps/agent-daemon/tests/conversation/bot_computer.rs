@@ -84,7 +84,6 @@ mod official {
     mod application;
     mod browser;
     mod routing;
-    mod work;
 
     use super::*;
     use crate::{BOOTSTRAP_KEY, MODEL, host_tools::review, tool_discovery_search::load_native};

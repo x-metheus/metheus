@@ -13,7 +13,7 @@ RUN python3 -I deploy/agent-daemon/rust_notices.py
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates haproxy python3 \
-        python3-pyatspi at-spi2-core libseccomp2 \
+        python3-pyatspi at-spi2-core \
         xvfb openbox xterm xfonts-base fonts-dejavu-core dbus-daemon xdotool python3-xlib python3-tk python3-pil \
         chromium chromium-sandbox gir1.2-gtk-3.0 python3-gi fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/*
@@ -33,7 +33,6 @@ RUN useradd -u 12000 -U -d /home/daemon -s /usr/sbin/nologin metheus \
     && chown metheus:metheus /home/daemon/.metheus/config.toml
 COPY deploy/agent-daemon/application.py /usr/local/lib/metheus/
 COPY deploy/agent-daemon/haproxy.cfg /etc/metheus/haproxy.cfg
-COPY deploy/agent-daemon/work.py deploy/agent-daemon/loopback.py /usr/local/lib/metheus/
 COPY deploy/agent-daemon/serve.py deploy/agent-daemon/screens.py deploy/agent-daemon/lifecycle.py deploy/agent-daemon/display.py /usr/local/lib/metheus/
 COPY deploy/agent-daemon/browser.py deploy/agent-daemon/browser_view.py deploy/agent-daemon/browser_actions.py /usr/local/lib/metheus/
 COPY --from=build /src/target/release/metheus-agent-daemon /usr/local/bin/

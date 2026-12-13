@@ -94,9 +94,7 @@ fn observed(
     if (is_application(name)
         || browser::contains(name)
         || matches!(
-            native_tool(name)
-                .or_else(|| super::computer_operation(name))
-                .unwrap_or(name),
+            native_tool(name).unwrap_or(name),
             WINDOWS | Read::NAME | Shell::NAME
         ))
         && let Some(source) = Location::of(name, target)
@@ -280,9 +278,7 @@ fn gate(
     {
         let function = &request.call.function;
         let name = function.name.as_str();
-        let operation = native_tool(name)
-            .or_else(|| super::computer_operation(name))
-            .unwrap_or(name);
+        let operation = native_tool(name).unwrap_or(name);
         if decision.is_decided()
             || !(browser::sends(name)
                 || matches!(
