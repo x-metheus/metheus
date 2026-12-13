@@ -8,10 +8,11 @@ publish = false
 [features]
 default = []
 recall = ["dep:fastembed", "dep:ort", "dep:rayon", "fastembed/ort-download-binaries"]
-specta = ["dep:specta", "dep:specta-typescript"]
+specta = ["dep:specta", "dep:specta-typescript", "metheus-bot-screen-protocol/specta"]
 test-util = []
 
 [dependencies]
+metheus-bot-screen-protocol.workspace = true
 anyhow = "1"
 base64.workspace = true
 cap-fs-ext.workspace = true

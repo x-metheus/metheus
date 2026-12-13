@@ -28,7 +28,7 @@ pub(super) async fn with_screen(directory: &Path, provider: &Provider) -> (Daemo
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_SCREEN_SOCKET", socket);
+        .env("METHEUS_BOT_SCREEN_EXECUTOR", socket);
     let daemon = Daemon::launch(command).await;
     set_permissions(
         &daemon,
@@ -87,7 +87,7 @@ async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env(
-            "METHEUS_BOT_SCREEN_SOCKET",
+            "METHEUS_BOT_SCREEN_EXECUTOR",
             dir.path().join("executor.sock"),
         );
     let daemon = Daemon::launch(command).await;

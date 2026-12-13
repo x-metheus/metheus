@@ -79,7 +79,6 @@ mod graphical {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixListener;
     use tokio::task::JoinHandle;
     use uuid::Uuid;
 
@@ -116,7 +115,7 @@ mod graphical {
 
     impl Executor {
         fn start(socket: &Path) -> Self {
-            let listener = UnixListener::bind(socket).unwrap();
+            let listener = crate::screen_executor::scripted(socket);
             let reply = Arc::new(Mutex::new(
                 json!({"status":"available", "revision":Uuid::new_v4()}),
             ));
@@ -136,8 +135,13 @@ mod graphical {
                         .unwrap()
                         .extend(state.lock().unwrap().as_object().unwrap().clone());
                     let retain = request["op"] == "retain" && request["kind"] == "help";
-                    if request["op"] != "probe" {
+                    if request["op"] == "windows" {
                         response["windows"] = json!(["Synthetic billing window"]);
+                    }
+                    if !request["op"].as_str().unwrap().starts_with("web_") {
+                        response.as_object_mut().unwrap().remove("web");
+                    }
+                    if request["op"] != "probe" {
                         observed.lock().unwrap().push(request);
                     }
                     socket
@@ -171,7 +175,7 @@ mod graphical {
         command
             .env("METHEUS_AGENT_MODEL", MODEL)
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-            .env("METHEUS_BOT_SCREEN_SOCKET", socket);
+            .env("METHEUS_BOT_SCREEN_EXECUTOR", socket);
         Daemon::launch(command).await
     }
 
@@ -490,7 +494,9 @@ mod graphical {
         let id = bot_id(&bot);
         let unavailable = json!({"botComputer":"temporarily_unavailable"});
         assert_eq!(capabilities(&daemon, id).await, unavailable);
+        daemon.stop().await;
         let executor = Executor::start(&socket);
+        let daemon = start(&db, &provider, &socket).await;
         assert_eq!(
             capabilities(&daemon, id).await,
             json!({"botComputer":"available"})

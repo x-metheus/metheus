@@ -15,8 +15,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{BotComputer, ScreenState, State, VERSION};
+use super::{BotComputer, Executor, Operation, ScreenState, State, executor};
 use crate::{store::Store, stream_event::StreamEvent};
+use metheus_bot_screen_protocol::{Input, InputEvent, valid_text};
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -33,57 +34,6 @@ pub enum Action {
     Handback,
     Input { text: String },
     Event { event: InputEvent },
-}
-
-/// Coordinates are native Bot Screen pixels. Wheel deltas are signed steps.
-#[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(
-    rename = "ScreenInputEvent",
-    tag = "kind",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub enum InputEvent {
-    Move {
-        x: u16,
-        y: u16,
-    },
-    Button {
-        x: u16,
-        y: u16,
-        button: u8,
-        pressed: bool,
-    },
-    Wheel {
-        x: u16,
-        y: u16,
-        dx: i8,
-        dy: i8,
-    },
-    Key {
-        code: String,
-        pressed: bool,
-    },
-}
-
-impl InputEvent {
-    fn valid(&self) -> bool {
-        let on_screen = |x: u16, y: u16| x < 1280 && y < 800;
-        match *self {
-            Self::Move { x, y } => on_screen(x, y),
-            Self::Button { x, y, button, .. } => on_screen(x, y) && (1..=3).contains(&button),
-            Self::Wheel { x, y, dx, dy } => {
-                on_screen(x, y)
-                    && (dx != 0 || dy != 0)
-                    && dx.unsigned_abs() <= 4
-                    && dy.unsigned_abs() <= 4
-            }
-            Self::Key { ref code, .. } => {
-                (1..=32).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -157,7 +107,7 @@ impl Default for Screen {
 }
 
 pub(super) struct Controls {
-    socket: std::path::PathBuf,
+    pub(super) client: executor::Client,
     screens: Mutex<HashMap<Uuid, Screen>>,
     store: Store,
 }
@@ -188,8 +138,7 @@ impl Connection {
     async fn frame(&mut self, revision: Uuid) -> Option<StreamEvent> {
         sleep_until(self.due).await;
         self.due = Instant::now() + Duration::from_millis(250);
-        let request =
-            json!({"version":VERSION,"op":"control_frame","bot":self.bot,"revision":revision});
+        let request = Operation::ControlFrame { revision };
         let State::ControlFrame {
             revision: ack,
             jpeg,
@@ -256,15 +205,15 @@ impl BotComputer {
     /// Install all pause fences before recovery starts. Never restore a human grant.
     /// A surviving executor still needs to release any old input and confirm cleanup.
     pub fn new(
-        socket: Option<std::path::PathBuf>,
+        executor: Option<&Executor>,
         store: &Store,
         runtime: &tokio::runtime::Handle,
     ) -> Self {
-        let Some(socket) = socket else {
+        let Some(executor) = executor else {
             return Self::default();
         };
         let controls = Arc::new(Controls {
-            socket,
+            client: executor.client.clone(),
             screens: Mutex::default(),
             store: store.clone(),
         });
@@ -284,13 +233,7 @@ impl BotComputer {
         computer
     }
 
-    pub(super) fn endpoint(&self) -> Option<&std::path::Path> {
-        let socket = &self.controls.as_ref()?.socket;
-        socket.is_absolute().then_some(socket)
-    }
-
     fn controls(&self) -> Option<&Controls> {
-        self.endpoint()?;
         self.controls.as_deref()
     }
 
@@ -443,10 +386,7 @@ impl BotComputer {
                         .send_replace(Snapshot::new(Status::HandingBack, None));
                 }
                 Action::Input { text }
-                    if owner
-                        && current.status == Status::Controlled
-                        && !text.is_empty()
-                        && !text.contains('\0') => {}
+                    if owner && current.status == Status::Controlled && valid_text(text) => {}
                 Action::Event { event }
                     if owner && current.status == Status::Controlled && event.valid() => {}
                 _ => return Err(ControlError::Conflict),
@@ -501,13 +441,12 @@ impl BotComputer {
                 if changed.borrow().revision != revision {
                     return Err(ControlError::Conflict);
                 }
-                let mut request =
-                    json!({"version":VERSION,"op":"input","bot":bot,"revision":revision});
-                if let Action::Input { text } = action {
-                    request["text"] = json!(text);
-                } else if let Action::Event { event } = action {
-                    request["event"] = json!(event);
-                }
+                let input = match action {
+                    Action::Input { text } => Input::Text { text },
+                    Action::Event { event } => Input::Event { event },
+                    _ => return Err(ControlError::Conflict),
+                };
+                let request = Operation::Input { revision, input };
                 tokio::select! {
                     biased;
                     _ = changed.changed() => Err(ControlError::Conflict),
@@ -528,24 +467,20 @@ impl BotComputer {
         bot: Uuid,
         state: &watch::Sender<Snapshot>,
     ) -> Result<Uuid, Failure> {
-        let probe = json!({"version":VERSION,"op":"probe","bot":bot});
-        let Some(State::Paused {
-            revision: Some(revision),
-            ..
-        }) = self.exchange(bot, probe).await
-        else {
+        let probe = Operation::Probe {};
+        let Some(State::Paused { revision, .. }) = self.exchange(bot, probe).await else {
             return Err(Failure::ExecutorUnavailable);
         };
         if state.borrow().owner.is_none() {
             return Err(Failure::ScreenLost);
         }
-        let open = json!({"version":VERSION,"op":"open","bot":bot,"revision":revision});
+        let open = Operation::Open { revision };
         match self.exchange(bot, open).await {
             Some(State::Busy { revision: current }) if current == revision => {
                 Err(Failure::ScreenLimit)
             }
             Some(State::Paused {
-                revision: Some(current),
+                revision: current,
                 screen: Some(screen),
             }) if current == revision => match screen {
                 ScreenState::Active => Ok(revision),
@@ -556,14 +491,9 @@ impl BotComputer {
     }
 
     async fn drain(&self, bot: Uuid) -> Result<Uuid, Failure> {
-        let request = json!({"version":VERSION,"op":"probe","bot":bot});
-        let Some(
-            State::Available { revision, .. }
-            | State::Paused {
-                revision: Some(revision),
-                ..
-            },
-        ) = self.exchange(bot, request).await
+        let request = Operation::Probe {};
+        let Some(State::Available { revision, .. } | State::Paused { revision, .. }) =
+            self.exchange(bot, request).await
         else {
             return Err(Failure::ExecutorUnavailable);
         };
@@ -572,7 +502,10 @@ impl BotComputer {
 
     async fn drain_revision(&self, bot: Uuid, revision: Uuid) -> Result<Uuid, Failure> {
         let next = Uuid::new_v4();
-        let request = json!({"version":VERSION,"op":"stop","bot":bot,"revision":revision,"next_revision":next});
+        let request = Operation::Stop {
+            revision,
+            next_revision: next,
+        };
         match self.exchange(bot, request).await {
             Some(State::Stopped {
                 revision,
@@ -614,7 +547,10 @@ impl BotComputer {
 
     async fn resume(&self, bot: Uuid, revision: Uuid, state: watch::Sender<Snapshot>) {
         let next = Uuid::new_v4();
-        let request = json!({"version":VERSION,"op":"resume","bot":bot,"revision":revision,"next_revision":next});
+        let request = Operation::Resume {
+            revision,
+            next_revision: next,
+        };
         match self.exchange(bot, request).await {
             Some(State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),

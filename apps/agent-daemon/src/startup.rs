@@ -20,6 +20,7 @@ pub(crate) struct Https {
 
 pub(crate) struct Options {
     pub(crate) https: Option<Https>,
+    pub(crate) screen_executor: Option<PathBuf>,
     vault_key_file: Option<PathBuf>,
     pub(crate) file_logs: bool,
     listen_port: Option<u16>,
@@ -35,8 +36,13 @@ impl Options {
             let flag = flag.to_str().context("unknown_or_duplicate_argument")?;
             let value = match flag {
                 "--file-logs" | "--no-self-update" | "--host-tools" => OsString::from("true"),
-                "--listen-port" | "--workspace" | "--vault-key-file" | "--https-listen"
-                | "--tls-cert" | "--tls-key" => args
+                "--listen-port"
+                | "--workspace"
+                | "--vault-key-file"
+                | "--https-listen"
+                | "--tls-cert"
+                | "--tls-key"
+                | "--bot-screen-executor" => args
                     .next()
                     .filter(|value| {
                         !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--")
@@ -86,6 +92,8 @@ impl Options {
         }
         Ok(Self {
             https,
+            screen_executor: value("--bot-screen-executor", "METHEUS_BOT_SCREEN_EXECUTOR")
+                .map(PathBuf::from),
             vault_key_file,
             file_logs: flags.contains_key("--file-logs"),
             listen_port: parse(

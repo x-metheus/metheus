@@ -214,7 +214,7 @@ impl Read {
 impl Operation for Pages {
     const NAME: &'static str = PAGES;
     fn prepare(self, _: Uuid) -> Option<Action> {
-        Some(Action::WebPages)
+        Some(Action::WebPages {})
     }
 }
 impl Operation for Open {
