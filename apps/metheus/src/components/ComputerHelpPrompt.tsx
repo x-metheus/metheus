@@ -6,7 +6,7 @@ import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { ComputerHelp } from "../lib/generated/daemonApi.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import { ScreenController } from "./ScreenController.tsx";
+import { ScreenController, useTakeoverAction } from "./ScreenController.tsx";
 
 export function ComputerHelpPrompt({ botId, scope, help, disabled }: {
   botId: string; scope: ConnectionScope; help: ComputerHelp; disabled: boolean;
@@ -16,6 +16,7 @@ export function ComputerHelpPrompt({ botId, scope, help, disabled }: {
   const supported = supportsBotCapabilities(scope);
   const [cancellation, setCancellation] = useState<AbortController>();
   const [failed, setFailed] = useState(false);
+  const control = useTakeoverAction(disabled || !!viewer || !!cancellation, () => setViewer(scope));
   useEffect(() => () => cancellation?.abort(), [cancellation]);
 
   async function cancel() {
@@ -39,14 +40,12 @@ export function ComputerHelpPrompt({ botId, scope, help, disabled }: {
           {help.reason.kind === "request" ? help.reason.text : translate(locale, `botScreen.help.${help.reason.kind}`)}
         </ItemDescription>
         {help.status === "pending" && <ItemDescription className="line-clamp-none">
-          {translate(locale, supported ? "botScreen.help.scope" : "botScreen.control.help_unavailable")}
+          {supported ? control.warning : translate(locale, "botScreen.control.help_unavailable")}
         </ItemDescription>}
         {help.status === "pending" && failed && <p role="alert">{translate(locale, "botScreen.help.cancelFailed")}</p>}
       </ItemContent>
       {help.status === "pending" && supported && <ItemActions>
-        <Button size="sm" disabled={disabled || !!viewer || !!cancellation} onClick={() => setViewer(scope)}>
-          {translate(locale, "botScreen.takeover")}
-        </Button>
+        {control.button}
         <Button size="sm" variant="outline" disabled={disabled || !!viewer || !!cancellation} onClick={() => void cancel()}>
           {translate(locale, "botScreen.help.cancel")}
         </Button>

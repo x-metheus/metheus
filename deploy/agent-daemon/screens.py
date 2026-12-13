@@ -565,6 +565,8 @@ class Screen:
     async def open_browser(self, url):
         desktop = self.desktop
         if desktop.browser and desktop.browser.lost:
+            if desktop.browser.crashed and not desktop.browser.disconnected:
+                raise OSError('Renderer cleanup requires a stop')
             await desktop.browser.close()
             desktop.browser = None
         return await self.browser_view().open(url)
@@ -702,6 +704,10 @@ class Screen:
     async def dispatch(self, message, reader):
         op = message["op"]
         if op == "probe":
+            if 'device' in message:
+                device = str(uuid.UUID(message['device']))
+                if ticket := self.pool.ticket(self, device):
+                    return self.status(device=device, request=ticket)
             return self.status()
         if self.fencing or message.get("revision") != self.revision:
             # Loss rotates the revision before the old controller can hand
@@ -817,7 +823,9 @@ class Screen:
                 if not await self.pool.reserve(self, owner):
                     if self.fencing:
                         return UNAVAILABLE
-                    return self.status(request=owner[1]) if owner else self.status()
+                    if owner and (ticket := self.pool.ticket(self, owner[0])):
+                        return self.status(device=owner[0], request=ticket)
+                    return self.status()
                 await self.open()
             try:
                 if op == 'browser' and not self.fencing:

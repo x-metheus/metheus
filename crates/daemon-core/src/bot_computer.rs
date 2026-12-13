@@ -33,10 +33,15 @@ pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 mod viewer;
 pub mod work;
-pub use control::{Action, ControlError, ControlFeed, Controls};
+pub use control::{Action, ControlError, ControlFeed, Controls, ScreenControl};
 
+use crate::{
+    approvals::{Authorization, Check},
+    read_retry::{ReadRetry, transient_io},
+    store::Store,
+};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
@@ -81,6 +86,7 @@ pub struct QueuedOpen {
 
 #[derive(Deserialize)]
 struct Observation {
+    device: Option<Uuid>,
     request: Option<Uuid>,
     #[serde(default)]
     cancelled: bool,
@@ -96,6 +102,26 @@ struct Observation {
     controls: Option<Vec<serde_json::Value>>,
     screenshot: Option<String>,
     effect: Option<InputEffect>,
+}
+
+impl Observation {
+    fn ticket(
+        &self,
+        revision: Uuid,
+        device: Option<Uuid>,
+        sent: Option<Uuid>,
+    ) -> Option<QueuedOpen> {
+        let device = device?;
+        let request = self.request?;
+        // Earlier executors echo only the nonce from this exact open. A
+        // recovered ticket must also identify the authenticated paired device.
+        let owned = match self.device {
+            Some(owner) => owner == device,
+            None => sent == Some(request),
+        };
+        (owned && self.screen == Some(ScreenState::Queued))
+            .then_some(QueuedOpen { request, revision })
+    }
 }
 
 #[derive(Deserialize)]
@@ -169,6 +195,20 @@ impl BotComputer {
             .map(|(revision, observation)| (revision, observation.screen))
     }
 
+    /// Recover an accepted open without registering another owner or starting a screen.
+    pub async fn screen_for_device(
+        &self,
+        bot: Uuid,
+        device: Option<Uuid>,
+    ) -> Result<(Option<ScreenState>, Option<QueuedOpen>), BotComputerStatus> {
+        let mut probe = serde_json::json!({"version": VERSION, "op":"probe", "bot":bot});
+        if let Some(device) = device {
+            probe["device"] = serde_json::json!(device);
+        }
+        let (revision, report) = self.request(bot, probe).await?;
+        Ok((report.screen, report.ticket(revision, device, None)))
+    }
+
     /// Explicitly start or reuse this Bot's desktop, including recovery after loss.
     pub async fn open_screen(&self, bot: Uuid) -> Result<ScreenState, BotComputerStatus> {
         self.open_for(bot, None).await.map(|(screen, _)| screen)
@@ -193,11 +233,7 @@ impl BotComputer {
             .screen
             .filter(|state| matches!(state, ScreenState::Active | ScreenState::Queued))
             .ok_or(BotComputerStatus::TemporarilyUnavailable)?;
-        let queue = owner
-            .filter(|(_, request)| {
-                screen == ScreenState::Queued && report.request == Some(*request)
-            })
-            .map(|(_, request)| QueuedOpen { request, revision });
+        let queue = report.ticket(revision, device, owner.map(|(_, request)| request));
         Ok((screen, queue))
     }
 
@@ -262,13 +298,16 @@ impl BotComputer {
         bot: Uuid,
         revision: Uuid,
     ) -> Result<Vec<String>, BotComputerStatus> {
-        let request =
-            serde_json::json!({"version":VERSION, "op":"windows", "bot":bot, "revision":revision});
-        let (current, observation) = self.request(bot, request).await?;
-        observation
-            .windows
-            .filter(|_| current == revision)
-            .ok_or(BotComputerStatus::TemporarilyUnavailable)
+        self.tools(bot, revision).windows().await
+    }
+
+    pub fn tools(&self, bot: Uuid, revision: Uuid) -> ToolSession<'_> {
+        ToolSession {
+            computer: self,
+            bot,
+            revision,
+            approval: None,
+        }
     }
 
     async fn request(
@@ -297,11 +336,131 @@ impl BotComputer {
     }
 
     async fn exchange(&self, bot: Uuid, request: serde_json::Value) -> Option<State> {
-        let Self::Official { socket, .. } = self else {
-            return None;
+        self.try_exchange(bot, &request).await.ok().flatten()
+    }
+
+    async fn try_exchange(
+        &self,
+        bot: Uuid,
+        request: &serde_json::Value,
+    ) -> io::Result<Option<State>> {
+        let Self::Official {
+            socket: Some(socket),
+            ..
+        } = self
+        else {
+            return Ok(None);
         };
-        let reply = exchange(socket.as_deref()?, request).await?;
-        (reply.version == VERSION && reply.bot == bot).then_some(reply.state)
+        let reply = exchange(socket, request).await?;
+        Ok(reply
+            .filter(|reply| reply.version == VERSION && reply.bot == bot)
+            .map(|reply| reply.state))
+    }
+}
+
+/// A tool call bound to its original Bot and executor revision. Only a call
+/// with a live approval can repeat a verified read after transport loss.
+pub struct ToolSession<'a> {
+    computer: &'a BotComputer,
+    bot: Uuid,
+    revision: Uuid,
+    approval: Option<(&'a Store, Authorization, Check)>,
+}
+
+impl<'a> ToolSession<'a> {
+    pub fn approved(mut self, store: &'a Store, approval: Authorization, check: Check) -> Self {
+        self.approval = Some((store, approval, check));
+        self
+    }
+
+    pub async fn approval_is_current(&self) -> bool {
+        let Some((store, approval, check)) = &self.approval else {
+            return false;
+        };
+        store
+            .approval_is_current(Some(approval.revision()), check.clone())
+            .await
+            .unwrap_or(false)
+    }
+
+    pub async fn windows(&self) -> Result<Vec<String>, BotComputerStatus> {
+        let request = serde_json::json!({"version":VERSION, "op":"windows", "bot":self.bot, "revision":self.revision});
+        let (current, observation) = self.request(request).await?;
+        observation
+            .windows
+            .filter(|_| current == self.revision)
+            .ok_or(BotComputerStatus::TemporarilyUnavailable)
+    }
+
+    async fn request(
+        &self,
+        request: serde_json::Value,
+    ) -> Result<(Uuid, Observation), BotComputerStatus> {
+        let op = request["op"].as_str().unwrap_or_default();
+        if self.approval.is_none()
+            || !matches!(
+                op,
+                "windows"
+                    | "controls"
+                    | "screenshot"
+                    | "read"
+                    | "attach"
+                    | "web_read"
+                    | "web_pages"
+            )
+        {
+            return self.computer.request(self.bot, request).await;
+        }
+        let control = self
+            .computer
+            .automation_revision(self.bot)
+            .ok_or(BotComputerStatus::Paused)?;
+        // A graphical read can itself create a desktop. Only retry an already
+        // active screen, checking it before the first request and every retry.
+        let graphical = matches!(op, "windows" | "controls" | "screenshot");
+        let eligible = || async {
+            let probe = serde_json::json!({"version":VERSION,"op":"probe","bot":self.bot});
+            let (revision, state) = self.computer.request(self.bot, probe).await?;
+            if revision != self.revision
+                || (matches!(op, "controls" | "screenshot") && !state.application)
+                || (matches!(op, "web_read" | "web_pages") && !state.browser_actions)
+                || (op == "web_read" && state.screen != Some(ScreenState::Active))
+            {
+                return Err(BotComputerStatus::TemporarilyUnavailable);
+            }
+            Ok(!graphical || state.screen == Some(ScreenState::Active))
+        };
+        let retryable = !graphical || eligible().await?;
+        // Keep the approved request intact. In particular a repeated web_read
+        // must revalidate its original page, URL and account in the executor.
+        let mut retries = ReadRetry::default();
+        let unavailable = BotComputerStatus::TemporarilyUnavailable;
+        loop {
+            let result = self
+                .computer
+                .while_running(
+                    self.bot,
+                    control,
+                    self.computer.try_exchange(self.bot, &request),
+                )
+                .await
+                .ok_or(BotComputerStatus::Paused)?;
+            match result {
+                Ok(Some(State::Available {
+                    revision,
+                    observation,
+                })) => return Ok((revision, observation)),
+                Ok(Some(State::Paused { .. })) => return Err(BotComputerStatus::Paused),
+                Err(error)
+                    if retryable
+                        && (transient_io(&error)
+                            || error.kind() == io::ErrorKind::UnexpectedEof) => {}
+                _ => return Err(unavailable),
+            }
+            if !retries.wait().await || !eligible().await? || !self.approval_is_current().await {
+                return Err(unavailable);
+            }
+        }
     }
 }
 
@@ -314,7 +473,10 @@ fn jpeg_dimensions(jpeg: &str) -> Option<(u32, u32)> {
 }
 
 #[cfg(unix)]
-async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Option<Reply> {
+async fn exchange(
+    socket: &std::path::Path,
+    request: &serde_json::Value,
+) -> io::Result<Option<Reply>> {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixStream;
@@ -338,23 +500,24 @@ async fn exchange(socket: &std::path::Path, request: serde_json::Value) -> Optio
         _ => (1, 64 * 1024),
     };
     tokio::time::timeout(Duration::from_secs(seconds), async {
-        let mut stream = UnixStream::connect(socket).await.ok()?;
-        stream
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .ok()?;
+        let mut stream = UnixStream::connect(socket).await?;
+        stream.write_all(format!("{request}\n").as_bytes()).await?;
         let mut bytes = Vec::new();
         BufReader::new(stream.take(limit))
             .read_until(b'\n', &mut bytes)
-            .await
-            .ok()?;
-        serde_json::from_slice(bytes.strip_suffix(b"\n")?).ok()
+            .await?;
+        if bytes.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(bytes
+            .strip_suffix(b"\n")
+            .and_then(|line| serde_json::from_slice(line).ok()))
     })
     .await
-    .ok()?
+    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
 #[cfg(not(unix))]
-async fn exchange(_: &std::path::Path, _: serde_json::Value) -> Option<Reply> {
-    None
+async fn exchange(_: &std::path::Path, _: &serde_json::Value) -> io::Result<Option<Reply>> {
+    Ok(None)
 }

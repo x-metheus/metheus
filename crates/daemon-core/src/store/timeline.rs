@@ -365,16 +365,31 @@ pub(super) fn expire_help(db: &Connection) -> Result<()> {
 }
 
 impl Store {
-    pub(crate) async fn computer_help(&self, bot: Uuid, help: ComputerHelp) -> Result<()> {
-        self.with_connection(move |db| {
-            let tx = db.transaction()?;
-            publish_help(&tx, bot, &help)?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await?;
-        self.events_changed();
-        Ok(())
+    pub(crate) async fn computer_help(&self, bot: Uuid, help: ComputerHelp) -> Result<bool> {
+        let updated = self
+            .with_connection(move |db| {
+                let tx = db.transaction()?;
+                // A delayed retry must never recreate a deleted prompt or overwrite
+                // a terminal outcome after its waiting work was dropped.
+                if help.status != HelpStatus::Pending
+                    && !tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM conversation_timeline
+                 WHERE bot_id = ?1 AND kind = 'computer_help' AND item_id = ?2 AND settled = 0)",
+                        params![bot.as_bytes(), help.id.to_string()],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    return Ok(false);
+                }
+                publish_help(&tx, bot, &help)?;
+                tx.commit()?;
+                Ok(true)
+            })
+            .await?;
+        if updated {
+            self.events_changed();
+        }
+        Ok(updated)
     }
 }
 

@@ -44,11 +44,18 @@ impl BotComputer {
         revision: Uuid,
         action: ApplicationAction,
     ) -> Option<ApplicationResult> {
+        self.tools(bot, revision).application(action).await
+    }
+}
+
+impl super::ToolSession<'_> {
+    pub async fn application(&self, action: ApplicationAction) -> Option<ApplicationResult> {
+        let (bot, revision) = (self.bot, self.revision);
         let mut request = serde_json::to_value(&action).ok()?;
         request["version"] = json!(VERSION);
         request["bot"] = json!(bot);
         request["revision"] = json!(revision);
-        let (actual, observation) = self.request(bot, request).await.ok()?;
+        let (actual, observation) = self.request(request).await.ok()?;
         if actual != revision || observation.screen != Some(ScreenState::Active) {
             return None;
         }

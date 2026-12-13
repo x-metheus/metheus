@@ -92,6 +92,13 @@ class ScreenPool:
         self.free(screen)
         return True
 
+    def ticket(self, screen, device):
+        pending = self.waiting.get(screen)
+        if (not pending or screen in self.slots or pending.revision != screen.revision
+                or screen.paused or screen.fencing):
+            return None
+        return next((owner[1] for owner in pending.owners if owner and owner[0] == device), None)
+
     def cancel_open(self, screen, owner):
         pending = self.waiting.get(screen)
         if not pending or screen in self.slots or owner not in pending.owners:
@@ -106,6 +113,8 @@ class ScreenPool:
         # input queue or hold a global lock through teardown or startup.
         if screen in self.waiting:
             pending = self.waiting[screen]
+            if owner and any(item and item[0] == owner[0] for item in pending.owners):
+                return False
             if owner and len(pending.owners) >= 64:
                 raise OSError('Too many pending opens')
             pending.owners.add(owner)

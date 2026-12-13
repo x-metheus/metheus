@@ -451,4 +451,4 @@ async def dispatch(screen, message, reader):
         raise
     finally:
         screen.web_work.discard(asyncio.current_task())
-        screen.pool.activity(screen)
+        screen.pool.released(screen)

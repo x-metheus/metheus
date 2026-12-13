@@ -765,6 +765,21 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
 
 #[tokio::test]
 async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_transfer() {
+    independent_workspace_steps(
+        "Read Documents/order.txt on this computer for the label \"private\", then write OK to status.txt in the Agent Workspace regardless of the read result, then run echo workspace-check in the Agent Workspace.",
+        "Documents/order.txt", "workspace-check",
+    ).await;
+}
+
+#[tokio::test]
+async fn chinese_literal_workspace_steps_do_not_transfer_a_desktop_read() {
+    independent_workspace_steps(
+        "读取这台电脑上的 report.txt，然后在工作区里运行 echo ok，然后在工作区里写入 OK 到 status.txt。",
+        "report.txt", "ok",
+    ).await;
+}
+
+async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start(directory.path(), &provider).await;
@@ -776,15 +791,20 @@ async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut events = daemon.events(&client, id, 0).await;
-    let _reply = ReplyStream::new(client.post(format!("{}/bots/{id}/messages", daemon.url))
-        .bearer_auth(&sender)
-        .json(&json!({"text":"Read Documents/order.txt on this computer for the label \"private\", then write OK to status.txt in the Agent Workspace regardless of the read result, then run echo workspace-check in the Agent Workspace."}))
-        .send().await.unwrap());
+    let _reply = ReplyStream::new(
+        client
+            .post(format!("{}/bots/{id}/messages", daemon.url))
+            .bearer_auth(&sender)
+            .json(&json!({"text":text}))
+            .send()
+            .await
+            .unwrap(),
+    );
     tool(
         provider.next().await,
         1,
         "desktop_read",
-        json!({"device":"this computer","path":"Documents/order.txt"}),
+        json!({"device":"this computer","path":path}),
     )
     .await;
     let request = desktop.expect("request").await;
@@ -819,7 +839,7 @@ async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_
     assert!(latest_result(&call).contains("private"));
     for (index, name, args) in [
         (2, "write", json!({"path":"status.txt","content":"OK"})),
-        (3, "shell", json!({"command":"echo workspace-check"})),
+        (3, "shell", json!({"command":format!("echo {label}")})),
     ] {
         tool(call, index, name, args).await;
         call = tokio::select! {
@@ -835,7 +855,7 @@ async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_
         );
     }
     assert!(
-        latest_result(&call).contains("workspace-check"),
+        latest_result(&call).contains(label),
         "{}",
         latest_result(&call)
     );

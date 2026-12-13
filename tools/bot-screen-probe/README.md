@@ -4,7 +4,7 @@
 
 ## Run
 
-From the repository root with Docker for Linux containers, Bash, curl, tar and Python 3 available, run
+From the repository root with Docker for Linux containers, Bash, tar and Python 3 available, run
 
 ```sh
 bash tools/bot-screen-probe/run.sh

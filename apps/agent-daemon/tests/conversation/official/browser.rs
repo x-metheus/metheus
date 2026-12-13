@@ -8,32 +8,6 @@ const READ: &str = "bot_computer_browser_read";
 const CLICK: &str = "bot_computer_browser_click";
 const URL: &str = "https://supplier.test/report";
 
-async fn decide(
-    daemon: &Daemon,
-    bot: &str,
-    events: &mut ReplyStream,
-    tool: &str,
-    decision: &str,
-) -> Value {
-    let event = loop {
-        let event = approval(events).await;
-        if event["status"] == "pending" {
-            break event;
-        }
-    };
-    assert_eq!(event["tool"], tool, "{event}");
-    let id = event["id"].as_str().unwrap();
-    http_client()
-        .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
-        .json(&json!({"decision":decision}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    event
-}
-
 #[tokio::test]
 async fn a_lost_submission_cannot_be_repeated_by_refreshing_page_and_element_handles() {
     let directory = tempfile::tempdir().unwrap();

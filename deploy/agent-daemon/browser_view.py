@@ -295,7 +295,13 @@ def message(data):
         if kind in ('close', 'dismiss', 'choose', 'dialog') and page.dialog:
             page.dialog.destroy()
             page.dialog = None
-        if kind == 'choose':
+        if kind == 'crashed':
+            page.get_child().clear()
+            page.title = 'Page unavailable'
+            tabs.set_tab_label_text(page, page.title)
+            if page == current():
+                update(page)
+        elif kind == 'choose':
             choose(page, data)
         elif kind == 'dialog':
             site_dialog(page, data)

@@ -7,7 +7,7 @@ use metheus_daemon_core::bot_computer::browser::{
 };
 use metheus_daemon_core::store::recovery::{
     ReceiptOwner,
-    dispatch::{DispatchError, EffectPermit, Settlement},
+    dispatch::{DispatchError, Settlement},
 };
 use rig_core::tool::Scope;
 
@@ -414,45 +414,11 @@ async fn execute(
             _ => ReviewArguments::BotComputerExplicit,
         },
     };
-    let check = Check::bot_computer(bot, access.scope);
-    let approval = if effect
-        .as_ref()
-        .is_some_and(EffectPermit::requires_confirmation)
-    {
-        metheus_daemon_core::approvals::authorize_repeat(store, proposal, check.clone()).await
-    } else {
-        authorize_attempt(store, proposal, check.clone()).await
-    }
-    .map_err(|_| DENIED)?
-    .ok_or(DENIED)?;
-    let approved = || async {
-        store
-            .approval_is_current(Some(approval.revision()), check.clone())
-            .await
-            .unwrap_or(false)
-    };
-    if !current().await {
-        return Err(UNAVAILABLE);
-    }
-    if !approved().await {
-        return Err(DENIED);
-    }
+    let (session, reservation) =
+        authorize(store, computer, access, proposal, effect, current(), DENIED).await?;
     let failure = if is_read(name) { UNAVAILABLE } else { UNKNOWN };
-    let reservation = if let Some(effect) = effect {
-        Some(
-            effect
-                .reserve_approved(store, Some(approval.revision()), check.clone())
-                .await
-                .map_err(|_| DENIED)?,
-        )
-    } else {
-        None
-    };
-    let result = computer
-        .browser(bot, revision, &action)
-        .await
-        .ok_or(failure)?;
-    if !current().await || !approved().await {
+    let result = session.browser(&action).await.ok_or(failure)?;
+    if !current().await || !session.approval_is_current().await {
         return Err(failure);
     }
     if let Some(reservation) = reservation {

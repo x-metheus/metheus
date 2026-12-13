@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
@@ -7,6 +7,17 @@ import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { ScreenInputSurface } from "./ScreenInputSurface.tsx";
+
+export function useTakeoverAction(disabled: boolean, onClick: () => void) {
+  const { locale } = useDisplayLanguage();
+  const id = useId();
+  return {
+    warning: <span id={id}>{translate(locale, "botScreen.help.scope")}</span>,
+    button: <Button size="sm" aria-describedby={id} disabled={disabled} onClick={onClick}>
+      {translate(locale, "botScreen.takeover")}
+    </Button>,
+  };
+}
 
 export type Intent = "takeover" | "reenter";
 type Props = { botId: string; scope: ConnectionScope } & (

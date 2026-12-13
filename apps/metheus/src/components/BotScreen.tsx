@@ -1,6 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ScreenController, type Intent } from "./ScreenController.tsx";
+import { ScreenController, type Intent, useTakeoverAction } from "./ScreenController.tsx";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
@@ -35,7 +35,7 @@ function CancelOpen({ botId, scope, queue, setQueue, refresh }: Props & Queue & 
   const { locale } = useDisplayLanguage();
   const [pending, setPending] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), [queue]);
+  useEffect(() => () => controller.current?.abort(), [queue?.request, queue?.revision]);
   if (!queue) return null;
   async function cancel() {
     if (!queue || pending) return;
@@ -103,6 +103,7 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
   const [actualSize, setActualSize] = useState(false);
   const [attempt, setAttempt] = useState({ open: startDesktop });
   const [view, setView] = useState<{ status: Status; jpeg?: string }>({ status: "checking" });
+  const control = useTakeoverAction(!view.jpeg, takeover);
   const [hidden, setHidden] = useState(() => document.hidden);
   useEffect(() => {
     function visibility() {
@@ -133,13 +134,13 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
       const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
       // Cold startup can outlive the open RPC. Re-probe without replaying it.
       let result = attempt.open ? await agentDaemon.openScreen(botId, bounded(), scope).catch(() => null) : null;
-      if (!signal.aborted && result?.queue) setQueue(result.queue);
+      if (signal.aborted) return;
       if (!result || result.botComputer === "temporarily_unavailable") {
         result = await agentDaemon.capabilities(botId, bounded(), scope);
       }
       while (!signal.aborted) {
         const status = screenStatus(result, scope);
-        if (status !== "queued" && status !== "temporarily_unavailable") setQueue(undefined);
+        if (result.queue || (status !== "queued" && status !== "temporarily_unavailable")) setQueue(result.queue);
         if (status === "active") break;
         setView({ status });
         if (status !== "queued") return;
@@ -164,11 +165,11 @@ function LiveViewer({ botId, scope, queue, setQueue, startDesktop, close, takeov
     <DialogContent className="flex h-[95dvh] w-[96vw] max-w-none flex-col gap-3 p-4 sm:max-w-none" closeLabel={translate(locale, "botScreen.closeViewer")}>
       <div className="flex flex-wrap items-center gap-3 pe-12">
         <DialogTitle>{translate(locale, "botScreen.title")}</DialogTitle>
-        <DialogDescription>{translate(locale, "botScreen.readOnly")}</DialogDescription>
+        <DialogDescription>{translate(locale, "botScreen.readOnly")} {control.warning}</DialogDescription>
         <Button className="ms-auto" size="sm" variant="outline" disabled={!view.jpeg} onClick={() => setActualSize(!actualSize)}>
           {translate(locale, actualSize ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>
-        <Button size="sm" disabled={!view.jpeg} onClick={takeover}>{translate(locale, "botScreen.takeover")}</Button>
+        {control.button}
       </div>
       <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
         {view.jpeg && !hidden ? <img alt={translate(locale, "botScreen.title")} draggable={false}
@@ -202,7 +203,11 @@ function ScreenView({ botId, scope, queue, setQueue, watch, control }: Props & Q
     const { signal } = controller;
     const bounded = () => AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     async function update() {
-      const capabilities = await (open ? agentDaemon.openScreen : agentDaemon.capabilities)(botId, bounded(), scope);
+      // An accepted open may have lost its reply. Keep polling status only,
+      // so this device can recover its ticket without registering another open.
+      const capabilities: BotCapabilities = open
+        ? await agentDaemon.openScreen(botId, bounded(), scope).catch(() => ({ botComputer: "temporarily_unavailable" as const }))
+        : await agentDaemon.capabilities(botId, bounded(), scope);
       if (signal.aborted) return;
       const status = screenStatus(capabilities, scope);
       if (capabilities.queue || (status !== "queued" && status !== "temporarily_unavailable")) setQueue(capabilities.queue);

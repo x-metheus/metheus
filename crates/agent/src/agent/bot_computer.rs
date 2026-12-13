@@ -5,7 +5,8 @@ use bevy_tasks::AsyncComputeTaskPool;
 use metheus_daemon_core::{
     approvals::{Check, Proposal, ReviewArguments, Source},
     attachments::Stored,
-    bot_computer::BotComputer,
+    bot_computer::{BotComputer, ToolSession},
+    store::recovery::dispatch::{EffectPermit, Reservation},
     store::{
         Store,
         timeline::{HelpReason, HelpStatus},
@@ -439,6 +440,51 @@ fn protect_results(
     }
 }
 
+// Keep confirmation, the post-approval generation check and the atomic
+// effect reservation in the same order for every Bot Computer tool.
+async fn authorize<'a>(
+    store: &'a Store,
+    computer: &'a BotComputer,
+    access: Access,
+    proposal: Proposal,
+    effect: Option<EffectPermit>,
+    current: impl Future<Output = bool>,
+    denied: &'static str,
+) -> Result<(ToolSession<'a>, Option<Reservation>), &'static str> {
+    let check = Check::bot_computer(access.bot, access.scope);
+    let approval = if effect
+        .as_ref()
+        .is_some_and(EffectPermit::requires_confirmation)
+    {
+        metheus_daemon_core::approvals::authorize_repeat(store, proposal, check.clone()).await
+    } else {
+        authorize_attempt(store, proposal, check.clone()).await
+    }
+    .map_err(|_| denied)?
+    .ok_or(denied)?;
+    if !current.await || computer.automation_revision(access.bot) != Some(access.control) {
+        return Err(UNAVAILABLE);
+    }
+    let session =
+        computer
+            .tools(access.bot, access.revision)
+            .approved(store, approval, check.clone());
+    if !session.approval_is_current().await {
+        return Err(denied);
+    }
+    let reservation = if let Some(effect) = effect {
+        Some(
+            effect
+                .reserve_approved(store, Some(approval.revision()), check)
+                .await
+                .map_err(|_| denied)?,
+        )
+    } else {
+        None
+    };
+    Ok((session, reservation))
+}
+
 async fn observe(
     store: Store,
     computer: &BotComputer,
@@ -447,7 +493,7 @@ async fn observe(
     action: Option<metheus_daemon_core::bot_computer::ApplicationAction>,
     owner: Option<metheus_daemon_core::store::recovery::ReceiptOwner>,
 ) -> Result<ToolResultContent, &'static str> {
-    use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit};
+    use metheus_daemon_core::store::recovery::dispatch::DispatchError;
     let Access { bot, revision, .. } = access;
     let (tool, operation, arguments) = application::review(action.as_ref());
     let mutating = matches!(tool, TYPE_TEXT | CLICK);
@@ -460,7 +506,6 @@ async fn observe(
     if !current().await {
         return Err(UNAVAILABLE);
     }
-    let check = Check::bot_computer(bot, access.scope);
     let proposal = Proposal {
         display: None,
         bot,
@@ -483,38 +528,17 @@ async fn observe(
         })?,
         None => None,
     };
-    let authorization = if effect
-        .as_ref()
-        .is_some_and(EffectPermit::requires_confirmation)
-    {
-        metheus_daemon_core::approvals::authorize_repeat(&store, proposal, check.clone()).await
-    } else {
-        authorize_attempt(&store, proposal, check.clone()).await
-    }
-    .map_err(|_| denied)?
-    .ok_or(denied)?;
-    if !current().await {
-        return Err(UNAVAILABLE);
-    }
-    let approved = Some(authorization.revision());
-    if !store
-        .approval_is_current(approved, check.clone())
-        .await
-        .unwrap_or(false)
-    {
-        return Err(denied);
-    }
-    let reservation = if let Some(effect) = effect {
-        Some(
-            effect
-                .reserve_approved(&store, approved, check.clone())
-                .await
-                .map_err(|_| denied)?,
-        )
-    } else {
-        None
-    };
-    let content = application::execute(computer, access, action, reservation).await?;
+    let (session, reservation) = authorize(
+        &store,
+        computer,
+        access,
+        proposal,
+        effect,
+        current(),
+        denied,
+    )
+    .await?;
+    let content = application::execute(&session, action, reservation).await?;
     if !current().await {
         return Err(if mutating {
             application::UNCERTAIN
@@ -522,11 +546,7 @@ async fn observe(
             UNAVAILABLE
         });
     }
-    if !store
-        .approval_is_current(approved, check)
-        .await
-        .unwrap_or(false)
-    {
+    if !session.approval_is_current().await {
         return Err(if mutating {
             application::UNCERTAIN
         } else {

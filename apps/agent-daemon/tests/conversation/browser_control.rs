@@ -364,6 +364,64 @@ async fn live_turn_must_inspect_before_its_first_action_after_takeover() {
 }
 
 #[tokio::test]
+async fn browser_retries_retain_identity_and_never_replay_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let url = "https://supplier.test/form";
+    let inspect =
+        json!({"page":Uuid::new_v4(),"url":url,"account":"demo","identity_path":"/account"});
+    for (name, op, args) in [
+        (READ, "web_read", inspect),
+        ("bot_computer_browser_open", "web_open", json!({"url":url})),
+    ] {
+        let mut stream = ReplyStream::new(
+            daemon
+                .send(&client, id, "Check the form in my Bot Computer browser.")
+                .await,
+        );
+        let first = provider.next().await;
+        load_native(&mut provider, first, name)
+            .await
+            .tools(&[(op, name, args)])
+            .await;
+        let approval = pending(&mut events).await;
+        assert_eq!(approval["tool"], name);
+        decide(&daemon, id, &approval, "approve").await;
+        let first = executor.expect(id, op).await;
+        let request = first.0.clone();
+        drop(first);
+        if name == READ {
+            let retry = tokio::select! {
+                retry = executor.expect(id, op) => retry,
+                call = provider.next() => panic!("read not retried: {}", call.last_message()),
+            };
+            assert_eq!(retry.0, request);
+            assert_eq!(retry.0["account"], "demo");
+            assert_eq!(retry.0["identity_path"], "/account");
+            retry.reply(json!({"status":"available","revision":request["revision"],"screen":"active","browser_actions":true,"web":{"text":"verified fresh page","elements":[]}})).await;
+        }
+        let call = tokio::select! {
+            call = provider.next() => call,
+            _ = executor.incoming.recv() => panic!("unexpected retry: {op}"),
+        };
+        assert_eq!(
+            call.last_message()
+                .to_string()
+                .contains("verified fresh page"),
+            name == READ
+        );
+        chat_reply(call, &mut stream, "Checked.").await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn takeover_drops_late_browser_reads_and_fences_pending_and_dispatched_clicks() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));

@@ -328,6 +328,8 @@ test.each(["watchScreen", "controlScreen"] as const)("%s rejects invalid frames 
       { event: "frame", id: null, data: '{"jpeg":"invalid"}' },
       { event: "frame", id: null, data: JSON.stringify({ jpeg: "/9j/" + "A".repeat(1_398_101) }) },
       { event: "control", id: null, data: method === "watchScreen" ? '{"controller":true,"connection":"x","revision":"y","status":"controlled"}' : "{}" },
+      { event: "control", id: null, data: '{"controller":false,"connection":"x","revision":"y","status":"failed_to_stop","reason":"unexpected"}' },
+      { event: "control", id: null, data: '{"controller":false,"connection":"x","revision":"y","status":"toString"}' },
     ];
     for (const payload of invalid) {
       const ended = Promise.withResolvers<Awaited<ReturnType<typeof commands.streamDaemonEvents>>>();

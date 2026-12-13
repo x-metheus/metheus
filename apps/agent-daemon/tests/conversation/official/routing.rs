@@ -374,6 +374,82 @@ async fn ask_before_a_guessed_target_copy_or_account_reaches_any_executor() {
 }
 
 #[tokio::test]
+async fn a_preposed_target_applies_to_the_read_across_a_comma() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = container(dir.path(), &provider).await;
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut desktop = ReplyStream::new(
+        client
+            .get(format!("{}/api/desktop-tools", daemon.url))
+            .bearer_auth(&sender)
+            .send()
+            .await
+            .unwrap(),
+    );
+    desktop.expect("ready").await;
+    for (text, selected, excluded) in [
+        (
+            "On this computer, read report.txt",
+            "desktop_read",
+            "bot_computer_read",
+        ),
+        (
+            "在这台电脑上，读取 report.txt",
+            "desktop_read",
+            "bot_computer_read",
+        ),
+        (
+            "On the Bot Computer, read report.txt",
+            "bot_computer_read",
+            "desktop_read",
+        ),
+        (
+            "在 Bot 电脑上，读取 report.txt",
+            "bot_computer_read",
+            "desktop_read",
+        ),
+    ] {
+        let mut reply = send(&daemon, id, &sender, text).await;
+        let first = provider.next().await;
+        let (call, result) = search(
+            &mut provider,
+            first,
+            "wrong",
+            json!({"query":excluded,"source":"builtin"}),
+        )
+        .await;
+        assert_eq!(result["status"], "no_match", "{text}");
+        let call = if excluded == "bot_computer_read" {
+            tool(call, 1, excluded, json!({"path":"report.txt"})).await;
+            let refused = provider.next().await;
+            assert!(
+                latest_result(&refused).contains("requested desktop"),
+                "{text}: {}",
+                latest_result(&refused)
+            );
+            refused
+        } else {
+            call
+        };
+        let (call, result) = search(
+            &mut provider,
+            call,
+            "selected",
+            json!({"query":selected,"source":"builtin"}),
+        )
+        .await;
+        assert_eq!(result["status"], "loaded", "{text} {selected}: {result}");
+        chat_reply(call, &mut reply, "I will use the selected computer.").await;
+    }
+    assert!(executor.actions.lock().unwrap().is_empty());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn mixed_steps_never_substitute_a_different_computer_or_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -387,6 +463,8 @@ async fn mixed_steps_never_substitute_a_different_computer_or_file() {
     let requests = [
         "Read Documents/order.txt on this computer, then read private.txt in the Agent Workspace, then show windows on the Bot Computer.",
         "在这台电脑上读取 Documents/order.txt，然后在 Agent Workspace 里读取 private.txt，然后在 Bot 电脑上查看窗口。",
+        "On this computer, read Documents/order.txt, then read private.txt in the Agent Workspace, then show windows on the Bot Computer.",
+        "在这台电脑上，读取 Documents/order.txt，然后在 Agent Workspace 里读取 private.txt，然后在 Bot 电脑上查看窗口。",
     ];
     for (index, text) in requests.into_iter().enumerate() {
         let mut desktop =
@@ -458,7 +536,7 @@ async fn mixed_steps_never_substitute_a_different_computer_or_file() {
         assert!(latest_result(&call).contains("Synthetic billing window"));
         chat_reply(call, &mut reply, "Only the separate steps succeeded.").await;
     }
-    assert_eq!(executor.actions.lock().unwrap().len(), 2);
+    assert_eq!(executor.actions.lock().unwrap().len(), requests.len());
     daemon.stop().await;
 }
 

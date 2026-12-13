@@ -95,6 +95,31 @@ mod official {
     use tokio::task::JoinHandle;
     use uuid::Uuid;
 
+    async fn decide(
+        daemon: &Daemon,
+        bot: &str,
+        events: &mut ReplyStream,
+        tool: &str,
+        decision: &str,
+    ) -> Value {
+        let event = loop {
+            let event = crate::host_tools::approval(events).await;
+            if event["status"] == "pending" {
+                break event;
+            }
+        };
+        assert_eq!(event["tool"], tool, "{event}");
+        let id = event["id"].as_str().unwrap();
+        let response = http_client()
+            .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
+            .json(&json!({"decision":decision}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        event
+    }
+
     struct Executor {
         task: JoinHandle<()>,
         reply: Arc<Mutex<Value>>,

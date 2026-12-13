@@ -10,6 +10,47 @@ const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
 #[tokio::test]
+async fn active_controls_retry_a_disconnect_but_stop_at_takeover() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let mut provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    let name = "bot_computer_controls";
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, id, "Inspect controls on the Bot Computer.")
+            .await,
+    );
+    let first = provider.next().await;
+    load_native(&mut provider, first, name)
+        .await
+        .tools(&[("inspect", name, json!({}))])
+        .await;
+    review(&mut provider, ALLOW).await;
+    drop(executor.expect(id, "controls").await);
+    let retry = tokio::select! {
+        retry = executor.expect(id, "controls") => retry,
+        call = provider.next() => panic!("controls not retried: {}", call.last_message()),
+    };
+    control.takeover(&mut executor, id).await;
+    drop(retry);
+    assert!(provider.calls.try_recv().is_err());
+    control.handback(&mut executor, id).await;
+    let call = tokio::select! {
+        call = provider.next() => call,
+        _ = executor.incoming.recv() => panic!("read crossed the control generation"),
+    };
+    assert!(call.last_message().to_string().contains("interrupted"));
+    chat_reply(call, &mut stream, "I will inspect again.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn fresh_native_handles_cannot_repeat_an_uncertain_click_after_handback_or_restart() {
     use super::browser_control::{decide, pending};
     use crate::host_tools::{latest_result, set_permissions};

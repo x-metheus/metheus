@@ -560,6 +560,28 @@ fn chinese_clauses(mut text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+// A comma can separate a leading location from its operation. Keep the
+// location available to both destination selection and paired-device checks.
+fn located_clauses(text: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
+    let mut location = None;
+    chinese_clauses(text).map(move |clause| {
+        let previous = location.take();
+        let trimmed = clause
+            .trim()
+            .trim_start_matches("then ")
+            .trim_start_matches("然后")
+            .trim();
+        if trimmed.starts_with("on ")
+            || trimmed.starts_with("in ")
+            || trimmed.starts_with("from ")
+            || (trimmed.starts_with('在') && trimmed.ends_with(['上', '里', '中']))
+        {
+            location = Some(trimmed);
+        }
+        (previous, clause)
+    })
+}
+
 fn is_workspace_selector(selector: &str) -> bool {
     selector.eq_ignore_ascii_case("agent workspace") || selector == "工作区"
 }
@@ -851,13 +873,19 @@ fn chinese_target_allowed(
     };
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut matched = false;
-    for clause in chinese_clauses(text) {
+    for (location, clause) in located_clauses(text) {
         let lower = clause.to_lowercase().replace('\\', "/");
         let exact = chinese_mentions_scope(&lower, devices, &scope);
         if !exact && !chinese_mentions_scope(&lower, devices, basename) {
             continue;
         }
-        let mut names = chinese_desktop_selectors(clause, devices).peekable();
+        let mut names = chinese_desktop_selectors(clause, devices)
+            .chain(
+                location
+                    .into_iter()
+                    .flat_map(|prefix| chinese_desktop_selectors(prefix, devices)),
+            )
+            .peekable();
         if chinese_workspace_clause(clause).is_some()
             || names.peek().is_none()
             || !names.all(|named| resolve_device(devices, named, sender) == Ok(target))

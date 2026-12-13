@@ -5,12 +5,12 @@ use super::super::{effect_owners::EffectOwners, staged_reply::ReplyAccess};
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use metheus_daemon_core::{
-    approvals::{ApprovalDisplay, authorize_repeat},
+    approvals::ApprovalDisplay,
     attachments::{Input, Stored, Submission},
     bot_computer::work::{Edit, File, Output, Shell, Work, Write},
     store::recovery::{
         ReceiptOwner,
-        dispatch::{DispatchError, EffectPermit, Settlement},
+        dispatch::{DispatchError, Settlement},
     },
     workspace_path,
 };
@@ -387,48 +387,18 @@ async fn execute(
         DispatchError::OutcomeUnknown => "The Bot Computer operation may have taken effect. Inspect and verify before retrying with fresh approval.",
         _ => REJECTED,
     })?;
-    let check = Check::bot_computer(bot, access.scope);
-    let approval = if effect
-        .as_ref()
-        .is_some_and(EffectPermit::requires_confirmation)
-    {
-        authorize_repeat(store, proposal, check.clone()).await
-    } else {
-        authorize_attempt(store, proposal, check.clone()).await
-    }
-    .map_err(|_| REJECTED)?
-    .ok_or(REJECTED)?;
-    let verify = || async {
-        if computer.probe(bot).await != Ok(revision) {
-            return Err(UNAVAILABLE);
-        }
-        if !store
-            .approval_is_current(Some(approval.revision()), check.clone())
-            .await
-            .unwrap_or(false)
-        {
-            return Err(REJECTED);
-        }
-        Ok(())
-    };
-    verify().await?;
-    let reservation = if let Some(effect) = effect {
-        Some(
-            effect
-                .reserve_approved(store, Some(approval.revision()), check.clone())
-                .await
-                .map_err(|_| REJECTED)?,
-        )
-    } else {
-        None
-    };
+    let current = async { computer.probe(bot).await == Ok(revision) };
+    let (session, reservation) =
+        authorize(store, computer, access, proposal, effect, current, REJECTED).await?;
     // Cancellation or a missing/invalid reply drops the live reservation as
     // outcome unknown. Never auto-approve a repeat after losing the receipt.
-    let output = computer
-        .execute_work(bot, revision, &work)
-        .await
-        .ok_or(FAILED)?;
-    verify().await?;
+    let output = session.execute_work(&work).await.ok_or(FAILED)?;
+    if computer.probe(bot).await != Ok(revision) {
+        return Err(UNAVAILABLE);
+    }
+    if !session.approval_is_current().await {
+        return Err(REJECTED);
+    }
     if let Some(reservation) = reservation {
         reservation
             .settle(Settlement::Completed)

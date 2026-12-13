@@ -52,6 +52,10 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
             os.environ['METHEUS_BOT_SCREEN_IDLE_SECONDS'] = str(idle_seconds)
         if limit:
             os.environ['METHEUS_BOT_SCREEN_LIMIT'] = str(limit)
+        # The embedded server runs on a new loop per test. Close its one
+        # shared Chromium process before that loop goes away.
+        self.enterContext(patch.object(screens, 'CHROMIUM', screens.Chromium()))
+        self.addAsyncCleanup(screens.CHROMIUM.shutdown)
         server = asyncio.create_task(screens.serve(listener, clock=self.clock))
 
         async def shutdown():
@@ -492,6 +496,33 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         self.clock.advance(1)
         await self.wait_screen(bot, 'idle')
 
+    async def test_renderer_crash_allows_fresh_control_without_restarting_shared_chromium(self):
+        await self.start(limit=2)
+        a, b = identifier(), identifier()
+        ra, rb = await self.open(a), await self.open(b)
+        for bot, revision in ((a, ra), (b, rb)):
+            opened = await self.request(bot, 'browser', revision, url='about:blank')
+            self.assertEqual(opened.get('browser'), 'active')
+        other = (await self.request(b, 'web_pages', rb))['web']
+        page = next(p for p in screens.CHROMIUM.targets.values() if p.view.bot == a)
+        with contextlib.suppress(OSError):
+            await page.call('Page.crash')
+        self.assertEqual((await self.request(a))['browser'], 'lost')
+        failed = identifier()
+        self.assertNotEqual((await self.request(a, 'stop', ra, next_revision=failed))['status'], 'stopped')
+        self.assertEqual((await self.request(a))['status'], 'paused')
+        self.assertEqual((await self.request(b, 'web_pages', rb))['web'], other)
+        grant = identifier()
+        stopped = await self.request(a, 'stop', failed, next_revision=grant)
+        self.assertEqual(stopped['status'], 'stopped', stopped)
+        self.assertTrue(all(stopped[key] for key in ('input_idle', 'target_verified', 'observation_idle', 'cleanup_complete')))
+        self.assertEqual((await self.request(a, 'input', ra, text='stale'))['status'], 'temporarily_unavailable')
+        fresh = identifier()
+        resumed = await self.request(a, 'resume', grant, next_revision=fresh)
+        self.assertEqual(resumed['status'], 'available')
+        self.assertEqual((await self.request(a, 'browser', fresh, url='about:blank'))['browser'], 'active')
+        self.assertEqual((await self.request(b, 'web_pages', rb))['web'], other)
+
     async def test_browser_start_does_not_hold_keys_or_outlive_its_grant(self):
         await self.start()
         bot, controlled, resumed = identifier(), identifier(), identifier()
@@ -592,6 +623,38 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         self.assertEqual((await self.request(c, 'input', controlled, text='d'))['status'], 'delivered')
         await self.request(c, 'resume', controlled, next_revision=identifier())
 
+    async def test_last_browser_operation_admits_an_existing_waiter(self):
+        await self.start(limit=1)
+        a, b, lease = identifier(), identifier(), identifier()
+        revision = await self.open(a)
+        await self.request(a, 'retain', revision, kind='viewer', lease=lease)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def site(reader, writer):
+            request = await reader.readuntil(b'\r\n\r\n')
+            if request.startswith(b'GET /slow '):
+                entered.set()
+                await release.wait()
+            writer.write(b'HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<title>Ready</title>')
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(site, '127.0.0.1', 0)
+        self.addCleanup(server.close)
+        url = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+        slow = asyncio.create_task(self.request(a, 'web_open', revision, url=url + '/slow'))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            self.assertEqual((await self.request(b, 'open', (await self.request(b))['revision']))['screen'], 'queued')
+            self.assertIn('web', await self.request(a, 'web_open', revision, url=url + '/fast'))
+            await self.request(a, 'release', revision, lease=lease)
+            self.assertEqual((await self.request(b))['screen'], 'queued')
+        finally:
+            release.set()
+        self.assertIn('web', await slow)
+        await self.wait_screen(b, 'active')
+        self.assertEqual((await self.request(a))['screen'], 'idle')
+
     async def test_stop_invalidates_pending_open_and_keeps_other_bots_running(self):
         await self.start(limit=1)
         a, b, c = identifier(), identifier(), identifier()
@@ -627,6 +690,14 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         for result, owner in zip(results, (first, second)):
             self.assertEqual(result.get('request'), owner['request'])
         self.assertNotIn('request', await self.request(b))
+        self.assertNotIn('request', await self.request(b, device=identifier()))
+        for owner in (first, second):
+            recovered = await self.request(b, device=owner['device'])
+            self.assertEqual(recovered.get('request'), owner['request'])
+            self.assertEqual(recovered.get('device'), owner['device'])
+            self.assertEqual(recovered['revision'], rb)
+            duplicate = await self.request(b, 'open', rb, device=owner['device'], request=identifier())
+            self.assertEqual(duplicate.get('request'), owner['request'])
         wrong = dict(first, device=second['device'])
         self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **wrong))
         self.assertNotIn('cancelled', await self.request(b, 'cancel_open', identifier(), **first))
@@ -644,6 +715,7 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         await self.request(a, 'release', ra, lease=lease)
         await self.wait_screen(b, 'active')
         self.assertNotIn('cancelled', await self.request(b, 'cancel_open', rb, **new))
+        self.assertNotIn('request', await self.request(b, device=new['device']))
         self.assertEqual((await self.request(b))['screen'], 'active')
 
     async def test_simultaneous_release_only_reclaims_one_screen_per_waiter(self):

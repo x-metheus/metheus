@@ -260,7 +260,9 @@ class Chromium:
                         tab.view.send(tab.target, 'info', url=tab.url)
                 elif message['method'] == 'Target.targetCrashed':
                     if crashed := self.targets.get(params['targetId']):
-                        crashed.view.fail()
+                        crashed.view.crashed.add(crashed)
+                        crashed.view.blocked = True
+                        crashed.view.send(crashed.target, 'crashed')
                 elif message['method'] == 'Target.targetDestroyed':
                     if closed := self.targets.get(params['targetId']):
                         closed.destroyed.set_result(None)
@@ -316,7 +318,7 @@ class Page:
         self.view.chrome.targets.pop(self.target, None)
         self.view.pages.pop(self.target, None)
         self.view.chrome.sessions.pop(self.session, None)
-        if not self.view.lost:
+        if not self.view.disconnected:
             self.view.send(self.target, 'close')
         self.session = None
 
@@ -438,12 +440,17 @@ class BrowserView:
         self.modal_inputs = {}
         self.releasing_button = None
         self.writer = None
-        self.lost = False
+        self.disconnected = False
+        self.crashed = set()
         self.unavailable = False
         self.blocked = False
         self.barrier = None
         self.presented = asyncio.Event()
         self.uncertain = False
+
+    @property
+    def lost(self):
+        return self.disconnected or bool(self.crashed)
 
     @property
     def status(self):
@@ -454,9 +461,9 @@ class BrowserView:
         return 'active' if self.pages else 'idle'
 
     def fail(self):
-        if not self.lost:
+        if not self.disconnected:
             self.send(None, 'lost')
-            self.lost = True
+            self.disconnected = True
             self.blocked = True
 
     def task(self, work):
@@ -535,13 +542,31 @@ class BrowserView:
                             self.uncertain = True
                         self.send(page.target, 'error')
         finally:
-            self.lost = True
+            self.disconnected = True
+
+    async def retire_crashed_pages(self):
+        # A renderer is not the shared browser process. Prove destruction of
+        # each affected target on the original transport before a fresh grant.
+        async with asyncio.timeout(1.5):
+            for page in tuple(self.crashed):
+                if not page.destroyed.done():
+                    await self.chrome.call('Target.closeTarget', targetId=page.target)
+                    await asyncio.shield(page.destroyed)
+                if (self.disconnected or self.chrome.process is not self.browser_process
+                        or not self.chrome.writer or self.receiver.done() or self.uncertain):
+                    raise OSError('Browser cleanup unconfirmed')
+                self.crashed.remove(page)
+        # Closing the last tab can change focus. Require another explicit stop
+        # with the normal native input, page, and foreground checks.
+        raise OSError('Browser page lost')
 
     async def drain(self, revision, *, release=False, retry=False, reenter=False):
         # The GTK/X event loop and the ordered DevTools calls must both pass
         # this barrier. Dropping a socket or a timeout cannot establish that.
         if not self.writer:
             return
+        if self.crashed and not self.disconnected and release:
+            await self.retire_crashed_pages()
         lost = self.lost
         if lost:
             # A retry can verify the disabled loss notice once the old browser
