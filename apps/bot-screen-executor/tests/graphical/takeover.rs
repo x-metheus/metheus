@@ -95,9 +95,7 @@ fn client(executor: &Executor, previous: &[i32]) -> (RustConnection, u32) {
 pub(super) fn stop(executor: &mut Executor, bot: Uuid, revision: Uuid) -> Uuid {
     let next_revision = Uuid::new_v4();
     assert!(
-        matches!(executor.call(bot, Operation::Stop {revision, next_revision}), State::Stopped {
-        revision: ack, input_idle: true, observation_idle: true, cleanup_complete: true, target_verified: true,
-    } if ack == next_revision)
+        matches!(executor.call(bot, Operation::Stop {revision, next_revision}), State::Stopped(ack) if ack.confirms(next_revision))
     );
     next_revision
 }
@@ -326,7 +324,7 @@ fn a_pending_stop_fences_later_requests_while_an_active_observation_drains() {
         State::Interrupted { .. }
     ));
     assert!(
-        matches!(executor.receive(&transition),State::Stopped{revision,..} if revision==next_revision)
+        matches!(executor.receive(&transition),State::Stopped(stop) if stop.confirms(next_revision))
     );
 }
 
@@ -579,10 +577,7 @@ fn only_the_stopped_revision_can_observe_until_explicit_handback() {
         },
     );
     assert!(matches!(executor.receive(&retain), State::Released { .. }));
-    assert!(matches!(
-        executor.receive(&transition),
-        State::Stopped { .. }
-    ));
+    assert!(matches!(executor.receive(&transition), State::Stopped(_)));
     for op in [
         Operation::Stop {
             revision,

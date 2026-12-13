@@ -37,10 +37,26 @@ enum Dispatch {
     Drop(Uuid),
 }
 
+/// Optional settings forwarded to the executor, which owns parsing and defaults.
+#[derive(Default)]
+pub struct ExecutorSettings {
+    pub idle_seconds: Option<std::ffi::OsString>,
+    pub screen_limit: Option<std::ffi::OsString>,
+}
+
 impl Executor {
     /// Start inside the daemon runtime. A configured but missing executable is
     /// still a configured capability, and must report temporarily unavailable.
     pub fn start(binary: &Path, home: &Path, workspace: &Path) -> Self {
+        Self::start_with_settings(binary, home, workspace, ExecutorSettings::default())
+    }
+
+    pub fn start_with_settings(
+        binary: &Path,
+        home: &Path,
+        workspace: &Path,
+        settings: ExecutorSettings,
+    ) -> Self {
         let (send, receive) = mpsc::channel(CAPACITY);
         let (stop, mut stopped) = watch::channel(());
         let client = Client {
@@ -60,12 +76,16 @@ impl Executor {
             "TMPDIR",
             "LANG",
             "LC_ALL",
-            "METHEUS_BOT_SCREEN_IDLE_SECONDS",
-            "METHEUS_BOT_SCREEN_LIMIT",
         ] {
             if let Some(value) = env::var_os(key) {
                 command.env(key, value);
             }
+        }
+        if let Some(limit) = settings.screen_limit {
+            command.env("METHEUS_BOT_SCREEN_LIMIT", limit);
+        }
+        if let Some(seconds) = settings.idle_seconds {
+            command.env("METHEUS_BOT_SCREEN_IDLE_SECONDS", seconds);
         }
         command
             .env("METHEUS_DAEMON_HOME", home)
@@ -93,7 +113,7 @@ impl Executor {
 
     pub async fn shutdown(mut self) {
         self.client.stop.send_replace(());
-        if let Some(task) = self.task.take() {
+        if let Some(task) = &mut self.task {
             let _ = task.await;
         }
     }
@@ -102,6 +122,11 @@ impl Executor {
 impl Drop for Executor {
     fn drop(&mut self) {
         self.client.stop.send_replace(());
+        // A cancelled drain has exhausted its budget. Dropping the supervisor
+        // future also drops its kill-on-drop child instead of detaching it.
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 

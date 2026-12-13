@@ -507,13 +507,7 @@ impl BotComputer {
             next_revision: next,
         };
         match self.exchange(bot, request).await {
-            Some(State::Stopped {
-                revision,
-                input_idle: true,
-                observation_idle: true,
-                cleanup_complete: true,
-                target_verified: true,
-            }) if revision == next => Ok(next),
+            Some(State::Stopped(stop)) if stop.confirms(next) => Ok(next),
             Some(State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),
             }) => Err(Failure::ScreenLost),

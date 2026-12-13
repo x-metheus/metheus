@@ -211,6 +211,7 @@ impl Browser {
             json!({"enabled":true}),
         )?;
         let stamp = read::cookie_stamp(&mut self.cdp, session, &[url])?;
+        self.cdp.dispatched = true;
         let navigation = self
             .cdp
             .call(session, "Page.navigate", json!({"url":url}))?;
@@ -293,7 +294,13 @@ impl Session {
             }
             if browser.cdp.dialog {
                 Ok(Output::Result {
-                    effect: Effect::Human,
+                    // A dialog may be a consequence of an already completed
+                    // submission. Only pre-dispatch challenges are rejections.
+                    effect: if browser.cdp.dispatched {
+                        Effect::Uncertain
+                    } else {
+                        Effect::Human
+                    },
                 })
             } else {
                 output

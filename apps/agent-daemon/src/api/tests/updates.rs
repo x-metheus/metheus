@@ -295,6 +295,23 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
     );
     assert_response(status().send().await.unwrap(), StatusCode::OK, READY).await;
 
+    let remote = fixture
+        .client
+        .get(format!("{}/update", fixture.remote))
+        .bearer_auth(device["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        remote,
+        json!({"version":"1.0.0", "state":{"kind":"unavailable", "reason":"self_update_disabled"}})
+    );
+
     let cache = fixture.home.cache_dir().unwrap().join("daemon-update");
     let path = cache.join("2.0.0");
     assert_eq!(fs::read(path.join("archive.tar.gz")).unwrap(), ARCHIVE_V2);

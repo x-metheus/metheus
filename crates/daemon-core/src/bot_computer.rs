@@ -7,7 +7,7 @@ mod control;
 mod executor;
 mod viewer;
 pub use control::{Action, ControlError, ControlFeed, ScreenControl};
-pub use executor::Executor;
+pub use executor::{Executor, ExecutorSettings};
 pub use metheus_bot_screen_protocol::ScreenState;
 
 use crate::{

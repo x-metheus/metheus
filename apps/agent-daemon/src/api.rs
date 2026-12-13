@@ -201,7 +201,7 @@ impl Api {
         computer::routes(&mut routes);
         diagnostics::routes(&mut routes, self.diagnostics.clone());
         pairing::routes(&mut routes);
-        update::routes(&mut routes, self.updates.clone());
+        update::routes(&mut routes, audience, self.updates.clone());
         if let Some(managed) = managed {
             shutdown::routes(&mut routes, managed);
         }

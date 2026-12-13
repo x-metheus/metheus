@@ -81,7 +81,7 @@ The directory on the **Agent Daemon** host that serves as the shared root for fi
 
 **Bot Computer**
 
-An optional work environment provided by the **Agent Daemon** where **Bots** share installed software, user settings, files, and browser and command-line sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.
+An optional work environment provided by the **Agent Daemon** where **Bots** share installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own browser profile and browser sign-ins. These profiles separate browsing sessions but provide no security boundary against shell commands running as the same OS user. The user enters through a **Bot Screen**, even when the **Bot** is idle.
 
 **Bot Screen**
 

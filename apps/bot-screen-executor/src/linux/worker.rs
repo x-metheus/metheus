@@ -144,7 +144,19 @@ impl Session {
             return self.unavailable();
         }
         match &request.operation {
-            Operation::Open { .. } if self.control != Control::Running => self.paused(),
+            Operation::Open { .. } if self.control != Control::Running => {
+                // A recovered desktop needs a visible browser, but still requires
+                // a fresh Stop before it accepts input. Never reopen a closed
+                // window on an existing desktop under human control.
+                if start && super::browser::Browser::configured() {
+                    self.start_browser(request.bot);
+                    if self.browser.is_none() {
+                        self.desktop = Desktop::Lost;
+                        return self.unavailable();
+                    }
+                }
+                self.paused()
+            }
             Operation::Open { .. } => {
                 self.start_browser(request.bot);
                 self.last_used = Instant::now();

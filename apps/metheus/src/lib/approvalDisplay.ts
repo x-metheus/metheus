@@ -47,6 +47,18 @@ function browserOperation(locale: Locale, tool: string, operation: string): stri
 export function approvalOperation(locale: Locale, { display, operation, target, tool }: BotApproval): string {
   if (display) {
     switch (display.kind) {
+      case "attach":
+        return translate(locale, "conversation.approval.legacyAttach", { path: JSON.stringify(display.path) });
+      case "read": case "edit":
+        return translate(locale, `conversation.approval.${display.kind}`, { path: JSON.stringify(display.path) });
+      case "write":
+        return translate(locale, "conversation.approval.write", { path: JSON.stringify(display.path), bytes: display.bytes.toLocaleString(locale) });
+      case "shell": case "install":
+        return translate(locale, `conversation.approval.${display.kind}`, { cwd: JSON.stringify(display.cwd), command: JSON.stringify(display.command) });
+      case "serve": case "wsgi":
+        return translate(locale, `conversation.approval.${display.kind}`, { cwd: JSON.stringify(display.cwd), port: String(display.port), command: display.command });
+      case "unserve":
+        return translate(locale, "conversation.approval.unserve", { port: String(display.port), command: display.command });
       case "workspace_attach":
         return translate(locale, "conversation.approval.attach", { paths: JSON.stringify(display.paths) });
       case "transfer": return operation;
@@ -60,6 +72,9 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
     }
     switch (operation) {
       case "list_window_titles": return translate(locale, "conversation.approval.windows");
+      case "inspect_controls": return translate(locale, "conversation.approval.controls");
+      case "click_button": return translate(locale, "conversation.approval.click");
+      case "append_text": return translate(locale, "conversation.approval.append");
       case "capture_screen": return translate(locale, "conversation.approval.capture");
     }
   }

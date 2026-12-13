@@ -10,11 +10,23 @@ const URL: &str = "https://supplier.test/report";
 
 #[tokio::test]
 async fn a_lost_submission_cannot_be_repeated_by_refreshing_page_and_element_handles() {
+    guarded_submission(None).await;
+}
+
+#[tokio::test]
+async fn a_dialog_after_dispatch_keeps_the_submission_guard_until_reconciliation() {
+    guarded_submission(Some(json!({"effect":"uncertain"}))).await;
+}
+
+async fn guarded_submission(output: Option<Value>) {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("executor.sock");
     let mut provider = Provider::start().await;
     let executor = Executor::start(&socket);
     executor.reply.lock().unwrap()["browser_actions"] = json!(true);
+    if let Some(output) = output {
+        executor.reply.lock().unwrap()["web"] = output;
+    }
     let daemon = start(
         &directory
             .path()

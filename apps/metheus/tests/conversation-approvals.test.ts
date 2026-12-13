@@ -5,10 +5,31 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPrompt, ConversationApproval } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
+import { approvalOperation } from "../src/lib/approvalDisplay.ts";
 import outcomeUnknown from "../src/lib/i18n/outcomeUnknown.json";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
+
+test("historical Bot Computer operations retain localized details in every catalog", () => {
+  const approval = {
+    id: "historical", bot: "bot", botName: "Editor", target: "bot_computer", tool: "bot_computer_write",
+    operation: "Write report.txt", status: "allowed", reason: "Approved",
+  } as const;
+  const labels = new Set<string>();
+  for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
+    const label = approvalOperation(locale, { ...approval, display: { kind: "write", path: "report.txt", bytes: 42 } });
+    expect(label).toContain("report.txt");
+    expect(label).toContain("42");
+    labels.add(label);
+    const attach = approvalOperation(locale, { ...approval, display: { kind: "attach", path: "old.csv" } });
+    expect(attach).toContain("old.csv");
+    for (const operation of ["inspect_controls", "click_button", "append_text"]) {
+      expect(approvalOperation(locale, { ...approval, tool: "bot_computer_controls", operation })).not.toBe(operation);
+    }
+  }
+  expect(labels.size).toBe(4);
+});
 
 test("an older pending approval stays visible without being cached and reflects another client's decision", async () => {
   const feed = createConversationFeed();
@@ -150,10 +171,10 @@ test.each([
 test.each([
   ["windows", "list_window_titles", "List window titles"],
   ["screenshot", "capture_screen", "Capture the screen"],
-  ["controls", "inspect_controls", "inspect_controls"],
-  ["click", "click_button", "click_button"],
-  ["type_text", "append_text", "append_text"],
-])("Bot Screen approvals localize supported operations and preserve historical text for %s", (kind, operation, expected) => {
+  ["controls", "inspect_controls", "Inspect application controls"],
+  ["click", "click_button", "Click a button"],
+  ["type_text", "append_text", "Append text"],
+])("Bot Screen approvals localize current and historical operations for %s", (kind, operation, expected) => {
   const html = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
     preferredLanguages: ["en"], children: createElement(ConversationApproval, {
       approval: { id: "screen", bot: "bot", botName: "Demo", tool: `bot_computer_${kind}`,
