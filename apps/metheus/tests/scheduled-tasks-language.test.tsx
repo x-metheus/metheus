@@ -143,6 +143,7 @@ test("watching shows changing read-only frames, scales, reconnects and closes wi
       await send("/9j/QQ==");
       expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/QQ==");
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Read-only");
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Taking control pauses all computer work by this Bot.");
       await click("Actual size");
       await send("/9j/Qg==");
       expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qg==");
@@ -595,7 +596,7 @@ test.each(["switch", "lost"])("a queued open is recoverable after a %s response 
   const reply = Promise.withResolvers<Response>();
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json(idle))
-    .mockImplementationOnce(() => reply.promise);
+    .mockReturnValueOnce(reply.promise);
   if (outcome === "switch") fetcher.mockResolvedValueOnce(Response.json(idle));
   fetcher.mockResolvedValueOnce(Response.json(queued))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
