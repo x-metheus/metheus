@@ -214,7 +214,16 @@ fn serve(
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
     let executor = screen_executor.as_deref().map(|path| {
         let _runtime = runtime.enter();
-        metheus_daemon_core::bot_computer::Executor::start(path, home.path(), &instance.workspace)
+        use metheus_daemon_core::bot_computer::{Executor, ExecutorSettings};
+        Executor::start_with_settings(
+            path,
+            home.path(),
+            &instance.workspace,
+            ExecutorSettings {
+                idle_seconds: std::env::var_os("METHEUS_BOT_SCREEN_IDLE_SECONDS"),
+                screen_limit: std::env::var_os("METHEUS_BOT_SCREEN_LIMIT"),
+            },
+        )
     });
     let computer = metheus_daemon_core::bot_computer::BotComputer::new(
         executor.as_ref(),
@@ -347,17 +356,24 @@ fn serve(
         },
         async move {
             drop(close_http);
-            let _ = http.await;
-            if let Some(remote) = remote {
-                let _ = remote.await;
-            }
+            // HTTP and the screen executor share the original shutdown deadline.
+            tokio::join!(
+                async {
+                    let _ = http.await;
+                    if let Some(remote) = remote {
+                        let _ = remote.await;
+                    }
+                },
+                async {
+                    if let Some(executor) = executor {
+                        executor.shutdown().await;
+                    }
+                }
+            );
         },
     ));
     println!("LISTENING http://{address}");
     let exit = (agent.run)();
-    if let Some(executor) = executor {
-        runtime.block_on(executor.shutdown());
-    }
     drain.abort();
     http_abort.abort();
     subscriptions.abort();

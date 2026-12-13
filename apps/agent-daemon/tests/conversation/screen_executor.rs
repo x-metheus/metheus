@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 // Python is already required by the repository checks on each supported runner.
-fn mock(path: &Path, script: &str) {
+pub(super) fn mock(path: &Path, script: &str) {
     fs::write(path.with_extension("py"), script).unwrap();
     #[cfg(unix)]
     {
@@ -59,6 +59,8 @@ if os.name == 'posix':
     assert socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM).getsockname() in ('', b'')
     assert os.fstat(0).st_ino == os.fstat(1).st_ino
 assert 'OPENAI_API_KEY' not in os.environ
+assert os.environ['METHEUS_BOT_SCREEN_LIMIT'] == '7'
+assert os.environ['METHEUS_BOT_SCREEN_IDLE_SECONDS'] == '123'
 for line in sys.stdin.buffer:
     request = json.loads(line)
     assert request.pop('operation') == {'op': 'probe'}
@@ -73,6 +75,8 @@ pathlib.Path(__file__).with_suffix('.closed').touch()
     let mut command = Daemon::command(&db, &provider);
     command
         .env("METHEUS_BOT_SCREEN_EXECUTOR", &binary)
+        .env("METHEUS_BOT_SCREEN_LIMIT", "7")
+        .env("METHEUS_BOT_SCREEN_IDLE_SECONDS", "123")
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
         .env(
             metheus_daemon_instance::MANAGED_SHUTDOWN_TOKEN_ENV,
