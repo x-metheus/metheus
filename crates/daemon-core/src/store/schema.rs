@@ -133,6 +133,34 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "CREATE TABLE bot_computer_pauses (
+                bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE
+            ) STRICT;",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v15_computer_help.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "ALTER TABLE bot_computer_pauses ADD COLUMN handed_back INTEGER NOT NULL
+                 DEFAULT 0 CHECK (handed_back IN (0, 1))",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]
@@ -140,6 +168,9 @@ pub enum OpenError {
     SchemaTooNew {
         found_version: i32,
         supported_version: i32,
+    },
+    PrivateComputerSchema {
+        found_version: i32,
     },
     SchemaUnversioned {
         application_id: i32,
@@ -161,6 +192,7 @@ impl OpenError {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::SchemaTooNew { .. } => "database_schema_too_new",
+            Self::PrivateComputerSchema { .. } => "database_private_computer_schema",
             Self::SchemaUnversioned { .. } => "database_schema_unversioned",
             Self::BackupFailed(_) => "database_backup_failed",
             Self::BackupPermissionsFailed(_) => "daemon_directory_permissions_failed",
@@ -179,6 +211,10 @@ impl fmt::Display for OpenError {
             } => write!(
                 f,
                 "database schema version {found_version} exceeds supported version {supported_version}"
+            ),
+            Self::PrivateComputerSchema { found_version } => write!(
+                f,
+                "unsupported private Bot Computer schema {found_version}. Use a separate daemon home or restore a compatible backup"
             ),
             Self::SchemaUnversioned {
                 application_id,
@@ -285,6 +321,24 @@ fn initialize_with_key(
                 found_version,
             });
         }
+    }
+
+    // Private Bot Computer builds used the same versions as the card migrations.
+    // Reject them before WAL cleanup, backups or any migration can change the home.
+    if (10..=12).contains(&found_version)
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'bot_computer_pauses')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        // Even a read-only inspection on this writable connection would otherwise
+        // checkpoint a crash-left WAL when SQLite closes the last connection.
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
+        return Err(OpenError::PrivateComputerSchema { found_version });
     }
 
     if found_version >= VAULT_ENCRYPTION_VERSION {

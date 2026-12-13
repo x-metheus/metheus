@@ -14,6 +14,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemControls, problemFromError, renderProblem } from "../lib/problems.ts";
+import { BotScreen } from "./BotScreen.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function ScheduledTasks({ scope, botId, close }: {
@@ -48,13 +49,15 @@ export function ScheduledTasks({ scope, botId, close }: {
   const { plans, failures } = tasks.data ?? {};
   const error = tasks.error ?? update.error ?? dismiss.error;
 
-  return <aside id="scheduled-tasks" aria-labelledby="scheduled-tasks-title"
+  return <aside id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
     <div className="flex items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
-      <h2 id="scheduled-tasks-title" className="text-sm font-semibold">{translate(locale, "scheduledTasks.title")}</h2>
-      <Button variant="ghost" size="icon-sm" aria-label={translate(locale, "scheduledTasks.close")} onClick={close}><XIcon /></Button>
+      <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
+      <Button variant="ghost" size="icon-sm" aria-label={translate(locale, "botScreen.close")} onClick={close}><XIcon /></Button>
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-3 sm:p-4">
+      <BotScreen key={JSON.stringify([scope.expectedOrigin, scope.connectionGeneration, botId])} scope={scope} botId={botId} />
+      <h2 id="scheduled-tasks-title" className="border-t pt-3 text-sm font-semibold">{translate(locale, "scheduledTasks.title")}</h2>
       {tasks.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner aria-hidden /> {translate(locale, "scheduledTasks.loading")}
       </p>}

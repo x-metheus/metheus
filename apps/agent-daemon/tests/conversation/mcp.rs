@@ -29,7 +29,7 @@ const REQUEST_OUT_OF_SCOPE: &str = r#"{"always_ask":"no_match","allow_without_as
 const SCHEMA: &str =
     r#"{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}"#;
 
-struct Mcp {
+pub(super) struct Mcp {
     endpoint: String,
     state: Arc<McpState>,
     server: JoinHandle<()>,
@@ -58,10 +58,11 @@ struct McpState {
     schema_padding: AtomicUsize,
     listed: tokio::sync::Notify,
     release: tokio::sync::Notify,
+    subscriptions: tokio::sync::Semaphore,
 }
 
 impl Mcp {
-    async fn start(name: &'static str) -> Self {
+    pub(super) async fn start(name: &'static str) -> Self {
         Self::with_pages(name, ToolPages::Single).await
     }
 
@@ -79,9 +80,10 @@ impl Mcp {
             schema_padding: 0.into(),
             listed: Default::default(),
             release: Default::default(),
+            subscriptions: tokio::sync::Semaphore::new(0),
         });
         let app = Router::new()
-            .route("/mcp", post(mcp_request))
+            .route("/mcp", post(mcp_request).get(resource_updates))
             .with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -106,7 +108,20 @@ impl Mcp {
         self.state.discoveries.load(Ordering::SeqCst)
     }
 
-    fn draft(&self) -> Value {
+    pub(super) async fn subscribed(&self) {
+        // Selection validates a temporary subscription before the real watcher starts.
+        timeout(DEADLINE, self.state.subscriptions.acquire_many(2))
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+    }
+
+    pub(super) fn update_inventory(&self) {
+        self.state.release.notify_waiters();
+    }
+
+    pub(super) fn draft(&self) -> Value {
         json!({"name":"Fixture inventory", "description":"Controlled MCP", "endpoint":self.endpoint,
             "account":"Warehouse A", "authentication":"bearer", "credential":CREDENTIAL})
     }
@@ -116,6 +131,19 @@ impl Drop for Mcp {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+async fn resource_updates(State(state): State<Arc<McpState>>) -> Response {
+    let updates = futures::stream::unfold(state, |state| async move {
+        state.release.notified().await;
+        let update = json!({"jsonrpc":"2.0", "method":"notifications/resources/updated", "params":{"uri":"inventory://warehouse/status"}});
+        Some((Ok::<_, io::Error>(format!("data: {update}\n\n")), state))
+    });
+    (
+        [("content-type", "text/event-stream")],
+        Body::from_stream(updates),
+    )
+        .into_response()
 }
 
 async fn mcp_request(
@@ -178,6 +206,11 @@ async fn mcp_request(
                 .into_response();
         }
         "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+        "resources/subscribe" => {
+            state.subscriptions.add_permits(1);
+            json!({})
+        }
+        "resources/unsubscribe" => json!({}),
         "resources/list" => json!({"resources":[{
             "uri":"inventory://warehouse/status", "name":"Warehouse status"
         }]}),
@@ -316,7 +349,7 @@ async fn settings(
     .unwrap()
 }
 
-async fn app(daemon: &Daemon, method: Method, tail: &str, body: Option<Value>) -> Value {
+pub(super) async fn app(daemon: &Daemon, method: Method, tail: &str, body: Option<Value>) -> Value {
     let response = settings(daemon, method, tail, body)
         .await
         .error_for_status()

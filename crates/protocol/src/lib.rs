@@ -12,7 +12,7 @@ pub mod diagnostics;
 pub mod target_device;
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Oldest desktop protocol version accepted by the Agent Daemon.
 pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 10;

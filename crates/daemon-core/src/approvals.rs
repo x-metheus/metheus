@@ -82,6 +82,10 @@ pub struct Event {
     pub target: Target,
     pub tool: String,
     pub operation: String,
+    /// Localizable details for current clients. Older clients still consume
+    /// the original operation and target strings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<ApprovalDisplay>,
     pub status: Status,
     pub reason: Reason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +94,61 @@ pub struct Event {
     pub credential_detail: Option<CredentialDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_unknown: Option<OutcomeUnknown>,
+}
+
+/// Only arguments already disclosed by the approval may appear here.
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApprovalDisplay {
+    Read {
+        path: String,
+    },
+    Attach {
+        path: String,
+    },
+    Write {
+        path: String,
+        bytes: u32,
+    },
+    Edit {
+        path: String,
+    },
+    Shell {
+        cwd: String,
+        command: String,
+    },
+    Install {
+        cwd: String,
+        command: String,
+    },
+    Serve {
+        cwd: String,
+        port: u16,
+        command: String,
+    },
+    Wsgi {
+        cwd: String,
+        port: u16,
+        command: String,
+    },
+    Unserve {
+        port: u16,
+        command: String,
+    },
+    Transfer {
+        sources: Vec<TransferLocation>,
+        destination: TransferLocation,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransferLocation {
+    Computer,
+    Workspace,
+    Device { name: String },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -209,6 +268,7 @@ pub struct Proposal {
     pub target: Target,
     pub tool: String,
     pub operation: String,
+    pub display: Option<ApprovalDisplay>,
     pub arguments: ReviewArguments,
 }
 
@@ -218,6 +278,14 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
+    BotComputerWindows,
+    BotComputerRead(crate::bot_computer::work::File),
+    BotComputerProject(Value),
+    BotComputerExplicit,
+    BotComputerControls,
+    BotComputerApplication(Value),
+    /// A Run may navigate or inspect only with a matching rule or confirmation.
+    ScheduledBrowser(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
@@ -246,6 +314,16 @@ impl Check {
     /// Current while the Bot that requested the operation still exists.
     pub fn bot_exists(bot: Uuid) -> Self {
         Self::database(move |db| Ok(crate::store::bot_exists(db, bot)?))
+    }
+
+    /// A computer grant is bound to the Run and the request authorizing its target.
+    pub fn bot_computer(bot: Uuid, scope: Option<crate::execution_scope::ExecutionScope>) -> Self {
+        match scope {
+            None => Self::bot_exists(bot),
+            Some(scope) => Self::database(move |db| {
+                crate::store::scheduled_tasks::computer_authorized(db, bot, scope)
+            }),
+        }
     }
 
     pub fn with_filesystem(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
@@ -303,6 +381,12 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     fn decision(self, proposal: &Proposal) -> ReviewDecision {
+        if matches!(proposal.arguments, ReviewArguments::BotComputerExplicit) {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                "Confirm this operation on the shared Bot Computer.",
+            ));
+        }
         if bypasses_review(self.settings, proposal) {
             return ReviewDecision::Automatic(activity_problems::problem(
                 Problem::ApprovalRunAll,
@@ -337,9 +421,14 @@ impl Review<'_> {
 }
 
 fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
-    let verified_read = matches!(&proposal.arguments, ReviewArguments::PublicWeb(_))
-        || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
-            && proposal.tool == WORKSPACE_READ);
+    let verified_read = matches!(
+        &proposal.arguments,
+        ReviewArguments::PublicWeb(_)
+            | ReviewArguments::BotComputerWindows
+            | ReviewArguments::BotComputerRead(_)
+            | ReviewArguments::BotComputerControls
+    ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
+        && proposal.tool == WORKSPACE_READ);
     match matches {
         Matches {
             always_ask: RuleMatch::Match,
@@ -425,6 +514,7 @@ pub async fn settle_review(
         target: proposal.target,
         tool: proposal.tool,
         operation: proposal.operation,
+        display: proposal.display,
         status,
         reason: reason.into(),
         resolution: None,
@@ -443,6 +533,58 @@ pub async fn settle_review(
     }
 }
 
+/// A read, Run All or a destination approval does not grant permission to move
+/// data. Ask once for this exact transfer, without sending its contents for review.
+pub async fn authorize_transfer(
+    store: &Store,
+    bot: Uuid,
+    target: String,
+    operation: String,
+    devices: Vec<Uuid>,
+    sources: Vec<TransferLocation>,
+    destination: TransferLocation,
+) -> Result<bool> {
+    let (revision, _, bot_name, _, _) = store.approval_context(bot, None).await?;
+    let check = Check::database(move |db| {
+        if !crate::store::bot_exists(db, bot)? {
+            return Ok(false);
+        }
+        for device in &devices {
+            let paired: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                [device.as_bytes()],
+                |row| row.get(0),
+            )?;
+            if !paired {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    });
+    let event = Event {
+        id: Uuid::new_v4(),
+        bot,
+        bot_name,
+        target: target.into(),
+        tool: "transfer".into(),
+        operation,
+        display: Some(ApprovalDisplay::Transfer {
+            sources,
+            destination,
+        }),
+        status: Status::Pending,
+        reason: activity_problems::problem(
+            Problem::ApprovalRequestUnverified,
+            "Moving data between environments requires separate approval.",
+        )
+        .into(),
+        resolution: None,
+        credential_detail: None,
+        outcome_unknown: None,
+    };
+    ask(store, event, Some(revision), check).await
+}
+
 /// Ask the user to authorize a potentially duplicated effect without consulting Bot rules.
 pub async fn authorize_repeat(
     store: &Store,
@@ -457,6 +599,7 @@ pub async fn authorize_repeat(
         target: proposal.target,
         tool: proposal.tool,
         operation: proposal.operation,
+        display: proposal.display,
         status: Status::Pending,
         reason: activity_problems::problem(
             Problem::ApprovalOutcomeUnknown,
@@ -558,6 +701,7 @@ mod tests {
             target: Target::daemon_host(Uuid::new_v4()),
             tool: "write".into(),
             operation: "report.txt".into(),
+            display: None,
             arguments: ReviewArguments::DaemonHost(json!({"content":"private review text"})),
         };
         let matches = Matches {

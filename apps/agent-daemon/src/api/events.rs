@@ -400,6 +400,7 @@ mod tests {
                         status: Status::Pending,
                         reason: ApprovalReason::Legacy("Requires approval".to_owned()),
                         resolution: None,
+                        display: None,
                         credential_detail: None,
                         outcome_unknown: None,
                     },

@@ -15,6 +15,160 @@ use super::{
 };
 
 #[test]
+fn private_computer_schemas_are_refused_before_backup_or_migration() {
+    // The private builds appended only pause, help and handback to schema 9.
+    let private = [&MIGRATIONS[..9], &MIGRATIONS[13..16]].concat();
+    for (version, wal) in [(10, false), (11, false), (12, false), (12, true)] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("daemon.db");
+        let mut db = Connection::open(&path).unwrap();
+        if wal {
+            db.pragma_update(None, "journal_mode", "WAL").unwrap();
+            db.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+        }
+        initialize(&mut db, None, &private[..version]).unwrap();
+        db.execute_batch(
+            "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
+             INSERT INTO bot_computer_pauses (bot_id) VALUES (zeroblob(16));",
+        )
+        .unwrap();
+        drop(db);
+        let before = fs::read(&path).unwrap();
+        let wal_path = directory.path().join("daemon.db-wal");
+        let before_wal = wal.then(|| fs::read(&wal_path).unwrap());
+        let error = open(&path).unwrap_err();
+        assert_eq!(error.code(), "database_private_computer_schema");
+        assert!(
+            fs::read(&path).unwrap() == before,
+            "database changed at v{version}"
+        );
+        assert!(
+            fs::read(&wal_path).ok() == before_wal,
+            "WAL changed at v{version}"
+        );
+        assert!(!directory.path().join("backups").exists());
+    }
+}
+
+#[tokio::test]
+async fn v13_pending_card_and_new_computer_help_share_the_timeline() -> anyhow::Result<()> {
+    use crate::store::Store;
+    use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.db");
+    let mut db = Connection::open(&path)?;
+    initialize(&mut db, None, &MIGRATIONS[..13])?;
+    let bot = Uuid::nil();
+    let id = Uuid::new_v4();
+    let cards = json!([{
+        "kind": "bot_card", "id": id, "summary": "Approve draft",
+        "responses": [{"componentId": "root", "groupId": "confirm", "blocking": true, "lifetime": "single_use"}],
+        "catalogVersion": crate::cards::catalog_version(), "revision": 1, "messages": [
+            {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
+            {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
+                {"id": "root", "component": "Button", "child": "label", "action": {"event": {"name": "confirm"}}},
+                {"id": "label", "component": "Text", "text": "Confirm"}
+            ]}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": id, "path": "/", "value": {}}}
+        ]
+    }]);
+    db.execute_batch(
+        "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
+         INSERT INTO messages VALUES (1, zeroblob(16), 0, 'Review this');
+         INSERT INTO messages VALUES (2, zeroblob(16), 1, 'Ready');
+         INSERT INTO conversation_timeline (position, bot_id, kind, message_id, settled)
+         VALUES (4, zeroblob(16), 'message', 1, 1), (7, zeroblob(16), 'message', 2, 0);
+         INSERT INTO conversation_timeline (position, bot_id, kind, item_id, data, settled)
+         VALUES (12, zeroblob(16), 'approval', 'deleted', '{}', 1);
+         DELETE FROM conversation_timeline WHERE position = 12;",
+    )?;
+    db.execute(
+        "INSERT INTO message_cards VALUES (2, ?1)",
+        [cards.to_string()],
+    )?;
+    db.execute(
+        "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
+         VALUES (2, ?1, 'confirm', '', 1, 0)",
+        [id.as_bytes()],
+    )?;
+    drop(db);
+
+    let store = Store::open(&path)?;
+    store
+        .computer_help(
+            bot,
+            ComputerHelp {
+                id: Uuid::new_v4(),
+                reason: HelpReason::Verification,
+                status: HelpStatus::Pending,
+            },
+        )
+        .await?;
+    let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
+    let items = &snapshot["items"];
+    assert_eq!(items[0]["position"], "4");
+    assert_eq!(items[0]["message"]["text"], "Review this");
+    assert_eq!(items[1]["position"], "7");
+    assert_eq!(items[1]["message"]["cards"][0]["id"], json!(id));
+    assert_eq!(items[1]["cardStates"][0]["outcome"], "pending");
+    assert_eq!(items[1]["settled"], false);
+    assert_eq!(items[2]["position"], "13");
+    assert_eq!(items[2]["kind"], "computer_help");
+    assert_eq!(items[2]["help"]["status"], "pending");
+    drop(store);
+
+    let store = Store::open(&path)?;
+    let recovered = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
+    assert_eq!(recovered["items"][1], items[1]);
+    assert_eq!(recovered["items"][2]["help"]["status"], "stale");
+    assert_eq!(recovered["items"][2]["settled"], true);
+    drop(store);
+
+    let mut db = Connection::open(&path)?;
+    assert_eq!(pragma::<i32>(&db, "user_version"), 16);
+    let fresh = super::open_in_memory()?;
+    assert_eq!(schema(&db), schema(&fresh));
+    let before = fs::read(&path)?;
+    assert!(matches!(
+        initialize(&mut db, Some(&path), &MIGRATIONS[..13]),
+        Err(OpenError::SchemaTooNew {
+            found_version: 16,
+            supported_version: 13
+        })
+    ));
+    drop(db);
+    assert_eq!(fs::read(&path)?, before);
+    Ok(())
+}
+
+#[test]
+fn upgrading_v15_keeps_existing_takeovers_paused() {
+    let file = NamedTempFile::new().unwrap();
+    let mut db = Connection::open(file.path()).unwrap();
+    initialize(&mut db, Some(file.path()), &MIGRATIONS[..15]).unwrap();
+    db.execute_batch(
+        "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
+         INSERT INTO bot_computer_pauses VALUES (zeroblob(16));",
+    )
+    .unwrap();
+    drop(db);
+    let db = open(file.path()).unwrap();
+    let handed_back: bool = db
+        .query_row("SELECT handed_back FROM bot_computer_pauses", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(!handed_back);
+}
+
+#[test]
 fn a_v9_mcp_directory_upgrades_to_revision_aware_card_responses() {
     let mut db = Connection::open_in_memory().unwrap();
     initialize(&mut db, None, &MIGRATIONS[..9]).unwrap();

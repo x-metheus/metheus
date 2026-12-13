@@ -533,7 +533,11 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
     await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
 
     responses["/settings"] = new Response(null, { status: 503 });
-    await act(async () => { await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey });
+      // The cache updates before React subscribers receive the failed refresh.
+      await new Promise<void>(resolve => notifyManager.schedule(resolve));
+    });
     expect(client.getQueryState(daemonQueries.settings(scope).queryKey)?.status).toBe("error");
     expect(newBot.disabled).toBe(true);
     expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
@@ -831,7 +835,7 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
-    const toggle = await waitForSettingsElement(browser, 'button[aria-label="Scheduled Tasks"]');
+    const toggle = await waitForSettingsElement(browser, 'button[aria-label="Bot Screen and Scheduled Tasks"]');
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await act(async () => setTasksOpen(true));
     await waitForSettingsElement(browser, "#scheduled-tasks");

@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'apps/agent-daemon/**'
+      - 'deploy/agent-daemon/**'
       - 'apps/metheus/**'
       - 'crates/**'
       - 'tools/release/**'
@@ -71,13 +72,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.1
       - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
-      - run: cargo test --locked -p metheus-daemon-instance -p metheus-local-tools -p metheus-private-fs
+      # Limit concurrent PowerShell and daemon launches on hosted runners.
+      - run: cargo test --locked -p metheus-daemon-instance -p metheus-local-tools -p metheus-private-fs -- --test-threads=1
       - name: Exercise Vault storage and native key transfer on Windows
         env:
           METHEUS_TEST_NATIVE_VAULT: '1'
         run: |
           cargo test --locked -p metheus-daemon-core --no-default-features vault -- --include-ignored
-          cargo test --locked -p metheus-agent-daemon --no-default-features --bins --test conversation vault -- --include-ignored
+          cargo test --locked -p metheus-agent-daemon --no-default-features --bins --test conversation vault -- --include-ignored --test-threads=1 --show-output
   macos-native-vault:
     runs-on: macos-15
     steps:
@@ -106,3 +108,16 @@ jobs:
         working-directory: .
       - run: python3 tools/repo-invariants/check.py
         working-directory: .
+      - name: Verify browser input when a popup closes during a click
+        working-directory: .
+        run: python3 -B deploy/agent-daemon/test_browser_input.py -v
+      - name: Verify isolated Bot Computer service startup and cancellation
+        working-directory: .
+        run: |
+          docker run --rm --init --network none --user 12001:12001 --cap-drop ALL \
+            --security-opt no-new-privileges -w /tmp -e HOME=/tmp \
+            -v "$PWD/deploy/agent-daemon:/tests:ro" \
+            python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1 \
+            python3 -B /tests/test_lifecycle.py -v \
+              Sessions.test_project_cannot_reach_desktop_or_start_other_work_even_during_import \
+              Sessions.test_disconnect_during_wsgi_startup_cancels_the_pending_service

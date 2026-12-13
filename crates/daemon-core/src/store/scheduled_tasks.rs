@@ -3,6 +3,7 @@ mod autonomous_tests;
 #[cfg(test)]
 mod event_tests;
 pub mod events;
+mod pauses;
 mod pending;
 #[cfg(test)]
 mod precheck_tests;
@@ -18,12 +19,14 @@ use chrono_tz::Tz;
 use events::{Event, EventData, EventTrigger, Registration};
 use metheus_protocol::{NotificationDestination, Problem, ProblemBody};
 use recurrence::Recurrence;
-use run_inputs::{Attempt, TriggerInput};
+use run_inputs::{Attempt, Recheck, TriggerInput};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use uuid::Uuid;
 
+pub(crate) use pauses::Pauses;
 pub(crate) use pending::WebhookPendingFull;
 pub(super) use reporting::{FindingScope, findings_reply};
 pub use reporting::{INVALID_FINDINGS, Published, Report};
@@ -174,8 +177,14 @@ pub struct Run {
 pub struct Task {
     pub id: Uuid,
     pub name: String,
+    /// The model brief, including any untrusted trigger data.
     pub instructions: String,
+    /// Original plan text for destination selection, before composing the brief.
+    #[serde(default)]
+    pub saved_instructions: String,
     pub recurring: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    after_handback: bool,
     #[serde(default)]
     pub(crate) reporting_mode: ReportingMode,
     #[serde(default)]
@@ -197,6 +206,7 @@ impl Task {
             autonomous: self.autonomous,
             reporting_mode: self.reporting_mode,
             precheck_failure: false,
+            after_handback: self.after_handback,
         }
     }
 }
@@ -325,6 +335,20 @@ impl Plan {
         self.recurrence.is_some() || self.event.is_some()
     }
 
+    fn trigger_authorized(&self, db: &Connection) -> Result<bool> {
+        match self.event.as_ref().map(|event| &event.trigger) {
+            Some(EventTrigger::McpResource {
+                connection,
+                scope_revision,
+                uri,
+            }) => match scope_revision {
+                Some(scope) => super::mcp::resource_can_resume(db, *connection, *scope, uri),
+                None => Ok(false),
+            },
+            _ => Ok(true),
+        }
+    }
+
     pub(crate) fn registration(&self) -> Option<Registration> {
         let event = self.event.as_ref().filter(|_| self.enabled)?;
         Some(Registration {
@@ -340,7 +364,9 @@ impl Plan {
             id: self.id,
             name: self.name.clone(),
             instructions: self.instructions.clone(),
+            saved_instructions: self.instructions.clone(),
             recurring: self.is_ongoing(),
+            after_handback: false,
             reporting_mode: self.reporting_mode,
             permission_mode: self.permission_mode,
             request: self.request,
@@ -400,6 +426,22 @@ pub(super) fn run_is_active(db: &Connection, bot: Uuid, run: Uuid) -> rusqlite::
     )
 }
 
+pub(crate) fn computer_authorized(
+    db: &Connection,
+    bot: Uuid,
+    scope: ExecutionScope,
+) -> Result<bool> {
+    let Some(plan) = find(db, bot, scope.task)? else {
+        // A confirmed retry of a failed one-time Precheck can outlive its plan.
+        return Ok(prechecks::is_detached(db, bot, scope.run)?);
+    };
+    Ok(plan.enabled
+        && plan.active_run == Some(*scope.run.as_bytes())
+        && plan.request == scope.request
+        && plan.permission_mode == scope.mode
+        && plan.trigger_authorized(db)?)
+}
+
 fn record_interrupted_run(
     tx: &Transaction<'_>,
     bot: Uuid,
@@ -440,10 +482,14 @@ fn restart(
     tx: &Transaction<'_>,
     now: DateTime<Utc>,
     model: Option<ModelAdmissionSnapshot>,
+    handback: Option<Uuid>,
+    pauses: &Pauses,
 ) -> Result<Vec<Run>> {
-    let mut reruns = prechecks::recover_detached(tx, model.clone())?;
-    for plan in list(tx, None)? {
-        let due = plan.next_occurrence.is_some_and(|next| next <= now);
+    let eligible = |bot| handback.map_or_else(|| !pauses.holds(bot), |target| target == bot);
+    let mut reruns = prechecks::recover_detached(tx, model.clone(), eligible, handback.is_some())?;
+    let mut recheck_pending = HashSet::new();
+    for plan in list(tx, handback)? {
+        let due = handback.is_none() && plan.next_occurrence.is_some_and(|next| next <= now);
         if !plan.running && !due {
             continue;
         }
@@ -453,13 +499,30 @@ fn restart(
                 params![plan.id.as_bytes(), plan.next_after(now)?.timestamp_millis()],
             )?;
         }
+        // An accepted one-time Trigger is durable even if we restart between
+        // handback and dispatch. Unaccepted deadlines still expire offline.
+        if !plan.is_ongoing() && !plan.running && pending::exists(tx, plan.id)? {
+            continue;
+        }
+        if plan.running && !eligible(plan.bot) {
+            continue;
+        }
         if let Some(id) = plan.active_run.map(Uuid::from_bytes) {
+            // The one rerun may be spent, but the accepted batch behind it
+            // still crossed handback. Keep that fact until this transaction
+            // admits the batch, even after clearing the old active_run_input.
             if plan.enabled
-                && let Some(run) = rerun(tx, &plan, id, model.clone())?
+                && let Some(attempt) = run_inputs::load(tx, id)?
             {
-                reruns.push(run);
-                changed(tx, plan.bot)?;
-                continue;
+                if attempt.recheck == Some(Recheck::RunAndPending) {
+                    recheck_pending.insert(plan.id);
+                }
+                if let Some(run) = rerun(tx, &plan, id, attempt, model.clone(), handback.is_some())?
+                {
+                    reruns.push(run);
+                    changed(tx, plan.bot)?;
+                    continue;
+                }
             }
             record_interrupted_run(tx, plan.bot, id, plan.task(), now)?;
             prechecks::clear(tx, id)?;
@@ -479,6 +542,28 @@ fn restart(
             )?;
         }
         changed(tx, plan.bot)?;
+    }
+    // Explicit handback admits pending work in resume_scheduled instead.
+    if handback.is_none() {
+        let plans = tx
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM scheduled_tasks WHERE enabled = 1 AND running = 0
+                 AND EXISTS (SELECT 1 FROM scheduled_pending_triggers WHERE task_id = scheduled_tasks.id)"
+            ))?
+            .query_map([], read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for plan in plans {
+            let admission = pauses.admission(plan.bot);
+            let admission = if admission == Admission::Ready && recheck_pending.contains(&plan.id) {
+                Admission::Handback
+            } else {
+                admission
+            };
+            if let Some(run) = admit_pending(tx, &plan, model.clone(), admission)? {
+                changed(tx, plan.bot)?;
+                reruns.push(run);
+            }
+        }
     }
     Ok(reruns)
 }
@@ -512,20 +597,13 @@ impl Store {
         let runs = self
             .run(|db| {
                 let tx = db.connection.transaction()?;
-                let mut runs = restart(&tx, Utc::now(), db.settings.admission_snapshot())?;
-                let plans = tx
-                    .prepare(&format!(
-                        "SELECT {COLUMNS} FROM scheduled_tasks WHERE enabled = 1 AND running = 0
-                         AND EXISTS (SELECT 1 FROM scheduled_pending_triggers WHERE task_id = scheduled_tasks.id)"
-                    ))?
-                    .query_map([], read)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                for plan in plans {
-                    if let Some(run) = admit_pending(&tx, &plan, db.settings.admission_snapshot())? {
-                        changed(&tx, plan.bot)?;
-                        runs.push(run);
-                    }
-                }
+                let runs = restart(
+                    &tx,
+                    Utc::now(),
+                    db.settings.admission_snapshot(),
+                    None,
+                    &db.scheduled_pauses,
+                )?;
                 tx.commit()?;
                 Ok(runs)
             })
@@ -885,6 +963,7 @@ impl Store {
                     history,
                     db.settings.admission_snapshot(),
                     RunInput::Time(deadline),
+                    db.scheduled_pauses.admission(bot),
                 )?;
                 if next.is_some() || run.is_some() {
                     changed(&tx, bot)?;
@@ -947,6 +1026,7 @@ impl Store {
                     history,
                     db.settings.admission_snapshot(),
                     RunInput::Event(event),
+                    db.scheduled_pauses.admission(bot),
                 )?;
                 if run.is_some() {
                     changed(&tx, bot)?;
@@ -1005,7 +1085,13 @@ impl Store {
                 let finished = stop_action(&tx, bot, Some(run))?;
                 let release = plan
                     .map(|plan| {
-                        release_plan(&tx, plan, db.settings.admission_snapshot(), &shutdown)
+                        release_plan(
+                            &tx,
+                            plan,
+                            db.settings.admission_snapshot(),
+                            &shutdown,
+                            &db.scheduled_pauses,
+                        )
                     })
                     .transpose()?
                     .unwrap_or_default();
@@ -1073,7 +1159,13 @@ impl Store {
                 prechecks::clear(&tx, run)?;
                 let release = plan
                     .map(|plan| {
-                        release_plan(&tx, plan, db.settings.admission_snapshot(), &shutdown)
+                        release_plan(
+                            &tx,
+                            plan,
+                            db.settings.admission_snapshot(),
+                            &shutdown,
+                            &db.scheduled_pauses,
+                        )
                     })
                     .transpose()?
                     .unwrap_or_default();
@@ -1119,19 +1211,34 @@ enum RunInput {
     Pending(Vec<String>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Ready,
+    Held,
+    Handback,
+}
+
 fn admit_pending(
     tx: &Transaction<'_>,
     plan: &Plan,
     model: Option<ModelAdmissionSnapshot>,
+    admission: Admission,
 ) -> Result<Option<Run>> {
-    if !plan.enabled || plan.running {
+    if !plan.enabled || plan.running || admission == Admission::Held {
         return Ok(None);
     }
     let inputs = pending::take(tx, plan.id)?;
-    if inputs.is_empty() {
+    if inputs.is_empty() || (admission == Admission::Handback && !plan.trigger_authorized(tx)?) {
         return Ok(None);
     }
-    admit_run(tx, plan, History::Restore, model, RunInput::Pending(inputs))
+    admit_run(
+        tx,
+        plan,
+        History::Restore,
+        model,
+        RunInput::Pending(inputs),
+        admission,
+    )
 }
 
 fn admit_run(
@@ -1140,15 +1247,16 @@ fn admit_run(
     history: History,
     model: Option<ModelAdmissionSnapshot>,
     input: RunInput,
+    admission: Admission,
 ) -> Result<Option<Run>> {
-    if plan.running {
+    if plan.running || admission == Admission::Held {
         match input {
             RunInput::Event(Event {
                 data: EventData::Webhook { payload },
                 ..
             }) => pending::append_webhook(tx, plan.id, payload)?,
             RunInput::Event(event) => pending::replace(tx, plan.id, &event.data)?,
-            RunInput::Time(deadline) if plan.recurrence.is_some() => {
+            RunInput::Time(deadline) if !plan.running || plan.recurrence.is_some() => {
                 pending::replace_time(tx, plan.id, deadline)?;
             }
             RunInput::Time(_) | RunInput::Pending(_) => {}
@@ -1167,6 +1275,9 @@ fn admit_run(
                 TriggerInput::Event(data)
             }
         }
+        RunInput::Pending(_) if !plan.is_ongoing() => {
+            TriggerInput::Time(plan.next_occurrence.context("missing one-time deadline")?)
+        }
         RunInput::Pending(inputs)
             if plan
                 .event
@@ -1182,8 +1293,10 @@ fn admit_run(
     let attempt = Attempt {
         trigger: Some(trigger),
         rerun: false,
+        recheck: (admission == Admission::Handback).then_some(Recheck::Run),
     };
     let mut task = plan.task();
+    task.after_handback = attempt.recheck.is_some();
     task.instructions = attempt.brief(task.instructions, plan.precheck.is_some());
     activate_run(tx, plan.id, id, &attempt)?;
     let stage = if let Some(definition) = plan.precheck.clone() {
@@ -1237,16 +1350,20 @@ fn rerun(
     tx: &Transaction<'_>,
     plan: &Plan,
     interrupted: Uuid,
+    mut attempt: Attempt,
     model: Option<ModelAdmissionSnapshot>,
+    after_handback: bool,
 ) -> Result<Option<Run>> {
-    // Runs admitted by older versions lack a durable Trigger snapshot.
-    let Some(mut attempt) = run_inputs::load(tx, interrupted)?.filter(|attempt| !attempt.rerun)
-    else {
+    if attempt.rerun {
         return Ok(None);
     };
+    if (after_handback || attempt.recheck.is_some()) && !plan.trigger_authorized(tx)? {
+        return Ok(None);
+    }
     attempt.rerun = true;
     let precheck = prechecks::interrupted(tx, interrupted)?;
     let mut task = plan.task();
+    task.after_handback = after_handback || attempt.recheck.is_some();
     task.instructions = attempt.brief(task.instructions, precheck.is_some());
     let id = Uuid::new_v4();
     let bot = plan.bot;
@@ -1332,6 +1449,7 @@ fn release_plan(
     mut plan: Plan,
     model: Option<ModelAdmissionSnapshot>,
     shutdown: &Shutdown,
+    pauses: &Pauses,
 ) -> Result<Release> {
     if !plan.is_ongoing() {
         tx.execute(
@@ -1349,6 +1467,15 @@ fn release_plan(
         )?;
         return Ok(Release::default());
     }
+    let mut admission = pauses.admission(plan.bot);
+    if admission == Admission::Ready
+        && let Some(id) = plan.active_run.map(Uuid::from_bytes)
+        && pending::exists(tx, plan.id)?
+        && run_inputs::load(tx, id)?.and_then(|attempt| attempt.recheck)
+            == Some(Recheck::RunAndPending)
+    {
+        admission = Admission::Handback;
+    }
     // After a wake, work can settle before Rig processes an already-due alarm.
     let now = Utc::now();
     let next = if let Some(deadline) = plan.next_occurrence.filter(|&next| next <= now) {
@@ -1364,7 +1491,7 @@ fn release_plan(
     )?;
     plan.running = false;
     plan.active_run = None;
-    let run = admit_pending(tx, &plan, model)?;
+    let run = admit_pending(tx, &plan, model, admission)?;
     let change = next.map(|next| {
         plan.next_occurrence = Some(next);
         Change::Arm(Box::new(plan))

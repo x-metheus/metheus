@@ -44,6 +44,9 @@ export type AgentSettings = {
 	writable: boolean,
 };
 
+/**  Only arguments already disclosed by the approval may appear here. */
+export type ApprovalDisplay = { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
+
 export type ApprovalHostTarget = { kind: "daemon_host"; id: string };
 
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
@@ -74,6 +77,11 @@ export type BotApproval = {
 	target: ApprovalTarget,
 	tool: string,
 	operation: string,
+	/**
+	 *  Localizable details for current clients. Older clients still consume
+	 *  the original operation and target strings.
+	 */
+	display?: ApprovalDisplay,
 	status: ApprovalStatus,
 	reason: Reason,
 	resolution?: ProblemBody,
@@ -82,6 +90,12 @@ export type BotApproval = {
 };
 
 export type BotAuthored = { prompt: string; optionLabel: string } | QuestionContext[] | ActionContext;
+
+export type BotCapabilities = {
+	botComputer: BotComputerStatus,
+	screen?: ScreenState,
+	queue?: QueuedOpen,
+};
 
 /**  A catalog component with its catalog-specific properties at the same level. */
 export type BotCardComponent = {
@@ -95,12 +109,19 @@ export type BotCardComponent = {
  */
 export type BotCardMessages = SurfaceMessage[];
 
+export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "paused" | "available";
+
 export type BotPermissionMode = "automatic_review" | "run_all";
 
 export type BotPermissionSettings = {
 	mode: BotPermissionMode,
 	alwaysAsk: string[],
 	allowWithoutAsking: string[],
+};
+
+export type BotScreenPreview = {
+	botComputer: BotComputerStatus,
+	jpeg?: string,
 };
 
 export type CardLink = {
@@ -137,7 +158,13 @@ export type CardStatus = "pending" | "skipped";
 /**  Identifier scoped to one Bot Card, also used to select a response button. */
 export type ComponentId = string;
 
-export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest };
+export type ComputerHelp = {
+	id: string,
+	reason: HelpReason,
+	status: HelpStatus,
+};
+
+export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "computer_help"; help: ComputerHelp };
 
 export type ConversationSnapshot = {
 	bot: Bot,
@@ -274,6 +301,10 @@ export type Health = {
 	/**  Zero identifies a health response from before protocol negotiation. */
 	protocolVersion: number,
 };
+
+export type HelpReason = { kind: "request"; text: string } | { kind: "verification" } | { kind: "identity_changed" };
+
+export type HelpStatus = "pending" | "waiting_for_handback" | "handed_back" | "cancelled" | "stale";
 
 export type Input = {
 	/**  A slash-separated path to a regular Agent Workspace file. */
@@ -473,6 +504,12 @@ export type QuestionSelection = {
 	optionIds: string[],
 };
 
+/**  A single paired open waiting for capacity on a particular Bot Screen. */
+export type QueuedOpen = {
+	request: string,
+	revision: string,
+};
+
 export type Reason = ProblemBody | string;
 
 export type RecallAvailability = { status: "loading" } | { status: "ready" } | { status: "unavailable"; reason: RecallUnavailable };
@@ -577,6 +614,26 @@ export type ScheduledTasksList = {
 	failures: ScheduledRunFailure[],
 };
 
+export type ScreenCommand = { action: "takeover" } | { action: "assist"; request: string } | { action: "reopen" } | { action: "handback" } | { action: "input"; text: string } | { action: "event"; event: ScreenInputEvent };
+
+export type ScreenControl = {
+	connection: string,
+	revision: string,
+	controller: boolean,
+	status: ScreenControlStatus,
+	reason?: ScreenControlFailure,
+};
+
+export type ScreenControlFailure = "storage" | "executor_unavailable" | "screen_lost" | "screen_limit" | "stop_unconfirmed" | "handback_unconfirmed";
+
+export type ScreenControlStatus = "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
+
+/**  Coordinates are native Bot Screen pixels. Wheel deltas are signed steps. */
+export type ScreenInputEvent = { kind: "move"; x: number; y: number } | { kind: "button"; x: number; y: number; button: number; pressed: boolean } | { kind: "wheel"; x: number; y: number; dx: number; dy: number } | { kind: "key"; code: string; pressed: boolean };
+
+/**  Lifecycle of one Bot Screen reported by the graphical executor. */
+export type ScreenState = "idle" | "active" | "lost" | "queued";
+
 export type Script = {
 	/**  One to four workspace files of up to 64 KiB each. */
 	inputs: Input[],
@@ -606,6 +663,8 @@ export type StoredCredentials = {
 };
 
 export type SurfaceMessage = ({ version: string; createSurface: CreateSurface }) & { updateComponents?: never; updateDataModel?: never } | ({ version: string; updateComponents: UpdateComponents }) & { createSurface?: never; updateDataModel?: never } | ({ version: string; updateDataModel: UpdateDataModel }) & { createSurface?: never; updateComponents?: never };
+
+export type TransferLocation = { kind: "computer" } | { kind: "workspace" } | { kind: "device"; name: string };
 
 export type UpdateComponents = {
 	surfaceId: string,

@@ -3,6 +3,7 @@
 pub mod activity_problems;
 pub mod approvals;
 pub mod attachments;
+pub mod bot_computer;
 pub mod cards;
 pub mod config;
 pub mod conversation_writer;

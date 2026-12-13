@@ -58,6 +58,7 @@ impl Fixture {
             recall.clone(),
             desktops.clone(),
             StatusSources {
+                computer: Default::default(),
                 diagnostics: DiagnosticsSource {
                     started_at: Instant::now() - Duration::from_secs(90),
                     diagnostics: diagnostics.clone(),

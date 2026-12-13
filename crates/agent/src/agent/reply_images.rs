@@ -30,7 +30,7 @@ use metheus_daemon_core::store::Store;
 use metheus_daemon_core::workspace_path;
 
 pub(crate) const NAME: &str = "attach_images";
-const MAX_REPLY_IMAGES: usize = 20;
+pub(super) const MAX_REPLY_IMAGES: usize = 20;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -223,6 +223,7 @@ async fn load_images(
     let mut reviewed_revision = None;
     for path in &paths {
         let proposal = Proposal {
+            display: None,
             bot,
             source,
             target: approvals::Target::daemon_host(host),

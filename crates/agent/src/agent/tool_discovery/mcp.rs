@@ -1,7 +1,7 @@
 //! Keep SQLite reads and explicit connection discovery off the Agent loop,
 //! then select against the current turn's eligible native tools on completion.
 
-use bevy_tasks::AsyncComputeTaskPool;
+use bevy_tasks::{AsyncComputeTaskPool, TaskPool};
 use metheus_daemon_core::execution_scope::ExecutionScope;
 pub(super) use metheus_daemon_core::mcp::search::Directory;
 use metheus_daemon_core::mcp::{
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::{Candidate, Discovery, SEARCH, Search, Source};
 use crate::agent::{
     AbortOnDrop,
+    bot_computer::{Access, Computer, PAUSED, UNAVAILABLE, is_computer_tool},
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     mcp::Connections,
@@ -127,12 +128,13 @@ pub(super) struct Lookup {
     agent: Entity,
     scope: Option<ExecutionScope>,
     query: Search,
-    directory: Result<Directory, DiscoveryError>,
+    directory: Result<Option<Directory>, DiscoveryError>,
+    computer: Option<Access>,
 }
 
 pub(super) fn search(
     called: On<ToolCalled<Search>>,
-    registry: Option<Res<Connections>>,
+    (registry, computer): (Option<Res<Connections>>, Option<Res<Computer>>),
     (scopes, sources): (ExecutionScopes, Query<&UserMessageOrigin>),
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
@@ -140,14 +142,19 @@ pub(super) fn search(
     mut discovery: Discovery,
 ) {
     let agent = called.agent;
-    let Some(registry) = registry.filter(|_| called.args.source != Some(Source::Builtin)) else {
+    let registry = registry
+        .filter(|_| called.args.source != Some(Source::Builtin))
+        .map(|r| r.0.clone());
+    let computer =
+        computer.and_then(|service| Some((service.0.clone(), owning_bot(agent, &owners)?)));
+    if registry.is_none() && computer.is_none() {
         discovery.resolve(called.call, agent, SEARCH, |state, access, history| {
+            state.update_computer(None);
             let result = state.search(&called.args, access, history, None);
             ToolResult::success(result.to_string().into()).into()
         });
         return;
-    };
-    let registry = registry.0.clone();
+    }
     let scope = scopes.for_call(called.call, agent);
     let query = called.args.clone();
     let mode = scope.map(|s| s.mode).unwrap_or_default();
@@ -163,7 +170,10 @@ pub(super) fn search(
         });
         return;
     }
-    let job = runtime.0.spawn(async move {
+    let directory = async move {
+        let Some(registry) = registry else {
+            return Ok(None);
+        };
         if let Some((target, account, source)) = target {
             let id = target
                 .as_deref()
@@ -172,27 +182,72 @@ pub(super) fn search(
             registry
                 .discover_directory(id, account.as_deref(), source, mode)
                 .await
+                .map(Some)
         } else {
             registry
                 .search_directory(mode)
                 .await
+                .map(Some)
                 .map_err(DiscoveryError::from)
         }
-    });
-    let abort = AbortOnDrop(job.abort_handle());
-    commands.entity(called.call).insert(Running::spawn(
+    };
+    let probe = async move {
+        let (computer, bot) = computer?;
+        let control = computer.automation_revision(bot)?;
+        let (revision, application, browser) = computer.probe_tools(bot).await.ok()?;
+        (computer.automation_revision(bot) == Some(control)).then_some(Access {
+            bot,
+            scope,
+            revision,
+            control,
+            application,
+            browser,
+        })
+    };
+    let job = runtime
+        .0
+        .spawn(async move { tokio::join!(directory, probe) });
+    commands.entity(called.call).insert(spawn_lookup(
         AsyncComputeTaskPool::get(),
         &wake,
-        async move {
-            let _abort = abort;
+        job,
+        move |result| {
+            let (directory, computer) = result.unwrap_or((Err(DiscoveryError::Storage), None));
             Lookup {
                 agent,
                 scope,
                 query,
-                directory: job.await.unwrap_or(Err(DiscoveryError::Storage)),
+                directory,
+                computer,
             }
         },
     ));
+}
+
+// Rig cancels Running on despawn, but its future may be dropped on a later
+// compute-pool tick. Abort the Tokio discovery at the call's lifetime boundary
+// as well, before a late peer response can populate the shared directory.
+#[derive(Component)]
+struct PendingLookup {
+    _abort: AbortOnDrop,
+}
+
+fn spawn_lookup<T: Send + 'static>(
+    pool: &TaskPool,
+    wake: &Wake,
+    job: tokio::task::JoinHandle<T>,
+    finish: impl FnOnce(Option<T>) -> Lookup + Send + 'static,
+) -> impl Bundle {
+    let pending = PendingLookup {
+        _abort: AbortOnDrop(job.abort_handle()),
+    };
+    // Running can also be cancelled while its entity remains alive.
+    let abort = AbortOnDrop(job.abort_handle());
+    let running = Running::spawn(pool, wake, async move {
+        let _abort = abort;
+        finish(job.await.ok())
+    });
+    (pending, running)
 }
 
 pub(super) fn searched(
@@ -200,12 +255,16 @@ pub(super) fn searched(
     lookups: Query<(&Done<Lookup>, &ToolRequest), Without<Outcome>>,
     mut commands: Commands,
     scopes: ExecutionScopes,
+    computer: Option<Res<Computer>>,
+    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     mut discovery: Discovery,
 ) {
     let Ok((Done(lookup), request)) = lookups.get(ready.entity) else {
         return;
     };
-    commands.entity(ready.entity).remove::<Done<Lookup>>();
+    commands
+        .entity(ready.entity)
+        .remove::<(Done<Lookup>, PendingLookup)>();
     discovery.resolve(
         ready.entity,
         lookup.agent,
@@ -219,14 +278,68 @@ pub(super) fn searched(
             if lookup.query.targeted() && !eligible {
                 return Outcome::refused("MCP discovery unavailable.");
             }
-            let result = match &lookup.directory {
-                Ok(directory) => state.search(&lookup.query, access, history, eligible.then_some((directory, &request.call.id))),
+            let current = computer.as_ref().and_then(|service| {
+                let bot = owning_bot(lookup.agent, &owners)?;
+                service.0.automation_revision(bot).map(|control| (bot, control))
+            });
+            let available = lookup.computer.filter(|a| current == Some((a.bot, a.control)));
+            let blocked = lookup.scope.is_some() && available.is_none()
+                && !matches!(lookup.query.select(
+                    state.builtins(access).filter(|c| is_computer_tool(c.name)), history,
+                ), super::Selection::NoMatch);
+            state.update_computer(available);
+            let mut result = match &lookup.directory {
+                Ok(directory) => state.search(&lookup.query, access, history, directory.as_ref().filter(|_| eligible).map(|d| (d, &request.call.id))),
                 Err(DiscoveryError::Ambiguous) => json!({"status":"ambiguous", "hint":"Ask the user which account or workspace to use."}),
                 Err(DiscoveryError::Unavailable) => json!({"status":"unavailable", "hint":"Check the target ID and reconnect the requested account."}),
                 Err(DiscoveryError::Changed) => json!({"status":"changed", "hint":"MCP connections changed. Search again."}),
                 Err(DiscoveryError::Storage) => return Outcome::refused("MCP directory unavailable. Retry or specify source builtin."),
             };
+            // Keep the discovery contract and any matching non-computer results.
+            if blocked && result["status"] == "no_match" {
+                let (reason, hint) = if current.is_none() {
+                    ("paused", PAUSED)
+                } else {
+                    ("unavailable", UNAVAILABLE)
+                };
+                result["reason"] = reason.into();
+                result["hint"] = hint.into();
+            }
             ToolResult::success(result.to_string().into()).into()
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn despawning_the_call_cancels_discovery_before_the_compute_pool_runs() {
+        // Hold the worker that would normally drop the cancelled Rig future.
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(0).build();
+        let mut world = World::new();
+        let (reply, response) = tokio::sync::oneshot::channel::<()>();
+        let (publish, published) = tokio::sync::oneshot::channel();
+        let job = tokio::spawn(async move {
+            if response.await.is_ok() {
+                let _ = publish.send(());
+            }
+        });
+        let call = world
+            .spawn(spawn_lookup(
+                &pool,
+                &Wake::default(),
+                job,
+                |_| unreachable!(),
+            ))
+            .id();
+        tokio::task::yield_now().await;
+        world.despawn(call);
+        let _ = reply.send(());
+        assert!(
+            published.await.is_err(),
+            "disposed lookup published a late listing"
+        );
+    }
 }

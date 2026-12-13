@@ -256,7 +256,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         .unwrap();
     let problem = settings_json(duplicate, StatusCode::UNAUTHORIZED).await;
     assert_eq!(problem["code"], "device_pairing_required");
-    for version in [PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
+    for version in [10, PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
         let list: Value = unversioned
             .get(&bots)
             .header(header::AUTHORIZATION, format!("bearer {token}"))

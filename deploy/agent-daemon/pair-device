@@ -1,0 +1,39 @@
+#!/usr/bin/python3 -I
+"""Issue one short-lived code without exposing the operator token to the caller."""
+
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import sys
+
+
+if len(sys.argv) != 2:
+    sys.exit('Usage: pair-device "Device name"')
+
+if os.getuid() == 0:
+    os.setgroups([])
+    os.setgid(12000)
+    os.setuid(12000)
+
+home = Path.home() / ".metheus"
+identity = (home / "instance-id").read_text().strip()
+connection = HTTPConnection("127.0.0.1", 8765, timeout=10)
+connection.request("GET", "/health")
+health = json.load(connection.getresponse())
+if health.get("service") != "metheus-agent-daemon" or health.get("instanceId") != identity:
+    sys.exit("Unexpected Agent Daemon identity")
+
+# Use the verified connection even if the daemon stops between requests.
+connection.auto_open = False
+connection.request(
+    "POST", "/api/pairing/codes", json.dumps({"name": sys.argv[1]}),
+    headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + (home / "settings-token").read_text().strip(),
+    },
+)
+response = connection.getresponse()
+if response.status != 200:
+    sys.exit(f"Pairing code request failed (HTTP {response.status})")
+print(json.load(response)["code"])

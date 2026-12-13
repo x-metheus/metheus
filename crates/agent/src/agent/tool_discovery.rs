@@ -83,6 +83,7 @@ struct Loaded {
 #[derive(Component, Default)]
 pub(super) struct Visibility {
     eligible: Vec<Definition>,
+    computer: Option<super::bot_computer::Access>,
     loaded: BTreeMap<ToolId, Loaded>,
     summaries: Vec<(CallId, SummaryScope)>,
     remaining: u64,
@@ -126,12 +127,18 @@ impl Availability<'_, '_> {
 
 fn prepare(
     mut requests: Query<(Entity, &ForAgent, &CallOf, &mut ModelRequest), NewRequest>,
+    agents: Query<&Connection>,
     scopes: super::execution_permissions::ExecutionScopes,
     mut turns: Query<&mut Visibility>,
     tools: Res<ConversationTools>,
     availability: Availability,
 ) {
     for (call, &ForAgent(agent), &CallOf(turn), mut model) in &mut requests {
+        let images = model
+            .connection
+            .as_ref()
+            .or_else(|| agents.get(agent).ok())
+            .is_some_and(|connection| connection.spec.input.image);
         let available = availability.for_call(call);
         let Ok(mut state) = turns.get_mut(turn) else {
             continue;
@@ -141,6 +148,9 @@ fn prepare(
             let Some(native) = tools.find(tool.name.as_str()) else {
                 return false;
             };
+            if native.name == super::bot_computer::SCREENSHOT && !images {
+                return false;
+            }
             state.eligible.push(Definition {
                 native,
                 deferred: native.deferred().then(|| Arc::clone(tool)),
@@ -170,6 +180,29 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
+    pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
+        self.computer.filter(|access| {
+            (!super::bot_computer::is_application(name) || access.application)
+                && (!super::bot_computer::browser::contains(name) || access.browser)
+                && self.loaded.contains_key(&(Source::Builtin, name.into()))
+        })
+    }
+
+    pub(super) fn update_computer(&mut self, access: Option<super::bot_computer::Access>) {
+        use super::bot_computer::is_computer_tool;
+        if self.computer != access {
+            self.reconcile(|tool| !is_computer_tool(tool));
+            self.computer = access;
+        }
+        self.eligible.retain(|d| {
+            (access.is_some() || !is_computer_tool(d.native.name))
+                && (access.is_some_and(|a| a.application)
+                    || !super::bot_computer::is_application(d.native.name))
+                && (access.is_some_and(|a| a.browser)
+                    || !super::bot_computer::browser::contains(d.native.name))
+        });
+    }
+
     fn reconcile(&mut self, available: impl Fn(&str) -> bool) {
         let eligible =
             |name: &str| available(name) && self.eligible.iter().any(|d| d.native.name == name);
@@ -226,16 +259,8 @@ impl Visibility {
         self.remaining = allowance.min(available.saturating_sub(cost));
     }
 
-    fn search(
-        &mut self,
-        query: &Search,
-        access: &ToolAccess,
-        history: &mut History,
-        lookup: Option<(&mcp::Directory, &CallId)>,
-    ) -> Value {
-        let directory = lookup.map(|(directory, _)| directory);
-        let eligible = self
-            .eligible
+    fn builtins<'a>(&self, access: &ToolAccess) -> impl Iterator<Item = Candidate<'a>> {
+        self.eligible
             .iter()
             .map(|d| d.native)
             .filter(|n| access.allows(n.name))
@@ -246,7 +271,18 @@ impl Visibility {
                 summary: native.summary,
                 aliases: native.aliases,
                 mcp: None,
-            });
+            })
+    }
+
+    fn search(
+        &mut self,
+        query: &Search,
+        access: &ToolAccess,
+        history: &mut History,
+        lookup: Option<(&mcp::Directory, &CallId)>,
+    ) -> Value {
+        let directory = lookup.map(|(directory, _)| directory);
+        let eligible = self.builtins(access);
         let entries: Vec<_> = directory
             .and_then(mcp::Directory::current)
             .unwrap_or_default()

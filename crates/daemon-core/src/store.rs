@@ -290,6 +290,7 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
+    scheduled_pauses: Arc<scheduled_tasks::Pauses>,
     settings: Settings,
     web_search_configured: bool,
     active_executions: Arc<AtomicUsize>,
@@ -333,6 +334,7 @@ pub struct Store {
     desktop_devices: watch::Sender<Arc<[Device]>>,
     changes: watch::Sender<u64>,
     pub(crate) mcp_directory_changes: watch::Sender<()>,
+    pub(crate) scheduled_pauses: Arc<scheduled_tasks::Pauses>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
     effect_recovery: Arc<recovery::dispatch::EffectRecovery>,
@@ -347,6 +349,7 @@ impl Store {
             .context("begin startup recovery")?;
         approvals::expire_on_restart(&tx).context("recover Bot approval requests")?;
         credential_requests::expire_on_restart(&tx).context("recover Credential Requests")?;
+        timeline::expire_help(&tx).context("expire interrupted Bot Computer requests")?;
         recovery::recover_guards(&tx).context("recover external effect guards")?;
         tx.commit().context("commit startup recovery")
     }
@@ -384,10 +387,13 @@ impl Store {
                 changed.send_replace(());
             }
         }));
+        let scheduled_pauses = Arc::new(scheduled_tasks::Pauses::load(&connection)?);
         Ok(Self {
+            scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
             desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
             db: Arc::new(connection::Slot::new(Database {
+                scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
                 connection,
                 settings,
