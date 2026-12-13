@@ -151,7 +151,7 @@ fi
 '''
 
 [tasks.clean-build-cache]
-description = "Prune stale per-worktree Cargo build-dir caches (override age with DAYS=7, or DAYS=0 for all)"
+description = "Prune legacy external Cargo build-dir caches under CARGO_HOME/build/metheus (override age with DAYS=7, or DAYS=0 for all)"
 run = """
 set -eu
 cache_root="${CARGO_HOME:-$HOME/.cargo}/build/metheus"

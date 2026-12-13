@@ -81,6 +81,7 @@ The tag-triggered [release workflow](.github/workflows/app-release.yml) builds d
 | [Glossary](GLOSSARY.md) | Project terminology |
 | [Desktop translations](docs/i18n.md) | Translation scope and terminology |
 | [Architecture decisions](docs/agents/adr/) | Recorded design decisions |
+| [Workspace lifecycle](docs/agents/workspace-lifecycle.md) | Tool-agnostic ownership, isolation, and cleanup for agent workspaces and build artifacts |
 | [Issue tracker](docs/agents/issue-tracker.md) | Publishing specifications and tickets in GitHub Issues |
 
 ## Brand assets
