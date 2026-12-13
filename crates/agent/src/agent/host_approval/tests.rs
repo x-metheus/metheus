@@ -59,11 +59,16 @@ async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() 
     let seen = Seen::default();
     let independent = Seen::default();
     assert!(
-        call(&place, &seen, READ, json!({"path":"fixture.txt"}))
-            .await
-            .is_success()
+        call(
+            &place,
+            &seen,
+            READ,
+            json!({"target":"host", "path":"fixture.txt"})
+        )
+        .await
+        .is_success()
     );
-    let write = json!({"path":"fixture.txt", "content":"replacement"});
+    let write = json!({"target":"host", "path":"fixture.txt", "content":"replacement"});
     assert!(
         !call(&place, &independent, WRITE, write.clone())
             .await

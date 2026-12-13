@@ -211,7 +211,7 @@ fn credential_failure<'a>(name: &str, result: &'a ToolResult) -> Option<&'a str>
     let refusal = result.refusal()?;
     let code = refusal.code()?;
     let unattended = match super::execution::operation(name) {
-        Some((_, OperationKind::Shell)) => matches!(
+        Some(OperationKind::Shell) => matches!(
             code,
             metheus_daemon_core::host_tools::UNATTENDED
                 | metheus_daemon_core::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED

@@ -92,7 +92,7 @@ tool_call() {
 command="mise --version && uv --version && python3 -c 'print(\"project-\" + \"python-ok\")'"
 docker run -d --name "$name-provider" --label metheus.ephemeral=true --network "container:$name" --cap-drop ALL \
     -e DISCOVER="$(tool_call load_shell tool_search '{"query":"shell","source":"builtin"}')" \
-    -e SHELL_CALL="$(tool_call call_shell shell "$(jq -cn --arg command "$command" '{command:$command}')")" \
+    -e SHELL_CALL="$(tool_call call_shell shell "$(jq -cn --arg command "$command" '{target:"host",command:$command}')")" \
     "$busybox" nc -lk -s 127.0.0.1 -p 5800 -e sh -c "$(<smoke-provider.sh)" >/dev/null
 request /settings -X PUT -d '{"provider":"openai","model":"gpt-4.1-mini","apiKey":"fixture-only"}' >/dev/null
 request /settings/bot-permissions -X PUT -d '{"mode":"run_all","alwaysAsk":[],"allowWithoutAsking":[]}' >/dev/null
@@ -108,7 +108,7 @@ chat 'Run a shell command in the Agent Workspace to check mise, uv and Python' '
 project_use=$(docker logs "$name-monitor")
 # The single explicit python3 command should account for exactly one open.
 [[ -n $project_use && $project_use != *$'\n'* ]]
-echo 'Verified host_tools shell with mise, uv and project Python'
+echo 'Verified shell on host with mise, uv and project Python'
 
 screen=/bots/$bot/computer
 request "$screen/open" -X POST | jq -e '.screen == "active"' >/dev/null

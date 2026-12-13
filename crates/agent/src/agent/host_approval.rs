@@ -46,8 +46,12 @@ use metheus_daemon_core::store::recovery::dispatch::{
 pub(super) struct Host(pub(super) Uuid);
 
 pub(crate) fn install(app: &mut App, instance: Uuid) {
-    app.insert_resource(Host(instance))
-        .add_systems(AgentPass, guard.in_set(PrepareSystems::Edit));
+    app.insert_resource(Host(instance)).add_systems(
+        AgentPass,
+        guard
+            .after(super::tool_discovery::Eligibility)
+            .in_set(PrepareSystems::Edit),
+    );
 }
 
 type Calls<'w, 's> = Query<
@@ -61,7 +65,12 @@ type Calls<'w, 's> = Query<
         Option<&'static CallHandler>,
         Option<&'static UserMessageOrigin>,
     ),
-    (ToolCalls, Added<Admitted>, Without<Target>),
+    (
+        ToolCalls,
+        Added<Admitted>,
+        Without<Target>,
+        Without<Outcome>,
+    ),
 >;
 
 fn guard(

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::Store;
-use crate::host_tools::{SHELL, default_shell_directory};
+use crate::host_tools::{EDIT, SHELL, WRITE, default_shell_directory};
 use crate::tool_names::tool_name;
 
 pub mod dispatch;
@@ -52,20 +52,44 @@ impl EffectKey {
     }
 }
 
+fn supported(scope: EffectScope, operation: &str) -> bool {
+    !matches!(scope, EffectScope::Desktop { .. }) || matches!(operation, EDIT | WRITE | SHELL)
+}
+
+/// An obsolete device operation has no matching dispatch key. Refuse the
+/// affected retry before copying receipts or asking the model to repeat work.
+pub(super) fn can_resume(db: &Connection, bot: Uuid, owner: ReceiptOwner) -> Result<bool> {
+    let (kind, id) = owner.parts();
+    let mut query = db.prepare_cached(
+        "SELECT effect_key FROM completed_effect_receipts
+         WHERE bot_id = ?1 AND owner_kind = ?2 AND owner_id = ?3
+         UNION ALL SELECT effect_key FROM external_effect_guards
+         WHERE bot_id = ?1 AND ?2 = 'turn' AND receipt_turn_id = ?3",
+    )?;
+    let mut rows = query.query(params![bot.as_bytes(), kind, id.as_bytes()])?;
+    while let Some(row) = rows.next()? {
+        let effect: EffectKey = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if !supported(effect.scope, &effect.operation) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Fingerprint a canonical request. MCP callers pass the inner tool name and arguments.
-/// Desktop callers pass the resolved device as scope and may leave the routing alias in arguments.
+/// Device callers pass the resolved identity as scope.
 pub(super) fn effect_key(
     db: &Connection,
     scope: EffectScope,
     operation: &str,
     mut arguments: Value,
 ) -> Result<EffectKey> {
+    ensure!(supported(scope, operation), "Unsupported device operation");
     // Dispatch and schema imports use the same defaults. Never interpret an
     // MCP tool's arguments, even if its name matches a built-in operation.
     if let Some(fields) = arguments.as_object_mut() {
         match scope {
             EffectScope::Desktop { .. } => {
-                fields.remove("device");
                 fields.remove("target");
             }
             EffectScope::Daemon if operation == SHELL => {

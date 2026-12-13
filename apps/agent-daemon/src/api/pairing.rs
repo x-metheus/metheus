@@ -273,6 +273,14 @@ async fn issue(
             "name",
         ));
     }
+    if metheus_daemon_core::execution_target::is_host(name) {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::DeviceNameInvalid,
+            "The name host is reserved for the Agent Daemon.",
+            "name",
+        ));
+    }
     if name.chars().any(char::is_control) {
         return Err(ApiError::field(
             StatusCode::BAD_REQUEST,

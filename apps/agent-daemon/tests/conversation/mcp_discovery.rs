@@ -158,7 +158,11 @@ async fn the_first_schema_survives_pressure_from_a_parallel_result() {
         .await
         .tools(&[
             ("schema", "tool_search", load),
-            ("dense", "read", json!({"path":"dense.txt"})),
+            (
+                "dense",
+                "read",
+                json!({"target":"host", "path":"dense.txt"}),
+            ),
         ])
         .await;
     let next = provider.next().await;

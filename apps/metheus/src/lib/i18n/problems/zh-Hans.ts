@@ -110,7 +110,7 @@ export const zhHansProblems = problemMessages({
   permission_mode_invalid: "请选择 Bot 权限模式。",
   permission_rules_invalid: "请每行填写一条规则并删除空行。",
   device_name_required: "请输入设备名称。",
-  device_name_invalid: "请输入不含控制字符的设备名称。",
+  device_name_invalid: "请输入不含控制字符的设备名称。host 是保留名称。",
   device_name_too_long: "请将设备名称缩短至 {max_bytes} 字节以内。",
   bot_name_required: "请输入 Bot 名称。",
   // Card Responses (#176)

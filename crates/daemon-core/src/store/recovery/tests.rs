@@ -130,6 +130,51 @@ async fn guard_replacement_compares_confirmed_ids_and_recovers_in_flight_after_r
 }
 
 #[tokio::test]
+async fn a_retired_device_operation_cannot_be_recovered_or_dispatched() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let run = Uuid::new_v4();
+    let scope = EffectScope::Desktop {
+        device: Uuid::new_v4(),
+    };
+    store
+        .with_connection(move |db| {
+            let tx = db.transaction()?;
+            let mut effect = effect_key(&tx, scope, "write", json!({"path":"report"}))?;
+            effect.operation = "retired_write".into();
+            record_effect_receipt(
+                &tx,
+                bot,
+                ReceiptOwner::ScheduledRun(run),
+                &EffectReceipt {
+                    effect,
+                    completed_at: 1,
+                },
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    drop(store);
+    let store = Store::open(file.path()).unwrap();
+    assert!(store.prepare_scheduled_action_retry(bot, run).is_err());
+    assert!(
+        store
+            .prepare_effect(bot, None, scope, "retired_write".into(), json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .prepare_scheduled_action_retry(bot, Uuid::new_v4())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn receipts_are_bounded_and_carry_over_to_the_replacement_run() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();

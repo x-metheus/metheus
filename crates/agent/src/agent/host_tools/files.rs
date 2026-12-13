@@ -1,10 +1,10 @@
+use crate::agent::execution::{HostArgs, parameters};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::agent::execution::Handler;
-use metheus_daemon_core::execution_target::Place;
 use metheus_local_tools::{
     Access, AccessPoint, Error, FileTools, ImageMime, MAX_TEXT_BYTES, MAX_TEXT_FILE_BYTES,
     Newlines, Operation, ReadContent, ReadResult, Replacement, Seen, Target,
@@ -259,18 +259,18 @@ per_call!(Read, Edit, Write);
 // decoding directly into the operation arguments shared with Target Devices.
 impl Tool for Read {
     const NAME: &'static str = READ;
-    type Args = operation::ReadArgs;
+    type Args = HostArgs<operation::ReadArgs>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
-        "Read a text file or a PNG, JPEG, GIF, or WebP image in the Agent Workspace. Use \
+        "Read a text file or a PNG, JPEG, GIF, or WebP image on the selected target. Use \
          `offset` (from 1) and `limit` for a range. Prefer `read` over `cat`, `head`, or `sed`."
             .into()
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<ReadArgs>()
+        parameters(args_schema::<ReadArgs>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -280,7 +280,7 @@ impl Tool for Read {
     }
 
     fn footprint(&self, args: &Self::Args) -> Touches {
-        Touches::Reads(self.0.scope(&args.path))
+        Touches::Reads(self.0.scope(&args.operation.path))
     }
 
     async fn call(
@@ -289,7 +289,7 @@ impl Tool for Read {
         args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
         Handler::Files(&self.0, context)
-            .run(Place::resolve_host(), operation::Operation::Read(args))
+            .run(args.place, operation::Operation::Read(args.operation))
             .await
     }
 }
@@ -395,7 +395,7 @@ fn publish_read(
 
 impl Tool for Edit {
     const NAME: &'static str = EDIT;
-    type Args = operation::EditArgs;
+    type Args = HostArgs<operation::EditArgs>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
@@ -407,7 +407,7 @@ impl Tool for Edit {
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<EditArgs>()
+        parameters(args_schema::<EditArgs>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -418,7 +418,7 @@ impl Tool for Edit {
     }
 
     fn footprint(&self, args: &Self::Args) -> Touches {
-        Touches::Writes(self.0.scope(&args.path))
+        Touches::Writes(self.0.scope(&args.operation.path))
     }
 
     async fn call(
@@ -427,7 +427,7 @@ impl Tool for Edit {
         args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
         Handler::Files(&self.0, context)
-            .run(Place::resolve_host(), operation::Operation::Edit(args))
+            .run(args.place, operation::Operation::Edit(args.operation))
             .await
     }
 }
@@ -468,7 +468,7 @@ impl FileCall {
 
 impl Tool for Write {
     const NAME: &'static str = WRITE;
-    type Args = operation::WriteArgs;
+    type Args = HostArgs<operation::WriteArgs>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
@@ -479,7 +479,7 @@ impl Tool for Write {
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<WriteArgs>()
+        parameters(args_schema::<WriteArgs>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -490,7 +490,7 @@ impl Tool for Write {
     }
 
     fn footprint(&self, args: &Self::Args) -> Touches {
-        Touches::Writes(self.0.scope(&args.path))
+        Touches::Writes(self.0.scope(&args.operation.path))
     }
 
     async fn call(
@@ -499,7 +499,7 @@ impl Tool for Write {
         args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
         Handler::Files(&self.0, context)
-            .run(Place::resolve_host(), operation::Operation::Write(args))
+            .run(args.place, operation::Operation::Write(args.operation))
             .await
     }
 }

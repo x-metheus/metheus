@@ -788,7 +788,7 @@ def main():
                 workload["files"].append({"name": filename, "lines": chain["lines"],
                                           "line": "{line:04d} " + label + " beside the eastern crate.\n"})
                 workload["tool_steps"].append({"id": f"fixture-read-{index}", "name": "read",
-                                              "arguments": {"path": filename}, "result_contains": label})
+                                              "arguments": {"target": "host", "path": filename}, "result_contains": label})
         for name in ("model", "input_budget", "switch_model", "switch_input_budget"):
             if (value := getattr(cfg, name)) is not None:
                 workload[name] = value

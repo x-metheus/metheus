@@ -110,16 +110,12 @@ impl Availability<'_, '_> {
         let desktop = LazyCell::new(move || self.devices.available(call));
         let workspace =
             LazyCell::new(|| self.workspace.as_ref().is_some_and(|root| root.available()));
-        move |name| {
-            use metheus_daemon_core::execution_target::PlaceKind;
-            match super::execution::operation(name) {
-                Some((PlaceKind::Device, _)) => *desktop,
-                Some((PlaceKind::Host, _)) => *workspace,
-                None if name == super::reply_files::NAME => *workspace,
-                None => {
-                    name != metheus_daemon_core::web_search::NAME
-                        || self.journal.store.has_web_search_provider()
-                }
+        move |name| match super::execution::operation(name) {
+            Some(_) => *workspace || *desktop,
+            None if name == super::reply_files::NAME => *workspace,
+            None => {
+                name != metheus_daemon_core::web_search::NAME
+                    || self.journal.store.has_web_search_provider()
             }
         }
     }

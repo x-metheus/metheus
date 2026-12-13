@@ -174,20 +174,29 @@ pub enum TransferLocation {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(untagged, rename = "ApprovalTarget")]
 pub enum Target {
-    Host(HostTarget),
+    Execution(ExecutionTarget),
     Label(String),
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(tag = "kind", rename_all = "snake_case", rename = "ApprovalHostTarget")]
-pub enum HostTarget {
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename = "ApprovalExecutionTarget"
+)]
+pub enum ExecutionTarget {
     DaemonHost { id: Uuid },
+    Device { name: String },
 }
 
 impl Target {
     pub const fn daemon_host(id: Uuid) -> Self {
-        Self::Host(HostTarget::DaemonHost { id })
+        Self::Execution(ExecutionTarget::DaemonHost { id })
+    }
+
+    pub fn device(name: String) -> Self {
+        Self::Execution(ExecutionTarget::Device { name })
     }
 }
 

@@ -95,7 +95,6 @@ async fn tool_discovery_browses_eligible_summaries_then_loads_once() {
             json!({"query":TOOL,"target":"web_fetch"}),
             "no_match",
         ),
-        ("device", json!({"query":"desktop_read"}), "no_match"),
         ("unconfigured", json!({"query":"mcp_list"}), "no_match"),
         (
             "unknown",

@@ -1,5 +1,5 @@
 use crate::agent::execution::Handler;
-use metheus_daemon_core::execution_target::Place;
+use crate::agent::execution::{HostArgs, parameters};
 use metheus_local_tools::{ShellArgs, ShellError, ShellExit, ShellRun, ShellSpill};
 use metheus_protocol::operation::{self, Operation};
 use rig_core::completion::ToolAnnotations;
@@ -51,7 +51,7 @@ impl PerCallTool for HostShell {
 
 impl Tool for HostShell {
     const NAME: &'static str = SHELL;
-    type Args = Args;
+    type Args = HostArgs<Args>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
@@ -62,7 +62,7 @@ impl Tool for HostShell {
             "`sh -c`"
         };
         format!(
-            "Run a command with {interpreter} in the Agent Workspace. Each call uses a fresh shell \
+            "Run a command on the selected target. The host uses {interpreter} in the Agent Workspace. Each call uses a fresh shell \
              with empty stdin and waits until the command exits unless `timeout_secs` is set. \
              Returns interleaved stdout and stderr and the exit status. Long output keeps the \
              beginning and end. Do not assume a git repository. {DESCRIPTION}"
@@ -70,7 +70,7 @@ impl Tool for HostShell {
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<Args>()
+        parameters(args_schema::<Args>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -80,14 +80,14 @@ impl Tool for HostShell {
     async fn call(
         &self,
         context: &mut ToolContext,
-        args: Args,
+        args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
         let place = self.0.as_ref().ok_or_else(|| {
             ToolExecutionError::refused("Daemon-host shell requires an Agent Workspace.")
         })?;
-        let (operation, credentials) = args.split();
+        let (operation, credentials) = args.operation.split();
         Handler::Shell(place, context, credentials)
-            .run(Place::resolve_host(), operation)
+            .run(args.place, operation)
             .await
     }
 }

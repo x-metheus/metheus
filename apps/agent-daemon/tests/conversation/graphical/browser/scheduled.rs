@@ -28,7 +28,7 @@ async fn a_run_needs_its_own_discovery_and_cannot_switch_targets_after_service_l
     tool(run, 0, OPEN, json!({"url":NOTICE})).await;
     run = provider.next().await;
     assert!(latest_result(&run).contains("unavailable"));
-    for name in ["desktop_shell", "read"] {
+    for name in ["shell", "read"] {
         let (next, result) = search(
             &mut provider,
             run,
@@ -36,14 +36,14 @@ async fn a_run_needs_its_own_discovery_and_cannot_switch_targets_after_service_l
             json!({"query":name,"target":name,"source":"builtin"}),
         )
         .await;
-        assert_eq!(result["status"], "no_match", "{name}: {result}");
+        assert_eq!(result["status"], "loaded", "{name}: {result}");
         run = next;
     }
     tool(
         run,
         1,
-        "desktop_shell",
-        json!({"device":"Laptop","cwd":"Documents","command":"pwd"}),
+        "shell",
+        json!({"target":"Laptop","cwd":"Documents","command":"pwd"}),
     )
     .await;
     run = provider.next().await;
@@ -62,7 +62,7 @@ async fn a_run_needs_its_own_discovery_and_cannot_switch_targets_after_service_l
     run = provider.next().await;
     assert!(!latest_result(&run).contains("workspace only"));
     assert!(
-        latest_result(&run).contains("Bot Computer"),
+        latest_result(&run).contains("Ask in Chat which target"),
         "{}",
         latest_result(&run)
     );
@@ -87,22 +87,19 @@ async fn a_saved_browser_plan_cannot_fall_back_after_restart_without_an_executor
     let mut events = daemon.events(&client, id, 0).await;
     hook.accept(&daemon, &client, &json!({"fallback":"Agent Workspace"}))
         .await;
-    let mut run = provider.next().await;
-    for name in [OPEN, "read", "desktop_read"] {
-        let (next, result) = search(
-            &mut provider,
-            run,
-            name,
-            json!({"query":name,"target":name,"source":"builtin"}),
-        )
-        .await;
-        assert_eq!(result["status"], "no_match", "{name}: {result}");
-        run = next;
-    }
+    let first = provider.next().await;
+    let (run, result) = search(
+        &mut provider,
+        first,
+        OPEN,
+        json!({"query":OPEN,"target":OPEN,"source":"builtin"}),
+    )
+    .await;
+    assert_eq!(result["status"], "no_match", "{result}");
     tool(run, 1, "read", json!({"path":"private.txt"})).await;
     let run = provider.next().await;
     assert!(
-        latest_result(&run).contains("Bot Computer"),
+        latest_result(&run).contains("Ask in Chat which target"),
         "{}",
         latest_result(&run)
     );
@@ -156,7 +153,13 @@ async fn a_run_must_authorize_a_workspace_transfer_before_entering_text_into_chr
     let first = provider.next().await;
     let fill = "bot_computer_browser_fill";
     let run = load_native(&mut provider, first, fill).await;
-    tool(run, 0, "read", json!({"path":"private.txt"})).await;
+    tool(
+        run,
+        0,
+        "read",
+        json!({"target":"host", "path":"private.txt"}),
+    )
+    .await;
     let run = provider.next().await;
     assert!(
         latest_result(&run).contains("workspace only"),
@@ -201,7 +204,6 @@ async fn read_only_run_can_inspect_existing_pages_but_cannot_write_or_navigate()
         ("bot_computer_edit", "no_match"),
         ("bot_computer_attach", "no_match"),
         ("bot_computer_shell", "no_match"),
-        ("desktop_shell", "no_match"),
     ]
     .into_iter()
     .enumerate()

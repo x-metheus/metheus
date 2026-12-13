@@ -1,12 +1,13 @@
 //! Authorize daemon-host shell calls that attach private credentials.
 
+use crate::agent::execution::{HostArgs, parameters};
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::execution::Handler;
 use metheus_credential_redaction::Scrubber;
-use metheus_daemon_core::execution_target::Place;
 use metheus_protocol::operation::ShellArgs;
 use rig_core::tool::{Tool, ToolContext, ToolExecutionError, ToolOutput, args_schema};
 use rig_harness::prelude::CallPlace;
@@ -46,7 +47,7 @@ pub(crate) struct Args {
     pub(super) command: String,
     /// Seconds before stopping the command. Omit to wait until it exits.
     pub(super) timeout_secs: Option<u64>,
-    /// Working directory relative to the Agent Workspace. Defaults to the Workspace root.
+    /// Working directory. Required on a device. On host defaults to the Agent Workspace root.
     pub(super) cwd: Option<String>,
     /// Credential fields to deliver as private files, in environment variable order starting at 1.
     #[serde(default)]
@@ -69,7 +70,7 @@ pub(crate) struct CredentialShell {
 
 impl Tool for CredentialShell {
     const NAME: &'static str = SHELL;
-    type Args = Args;
+    type Args = HostArgs<Args>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
@@ -78,17 +79,17 @@ impl Tool for CredentialShell {
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<Args>()
+        parameters(args_schema::<Args>())
     }
 
     async fn call(
         &self,
         context: &mut ToolContext,
-        args: Args,
+        args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let (operation, credentials) = args.split();
+        let (operation, credentials) = args.operation.split();
         Handler::CredentialShell(self, context, credentials)
-            .run(Place::resolve_host(), operation)
+            .run(args.place, operation)
             .await
     }
 }
