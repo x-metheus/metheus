@@ -109,14 +109,23 @@ impl Pending {
     }
 }
 
-/// An ordinary operation needs Bot approval. Credential delivery instead uses
-/// the mandatory native challenge bound to the requested fields and command.
+/// Credential delivery uses native consent for each command. Repeating any
+/// effect additionally requires a fresh, manual Bot approval.
 pub enum Consent {
     Ordinary(crate::approvals::Authorization),
     Credentials {
         proposal: Proposal,
         repeat: Option<crate::approvals::Authorization>,
     },
+}
+
+impl Consent {
+    fn authorization(&self) -> Option<crate::approvals::Authorization> {
+        match self {
+            Self::Ordinary(approval) => Some(*approval),
+            Self::Credentials { repeat, .. } => *repeat,
+        }
+    }
 }
 
 pub enum AuthorizeError {
@@ -236,12 +245,9 @@ impl TargetDevices {
             let consent = pending.consent.take().ok_or(AuthorizeError::Unavailable)?;
             (consent, pending.effect.take())
         };
-        let revision = match &consent {
-            Consent::Ordinary(approval) => Some(approval.revision()),
-            Consent::Credentials { repeat, .. } => {
-                repeat.map(crate::approvals::Authorization::revision)
-            }
-        };
+        let revision = consent
+            .authorization()
+            .map(crate::approvals::Authorization::revision);
         let delivery = match consent {
             Consent::Ordinary(_) => None,
             Consent::Credentials { proposal, .. } => {
@@ -388,6 +394,16 @@ impl TargetDevices {
         consent: Consent,
         effect: Option<EffectPermit>,
     ) -> Result<Execution, DispatchFailure> {
+        if effect
+            .as_ref()
+            .is_some_and(EffectPermit::requires_confirmation)
+            && !matches!(
+                consent.authorization(),
+                Some(crate::approvals::Authorization::Once(_))
+            )
+        {
+            return Err(DispatchFailure::Guard(DispatchError::Stale));
+        }
         let session = target.session.ok_or(DispatchFailure::Offline)?;
         let id = Uuid::new_v4();
         let (result, receive) = oneshot::channel();

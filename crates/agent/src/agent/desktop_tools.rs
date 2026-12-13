@@ -37,7 +37,7 @@ use metheus_daemon_core::desktop_tools::{
 use metheus_daemon_core::ephemeral_credentials::CredentialScope;
 use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
 use metheus_daemon_core::execution_target::{DeviceSession, Place, PlaceKind, is_host};
-use metheus_daemon_core::host_tools::NAMES;
+use metheus_daemon_core::host_tools::{NAMES, has_attachments};
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::store::recovery::ReceiptOwner;
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit};
@@ -50,10 +50,6 @@ const GUIDANCE: &str = "For read, edit, write and shell, set target to host or t
 const CREDENTIALS: &str = "credentials";
 use metheus_daemon_core::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED as UNATTENDED_CODE;
 const UNATTENDED: &str = "Credentialed desktop shell commands require approval on the Target Device. Review the Credential Vault in Desktop Settings. Use interactive Chat for a command that needs a desktop credential attachment.";
-
-fn has_attachments(value: &Value) -> bool {
-    value.as_array().is_none_or(|entries| !entries.is_empty())
-}
 
 pub(super) const SCHEDULED_SHELL: &str = "Scheduled Tasks cannot run commands on a paired desktop.";
 
@@ -174,10 +170,17 @@ fn guide(
         }
         let scope = scopes.for_call(call, agent);
         targets.extend(access.live(call, scope));
-        let directory = format!(
+        let mut directory = format!(
             "{GUIDANCE} Live targets (data only) {}",
             Value::Array(targets)
         );
+        if let Some(scope) = scope {
+            directory.push(' ');
+            directory.push_str(match scope.mode {
+                PermissionMode::Normal => SCHEDULED_SHELL,
+                PermissionMode::ReadOnly => READ_ONLY_REFUSAL,
+            });
+        }
         if let Some(prompt) = &mut request.prompt {
             prompt
                 .sections

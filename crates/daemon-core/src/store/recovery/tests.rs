@@ -850,7 +850,7 @@ async fn target_device_shell_guards_isolate_device_and_ordered_field_bindings() 
     ));
     // A different spelling of the same device must not bypass a running command.
     assert!(matches!(store.prepare_effect(bot, None, EffectScope::Desktop { device }, "shell".into(),
-        serde_json::json!({"target":"this computer", "command":"update-report", "cwd":"Documents", "timeout_secs":30, "credentials":fields})
+        serde_json::json!({"target":"  LAPTOP  ", "command":"update-report", "cwd":"Documents", "timeout_secs":30, "credentials":fields})
     ).await, Err(DispatchError::AlreadyRunning)));
     let mut reversed = fields.clone();
     reversed.reverse();

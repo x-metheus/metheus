@@ -7,6 +7,51 @@ use std::time::Duration;
 use super::*;
 
 #[tokio::test]
+async fn automatic_approval_cannot_release_a_device_repeat() {
+    use futures::StreamExt;
+    use metheus_protocol::operation::WriteArgs;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let bot = store.create_bot("Worker".into()).await.unwrap().id;
+    let device = Uuid::new_v4();
+    let operation = Operation::Write(WriteArgs {
+        path: "Documents/note".into(),
+        content: "a".into(),
+    });
+    let prepare = || store.prepare_desktop_effect(bot, None, device, &operation, &[]);
+    prepare()
+        .await
+        .unwrap()
+        .unwrap()
+        .reserve(&store, |_| Ok(true))
+        .await
+        .unwrap()
+        .settle(Settlement::Unknown)
+        .await
+        .unwrap();
+    assert!(matches!(
+        prepare().await,
+        Err(DispatchError::OutcomeUnknown)
+    ));
+    let repeat = prepare().await.unwrap();
+    let devices = TargetDevices::new(store);
+    let peer = devices.connect(device, None, false);
+    futures::pin_mut!(peer);
+    assert_eq!(peer.next().await.unwrap().name, "ready");
+    let target = Destination {
+        bot,
+        device,
+        session: Some(devices.presence(device).unwrap().0),
+        approval: DesktopApproval::default(),
+    };
+    let consent = Consent::Ordinary(crate::approvals::Authorization::Automatic(0));
+    tokio::select! {
+        result = devices.execute(&target, operation, consent, repeat) => assert!(matches!(result, Err(DispatchFailure::Guard(DispatchError::Stale)))),
+        _ = peer.next() => panic!("automatic approval released a repeated effect"),
+    }
+}
+
+#[tokio::test]
 async fn desktop_session_and_approval_can_close_during_the_reservation_transaction() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();

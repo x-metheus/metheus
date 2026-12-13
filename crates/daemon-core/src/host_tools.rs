@@ -116,9 +116,11 @@ impl WorkspaceEdit {
     }
 }
 
+/// Malformed attachments still need credential validation. Only an empty list opts out.
+pub fn has_attachments(value: &Value) -> bool {
+    value.as_array().is_none_or(|entries| !entries.is_empty())
+}
+
 pub fn credential_attempt(name: &str, args: &Map<String, Value>) -> bool {
-    name == SHELL
-        && args
-            .get("credentials")
-            .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
+    name == SHELL && args.get("credentials").is_some_and(has_attachments)
 }

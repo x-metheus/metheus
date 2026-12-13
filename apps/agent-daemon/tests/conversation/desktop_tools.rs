@@ -180,6 +180,7 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
     let call = load_native(&mut provider, first, "read").await;
     let loaded = tool_definition(&call, "read").unwrap().clone();
     assert!(loaded["description"].as_str().unwrap().contains("macos"));
+    assert!(call.body["messages"][0].to_string().contains("macos"));
     client
         .delete(format!("{url}/{}", ready["session"].as_str().unwrap()))
         .bearer_auth(&token)
@@ -200,7 +201,7 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
     assert_eq!(tool_definition(&next, "read"), Some(&loaded));
     assert!(!next.body["messages"][0].to_string().contains("macos"));
     let mut replacement = ReplyStream::new(connect("windows").await.unwrap());
-    replacement.expect("ready").await;
+    let session = replacement.expect("ready").await;
     tool(
         next,
         2,
@@ -210,10 +211,23 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
     .await;
     let request = replacement.expect("request").await;
     assert_eq!(request["name"], "read");
-    drop(replacement);
+    client
+        .post(format!(
+            "{url}/{}/{}",
+            session["session"].as_str().unwrap(),
+            request["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&token)
+        .json(&Execution::Denied {})
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let last = provider.next().await;
     assert_eq!(tool_definition(&last, "read"), Some(&loaded));
-    chat_reply(last, &mut stream, "Disconnected.").await;
+    assert!(last.body["messages"][0].to_string().contains("windows"));
+    chat_reply(last, &mut stream, "The operation was denied.").await;
     daemon.stop().await;
 }
 

@@ -2265,7 +2265,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
         .await;
     let reviewed = review(
         &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
+        r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
     )
     .await;
     assert_eq!(
@@ -2286,6 +2286,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     let mut events = daemon.events(&client, id, 0).await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["reason"]["code"], "approval_request_out_of_scope");
     let mut late = response.clone();
     late["requestId"] = json!(Uuid::new_v4());
     assert_eq!(

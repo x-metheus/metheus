@@ -217,7 +217,6 @@ impl Peer {
                 RequestOptions {
                     native_proof: proof,
                     presence: Some(presence),
-                    ..Default::default()
                 },
             )
             .await?;
