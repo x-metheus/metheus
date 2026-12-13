@@ -58,7 +58,7 @@ FROM debian:bookworm-slim
 # dbus-x11 satisfies GTK without systemd. Drop apt and its seccomp dependency
 # after installation. Docker applies the Chromium profile on the host.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates tini xvfb xdotool chromium chromium-sandbox dbus-x11 \
+        ca-certificates tini tigervnc-standalone-server xdotool chromium chromium-sandbox dbus-x11 \
         libobrender32v5 libobt2v5 libstartup-notification0 libsm6 libxcursor1 libxi6 \
         fonts-dejavu-core fonts-liberation fonts-wqy-zenhei \
     && rm -rf /var/lib/apt/lists/* \

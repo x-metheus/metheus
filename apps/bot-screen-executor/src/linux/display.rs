@@ -13,7 +13,7 @@ use std::{
     io::{self, Read},
     os::{
         fd::AsFd,
-        unix::{net::UnixStream, process::CommandExt},
+        unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt},
     },
     path::Path,
     process::{Child, Command, Stdio},
@@ -131,12 +131,15 @@ fn startup(
 impl Display {
     pub fn start(cancelled: &AtomicBool) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let runtime = tempfile::tempdir()?;
+        // Restrict access before creating the X cookie or binding the RFB socket.
+        let runtime = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
         let auth = runtime.path().join("Xauthority");
         let mut cookie = vec![0; 16];
         fs::File::open("/dev/urandom")?.read_exact(&mut cookie)?;
         authority(&auth, b"", &cookie)?;
-        let mut server = command("Xvfb")
+        let mut server = command("Xtigervnc")
             .process_group(0)
             .args([
                 "-displayfd",
@@ -144,11 +147,22 @@ impl Display {
                 "-nolisten",
                 "tcp",
                 "-noreset",
-                "-screen",
-                "0",
-                "1280x800x24",
-                "-auth",
+                "-geometry",
+                "1280x800",
+                "-depth",
+                "24",
+                // RFB has a separate TCP listener. Only the daemon user can
+                // reach the Unix socket, so no VNC password is needed.
+                "-rfbport",
+                "-1",
+                "-SecurityTypes",
+                "None",
+                "-rfbunixmode",
+                "0600",
+                "-rfbunixpath",
             ])
+            .arg(runtime.path().join("rfb.sock"))
+            .arg("-auth")
             .arg(&auth)
             .stdout(Stdio::piped())
             .spawn()?;
