@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub mod bot_card;
 pub mod conversation;
 pub mod diagnostics;
+pub mod operation;
 pub mod target_device;
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.

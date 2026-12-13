@@ -133,6 +133,7 @@ impl Daemon {
             .env("USERPROFILE", profile)
             .env("CREDENTIALS_DIRECTORY", profile)
             .env_remove("METHEUS_BOT_SCREEN_EXECUTOR")
+            .env_remove("METHEUS_HOST_TOOLS")
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
             .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
@@ -1813,7 +1814,12 @@ fn provision_settings(db: &Path) {
     if !config.exists() {
         let profile = home.parent().unwrap();
         std::fs::write(profile.join("metheus-vault-test.key"), VAULT_FIXTURE_KEY).unwrap();
-        std::fs::write(config, format!("listen_port = 0\n{VAULT_FIXTURE_CONFIG}")).unwrap();
+        // Keep the shared Conversation fixture and reply baseline independent of host tools.
+        std::fs::write(
+            config,
+            format!("listen_port = 0\nhost_tools_enabled = false\n{VAULT_FIXTURE_CONFIG}"),
+        )
+        .unwrap();
     }
     let token = home.join("settings-token");
     if !token.exists() {

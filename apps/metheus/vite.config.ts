@@ -5,6 +5,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: { license: { fileName: "frontend-licenses.json" } },
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),

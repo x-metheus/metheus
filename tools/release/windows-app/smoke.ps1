@@ -28,6 +28,8 @@ try {
   if (-not (Test-Path $daemon)) { throw 'Agent Daemon missing from NSIS installation.' }
   & $daemon --verify-recall-model "$installDir/recall-model"
   if ($LASTEXITCODE) { throw 'Bundled Recall validation failed.' }
+  & bun tools/release/verify-notices.ts $daemon "$installDir/THIRD-PARTY-NOTICES.txt"
+  if ($LASTEXITCODE) { throw 'Bundled notice validation failed.' }
   $command = (Get-Item "$scheme\shell\open\command").GetValue('')
   if (-not $command.Contains('metheus.exe') -or -not $command.Contains('%1') -or -not $command.Contains($installDir)) { throw 'NSIS did not register the installed URL scheme handler.' }
   if (-not (Get-Item $scheme).GetValueNames().Contains('URL Protocol')) { throw 'NSIS URL Protocol marker missing.' }

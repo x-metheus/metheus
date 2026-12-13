@@ -32,7 +32,7 @@ impl Default for Config {
         Self {
             listen_port: DEFAULT_LISTEN_PORT,
             workspace: WORKSPACE.into(),
-            host_tools_enabled: false,
+            host_tools_enabled: true,
             self_update: true,
             http_request_enabled: true,
             vault_key_file: None,

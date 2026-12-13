@@ -1,7 +1,8 @@
 #[path = "desktop_tools/credentials.rs"]
 mod credentials;
 
-use metheus_protocol::target_device::{Call, ContentItem, Execution, Operation, Ready, WriteArgs};
+use metheus_protocol::operation::{Operation, WriteArgs};
+use metheus_protocol::target_device::{Call, ContentItem, Execution, Ready};
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
