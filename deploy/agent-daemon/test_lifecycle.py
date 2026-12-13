@@ -492,6 +492,33 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         self.clock.advance(1)
         await self.wait_screen(bot, 'idle')
 
+    async def test_renderer_crash_allows_fresh_control_without_restarting_shared_chromium(self):
+        await self.start(limit=2)
+        a, b = identifier(), identifier()
+        ra, rb = await self.open(a), await self.open(b)
+        for bot, revision in ((a, ra), (b, rb)):
+            opened = await self.request(bot, 'browser', revision, url='about:blank')
+            self.assertEqual(opened.get('browser'), 'active')
+        other = (await self.request(b, 'web_pages', rb))['web']
+        page = next(p for p in screens.CHROMIUM.targets.values() if p.view.bot == a)
+        with contextlib.suppress(OSError):
+            await page.call('Page.crash')
+        self.assertEqual((await self.request(a))['browser'], 'lost')
+        failed = identifier()
+        self.assertNotEqual((await self.request(a, 'stop', ra, next_revision=failed))['status'], 'stopped')
+        self.assertEqual((await self.request(a))['status'], 'paused')
+        self.assertEqual((await self.request(b, 'web_pages', rb))['web'], other)
+        grant = identifier()
+        stopped = await self.request(a, 'stop', failed, next_revision=grant)
+        self.assertEqual(stopped['status'], 'stopped', stopped)
+        self.assertTrue(all(stopped[key] for key in ('input_idle', 'target_verified', 'observation_idle', 'cleanup_complete')))
+        self.assertEqual((await self.request(a, 'input', ra, text='stale'))['status'], 'temporarily_unavailable')
+        fresh = identifier()
+        resumed = await self.request(a, 'resume', grant, next_revision=fresh)
+        self.assertEqual(resumed['status'], 'available')
+        self.assertEqual((await self.request(a, 'browser', fresh, url='about:blank'))['browser'], 'active')
+        self.assertEqual((await self.request(b, 'web_pages', rb))['web'], other)
+
     async def test_browser_start_does_not_hold_keys_or_outlive_its_grant(self):
         await self.start()
         bot, controlled, resumed = identifier(), identifier(), identifier()

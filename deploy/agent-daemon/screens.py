@@ -565,6 +565,8 @@ class Screen:
     async def open_browser(self, url):
         desktop = self.desktop
         if desktop.browser and desktop.browser.lost:
+            if desktop.browser.crashed and not desktop.browser.disconnected:
+                raise OSError('Renderer cleanup requires a stop')
             await desktop.browser.close()
             desktop.browser = None
         return await self.browser_view().open(url)
