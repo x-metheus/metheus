@@ -124,6 +124,11 @@ impl Session {
             Operation::Stop { next_revision, .. } => {
                 self.control = Control::Paused;
                 self.revision = next_revision;
+                if let Some(browser) = &mut self.browser
+                    && !browser.drained()
+                {
+                    return self.unavailable();
+                }
                 let Desktop::Active(display) = &mut self.desktop else {
                     return self.unavailable();
                 };
@@ -146,6 +151,9 @@ impl Session {
                 self.control = Control::Paused;
                 if display.drain().is_err() || !self.display_alive() {
                     return self.unavailable();
+                }
+                if let Some(browser) = &mut self.browser {
+                    browser.handback(&self.cancelled);
                 }
                 self.revision = next_revision;
                 self.control = Control::Running;

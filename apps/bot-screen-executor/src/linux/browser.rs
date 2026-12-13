@@ -1,7 +1,10 @@
 //! Browser handles and the CDP transport are local to one Bot Screen.
+mod actions;
 mod cdp;
+mod downloads;
 mod profile;
 mod read;
+mod upload;
 
 use super::{
     display::Clients,
@@ -14,7 +17,13 @@ use metheus_bot_screen_protocol::{
 };
 pub(super) use profile::clean_stale;
 use serde_json::{Value, json};
-use std::{collections::HashMap, env, fs, path::Path, time::Instant};
+use std::{
+    collections::HashMap,
+    env, fs,
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -32,6 +41,7 @@ struct Tab {
     session: Option<String>,
     navigation: Option<(String, u64)>,
     identity: Option<(String, String)>,
+    selection: Option<actions::Selection>,
 }
 
 impl Tab {
@@ -41,6 +51,7 @@ impl Tab {
             session: None,
             navigation: None,
             identity: None,
+            selection: None,
         }
     }
 
@@ -66,6 +77,26 @@ fn field<'a>(object: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl Browser {
+    pub fn drained(&mut self) -> bool {
+        // Retry a previously unacknowledged cleanup before granting control
+        // or letting another request replace the active CDP session.
+        self.cdp.finish().is_ok()
+    }
+
+    pub fn handback(&mut self, cancelled: &Arc<AtomicBool>) {
+        // Keep the pipe sessions, but no authority from the old revision.
+        for tab in self.handles.values_mut() {
+            *tab = Tab {
+                session: tab.session.take(),
+                ..Tab::new()
+            };
+        }
+        // Resume has a one-second budget. If the last window is closing,
+        // web_pages will retry discovery without reviving any old handle.
+        self.cdp.begin(cancelled, Duration::from_millis(250));
+        let _ = self.pages();
+    }
+
     pub fn exited(&self, pid: u32) -> bool {
         if self.cdp.pid != pid {
             return false;
@@ -95,8 +126,10 @@ impl Browser {
         *CONFIGURED
     }
 
-    fn launch(clients: &Clients, bot: Uuid) -> Result<Self> {
-        let profile = profile::prepare(bot)?;
+    fn launch(clients: &Clients, bot: Uuid, cancelled: &Arc<AtomicBool>) -> Result<Self> {
+        let (profile, directory) = profile::prepare(bot)?;
+        let downloads = downloads::Downloads::new(bot, &profile, directory)?;
+        let behavior = json!({"behavior":"allowAndName", "downloadPath":downloads.staging.path(), "eventsEnabled":true});
         let mut command = clients.command(CHROMIUM);
         command
             .args([
@@ -113,8 +146,11 @@ impl Browser {
                 profile.to_str().ok_or("invalid profile path")?
             ))
             .arg("about:blank");
+        let mut cdp = Cdp::spawn(command, downloads)?;
+        cdp.begin(cancelled, Duration::from_secs(5));
+        cdp.call(None, "Browser.setDownloadBehavior", behavior)?;
         Ok(Self {
-            cdp: Cdp::spawn(command)?,
+            cdp,
             profile,
             handles: HashMap::new(),
         })
@@ -166,8 +202,9 @@ impl Browser {
             field(&created, "targetId")?.to_owned()
         };
         let mut tab = Tab::new();
-        let session = Some(tab.attach(&mut self.cdp, &target)?);
-        self.cdp.call(session, "Page.enable", json!({}))?;
+        let id = tab.attach(&mut self.cdp, &target)?;
+        self.cdp.automate(id)?;
+        let session = Some(id);
         self.cdp.call(
             session,
             "Page.setLifecycleEventsEnabled",
@@ -197,7 +234,6 @@ impl Browser {
             "Page.setLifecycleEventsEnabled",
             json!({"enabled":false}),
         )?;
-        self.cdp.call(session, "Page.disable", json!({}))?;
         let tree = self.cdp.call(session, "Page.getFrameTree", json!({}))?;
         let frame = &tree["frameTree"]["frame"];
         let page = Page {
@@ -221,43 +257,55 @@ impl Session {
             && self.browser.is_none()
             && Browser::configured()
         {
-            self.browser = Browser::launch(&display.clients, bot).ok();
+            self.browser = Browser::launch(&display.clients, bot, &self.cancelled).ok();
         }
     }
 
     pub fn browser(&mut self, bot: Uuid, action: &Action) -> State {
-        if !Browser::configured()
+        if self.cancelled()
+            || !Browser::configured()
             || (!matches!(self.desktop, Desktop::Active(_))
                 && !matches!(action, Action::WebPages {}))
         {
             return self.unavailable();
         }
-        let result = match action {
-            Action::WebPages {} => match &mut self.browser {
-                Some(browser) => {
-                    browser.cdp.begin();
-                    browser.pages()
-                }
-                None => Ok(Output::Pages { pages: vec![] }),
-            },
-            Action::WebOpen { url } => {
-                self.start_browser(bot);
-                let Some(browser) = &mut self.browser else {
-                    return self.unavailable();
-                };
-                browser.cdp.begin();
-                browser.open(url)
+        // The daemon allows 20s including a cold display and cleanup.
+        let deadline = Instant::now() + Duration::from_secs(14);
+        if matches!(action, Action::WebOpen { .. }) {
+            self.start_browser(bot);
+        }
+        let result = if let Some(browser) = &mut self.browser {
+            if !browser.drained() {
+                return self.unavailable();
             }
-            Action::WebRead(inspection) => match &mut self.browser {
-                Some(browser) => {
-                    browser.cdp.begin();
-                    browser.read(inspection)
-                }
-                None => Ok(Output::Result {
+            browser.cdp.begin(
+                &self.cancelled,
+                deadline.saturating_duration_since(Instant::now()),
+            );
+            let output = match action {
+                Action::WebPages {} => browser.pages(),
+                Action::WebOpen { url } => browser.open(url),
+                Action::WebRead(inspection) => browser.read(inspection),
+                _ => browser.act(action),
+            };
+            if browser.cdp.finish().is_err() {
+                return self.unavailable();
+            }
+            if browser.cdp.dialog {
+                Ok(Output::Result {
+                    effect: Effect::Human,
+                })
+            } else {
+                output
+            }
+        } else {
+            match action {
+                Action::WebPages {} => Ok(Output::Pages { pages: vec![] }),
+                Action::WebOpen { .. } => return self.unavailable(),
+                _ => Ok(Output::Result {
                     effect: Effect::Stale,
                 }),
-            },
-            _ => return self.unavailable(),
+            }
         };
         let Ok(output) = result else {
             return self.unavailable();

@@ -71,7 +71,7 @@ pub(in crate::linux) fn clean_stale() {
     }
 }
 
-pub(super) fn prepare(bot: Uuid) -> Result<PathBuf> {
+pub(super) fn prepare(bot: Uuid) -> Result<(PathBuf, fs::File)> {
     let home = fs::canonicalize(env::var_os("METHEUS_DAEMON_HOME").ok_or("missing home")?)?;
     let workspace = fs::canonicalize(env::var_os("METHEUS_WORKSPACE").ok_or("missing workspace")?)?;
     let name = bot.to_string();
@@ -92,10 +92,10 @@ pub(super) fn prepare(bot: Uuid) -> Result<PathBuf> {
     if !prefs.is_object() || !(prefs["download"].is_null() || prefs["download"].is_object()) {
         return Err("invalid Chromium preferences".into());
     }
-    prefs["download"]["default_directory"] = serde_json::to_value(downloads)?;
+    prefs["download"]["default_directory"] = serde_json::to_value(&downloads)?;
     prefs["download"]["prompt_for_download"] = Value::Bool(false);
     let file = tempfile::NamedTempFile::new_in(default)?;
     serde_json::to_writer(&file, &prefs)?;
     file.persist(path)?;
-    Ok(profile)
+    Ok((profile, fs::File::open(downloads)?))
 }
