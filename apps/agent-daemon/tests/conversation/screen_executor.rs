@@ -59,7 +59,6 @@ if os.name == 'posix':
     assert socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM).getsockname() in ('', b'')
     assert os.fstat(0).st_ino == os.fstat(1).st_ino
 assert 'OPENAI_API_KEY' not in os.environ
-assert os.environ['METHEUS_BOT_SCREEN_LIMIT'] == '7'
 assert os.environ['METHEUS_BOT_SCREEN_IDLE_SECONDS'] == '123'
 for line in sys.stdin.buffer:
     request = json.loads(line)
@@ -75,7 +74,6 @@ pathlib.Path(__file__).with_suffix('.closed').touch()
     let mut command = Daemon::command(&db, &provider);
     command
         .env("METHEUS_BOT_SCREEN_EXECUTOR", &binary)
-        .env("METHEUS_BOT_SCREEN_LIMIT", "7")
         .env("METHEUS_BOT_SCREEN_IDLE_SECONDS", "123")
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
         .env(

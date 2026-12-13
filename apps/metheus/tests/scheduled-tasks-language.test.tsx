@@ -372,12 +372,16 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       expect(document.body.textContent).toContain("could not confirm");
       expect(document.querySelector("textarea")).toBeNull();
       await click("Re-enter");
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "transition_in_progress" });
+      expect(document.body.textContent).toContain("already changing hands");
+      await click("Re-enter");
+      expect(posts.at(-1)?.action).toBe("takeover");
       await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_lost" });
       expect(document.body.textContent).toContain("desktop was lost");
       await click("Restart screen");
       expect(posts.at(-1)?.action).toBe("reopen");
-      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_limit" });
-      expect(document.body.textContent).toContain("screen limit");
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "queue_full" });
+      expect(document.body.textContent).toContain("screen’s request queue is full");
       await click("Restart screen");
       expect(posts.at(-1)?.action).toBe("reopen");
       const requested = posts.length;
@@ -406,7 +410,7 @@ test.each(["bot", "connection"])("a %s change ends a viewer after an explicit re
   const frame = new TextEncoder().encode('event: frame\ndata: {"jpeg":"/9j/QQ=="}\n\n');
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "queue_full" }))
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }))
     .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.enqueue(frame); } }), {
       headers: { "content-type": "text/event-stream" },
@@ -417,7 +421,7 @@ test.each(["bot", "connection"])("a %s change ends a viewer after an explicit re
     await withPanel([], async (browser, switchPanel) => {
       const { document } = browser;
       await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Watch live")!.click());
-      expect(document.body.textContent).toContain("screen limit");
+      expect(document.body.textContent).toContain("screen’s request queue is full");
       expect(document.querySelector("img")).toBeNull();
       await act(async () => { jest.advanceTimersByTime(12_000); });
       expect(fetcher.mock.calls).toHaveLength(2);
@@ -544,16 +548,17 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
 });
 
 test.each([
-  ["en", "Open screen", "screen limit"],
-  ["zh-Hans", "打开屏幕", "已达到屏幕数量上限"],
-  ["zh-Hant", "開啟螢幕", "已達螢幕數量上限"],
-  ["ja", "画面を開く", "画面数が上限に達しました"],
-])("%s reports capacity immediately and allows a fresh open", async (language, open, message) => {
+  ["en", "Open screen", "screen’s request queue is full"],
+  ["zh-Hans", "打开屏幕", "此屏幕的请求队列已满"],
+  ["zh-Hant", "開啟螢幕", "此螢幕的請求佇列已滿"],
+  ["ja", "画面を開く", "この画面のリクエストキューがいっぱいです"],
+])("%s reports a full request queue and allows a fresh open", async (language, open, message) => {
   const restore = installNativeFixture({ baseUrl });
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }));
+    .mockResolvedValueOnce(Response.json({ botComputer: "queue_full" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "queue_full" }));
   try {
     await withPanel([], async browser => {
       const panel = browser.document.querySelector("aside")!;
@@ -562,7 +567,12 @@ test.each([
       expect(panel.textContent).toContain(message);
       expect(button().disabled).toBe(false);
       await act(async () => button().click());
-      expect(fetcher.mock.calls.slice(1).map(([url]) => String(url))).toEqual(Array(2).fill(`${baseUrl}/bots/${botId}/computer/open`));
+      expect(panel.textContent).toContain(message);
+      expect(fetcher.mock.calls.slice(1).map(([url]) => String(url))).toEqual([
+        `${baseUrl}/bots/${botId}/computer/open`,
+        `${baseUrl}/bots/${botId}/computer/open`,
+        `${baseUrl}/bots/${botId}/computer/thumbnail`,
+      ]);
     }, undefined, language, 11);
   } finally {
     fetcher.mockRestore();

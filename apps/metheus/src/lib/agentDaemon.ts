@@ -231,7 +231,8 @@ const controlStatuses = {
   running: true, stopping: true, controlled: true, paused: true, failed_to_stop: true, handing_back: true,
 } satisfies Record<ScreenControl["status"], true>;
 const controlFailures = {
-  storage: true, executor_unavailable: true, screen_lost: true, screen_limit: true, stop_unconfirmed: true, handback_unconfirmed: true,
+  storage: true, executor_unavailable: true, screen_lost: true, queue_full: true,
+  transition_in_progress: true, stop_unconfirmed: true, handback_unconfirmed: true,
 } satisfies Record<NonNullable<ScreenControl["reason"]>, true>;
 
 export type ScreenInput = Extract<ScreenCommand, { action: "input" | "event" }>;

@@ -1,6 +1,6 @@
 use metheus_bot_screen_protocol::{
     Input, InputEvent, LeaseKind, MAX_REPLY_BYTES, Observation, Operation, Reply, Request,
-    ScreenState, State,
+    ScreenState, State, VERSION,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -76,6 +76,45 @@ fn input_is_bounded_at_both_ends() {
 }
 
 #[test]
+fn screen_refusals_are_specific_to_the_operation_and_revision() {
+    let bot = Uuid::new_v4();
+    let revision = Uuid::new_v4();
+    let next_revision = Uuid::new_v4();
+    for (operation, status) in [
+        (Operation::Close { revision }, "pinned"),
+        (
+            Operation::Stop {
+                revision,
+                next_revision,
+            },
+            "transition_in_progress",
+        ),
+        (
+            Operation::Resume {
+                revision,
+                next_revision,
+            },
+            "transition_in_progress",
+        ),
+        (Operation::Open { revision }, "queue_full"),
+    ] {
+        let request = Request::new(bot, operation);
+        let matches = |status: &str, revision: Uuid| {
+            let wire = json!({"version":VERSION,"id":request.id,"bot":bot,"state":{"status":status,"revision":revision}});
+            Reply::decode(format!("{wire}\n").as_bytes())
+                .unwrap()
+                .matches(&request)
+        };
+        assert!(matches(status, revision));
+        assert!(!matches(status, next_revision));
+        let conflict = status == "transition_in_progress";
+        assert_eq!(matches("transition_in_progress", revision), conflict);
+        assert_eq!(matches("queue_full", revision), !conflict);
+        assert_eq!(matches("pinned", revision), status == "pinned");
+    }
+}
+
+#[test]
 fn previews_are_lease_and_revision_bound_and_never_part_of_a_probe() {
     let bot = Uuid::new_v4();
     let revision = Uuid::new_v4();
@@ -114,7 +153,7 @@ fn previews_are_lease_and_revision_bound_and_never_part_of_a_probe() {
     let thumb = Request::new(bot, Operation::Thumbnail { revision });
     assert!(thumb.reply(active(Some("a".repeat(61444)))).is_err());
     assert!(thumb.reply(active(Some("!!!!".into()))).is_err());
-    assert!(thumb.reply(State::Busy { revision: bot }).is_err());
+    assert!(thumb.reply(State::QueueFull { revision: bot }).is_err());
     assert!(Reply::decode(&vec![0; MAX_REPLY_BYTES + 1]).is_err());
 }
 
