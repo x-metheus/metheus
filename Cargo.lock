@@ -4110,6 +4110,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures",
+ "httparse",
  "image",
  "libc",
  "metheus-agent",
