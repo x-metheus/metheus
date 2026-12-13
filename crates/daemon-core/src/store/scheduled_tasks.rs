@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-pub(crate) use pauses::Pauses;
+use super::bot_computer::Pauses;
 pub(crate) use pending::WebhookPendingFull;
 pub(super) use reporting::{FindingScope, findings_reply};
 pub use reporting::{INVALID_FINDINGS, Published, Report};
@@ -426,7 +426,7 @@ pub(super) fn run_is_active(db: &Connection, bot: Uuid, run: Uuid) -> rusqlite::
     )
 }
 
-pub(crate) fn computer_authorized(
+pub(crate) fn execution_authorized(
     db: &Connection,
     bot: Uuid,
     scope: ExecutionScope,

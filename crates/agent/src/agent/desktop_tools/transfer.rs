@@ -10,9 +10,9 @@ use rig_harness::rig_tools::{Edit, Read, Shell, Write};
 use uuid::Uuid;
 
 use super::{
-    AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, WINDOWS, native_tool,
+    AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, native_tool,
 };
-use crate::agent::bot_computer::{SCREENSHOT, browser};
+use crate::agent::bot_computer;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
@@ -91,12 +91,8 @@ fn observed(
         return;
     };
     let name = request.call.function.name.as_str();
-    if (name == SCREENSHOT
-        || browser::contains(name)
-        || matches!(
-            native_tool(name).unwrap_or(name),
-            WINDOWS | Read::NAME | Shell::NAME
-        ))
+    if (bot_computer::observes(name)
+        || matches!(native_tool(name).unwrap_or(name), Read::NAME | Shell::NAME))
         && let Some(source) = Location::of(name, target)
         && let Ok(mut sources) = turns.get_mut(turn)
     {
@@ -280,7 +276,7 @@ fn gate(
         let name = function.name.as_str();
         let operation = native_tool(name).unwrap_or(name);
         if decision.is_decided()
-            || !(browser::sends(name)
+            || !(bot_computer::sends_data(name)
                 || matches!(operation, Write::NAME | Edit::NAME | Shell::NAME))
         {
             continue;
@@ -319,8 +315,7 @@ fn gate(
         if from.is_empty() {
             // In particular, a restarted turn cannot supply the previous turn's
             // data by guessing, or reuse its previous approval.
-            if computer.is_some()
-                && let Some(input) = input
+            if let Some(input) = input.filter(|input| input.routes_computer(computer.as_deref()))
                 && Selection::new(&input.normalized, &desktops.store.desktop_device_snapshot())
                     .requires_source(destination.environment())
             {
@@ -368,7 +363,7 @@ fn gate(
             None => name.to_owned(),
         };
         // Show the destination origin without disclosing the form value or URL query.
-        let description = if browser::sends(name)
+        let description = if bot_computer::sends_data(name)
             && let Some(url) = function.arguments.get("url").and_then(|v| v.as_str())
             && let Ok(url) = url::Url::parse(url)
         {

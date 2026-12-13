@@ -46,6 +46,19 @@ async fn pending(events: &mut ReplyStream) -> Value {
     }
 }
 
+fn help_position(snapshot: &Value, request: &Value, status: &str) -> i64 {
+    let mut items = timeline_items(snapshot)
+        .iter()
+        .filter(|item| item["kind"] == "computer_help" && item["help"]["id"] == *request);
+    let item = items
+        .next()
+        .expect("Computer Help Request is on the Timeline");
+    assert!(items.next().is_none(), "duplicate Computer Help Request");
+    assert_eq!(item["help"]["status"], status);
+    assert_eq!(item["settled"], status != "pending");
+    crate::timeline_position(item)
+}
+
 async fn assist(control: &Control, request: &Value) -> StatusCode {
     http_client()
         .post(&control.url)
@@ -98,9 +111,8 @@ async fn text_only_verification_needs_an_explicit_stop_grant_and_handback() {
     command
         .env("METHEUS_AGENT_MODEL", "gpt-4-0125-preview")
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_COMPUTER", "official")
         .env(
-            "METHEUS_BOT_COMPUTER_SOCKET",
+            "METHEUS_BOT_SCREEN_SOCKET",
             dir.path().join("executor.sock"),
         );
     let daemon = Daemon::launch(command).await;
@@ -299,6 +311,7 @@ async fn drawer_takeover_also_releases_the_blocked_step_only_after_handback() {
     let bot = bot_id(&a);
     let token = pair(&daemon, &client, "helper").await;
     let (mut stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
+    let position = help_position(&daemon.snapshot(&client, bot).await, &request, "pending");
     let mut control = Control::open(&daemon, bot, &token).await;
     control.takeover(&mut executor, bot).await;
     assert!(provider.calls.try_recv().is_err());
@@ -312,13 +325,7 @@ async fn drawer_takeover_also_releases_the_blocked_step_only_after_handback() {
     );
     chat_reply(call, &mut stream, "I will check what changed.").await;
     let snapshot = daemon.snapshot(&client, bot).await;
-    assert!(
-        timeline_items(&snapshot)
-            .iter()
-            .any(|item| item["help"]["id"] == request
-                && item["help"]["status"] == "handed_back"
-                && item["settled"] == true)
-    );
+    assert_eq!(help_position(&snapshot, &request, "handed_back"), position);
     daemon.stop().await;
 }
 
@@ -333,6 +340,7 @@ async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
     let bot = bot_id(&a);
     let token = pair(&daemon, &client, "helper").await;
     let (_stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
+    let position = help_position(&daemon.snapshot(&client, bot).await, &request, "pending");
     let control = Control::subscribe(&daemon, bot, &token, "controller").await;
     let _lease = executor.help_leases.try_recv().unwrap();
     for (screen, status) in [
@@ -358,12 +366,9 @@ async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
         cancel(&daemon, bot, &token, &request).await,
         StatusCode::CONFLICT
     );
-    assert!(
-        timeline_items(&daemon.snapshot(&client, bot).await)
-            .iter()
-            .any(|item| item["help"]["id"] == request
-                && item["help"]["status"] == "stale"
-                && item["settled"] == true)
+    assert_eq!(
+        help_position(&daemon.snapshot(&client, bot).await, &request, "stale"),
+        position
     );
     assert!(provider.calls.try_recv().is_err());
     assert!(executor.incoming.try_recv().is_err());

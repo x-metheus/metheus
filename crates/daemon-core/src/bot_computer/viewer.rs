@@ -117,12 +117,7 @@ mod unix {
             revision: Uuid,
             kind: Kind,
         ) -> Option<Self> {
-            let BotComputer::Official {
-                socket: Some(path), ..
-            } = computer
-            else {
-                return None;
-            };
+            let path = computer.endpoint()?;
             let socket = timeout(Duration::from_secs(1), UnixStream::connect(path))
                 .await
                 .ok()?

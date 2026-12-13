@@ -260,12 +260,8 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
-    BotComputerWindows,
+    BotComputer(crate::bot_computer::approval::Review),
     WorkspaceAttach,
-    BotComputerExplicit,
-    BotComputerScreenshot,
-    /// A Run may navigate or inspect only with a matching rule or confirmation.
-    ScheduledBrowser(Value),
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
@@ -294,16 +290,6 @@ impl Check {
     /// Current while the Bot that requested the operation still exists.
     pub fn bot_exists(bot: Uuid) -> Self {
         Self::database(move |db| Ok(crate::store::bot_exists(db, bot)?))
-    }
-
-    /// A computer grant is bound to the Run and the request authorizing its target.
-    pub fn bot_computer(bot: Uuid, scope: Option<crate::execution_scope::ExecutionScope>) -> Self {
-        match scope {
-            None => Self::bot_exists(bot),
-            Some(scope) => Self::database(move |db| {
-                crate::store::scheduled_tasks::computer_authorized(db, bot, scope)
-            }),
-        }
     }
 
     pub fn with_filesystem(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
@@ -367,10 +353,12 @@ impl Review<'_> {
                 "Confirm the Workspace files to send to this Conversation.",
             ));
         }
-        if matches!(proposal.arguments, ReviewArguments::BotComputerExplicit) {
+        if let ReviewArguments::BotComputer(review) = &proposal.arguments
+            && let Some(reason) = review.confirmation()
+        {
             return ReviewDecision::Manual(activity_problems::problem(
                 Problem::ApprovalRequestUnverified,
-                "Confirm this operation on the shared Bot Computer.",
+                reason,
             ));
         }
         if bypasses_review(self.settings, proposal) {
@@ -407,11 +395,12 @@ impl Review<'_> {
 }
 
 fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
-    let verified_read = matches!(
-        &proposal.arguments,
-        ReviewArguments::PublicWeb(_) | ReviewArguments::BotComputerWindows
-    ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
-        && proposal.tool == WORKSPACE_READ);
+    let verified_read = match &proposal.arguments {
+        ReviewArguments::PublicWeb(_) => true,
+        ReviewArguments::BotComputer(review) => review.verified_read(),
+        ReviewArguments::DaemonHost(_) => proposal.tool == WORKSPACE_READ,
+        _ => false,
+    };
     match matches {
         Matches {
             always_ask: RuleMatch::Match,

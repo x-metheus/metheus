@@ -148,7 +148,7 @@ fn prepare(
             let Some(native) = tools.find(tool.name.as_str()) else {
                 return false;
             };
-            if native.name == super::bot_computer::SCREENSHOT && !images {
+            if !super::bot_computer::Access::for_model(native.name, images) {
                 return false;
             }
             state.eligible.push(Definition {
@@ -182,9 +182,7 @@ const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 impl Visibility {
     pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
         self.computer.filter(|access| {
-            (name != super::bot_computer::SCREENSHOT || access.screenshots)
-                && (!super::bot_computer::browser::contains(name) || access.browser)
-                && self.loaded.contains_key(&(Source::Builtin, name.into()))
+            access.allows(name) && self.loaded.contains_key(&(Source::Builtin, name.into()))
         })
     }
 
@@ -194,13 +192,8 @@ impl Visibility {
             self.reconcile(|tool| !is_computer_tool(tool));
             self.computer = access;
         }
-        self.eligible.retain(|d| {
-            (access.is_some() || !is_computer_tool(d.native.name))
-                && (access.is_some_and(|a| a.screenshots)
-                    || d.native.name != super::bot_computer::SCREENSHOT)
-                && (access.is_some_and(|a| a.browser)
-                    || !super::bot_computer::browser::contains(d.native.name))
-        });
+        self.eligible
+            .retain(|d| super::bot_computer::Access::eligible(access, d.native.name));
     }
 
     fn reconcile(&mut self, available: impl Fn(&str) -> bool) {

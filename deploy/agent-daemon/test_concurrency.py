@@ -223,7 +223,7 @@ if __name__ == '__main__':
         with subprocess.Popen([sys.executable, '-I', script, str(listener.fileno())],
                               pass_fds=(listener.fileno(),)) as worker:
             try:
-                os.environ['METHEUS_BOT_COMPUTER_SOCKET'] = path
+                os.environ['METHEUS_BOT_SCREEN_SOCKET'] = path
                 exercise(site)
             finally:
                 worker.terminate()

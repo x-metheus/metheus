@@ -5,6 +5,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+pub const PAGES: &str = "bot_computer_browser_pages";
+pub const OPEN: &str = "bot_computer_browser_open";
+pub const READ: &str = "bot_computer_browser_read";
+pub const CLICK: &str = "bot_computer_browser_click";
+pub const DOWNLOAD: &str = "bot_computer_browser_download";
+pub const FILL: &str = "bot_computer_browser_fill";
+pub const UPLOAD: &str = "bot_computer_browser_upload";
+
 #[derive(Serialize)]
 pub struct Document {
     pub page: Uuid,
