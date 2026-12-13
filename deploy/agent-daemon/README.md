@@ -46,7 +46,7 @@ docker run -d --name metheus --hostname metheus --shm-size=1g \
 
 The image runs `tini -- metheus-agent-daemon` with the flags above, listening on `0.0.0.0:8443` inside Docker with `/home/daemon/tls/server.pem`. Docker arguments replace the entire default flag list. The image omits Recall and includes `mise`, `uv` and user-project Python on `PATH`. Name the Agent Workspace explicitly when asking a Bot to use shell or file tools, for example “Run `uv venv --python python3 .venv` in the Agent Workspace.” Persist additional tool caches separately if needed.
 
-Docker reads [browser-seccomp.json](browser-seccomp.json) on the host. It extends the [Moby 27.5.1 default](https://github.com/moby/moby/blob/v27.5.1/profiles/seccomp/default.json) under [Apache-2.0](notices/uv/LICENSE-APACHE) with Chromium’s namespace `clone` and `unshare` flags and `chroot`. Keep the Chromium sandbox enabled and user namespaces available.
+Docker reads [browser-seccomp.json](browser-seccomp.json) on the host. It extends the [Moby 27.5.1 default](https://github.com/moby/moby/blob/v27.5.1/profiles/seccomp/default.json) under [Apache-2.0](browser-seccomp.LICENSE) with Chromium’s namespace `clone` and `unshare` flags and `chroot`. Keep the Chromium sandbox enabled and user namespaces available.
 
 ## Pair and operate
 
@@ -58,4 +58,4 @@ For startup failures check `docker logs metheus` or service logs, PEM ownership 
 
 For replacement, run `docker stop -t 30 metheus`, back up Daemon Home and the separate `~/.config/metheus/vault.key` volume securely, then `docker rm metheus`. Repeat `docker run` with the new image, same mounts and hostname. Verify the same `instanceId` and reopen the paired desktop. Never run two daemons against one home.
 
-Run `bash deploy/agent-daemon/smoke.sh metheus:local` with Docker, OpenSSL, curl and jq to exercise a fresh image with a local BusyBox provider fixture. See [redistribution notes](notices/SOURCES.md).
+Run `bash deploy/agent-daemon/smoke.sh metheus:local` with Docker, OpenSSL, curl and jq to exercise a fresh image with a local BusyBox provider fixture. The test monitors the Python executable from startup through shutdown and checks that only the requested Bot shell command uses it.
