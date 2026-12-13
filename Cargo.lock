@@ -4241,8 +4241,10 @@ dependencies = [
  "metheus-bot-screen-protocol",
  "nix 0.32.0",
  "png",
+ "serde_json",
  "signal-hook 0.4.6",
  "tempfile",
+ "url",
  "uuid",
  "x11rb",
 ]

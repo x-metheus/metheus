@@ -169,14 +169,19 @@ impl Action {
     }
 }
 
+impl Page {
+    pub fn valid(&self) -> bool {
+        !self.page.is_nil() && self.url.len() <= 2048 && valid_url(&self.url)
+    }
+}
+
 impl Output {
     pub(crate) fn matches(&self, bot: Uuid, action: &Action) -> bool {
-        let valid_page = |p: &Page| !p.page.is_nil() && p.url.len() <= 2048 && valid_url(&p.url);
         match (action, self) {
             (Action::WebPages {}, Self::Pages { pages }) => {
-                pages.len() <= 64 && pages.iter().all(valid_page)
+                pages.len() <= 64 && pages.iter().all(Page::valid)
             }
-            (Action::WebOpen { .. }, Self::Open(page)) => valid_page(page),
+            (Action::WebOpen { .. }, Self::Open(page)) => page.valid(),
             (Action::WebRead(inspection), Self::Read { text, elements }) => {
                 text.len() <= 32000
                     && elements.len() <= 64
