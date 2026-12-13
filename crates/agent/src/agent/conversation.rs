@@ -114,7 +114,7 @@ impl ModelUserInput {
 }
 
 #[derive(Component)]
-struct CardResponseInput;
+pub(super) struct CardResponseInput;
 
 /// Instructions for resuming work are internal to its Turn.
 #[derive(Component)]
@@ -136,6 +136,7 @@ pub(crate) struct TurnDelivery {
     executions: Vec<ActiveExecution>,
     messages: Vec<DeliveredUser>,
     started: usize,
+    only_card_responses: bool,
     source: Option<(
         EffectId,
         UserMessageSource,
@@ -796,7 +797,8 @@ fn on_delivery(
         let execution = world.entity_mut(entity).take::<ExecutionLease>();
         let desktop = world.get::<DesktopSource>(entity).copied();
         let continuation = world.entity_mut(entity).take::<ContinueWork>();
-        let authored = continuation.is_none() && world.get::<CardResponseInput>(entity).is_none();
+        let card_response = world.get::<CardResponseInput>(entity).is_some();
+        let authored = continuation.is_none() && !card_response;
         if continuation.is_none()
             && let Some(mut observation) = world.get_mut::<LiveSources>(agent)
         {
@@ -821,6 +823,9 @@ fn on_delivery(
             had_attachments = true;
         }
         let mut turn = world.entity_mut(turn);
+        if card_response {
+            turn.insert(CardResponseInput);
+        }
         let mut delivery = turn.entry::<TurnDelivery>().or_default().into_mut();
         debug_assert!(delivery.messages.last().is_none_or(|prev| {
             prev.source.bot == source.bot && prev.source.message_id < source.message_id
@@ -1056,6 +1061,10 @@ fn on_settled(
                 .iter()
                 .map(|user| user.source.message_id),
         );
+        delivery.only_card_responses = delivery.started > 0
+            && delivery.messages[..delivery.started]
+                .iter()
+                .all(|user| !user.authored && !user.continuation);
         let context_refused = incomplete.get(added.entity).is_ok();
         // Keep durable input identity across settlement. Context refusals must
         // never feed the failed live entry into a later, independent Turn.
@@ -1220,6 +1229,7 @@ fn terminal_reply(
     message: &AssistantMessage,
     staged: ReplyParts,
     has_interim: bool,
+    delivery: Option<&TurnDelivery>,
 ) -> Option<Option<Reply>> {
     let failed = message.stop.as_ref().is_some_and(StopReason::is_failure);
     let mut reply = Reply {
@@ -1228,6 +1238,23 @@ fn terminal_reply(
     };
     if reply.is_image_only() {
         reply.text.clear();
+    }
+    if reply.text.trim().is_empty()
+        && !reply.parts.updates.is_empty()
+        && !delivery.is_some_and(|input| input.only_card_responses)
+    {
+        reply.text = reply
+            .parts
+            .updates
+            .iter()
+            .filter_map(|card| match card {
+                metheus_daemon_core::cards::CardPart::BotCard { summary, .. } => {
+                    Some(summary.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
     }
     if !reply.is_empty() {
         Some(Some(reply))
@@ -1281,6 +1308,7 @@ fn finish_turns(world: &mut World) {
                     settled
                         .get::<ReplyTurn>()
                         .is_some_and(ReplyTurn::has_interim_reply),
+                    settled.get::<TurnDelivery>(),
                 ),
                 _ => None,
             };

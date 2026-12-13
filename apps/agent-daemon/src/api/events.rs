@@ -275,7 +275,7 @@ mod tests {
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let attachment = Uuid::new_v4();
         let question = json!({
-            "kind": "question", "id": Uuid::new_v4(), "question": {
+            "kind": "question", "id": Uuid::new_v4(), "blocking": true, "question": {
                 "id": "draft", "prompt": "Which draft is ready?", "kind": "single", "required": true,
                 "options": [{"id": "first", "label": "First draft"}]
             }
@@ -294,6 +294,7 @@ mod tests {
                 Reply {
                     text: String::new(),
                     parts: ReplyParts {
+                        updates: Vec::new(),
                         attachments: vec![Stored {
                             metadata: Metadata {
                                 id: attachment,
@@ -309,6 +310,8 @@ mod tests {
                                 id: display,
                                 summary: "The draft is ready.".into(),
                                 catalog_version: 1,
+                                revision: 1,
+                                responses: Vec::new(),
                                 messages: serde_json::from_value(json!(messages)).unwrap(),
                             },
                         ],
@@ -326,7 +329,7 @@ mod tests {
             "attachments": [{
                 "id": attachment, "name": "draft.txt", "mediaType": "text/plain", "available": true,
             }],
-            "cards": [question, {"kind": "bot_card", "id": display, "summary": "The draft is ready.", "catalogVersion": 1, "messages": messages}],
+            "cards": [question, {"kind": "bot_card", "id": display, "summary": "The draft is ready.", "catalogVersion": 1, "revision": 1, "messages": messages}],
         });
         let events = store.events_after(bot, 0).await.unwrap();
         assert_eq!(events[0].name, "committed");
@@ -349,7 +352,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(cards).unwrap(),
-            json!([question])
+            json!([question, {
+                "kind": "bot_card", "id": display, "revision": 1, "summary": "The draft is ready."
+            }])
         );
     }
 

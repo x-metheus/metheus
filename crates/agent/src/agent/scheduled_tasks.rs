@@ -42,18 +42,12 @@ pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
 pub(crate) const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
 const MAX_TRANSIENT_RETRIES: u8 = 2;
-pub(super) const FINDINGS_PROMPT: &[&str] = &[
-    r#"Return a JSON object as your final answer.
-Use this shape: {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]}
-Return {"findings":[]} when there are no findings to report.
-Give each finding a stable key based on its source, such as a repository and release tag or a feed and entry ID.
-Reuse that key every time you observe the same finding, even when its description changes.
-Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
-Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
-Use ask_question if you need user input."#,
-    "A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.\n\
-     Images from attach_images publish with new findings, a Bot Question, or a Bot Card.",
-];
+const FINDINGS_PROMPT: &str = r#"Return a JSON object as your final answer.
+Use {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]} or {"findings":[]} for no findings.
+When a staged Bot Card shows the finding in full, omit text and keep its key.
+Follow the task's identity rules. Reuse the same source key across retries, wording and styling changes. Include a version only for distinct findings. Never key by check time or surface ID.
+The Daemon filters reported keys. Unchanged statistics, displays, images and optional actions alone stay quiet.
+Only missing input needed to continue can interrupt without a new finding. Mark optional questions and actions blocking=false. Keep approvals and credentials in their dedicated tools."#;
 
 #[derive(Component)]
 pub(super) struct Alarm {
@@ -640,7 +634,7 @@ fn connect_spawned_run(
                 PromptSection::new(
                     PromptSection::ORDER_ROLE + 2,
                     "scheduled_findings",
-                    FINDINGS_PROMPT.join("\n"),
+                    FINDINGS_PROMPT,
                 ),
                 SectionOf(agent),
             ));

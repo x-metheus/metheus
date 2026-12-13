@@ -25,10 +25,20 @@ use tokio_stream::wrappers::ReceiverStream;
 
 #[path = "conversation/activity_status.rs"]
 mod activity_status;
+#[path = "conversation/bot_card_lookup.rs"]
+mod bot_card_lookup;
+#[path = "conversation/bot_card_repair.rs"]
+mod bot_card_repair;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
 #[path = "conversation/bot_questions.rs"]
 mod bot_questions;
+#[path = "conversation/card_functions.rs"]
+mod card_functions;
+#[path = "conversation/card_recall.rs"]
+mod card_recall;
+#[path = "conversation/card_withdrawal.rs"]
+mod card_withdrawal;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]

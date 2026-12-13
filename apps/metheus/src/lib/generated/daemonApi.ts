@@ -5,14 +5,18 @@ import type { NotificationDestination, ProblemBody } from "./bindings.ts";
 export type ActionContext = {
 	actionName: string,
 	label: string,
+	userMessage?: string,
 	context?: Value,
 	prefilledValues?: { [key in string]: Value },
 	fields?: { [key in string]: FieldContext },
 };
 
+export type ActionLifetime = "single_use" | "single_use_per_item" | "repeatable";
+
 export type ActionSelection = {
 	componentId: ComponentId,
-	itemIndex?: number,
+	groupId: string,
+	itemKey?: string,
 };
 
 export type ActiveProvider = {
@@ -85,8 +89,11 @@ export type BotCardComponent = {
 	component: string,
 } & { [key in string]: Value };
 
-/**  A complete surface in renderer order. A Bot Card always initializes its data at the root. */
-export type BotCardMessages = [CreateSurfaceMessage, UpdateComponentsMessage, UpdateDataModelMessage];
+/**
+ *  Keep the original envelopes for durable replay. Only the materialized state is
+ *  used when resolving action labels, bindings, defaults and submitted values.
+ */
+export type BotCardMessages = SurfaceMessage[];
 
 export type BotPermissionMode = "automatic_review" | "run_all";
 
@@ -107,7 +114,8 @@ export type CardPart = {
 	kind: "question",
 } & {
 	id: string,
-} & QuestionForm | { kind: "bot_card"; id: string; summary: string; catalogVersion: number; messages: BotCardMessages };
+	blocking: boolean,
+} & QuestionForm | ({ kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; responses?: ResponseRule[]; messages: BotCardMessages }) & { reason?: never } | ({ kind: "withdrawn"; id: string; revision: number; reason: string; messages: [DeleteSurfaceMessage] }) & { catalogVersion?: never; responses?: never; summary?: never };
 
 export type CardResponse = {
 	card: CardLink,
@@ -118,6 +126,9 @@ export type CardResponse = {
 
 export type CardState = {
 	cardId: string,
+	groupId?: string,
+	itemKey?: string,
+	repeatRequestId?: string,
 	outcome: CardOutcome,
 };
 
@@ -146,11 +157,9 @@ export type ConversationTimelinePage = {
 export type CreateSurface = {
 	surfaceId: string,
 	catalogId: string,
-};
-
-export type CreateSurfaceMessage = {
-	version: string,
-	createSurface: CreateSurface,
+	sendDataModel?: boolean,
+	components?: BotCardComponent[],
+	dataModel?: { [key in string]: Value },
 };
 
 /**  Metadata shown before a tool can use a credential. */
@@ -195,6 +204,19 @@ path: string;
 expectedSha256: string | null } | {
 	kind: "script",
 } & Script;
+
+export type DeleteSurface = {
+	surfaceId: string,
+};
+
+/**
+ *  Terminal A2UI operation. A withdrawn card carries only this message, so replay
+ *  never has to instantiate the former surface (or know its catalog).
+ */
+export type DeleteSurfaceMessage = {
+	version: string,
+	deleteSurface: DeleteSurface,
+};
 
 export type DeviceNotification = {
 	sequence: string,
@@ -498,6 +520,17 @@ export type Request = {
 	vaultOnly?: boolean,
 };
 
+export type ResponseRule = {
+	componentId: string,
+	/**  Alternatives share this decision. */
+	groupId: string,
+	/**  Input component IDs to submit. Omit for none. */
+	fieldIds?: string[],
+	/**  Work needs this answer. Single use only. */
+	blocking: boolean,
+	lifetime: ActionLifetime,
+};
+
 export type Role = "user" | "assistant";
 
 /**  A retained failure. Older history can lack a recorded timestamp. */
@@ -572,25 +605,17 @@ export type StoredCredentials = {
 	anthropic: boolean,
 };
 
+export type SurfaceMessage = ({ version: string; createSurface: CreateSurface }) & { updateComponents?: never; updateDataModel?: never } | ({ version: string; updateComponents: UpdateComponents }) & { createSurface?: never; updateDataModel?: never } | ({ version: string; updateDataModel: UpdateDataModel }) & { createSurface?: never; updateComponents?: never };
+
 export type UpdateComponents = {
 	surfaceId: string,
 	components: BotCardComponent[],
 };
 
-export type UpdateComponentsMessage = {
-	version: string,
-	updateComponents: UpdateComponents,
-};
-
 export type UpdateDataModel = {
 	surfaceId: string,
-	path: string,
+	path?: string,
 	value: Value,
-};
-
-export type UpdateDataModelMessage = {
-	version: string,
-	updateDataModel: UpdateDataModel,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };

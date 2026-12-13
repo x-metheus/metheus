@@ -20,6 +20,7 @@ pub enum DispatchError {
     InvalidArguments,
     AlreadyRunning,
     OutcomeUnknown,
+    CardTargetUnavailable,
     Stale,
     Storage(anyhow::Error),
 }
@@ -30,6 +31,7 @@ impl fmt::Debug for DispatchError {
             Self::InvalidArguments => "InvalidArguments",
             Self::AlreadyRunning => "AlreadyRunning",
             Self::OutcomeUnknown => "OutcomeUnknown",
+            Self::CardTargetUnavailable => "CardTargetUnavailable",
             Self::Stale => "Stale",
             Self::Storage(_) => "Storage(..)",
         })
@@ -42,6 +44,7 @@ impl fmt::Display for DispatchError {
             Self::InvalidArguments => "Invalid desktop edit. Supply nonempty matches and replacements that change the text.",
             Self::AlreadyRunning => "An identical operation is already running. Wait for it to settle.",
             Self::OutcomeUnknown => "The operation may already have taken effect. Verify external state or consult the user in chat. Invoking the same operation again requires fresh manual approval.",
+            Self::CardTargetUnavailable => "The selected Bot Card target or operation is no longer available as shown. Do not retry. Check the current record, explain what changed and ask for a fresh decision if applicable.",
             Self::Stale => "The operation's approval or credential binding changed before dispatch. Review the Credential Vault in Desktop Settings or make a fresh Credential Request if needed.",
             Self::Storage(_) => "The Agent Daemon could not verify external effect recovery state.",
         })
@@ -72,6 +75,7 @@ impl DispatchError {
             Self::InvalidArguments => "invalid_arguments",
             Self::AlreadyRunning => "already_running",
             Self::OutcomeUnknown => "outcome_unknown",
+            Self::CardTargetUnavailable => "card_target_unavailable",
             Self::Stale => "effect_approval_stale",
             Self::Storage(_) => "effect_storage_unavailable",
         }
@@ -315,6 +319,11 @@ impl Store {
             };
             let tracked_turn = match owner {
                 Some(ReceiptOwner::Turn(turn)) => match work_active(db, turn)? {
+                    Some(true)
+                        if !crate::store::card_responses::work_is_current(db, bot, turn)? =>
+                    {
+                        return Ok(Err(DispatchError::CardTargetUnavailable));
+                    }
                     Some(true) => Some(turn),
                     Some(false) => return Ok(Err(DispatchError::Stale)),
                     None => None,
@@ -365,10 +374,13 @@ impl EffectPermit {
         tx: &Transaction<'_>,
         call: Uuid,
     ) -> anyhow::Result<Result<(), DispatchError>> {
-        if let Some(turn) = self.tracked_turn
-            && work_active(tx, turn)? != Some(true)
-        {
-            return Ok(Err(DispatchError::Stale));
+        if let Some(turn) = self.tracked_turn {
+            if work_active(tx, turn)? != Some(true) {
+                return Ok(Err(DispatchError::Stale));
+            }
+            if !crate::store::card_responses::work_is_current(tx, self.bot, turn)? {
+                return Ok(Err(DispatchError::CardTargetUnavailable));
+            }
         }
         if let Some(ReceiptOwner::ScheduledRun(run)) = self.owner
             && !super::super::scheduled_tasks::run_is_active(tx, self.bot, run)?

@@ -1,0 +1,12 @@
+{
+  "summary": "Simulated wait times. Tuesday is missing.",
+  "data": {"times": [
+    {"label": "Mon", "value": 0},
+    {"label": "Tue", "value": null},
+    {"label": "Wed", "value": 6},
+    {"label": "Thu", "value": 8}
+  ]},
+  "components": [{"id": "root", "component": "Chart", "properties": {
+    "label": "Simulated wait time", "unit": "min", "period": "1–4 June 2026", "points": {"@path": "/times"}
+  }}]
+}

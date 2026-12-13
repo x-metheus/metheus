@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLElement as BrowserElement, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -83,6 +83,8 @@ async function withDesktop(
   } finally {
     await act(async () => root?.unmount());
     client.clear();
+    // Already queued React Query notifications still read window after unmount.
+    await new Promise<void>(resolve => notifyManager.schedule(resolve));
     Object.assign(globalThis, previous);
     await browser.close();
   }
@@ -325,7 +327,8 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
 test("Conversation translates attachment, Activity Status, and card controls while preserving their content", async () => {
   await withDesktop(async (browser, start) => {
     const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
-    const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, messages: [
+    const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, revision: 1,
+      responses: [{ componentId: "confirm", groupId: "schedule", fieldIds: ["when", "deadline"], blocking: true, lifetime: "single_use" }], messages: [
       { version: "1.0", createSurface: { surfaceId: "date_card", catalogId: "https://metheus.app/bot-card/v1" } },
       { version: "1.0", updateComponents: { surfaceId: "date_card", components: [
         { id: "root", component: "Column", children: ["when", "deadline", "confirm", "label"] },
@@ -342,9 +345,9 @@ test("Conversation translates attachment, Activity Status, and card controls whi
         { id: "draft", name: "draft.txt", mediaType: "text/plain", available: true },
       ] } },
       { kind: "message", position: "3", settled: false, message: { id: 3, role: "assistant", text: "Looks good to me.", cards: [card] },
-        cardStates: [{ cardId: card.id, outcome: "pending" }] },
+        cardStates: [{ cardId: card.id, groupId: "schedule", outcome: "pending" }] },
       { kind: "message", position: "4", settled: false, message: { id: 4, role: "assistant", text: "One last question.", cards: [
-        { kind: "question", id: "question", questions: [{ id: "note", kind: "text", required: false, prompt: "Any notes?" }] },
+        { kind: "question", id: "question", blocking: true, questions: [{ id: "note", kind: "text", required: false, prompt: "Any notes?" }] },
       ] }, cardStates: [{ cardId: "question", outcome: "pending" }] },
     ] });
     await start(["en"], <AgentConversationView bot={bot} scope={remoteScope} feed={feed} target={undefined}

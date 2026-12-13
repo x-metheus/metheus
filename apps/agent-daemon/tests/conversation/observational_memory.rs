@@ -19,13 +19,16 @@ const CATALOG_ID: &str = "BUD-917-X";
 // Use a catalog model with an 8,192-token context window for pressure fixtures.
 const SMALL_MODEL: &str = "gpt-4";
 const UNLISTED_MODEL: &str = "scripted-model";
+// Leave 192 tokens in the fallback input budget for the activated observation
+// and recent tail. The unobserved catalog must still force a wait.
+const OBSERVATION_PRESSURE: usize = 56_320 - 192;
 
-// Calibrate pressure against the provider's current tool list as more definitions
-// become deferred. The fallback model estimates 3.5 characters per tool token
-// and two bytes per plain-text token. Leave room for the system prompt and tail.
+// Match Rig's 3.5 characters per system/tool token and the daemon's two bytes
+// per plain-text token. Keep total pressure stable as reply guidance changes.
 fn pressure_text(call: &ProviderCall, phrase: &str, tokens: usize) -> String {
-    let tools = call.body["tools"].to_string().chars().count() * 2 / 7;
-    phrase.repeat((tokens - tools) * 2 / phrase.len())
+    let estimate = |text: &str| (text.chars().count() * 2).div_ceil(7);
+    let fixed = estimate(system_prompt(call)) + estimate(&call.body["tools"].to_string());
+    phrase.repeat((tokens - fixed) * 2 / phrase.len())
 }
 
 #[tokio::test]
@@ -40,7 +43,7 @@ async fn tool_discovery_declines_a_definition_that_would_exhaust_the_turn() {
     let probe = daemon.create(&client).await;
     let mut greeting = ReplyStream::new(daemon.send(&client, bot_id(&probe), "Hello.").await);
     let call = provider.next().await;
-    let text = pressure_text(&call, "notes ", 54_600);
+    let text = pressure_text(&call, "notes ", 55_250);
     chat_reply(call, &mut greeting, "Hi.").await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), &text).await);
     let call = tokio::select! {
@@ -1507,7 +1510,11 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     let mut stream = ReplyStream::new(daemon.send(&client, first, "Confirm the label").await);
     let (observer, chat) = observation_and_chat(&mut provider).await;
     // The live input fits with the observation and recent tail after activation.
-    let pending_text = pressure_text(&chat, "More background for the catalog. ", 55_650);
+    let pending_text = pressure_text(
+        &chat,
+        "More background for the catalog. ",
+        OBSERVATION_PRESSURE,
+    );
     chat_reply(chat, &mut stream, "Label confirmed").await;
 
     let mut pending = ReplyStream::new(daemon.send(&client, first, &pending_text).await);
@@ -1522,11 +1529,10 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     observer.text("The historical catalog was confirmed.").await;
     observer.finish().await;
     let chat = provider.next().await;
+    let resumed = chat.last_message()["content"].as_str().unwrap();
     assert!(
-        chat.last_message()["content"]
-            .as_str()
-            .unwrap()
-            .starts_with("More background")
+        resumed == pending_text.trim(),
+        "the complete held input must resume"
     );
     assert!(system_prompt(&chat).contains("The historical catalog was confirmed."));
     chat_reply(chat, &mut pending, "Catalog reply").await;
@@ -1689,7 +1695,11 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
             .await,
     );
     let (held_observation, chat) = observation_and_chat(&mut provider).await;
-    let pressure = pressure_text(&chat, "More background for the catalog. ", 55_650);
+    let pressure = pressure_text(
+        &chat,
+        "More background for the catalog. ",
+        OBSERVATION_PRESSURE,
+    );
     chat_reply(chat, &mut stream, "Checked.").await;
     let _held = daemon.send(&client, pending, &pressure).await;
     assert!(

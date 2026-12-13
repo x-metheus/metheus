@@ -405,7 +405,11 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
     match (method.as_str(), path, query) {
         ("GET" | "POST", ["bots"], None)
         | ("GET" | "PATCH" | "DELETE", ["bots", _], None)
-        | ("POST", ["bots", _, "messages" | "card-responses"], None)
+        | (
+            "POST",
+            ["bots", _, "messages" | "card-responses" | "card-functions" | "card-errors"],
+            None,
+        )
         | ("POST", ["bots", _, "work", _, "retry"], None)
         | ("POST", ["bots", _, "approvals" | "credential-requests", _], None)
         | ("GET", ["bots", _, "credential-requests"], Some("status=pending"))

@@ -1,6 +1,25 @@
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages, ComponentId};
 use serde_json::{Value, json};
 
+#[test]
+fn staged_surface_replays_updates_without_rewriting_the_wire_messages() {
+    let wire: Value = serde_json::from_str(include_str!(
+        "../../../apps/agent-daemon/tests/fixtures/bot-card-surface.json"
+    ))
+    .unwrap();
+    let card: BotCardMessages = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(card.components().len(), 3);
+    assert_eq!(
+        card.components()[1].property("text")["@call"],
+        "formatString"
+    );
+    assert_eq!(
+        card.data(),
+        &json!({"build":{"name":"Atlas","status":"Ready"}})
+    );
+    assert_eq!(serde_json::to_value(card).unwrap(), wire);
+}
+
 fn messages() -> Value {
     let surface = "f37edc6d-d752-4885-ae1d-bacbd99f4944";
     json!([
@@ -25,7 +44,8 @@ fn updates_must_initialize_the_created_surface_at_the_same_version() {
         ),
         ("/1/version", "0.9"),
         ("/2/version", "0.9"),
-        ("/2/updateDataModel/path", "/nested"),
+        ("/2/updateDataModel/path", "/missing/nested"),
+        ("/2/updateDataModel/path", "/__proto__/key"),
     ] {
         let mut malformed = messages();
         *malformed.pointer_mut(pointer).unwrap() = json!(replacement);
@@ -53,10 +73,40 @@ fn bot_card_preserves_bound_properties_and_initial_data_on_the_wire() {
         vec![component],
         data.clone(),
     );
-    assert_eq!(serde_json::to_value(&card).unwrap(), messages());
+    assert_eq!(
+        serde_json::to_value(&card).unwrap(),
+        json!([{"version":"1.0","createSurface":{
+            "surfaceId":card.surface_id(), "catalogId":"https://metheus.app/bot-card/v1", "sendDataModel":false,
+            "components":messages()[1]["updateComponents"]["components"], "dataModel":data
+        }}])
+    );
     let stored: BotCardMessages = serde_json::from_value(messages()).unwrap();
     assert_eq!(stored.components(), card.components());
     assert_eq!(stored.data(), &data);
+}
+
+#[test]
+fn invalid_surface_options_and_mixed_operations_cannot_be_replayed() {
+    for (key, value) in [
+        ("components", Value::Null),
+        ("dataModel", Value::Null),
+        ("sendDataModel", Value::Null),
+        ("sendDataModel", json!(true)),
+        ("theme", json!({"color":"black"})),
+    ] {
+        let mut wire = messages();
+        wire[0]["createSurface"][key] = value;
+        assert!(
+            serde_json::from_value::<BotCardMessages>(wire).is_err(),
+            "{key}"
+        );
+    }
+    let mut wire = messages();
+    wire[1]["updateDataModel"] = wire[2]["updateDataModel"].clone();
+    assert!(serde_json::from_value::<BotCardMessages>(wire).is_err());
+    let mut wire = messages();
+    wire[2]["updateDataModel"]["path"] = Value::Null;
+    assert!(serde_json::from_value::<BotCardMessages>(wire).is_err());
 }
 
 #[test]

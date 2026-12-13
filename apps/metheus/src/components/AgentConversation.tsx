@@ -14,7 +14,7 @@ import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
-import { workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
+import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
 import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -25,8 +25,8 @@ import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
-import { BotCard } from "./BotCard.tsx";
-import { BotQuestionCard } from "./BotQuestionCard.tsx";
+import { ActionAnswer, BotCard } from "./BotCard.tsx";
+import { AnsweredQuestions, BotQuestionCard } from "./BotQuestionCard.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
@@ -65,7 +65,6 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const { pending, waitingForUser, targetAnchor, turnError } = session;
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
-    if (part.kind === "response-work") return part.work.messageId === retryMessage;
     if (part.kind !== "message" || part.message.id !== retryMessage) return false;
     const work = session.work.get(retryMessage);
     return work !== undefined && getWorkNoticeProblem(work) !== undefined;
@@ -88,12 +87,6 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           <CredentialRequestCard request={request} scope={scope} disabled={connection !== "connected"} />
         </MessageScrollerItem>;
       }
-      case "response-work": {
-        const { work } = part;
-        return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
-          <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(work.messageId)} />
-        </MessageScrollerItem>;
-      }
       case "message": {
         const { message } = part;
         const work = session.work.get(message.id);
@@ -101,18 +94,15 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           <ConversationMessage message={message} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
-            {part.cards?.map(({ card, messageId, outcome }) => {
-              const feedback = session.cardResponseFeedback;
-              const target = feedback?.input.card;
-              const controls = {
-                disabled: session.composerDisabled || Boolean(session.cardSubmission?.submitting),
-                attempt: session.cardSubmission?.request,
-                feedback: target?.messageId === messageId && target.cardId === card.id ? feedback : undefined,
-                reload: session.reloadConversation,
-                respond: session.respondToCard,
-              };
-              if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} {...controls} />;
-              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }} {...controls} />;
+            {part.cards?.map(({ card, messageId, outcome, decisions }) => {
+              const controls = { reload: session.reloadConversation, respond: session.respondToCard };
+              if (card.kind !== "question") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} scope={scope} botId={bot.id}
+                decisions={decisions} disabled={session.composerDisabled}
+                reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
+              const submission = session.cardSubmissions.get(card.id);
+              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }}
+                disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
+                feedback={session.cardResponseFeedback.get(card.id)} {...controls} />;
             })}
             {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
           </ConversationMessage>
@@ -263,13 +253,17 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   const { locale } = useDisplayLanguage();
   const { role, text } = message;
   const fromUser = role === "user";
+  const response = "cardResponse" in message ? message.cardResponse : undefined;
   const align = fromUser ? "end" : "start";
   const attachments = attachmentContext && "id" in message && message.attachments?.length
     ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={translate(locale, fromUser ? "conversation.userMessage" : "conversation.botMessage")}>
     <MessageContent>
-      {!fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+      {response ? ("actionName" in response.botAuthored
+        ? <ActionAnswer answer={response} />
+        : <AnsweredQuestions response={response} />)
+        : !fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}

@@ -12,13 +12,13 @@ pub mod diagnostics;
 pub mod target_device;
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// Oldest desktop protocol version accepted by the Agent Daemon.
-pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 9;
+pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 10;
 
 /// Oldest Agent Daemon protocol version accepted by the desktop.
-pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 9;
+pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 10;
 
 /// Header sent with paired-device requests to the Agent Daemon.
 pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";
