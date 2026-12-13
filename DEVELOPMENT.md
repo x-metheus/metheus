@@ -61,11 +61,18 @@ Cargo uses its default workspace-local `target/` directory so all intermediate a
 - **Per-worktree isolation and automatic reclamation:** Keeping `target/` inside each worktree prevents parallel builds across worktrees from colliding and ensures deleting a worktree reclaims its entire Rust build footprint. Do not share a single `target/` across worktrees, and do not point Cargo `build-dir` or `CARGO_TARGET_DIR` outside the worktree (which leaks orphaned caches whenever ephemeral worktrees are removed).
 - **Cross-worktree acceleration:** Use a size-bounded compiler cache such as `sccache` in your personal `~/.cargo/config.toml` (`[build] rustc-wrapper = "sccache"`) instead of an unbounded external Cargo build directory.
 - **Release and CI lanes:** Packaging scripts intentionally override `CARGO_TARGET_DIR` inside `.lane/` (still within the worktree) to isolate release artifacts.
-- **One-time cleanup of legacy external caches:** Earlier commits (`5a06350c`–`7de7eb1f`) stored intermediate build artifacts under `${CARGO_HOME:-$HOME/.cargo}/build/metheus`. Once no active worktrees remain on those older commits, inspect and remove the legacy directory manually:
+- **One-time cleanup of legacy external caches:** Branches based on `main` from `5a06350c` until PR #434 stored intermediate build artifacts under `${CARGO_HOME:-$HOME/.cargo}/build/metheus` (or `%CARGO_HOME%\build\metheus` / `%USERPROFILE%\.cargo\build\metheus` on Windows). Once no active worktrees remain on those commits, inspect and remove the legacy directory manually:
 
 ```sh
+# macOS / Linux
 du -sh "${CARGO_HOME:-$HOME/.cargo}/build/metheus"
 rm -rf "${CARGO_HOME:-$HOME/.cargo}/build/metheus"
+```
+
+```powershell
+# Windows (PowerShell)
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+Remove-Item -Recurse -Force (Join-Path $cargoHome 'build\metheus')
 ```
 
 ## Logs
