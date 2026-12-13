@@ -41,7 +41,6 @@ enum Dispatch {
 #[derive(Default)]
 pub struct ExecutorSettings {
     pub idle_seconds: Option<std::ffi::OsString>,
-    pub screen_limit: Option<std::ffi::OsString>,
 }
 
 impl Executor {
@@ -80,9 +79,6 @@ impl Executor {
             if let Some(value) = env::var_os(key) {
                 command.env(key, value);
             }
-        }
-        if let Some(limit) = settings.screen_limit {
-            command.env("METHEUS_BOT_SCREEN_LIMIT", limit);
         }
         if let Some(seconds) = settings.idle_seconds {
             command.env("METHEUS_BOT_SCREEN_IDLE_SECONDS", seconds);

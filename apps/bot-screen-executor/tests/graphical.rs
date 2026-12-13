@@ -28,13 +28,12 @@ struct Executor {
 
 impl Executor {
     fn start() -> Self {
-        Self::configured(2, 900)
+        Self::configured(900)
     }
 
-    fn configured(limit: u32, idle: u32) -> Self {
+    fn configured(idle: u32) -> Self {
         Self::launch(
             Command::new(env!("CARGO_BIN_EXE_metheus-bot-screen-executor"))
-                .env("METHEUS_BOT_SCREEN_LIMIT", limit.to_string())
                 .env("METHEUS_BOT_SCREEN_IDLE_SECONDS", idle.to_string()),
         )
     }
@@ -65,10 +64,14 @@ impl Executor {
         request
     }
 
-    fn receive(&mut self, request: &Request) -> State {
+    fn next_reply(&mut self) -> Reply {
         let mut line = Vec::new();
         self.wire.read_until(b'\n', &mut line).unwrap();
-        let reply = Reply::decode(&line).unwrap();
+        Reply::decode(&line).unwrap()
+    }
+
+    fn receive(&mut self, request: &Request) -> State {
+        let reply = self.next_reply();
         assert!(reply.matches(request));
         reply.state
     }
@@ -415,9 +418,31 @@ fn desktops_have_independent_process_groups_and_close_rotates_only_one_revision(
 }
 
 #[test]
-fn leases_pin_the_screen_and_busy_open_is_never_queued() {
-    let mut executor = Executor::configured(1, 1);
-    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+fn three_bots_open_concurrently_without_evicting_each_other() {
+    let mut executor = Executor::start();
+    let screens = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()]
+        .map(|bot| (bot, executor.probe(bot, ScreenState::Idle)));
+    let mut pending = screens
+        .map(|(bot, revision)| executor.send(bot, Operation::Open { revision }))
+        .to_vec();
+    while !pending.is_empty() {
+        let reply = executor.next_reply();
+        let index = pending
+            .iter()
+            .position(|request| reply.matches(request))
+            .unwrap();
+        pending.swap_remove(index);
+        assert!(matches!(reply.state, State::Available { .. }));
+    }
+    for (bot, revision) in screens {
+        assert_eq!(executor.probe(bot, ScreenState::Active), revision);
+    }
+}
+
+#[test]
+fn leases_prevent_close_and_idle_reclamation_until_release() {
+    let mut executor = Executor::configured(1);
+    let a = Uuid::new_v4();
     let revision = executor.open(a);
     let lease = Uuid::new_v4();
     assert!(matches!(
@@ -431,14 +456,9 @@ fn leases_pin_the_screen_and_busy_open_is_never_queued() {
         ),
         State::Available { .. }
     ));
-    let other = executor.probe(b, ScreenState::Idle);
-    assert!(matches!(
-        executor.call(b, Operation::Open { revision: other }),
-        State::Busy { .. }
-    ));
     assert!(matches!(
         executor.call(a, Operation::Close { revision }),
-        State::Busy { .. }
+        State::Pinned { .. }
     ));
     std::thread::sleep(Duration::from_millis(1250));
     assert_eq!(executor.probe(a, ScreenState::Active), revision);
@@ -446,9 +466,6 @@ fn leases_pin_the_screen_and_busy_open_is_never_queued() {
     std::thread::sleep(Duration::from_millis(1500));
     assert!(executor.children().is_empty());
     assert_ne!(executor.probe(a, ScreenState::Idle), revision);
-    assert_eq!(executor.open(b), other);
-    executor.open(a);
-    assert_ne!(executor.probe(b, ScreenState::Idle), other);
 }
 
 fn assert_jpeg(data: String, dimensions: (u16, u16), limit: usize) {

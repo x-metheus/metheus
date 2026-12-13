@@ -31,7 +31,7 @@ pub struct BotComputer {
 pub enum BotComputerStatus {
     Unsupported,
     TemporarilyUnavailable,
-    Busy,
+    QueueFull,
     Paused,
     Available,
 }
@@ -110,7 +110,7 @@ impl BotComputer {
             .await
             .ok_or(BotComputerStatus::Paused)?;
         match reply {
-            Some(State::Busy { .. }) => Err(BotComputerStatus::Busy),
+            Some(State::QueueFull { .. }) => Err(BotComputerStatus::QueueFull),
             Some(State::Paused { .. }) => Err(BotComputerStatus::Paused),
             Some(State::Available {
                 revision,
@@ -246,7 +246,7 @@ impl<'a> ToolSession<'a> {
                     observation,
                 }) => return Ok((revision, observation)),
                 Ok(State::Paused { .. }) => return Err(BotComputerStatus::Paused),
-                Ok(State::Busy { .. }) => return Err(BotComputerStatus::Busy),
+                Ok(State::QueueFull { .. }) => return Err(BotComputerStatus::QueueFull),
                 Ok(State::Interrupted { .. }) if retryable => {}
                 Err(error)
                     if retryable

@@ -308,7 +308,7 @@ async fn screen_open_requires_a_paired_device_and_only_targets_the_requested_bot
 }
 
 #[tokio::test]
-async fn full_screen_capacity_is_busy_without_a_device_ticket() {
+async fn a_full_screen_queue_is_reported_without_a_device_ticket() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
     let provider = Provider::start().await;
@@ -327,13 +327,13 @@ async fn full_screen_capacity_is_busy_without_a_device_ticket() {
             let open = executor.expect(id, "open").await;
             assert!(open.0.get("request").is_none() && open.0.get("device").is_none());
             let revision = open.0["revision"].clone();
-            open.reply(json!({"status":"busy","revision":revision}))
+            open.reply(json!({"status":"queue_full","revision":revision}))
                 .await;
         }
     );
     assert_eq!(
         response.unwrap().json::<Value>().await.unwrap(),
-        json!({"botComputer":"busy"})
+        json!({"botComputer":"queue_full"})
     );
     let legacy = json!({"request":Uuid::new_v4(),"revision":Uuid::new_v4()});
     let response = client
@@ -770,6 +770,38 @@ async fn capability(daemon: &Daemon, bot: &str) -> Value {
 }
 
 #[tokio::test]
+async fn overlapping_executor_transitions_keep_the_bot_paused_and_report_the_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let mut session = Control::open(&daemon, id, &token).await;
+    for (action, status, operation) in [
+        ("takeover", "stopping", "stop"),
+        ("handback", "handing_back", "resume"),
+    ] {
+        assert_eq!(session.change(action).await, StatusCode::ACCEPTED);
+        session.expect(status).await;
+        let request = executor.expect(id, operation).await;
+        let revision = request.0["revision"].clone();
+        request
+            .reply(json!({"status":"transition_in_progress","revision":revision}))
+            .await;
+        session.expect("failed_to_stop").await;
+        assert_eq!(session.state["reason"], "transition_in_progress");
+        assert_eq!(capability(&daemon, id).await, "paused");
+        assert_eq!(session.change("input").await, StatusCode::CONFLICT);
+        session.takeover(&mut executor, id).await;
+    }
+    session.handback(&mut executor, id).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn losing_the_desktop_during_handback_keeps_the_pause_until_explicit_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
@@ -830,7 +862,7 @@ async fn lost_desktop_requires_explicit_reopen_and_a_new_stop_before_input() {
 }
 
 #[tokio::test]
-async fn busy_reopen_requires_explicit_retry_and_a_fresh_stop() {
+async fn a_full_queue_during_reopen_requires_explicit_retry_and_a_fresh_stop() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
     let provider = Provider::start().await;
@@ -842,14 +874,14 @@ async fn busy_reopen_requires_explicit_retry_and_a_fresh_stop() {
     let mut session = Control::open(&daemon, id, &token).await;
     let open = session.reopen_lost(&mut executor, id).await;
     let revision = open.0["revision"].clone();
-    open.reply(json!({"status":"busy","revision":revision}))
+    open.reply(json!({"status":"queue_full","revision":revision}))
         .await;
     session.expect("failed_to_stop").await;
-    assert_eq!(session.state["reason"], "screen_limit");
+    assert_eq!(session.state["reason"], "queue_full");
     assert_eq!(capability(&daemon, id).await, "paused");
     assert_eq!(session.change("input").await, StatusCode::CONFLICT);
     let other = Control::open(&daemon, id, &token).await;
-    assert_eq!(other.state["reason"], "screen_limit");
+    assert_eq!(other.state["reason"], "queue_full");
     assert_eq!(session.change("reopen").await, StatusCode::ACCEPTED);
     session.expect("stopping").await;
     executor

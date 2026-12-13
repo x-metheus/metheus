@@ -287,6 +287,37 @@ fn cancel_and_stop_interrupt_only_the_matching_bots_in_flight_observation() {
 }
 
 #[test]
+fn a_full_queue_does_not_block_other_screens() {
+    let mut executor = Executor::start();
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let (conn, _) = client(&executor, &[]);
+    let other = Uuid::new_v4();
+    let other_revision = executor.open(other);
+    // Hold one operation in flight while the remaining requests fill its queue.
+    conn.grab_server().unwrap().check().unwrap();
+    let capture = executor.send(bot, Operation::Screenshot { revision });
+    for _ in 0..128 {
+        executor.send(bot, Operation::Open { revision });
+    }
+    assert!(matches!(
+        executor.call(bot, Operation::Open { revision }),
+        State::QueueFull { .. }
+    ));
+    executor.observe(
+        other,
+        Operation::Windows {
+            revision: other_revision,
+        },
+    );
+    conn.ungrab_server().unwrap().check().unwrap();
+    assert!(matches!(
+        executor.receive(&capture),
+        State::Available { .. }
+    ));
+}
+
+#[test]
 fn a_pending_stop_fences_later_requests_while_an_active_observation_drains() {
     let mut executor = Executor::start();
     let bot = Uuid::new_v4();
@@ -317,7 +348,7 @@ fn a_pending_stop_fences_later_requests_while_an_active_observation_drains() {
     let competing = executor.receive(&second);
     let fenced = executor.receive(&probe);
     conn.ungrab_server().unwrap().check().unwrap();
-    assert!(matches!(competing, State::Busy { .. }));
+    assert!(matches!(competing, State::TransitionInProgress { .. }));
     assert!(matches!(fenced, State::Paused { .. }));
     assert!(matches!(
         executor.receive(&capture),
@@ -461,7 +492,7 @@ fn focused_client_receives_exact_utf8_once() {
 
 #[test]
 fn explicit_reopen_requires_a_fresh_stop_and_protects_the_paused_desktop() {
-    let mut executor = Executor::configured(1, 900);
+    let mut executor = Executor::start();
     let bot = Uuid::new_v4();
     let revision = executor.probe(bot, ScreenState::Idle);
     let paused = Uuid::new_v4();
@@ -489,12 +520,7 @@ fn explicit_reopen_requires_a_fresh_stop_and_protects_the_paused_desktop() {
         State::TemporarilyUnavailable { .. }
     ));
     let grant = stop(&mut executor, bot, paused);
-    let other = Uuid::new_v4();
-    let revision = executor.probe(other, ScreenState::Idle);
-    assert!(matches!(
-        executor.call(other, Operation::Open { revision }),
-        State::Busy { .. }
-    ));
+    executor.open(Uuid::new_v4());
     assert!(
         matches!(executor.call(bot, Operation::Probe{}), State::Paused{revision, ..} if revision == grant)
     );
