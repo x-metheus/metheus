@@ -1,3 +1,4 @@
+import type { ActionMessage } from "@a2ui/web_core/v1_0";
 import { Channel } from "@tauri-apps/api/core";
 import { maxMessageBytes, prepareAttachment, type DraftAttachment } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
@@ -8,7 +9,7 @@ import {
 import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActionSelection, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard,
+  ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
@@ -37,7 +38,13 @@ export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCrea
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
 export type BotCardPart = Extract<ReplyCard, { kind: "bot_card" }>;
 export type BotCardValue = string | boolean | number | string[];
-type ActionSubmission = ActionSelection & { values?: Record<string, BotCardValue> };
+type ActionSubmission = ActionMessage & {
+  action: { metadata: { extensions: { metheus: {
+    revision: number;
+    itemKey?: string;
+    values?: Record<string, BotCardValue>;
+  } } } };
+};
 export type QuestionAnswer = { questionId: string; optionIds?: string[]; other?: string; text?: string };
 export type CardResponseInput = { card: CardLink } & (
   | { selection: SingleSelection; answers?: never; action?: never }
@@ -203,11 +210,15 @@ const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
 export function supportsBotCapabilities(scope: ConnectionScope) {
-  return daemonSupportsProtocol(scope, 10);
+  return daemonSupportsProtocol(scope, 11);
+}
+
+function requireBotCapabilities(scope: ConnectionScope) {
+  if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
 }
 
 async function cancelComputerRequest(id: string, ticket: { request: string; revision?: string }, signal: AbortSignal, scope: ConnectionScope) {
-  if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+  requireBotCapabilities(scope);
   const { status } = await request(`${botPath(id)}/computer/cancel`, {
     method: "POST", signal, body: JSON.stringify(ticket),
   }, scope);
@@ -267,10 +278,14 @@ export const agentDaemon = {
     if (!supportsBotCapabilities(scope)) return { botComputer: "unsupported" };
     return json<BotCapabilities>(`${botPath(id)}/capabilities`, signal ? { signal } : {}, scope);
   },
-  openScreen: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
-    json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope),
-  screenThumbnail: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
-    json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope),
+  async openScreen(id: string, signal: AbortSignal, scope: ConnectionScope) {
+    requireBotCapabilities(scope);
+    return json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope);
+  },
+  async screenThumbnail(id: string, signal: AbortSignal, scope: ConnectionScope) {
+    requireBotCapabilities(scope);
+    return json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope);
+  },
   async cancelScreenOpen(id: string, queue: NonNullable<BotCapabilities["queue"]>, signal: AbortSignal, scope: ConnectionScope) {
     return cancelComputerRequest(id, queue, signal, scope);
   },
@@ -279,7 +294,7 @@ export const agentDaemon = {
   },
   async changeScreenControl(id: string, signal: AbortSignal, scope: ConnectionScope, { connection, revision }: ScreenControl,
     change: ScreenCommand) {
-    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    requireBotCapabilities(scope);
     const { status } = await request(`${botPath(id)}/computer/control`, {
       method: "POST", signal, body: JSON.stringify({ connection, revision, ...change }),
     }, scope);
@@ -288,7 +303,7 @@ export const agentDaemon = {
     }
   },
   controlScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (update: ScreenControl | string | null) => void) {
-    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    requireBotCapabilities(scope);
     return followDaemonEvents(scope, { path: `${botPath(id)}/computer/controller`, lastEventId: null }, signal, payload => {
       if (payload.kind === "connected") return;
       if (payload.event === "control" && !payload.id) {
@@ -300,7 +315,7 @@ export const agentDaemon = {
     });
   },
   watchScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (jpeg: string | null) => void) {
-    if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    requireBotCapabilities(scope);
     return followDaemonEvents(scope, { path: `${botPath(id)}/computer/watch`, lastEventId: null }, signal, payload => {
       if (payload.kind === "connected") return;
       receive(screenFrame(payload));
@@ -339,6 +354,10 @@ export const agentDaemon = {
         await assertActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
       }
     }
+  },
+  async reportCardError(id: string, surfaceId: string, scope: ConnectionScope) {
+    const error = { code: "RENDER_FAILED", message: "Unable to render Bot Card.", surfaceId };
+    await request(`${botPath(id)}/card-errors`, { method: "POST", body: JSON.stringify({ version: "1.0", error }) }, scope);
   },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
     json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),

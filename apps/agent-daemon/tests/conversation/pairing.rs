@@ -226,7 +226,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         (&settings, Some("invalid")),
         (&events, Some("0")),
         (&events, Some("7")),
-        (&desktop, Some("8")),
+        (&desktop, Some("9")),
         (&desktop, None),
     ] {
         let request = unversioned.get(endpoint).bearer_auth(token);
@@ -256,7 +256,7 @@ async fn device_access_survives_restart_and_revocation_closes_both_streams() {
         .unwrap();
     let problem = settings_json(duplicate, StatusCode::UNAUTHORIZED).await;
     assert_eq!(problem["code"], "device_pairing_required");
-    for version in [9, PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
+    for version in [10, PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
         let list: Value = unversioned
             .get(&bots)
             .header(header::AUTHORIZATION, format!("bearer {token}"))

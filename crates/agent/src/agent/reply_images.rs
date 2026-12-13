@@ -198,7 +198,7 @@ fn stage_images(
                 .for_call(ready.entity, agent)
                 .is_some_and(ExecutionScope::reports_new_findings)
             {
-                " The images are published only if the reply is published as a finding."
+                " Images publish only with new findings or required input requests."
             } else {
                 ""
             };

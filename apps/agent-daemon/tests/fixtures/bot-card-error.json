@@ -1,0 +1,8 @@
+{
+  "version": "1.0",
+  "error": {
+    "code": "RENDER_FAILED",
+    "message": "Unable to render Bot Card.",
+    "surfaceId": "f37edc6d-d752-4885-ae1d-bacbd99f4944"
+  }
+}

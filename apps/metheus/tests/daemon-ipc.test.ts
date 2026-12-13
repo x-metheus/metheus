@@ -142,13 +142,16 @@ test("JSON callers use a scoped native request without WebView fetch", async () 
 
 test("Bot capabilities require a compatible health observation on this connection", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValueOnce({ status: "ok", data: daemonHealth })
-    .mockResolvedValue({ status: "ok", data: { ...daemonHealth, protocolVersion: 10 } });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValueOnce({ status: "ok", data: { ...daemonHealth, protocolVersion: 10 } })
+    .mockResolvedValue({ status: "ok", data: { ...daemonHealth, protocolVersion: 11 } });
   const request = spyOn(commands, "daemonJsonRequest").mockResolvedValue({
     status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "json", body: { botComputer: "paused" } } },
   });
   try {
     await expect(agentDaemon.capabilities(botId, undefined, scope)).resolves.toEqual({ botComputer: "unsupported" });
+    const signal = new AbortController().signal;
+    await expect(agentDaemon.openScreen(botId, signal, scope)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
+    await expect(agentDaemon.screenThumbnail(botId, signal, scope)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
     expect(request).not.toHaveBeenCalled();
     await probeDaemonProtocol(baseUrl, { pairedScope: scope });
     await expect(agentDaemon.capabilities(botId, undefined, scope)).resolves.toEqual({ botComputer: "paused" });
@@ -317,7 +320,7 @@ test.each(["watchScreen", "controlScreen"] as const)("%s rejects invalid frames 
   const acknowledge = spyOn(commands, "acknowledgeDaemonStream").mockResolvedValue({ status: "ok", data: null });
   const cancel = spyOn(commands, "cancelDaemonRequest");
   const received: unknown[] = [];
-  recordDaemonHealthProtocol(scope, 10);
+  recordDaemonHealthProtocol(scope, 11);
   try {
     const invalid = [
       { event: "frame", id: "1", data: '{"jpeg":"/9j/QQ=="}' },

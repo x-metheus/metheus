@@ -75,10 +75,10 @@ test("the drawer probes without opening an idle Bot Screen and explains older or
     .mockResolvedValueOnce(Response.json({ botComputer: "unsupported" }));
   try {
     for (const [version, reason, disabled] of [
-      [9, "Update the Agent Daemon", true],
-      [10, "Screen is idle", false],
       [10, "Update the Agent Daemon", true],
-      [10, "This Agent Daemon does not provide a Bot Computer", true],
+      [11, "Screen is idle", false],
+      [11, "Update the Agent Daemon", true],
+      [11, "This Agent Daemon does not provide a Bot Computer", true],
     ] as const) {
       await withPanel([], async browser => {
         const panel = browser.document.querySelector("aside")!;
@@ -117,7 +117,7 @@ test("opening starts a preview on demand and stopping leaves the desktop running
         [`${baseUrl}/bots/${botId}/computer/open`, "POST"],
         [`${baseUrl}/bots/${botId}/computer/thumbnail`, "GET"],
       ]);
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
     restore();
@@ -174,7 +174,7 @@ test("watching shows changing read-only frames, scales, reconnects and closes wi
       const streams = fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"));
       expect(streams.map(([url]) => url)).toEqual(Array(3).fill(`${baseUrl}/bots/${botId}/computer/watch`));
       expect(streams[2]![1]?.signal?.aborted).toBe(true);
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
     restore();
@@ -220,7 +220,7 @@ test("drawer handback uses the displayed pause once and never applies a delayed 
       await state("controlled");
       await state("paused");
       expect(posts).toHaveLength(1);
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
     restore();
@@ -228,7 +228,7 @@ test("drawer handback uses the displayed pause once and never applies a delayed 
 });
 
 test("Conversation offers localized help without watching and binds each choice to the originating request", async () => {
-  const restore = installNativeFixture({ baseUrl, protocol: { version: 10, minDaemonVersion: 9 } });
+  const restore = installNativeFixture({ baseUrl, protocol: { version: 11, minDaemonVersion: 10 } });
   const bot = { id: botId, name: "Reports", duties: null, allowAutonomousTaskCreation: true };
   const reason = "Complete verification in the supplier window.";
   const request = crypto.randomUUID();
@@ -237,7 +237,7 @@ test("Conversation offers localized help without watching and binds each choice 
   const computer: unknown[] = [];
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
     const path = new URL(String(url)).pathname;
-    if (path === "/health") return Response.json({ service: "metheus-agent-daemon", protocolVersion: 10, instanceId: "412" });
+    if (path === "/health") return Response.json({ service: "metheus-agent-daemon", protocolVersion: 11, instanceId: "412" });
     if (path === `/bots/${botId}`) return Response.json({ bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [
       { kind: "computer_help", position: "1", settled: false, help: { id: request, reason: { kind: "request", text: reason }, status: "pending" } },
       { kind: "computer_help", position: "2", settled: true, help: { id: "earlier", reason: { kind: "verification" }, status: "cancelled" } },
@@ -275,7 +275,7 @@ test("Conversation offers localized help without watching and binds each choice 
           expect(computer).toEqual([[`/bots/${botId}/computer/cancel`, { request }]]);
         }
       }, <AgentConversationView bot={bot} scope={scope} feed={createConversationFeed()} target={undefined}
-        onMissing={() => {}} onScheduledTasksChanged={() => {}} />, language, 10);
+        onMissing={() => {}} onScheduledTasksChanged={() => {}} />, language, 11);
     }
   } finally {
     fetcher.mockRestore();
@@ -407,7 +407,7 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       expect(document.querySelector("img")).toBeNull();
       await state("running", false);
       expect(document.body.textContent).toContain("The Bot has control");
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
     restore();
@@ -445,7 +445,7 @@ test.each(["bot", "connection"])("a %s change ends a queued-then-active viewer a
         expect(document.querySelector("img")).toBeNull();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
       } finally { reset(); }
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     jest.useRealTimers();
     fetcher.mockRestore();
@@ -482,7 +482,7 @@ test("preview samples changing frames only while visible, without opening for ba
       expect(panel.querySelector("img")).toBeNull();
       await advance(20_000);
       expect(fetcher.mock.calls).toHaveLength(5);
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     jest.useRealTimers();
     fetcher.mockRestore();
@@ -518,7 +518,7 @@ test.each(["bot", "connection"])("a %s change clears the preview and rejects an 
         expect(panel.querySelector("img") === null).toBe(true);
         expect(panel.textContent).toContain("does not provide a Bot Computer");
       } finally { reset(); }
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     jest.useRealTimers();
     fetcher.mockRestore();
@@ -547,7 +547,7 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
       expect(panel.textContent).toContain(result === "paused" ? "paused during takeover" : "temporarily unavailable");
       await act(async () => { jest.advanceTimersByTime(10_000); });
       expect(fetcher.mock.calls.filter(([url]) => !String(url).endsWith("/controller"))).toHaveLength(4);
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     jest.useRealTimers();
     fetcher.mockRestore();
@@ -580,7 +580,7 @@ test.each([
       expect(String(url)).toBe(`${baseUrl}/bots/${botId}/computer/cancel`);
       expect(JSON.parse(String(options?.body))).toEqual(queue);
       expect(button(cancel)).toBeUndefined();
-    }, undefined, language, 10);
+    }, undefined, language, 11);
   } finally {
     fetcher.mockRestore();
     restore();
@@ -625,7 +625,7 @@ test("an open ticket survives a Bot switch and stays with its requesting connect
       expect(String(url)).toBe(`${baseUrl}/bots/${botId}/computer/cancel`);
       expect(JSON.parse(String(options?.body))).toEqual(queue);
       expect(cancel()).toBeUndefined();
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
     restore();
@@ -655,7 +655,7 @@ test("failed and paused screens allow a fresh check, never an automatic retry of
       }
       expect(button("Open screen").disabled).toBe(false);
       expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/")).map(([url]) => String(url).split("/").at(-1))).toEqual(["open", "controller"]);
-    }, undefined, "en", 10);
+    }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
     restore();

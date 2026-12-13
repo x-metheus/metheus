@@ -286,6 +286,11 @@ pub fn startup_failure(error: &anyhow::Error) {
                 found_version,
                 supported_version,
             } => tracing::error!(error_code, found_version, supported_version, "{MESSAGE}"),
+            OpenError::PrivateComputerSchema { found_version } => tracing::error!(
+                error_code,
+                found_version,
+                "Unsupported private Bot Computer database. Use a separate daemon home or restore a compatible backup"
+            ),
             OpenError::SchemaUnversioned {
                 application_id,
                 found_version,

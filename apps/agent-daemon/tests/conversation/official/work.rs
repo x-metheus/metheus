@@ -249,11 +249,21 @@ async fn artifact_flow(db: &Path, socket: &Path, executor: Option<&Executor>) {
             assert_eq!(&actions[index][key], value);
         }
     }
+    // Staging a card must retain the approved file in the same reply.
+    let call = load_native(&mut provider, call, "show_card").await;
+    call.tools(&[("report", "show_card", json!({
+        "summary": "Report ready", "data": {},
+        "components": [{"id": "root", "component": "Text", "properties": {"text": "Report ready"}}]
+    }))]).await;
+    let call = provider.next().await;
     call.text("Here is the result.").await;
     call.finish().await;
     let committed = events.until("committed").await;
     assert_eq!(committed["text"], "Here is the result.");
+    assert_eq!(committed["cards"][0]["summary"], "Report ready");
+    assert_eq!(committed["attachments"][0]["name"], "result.txt");
     let conversation = daemon.read(&client, id).await;
+    assert_eq!(conversation["messages"][1]["cards"], committed["cards"]);
     let file = &conversation["messages"][1]["attachments"][0];
     assert_eq!(file["name"], "result.txt");
     let attachment = file["id"].as_str().unwrap();

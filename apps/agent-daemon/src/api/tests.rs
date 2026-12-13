@@ -198,7 +198,7 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
     for rejected in [
         paired(),
         paired().header(PROTOCOL_VERSION_HEADER, "invalid"),
-        paired().header(PROTOCOL_VERSION_HEADER, 8),
+        paired().header(PROTOCOL_VERSION_HEADER, 9),
         paired()
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),

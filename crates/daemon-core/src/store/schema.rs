@@ -99,6 +99,42 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v10_card_requests.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
+            let populated: bool =
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM card_requests)", [], |row| {
+                    row.get(0)
+                })?;
+            anyhow::ensure!(
+                !populated,
+                "This development database contains incompatible card requests. Reinitialize it manually to use decision groups."
+            );
+            tx.execute_batch(include_str!("schema/v11_card_decisions.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v12_bot_card_revisions.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v13_card_response_receipts.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
             tx.execute_batch(
                 "CREATE TABLE bot_computer_pauses (
                 bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE
@@ -110,7 +146,7 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         apply: |tx, _| {
-            tx.execute_batch(include_str!("schema/v11_computer_help.sql"))?;
+            tx.execute_batch(include_str!("schema/v15_computer_help.sql"))?;
             Ok(())
         },
         disable_foreign_keys: false,
@@ -133,6 +169,9 @@ pub enum OpenError {
         found_version: i32,
         supported_version: i32,
     },
+    PrivateComputerSchema {
+        found_version: i32,
+    },
     SchemaUnversioned {
         application_id: i32,
         found_version: i32,
@@ -153,6 +192,7 @@ impl OpenError {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::SchemaTooNew { .. } => "database_schema_too_new",
+            Self::PrivateComputerSchema { .. } => "database_private_computer_schema",
             Self::SchemaUnversioned { .. } => "database_schema_unversioned",
             Self::BackupFailed(_) => "database_backup_failed",
             Self::BackupPermissionsFailed(_) => "daemon_directory_permissions_failed",
@@ -171,6 +211,10 @@ impl fmt::Display for OpenError {
             } => write!(
                 f,
                 "database schema version {found_version} exceeds supported version {supported_version}"
+            ),
+            Self::PrivateComputerSchema { found_version } => write!(
+                f,
+                "unsupported private Bot Computer schema {found_version}. Use a separate daemon home or restore a compatible backup"
             ),
             Self::SchemaUnversioned {
                 application_id,
@@ -277,6 +321,24 @@ fn initialize_with_key(
                 found_version,
             });
         }
+    }
+
+    // Private Bot Computer builds used the same versions as the card migrations.
+    // Reject them before WAL cleanup, backups or any migration can change the home.
+    if (10..=12).contains(&found_version)
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'bot_computer_pauses')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        // Even a read-only inspection on this writable connection would otherwise
+        // checkpoint a crash-left WAL when SQLite closes the last connection.
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
+        return Err(OpenError::PrivateComputerSchema { found_version });
     }
 
     if found_version >= VAULT_ENCRYPTION_VERSION {

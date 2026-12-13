@@ -142,22 +142,15 @@ impl Store {
         let observations = observations(&tx, bot)?;
         let reflection = staged_reflection(&tx, bot, &observations)?;
         let messages = {
-            // The model needs the question's original options when a Card Response arrives.
             let mut query = tx.prepare_cached(
                 "SELECT m.id, m.role,
                     CASE WHEN r.message_id IS NOT NULL THEN 'Result superseded by the user''s correction.'
                          WHEN report.message_id IS NOT NULL THEN 'Subagent report from ' || report.sender || ': ' || m.text
-                         WHEN parts.cards IS NOT NULL THEN m.text || coalesce((
-                             SELECT CASE WHEN m.text = '' THEN '' ELSE char(10, 10) END ||
-                                 'Reply cards: ' || json_group_array(json(value))
-                             FROM json_each(parts.cards)
-                             WHERE json_extract(value, '$.kind') = 'question'
-                             HAVING count(*) > 0
-                         ), '')
                          ELSE coalesce(card.response, m.text) END,
                     w.status IS NULL OR w.status NOT IN ('queued', 'running', 'waiting', 'interrupted'),
                     w.status IS NULL OR w.status NOT IN ('queued', 'interrupted'),
-                    coalesce((SELECT max(p.id) FROM messages p WHERE p.bot_id = m.bot_id AND p.id < m.id), 0)
+                    coalesce((SELECT max(p.id) FROM messages p WHERE p.bot_id = m.bot_id AND p.id < m.id), 0),
+                    CASE WHEN r.message_id IS NULL AND report.message_id IS NULL THEN parts.cards END
                  FROM messages m
                  LEFT JOIN conversation_work w ON w.message_id = m.id
                  LEFT JOIN memory_superseded_reports r ON r.message_id = m.id
@@ -172,10 +165,23 @@ impl Store {
             )?;
             let rows =
                 query.query_map(params![key, serde_json::to_string(retry_inputs)?], |row| {
+                    let id = row.get(0)?;
+                    let mut text: String = row.get(2)?;
+                    if let Some(cards) = super::card_responses::read_cards(row, 6, id)? {
+                        let context: Vec<_> = cards
+                            .iter()
+                            .map(crate::cards::CardPart::model_context)
+                            .collect();
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str("Reply cards: ");
+                        text.push_str(&serde_json::Value::Array(context).to_string());
+                    }
                     Ok(HistoricalMessage {
-                        id: row.get(0)?,
+                        id,
                         role: row.get(1)?,
-                        text: row.get(2)?,
+                        text,
                         settled: row.get(3)?,
                         eligible: row.get(4)?,
                         previous_id: row.get(5)?,
