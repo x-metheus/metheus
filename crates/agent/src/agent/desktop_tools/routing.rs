@@ -5,8 +5,8 @@ use rig_harness::rig_tools::{Read, Shell};
 
 use super::{
     ATTACH_IMAGES, Device, chinese_desktop_selectors, chinese_mentions_scope, chinese_operation,
-    chinese_workspace_clause, located_clauses, mentions_scope, names_desktop, names_workspace,
-    normalized_scope, operation_tool, operations, source_scope,
+    chinese_workspace_clause, located_clauses, mentions_scope, names_computer, names_desktop,
+    names_workspace, normalized_scope, operation_tool, request_body, source_scope,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,14 +71,7 @@ fn computer_step(clause: &str) -> Option<(&'static str, &str)> {
         return Some(step);
     }
     let action = operation_tool(clause)?;
-    let clause = clause
-        .strip_prefix("could you ")
-        .or_else(|| clause.strip_prefix("can you "))
-        .unwrap_or(clause);
-    let (_, args) = clause
-        .strip_prefix("please ")
-        .unwrap_or(clause)
-        .split_once(' ')?;
+    let (_, args) = request_body(clause).split_once(' ')?;
     let args = args.trim_end_matches('.');
     let args = [
         " on the bot computer",
@@ -104,11 +97,7 @@ fn exact_command(args: &str, command: &str) -> bool {
 impl<'a> Selection<'a> {
     pub(super) fn new(text: &'a str, devices: &'a [Device]) -> Self {
         let mut steps = Vec::new();
-        for (location, clause) in located_clauses(text).flat_map(|(location, part)| {
-            operations(part, devices)
-                .enumerate()
-                .map(move |(index, clause)| (location.filter(|_| index == 0), clause))
-        }) {
+        for (location, clause) in located_clauses(text, devices) {
             let clause = clause
                 .trim_start()
                 .strip_prefix("then ")
@@ -120,16 +109,7 @@ impl<'a> Selection<'a> {
             };
             let desktop = is_desktop(clause) || location.is_some_and(is_desktop);
             let workspace = names_workspace(clause) || location.is_some_and(names_workspace);
-            let computer = [
-                "bot computer",
-                "bot screen",
-                "bot 电脑",
-                "bot电脑",
-                "bot 屏幕",
-                "bot屏幕",
-            ]
-            .iter()
-            .any(|name| clause.contains(name));
+            let computer = names_computer(clause) || location.is_some_and(names_computer);
             if ambiguous(clause, desktop || workspace || computer) {
                 return Self { steps: Vec::new() };
             }

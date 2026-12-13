@@ -675,16 +675,27 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     assert!(latest_result(&call).contains("Ask in Chat for a specific file or folder"));
     chat_reply(call, &mut reply, "Which file should I read on Mac mini?").await;
 
-    for text in [
-        "Read Documents/notes.txt on this computer.",
-        "Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.",
+    for (text, wrong_device) in [
+        ("Read Documents/notes.txt on this computer.", "Mac mini"),
+        (
+            "Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.",
+            "Mac mini",
+        ),
+        (
+            "On this computer, read Documents/report.txt, then on Mac mini, read Documents/notes.txt.",
+            "this computer",
+        ),
+        (
+            "请在这台电脑上，读取 Documents/report.txt，然后在 Mac mini 上，读取 Documents/notes.txt。",
+            "这台电脑",
+        ),
     ] {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
         tool(
             provider.next().await,
             11,
             "desktop_read",
-            json!({"device":"Mac mini", "path":"Documents/notes.txt"}),
+            json!({"device":wrong_device, "path":"Documents/notes.txt"}),
         )
         .await;
         let call = tokio::select! {
@@ -698,7 +709,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             "{text}: {}",
             latest_result(&call)
         );
-        chat_reply(call, &mut reply, "‘This computer’ refers to Windows.").await;
+        chat_reply(call, &mut reply, "I will check the target for each file.").await;
     }
 
     let mut reply = ReplyStream::new(

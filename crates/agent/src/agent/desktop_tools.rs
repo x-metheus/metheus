@@ -536,7 +536,13 @@ fn closing_quote(open: char) -> Option<char> {
     }
 }
 
-fn chinese_clauses(mut text: &str) -> impl Iterator<Item = &str> {
+fn chinese_clauses(text: &str) -> impl Iterator<Item = &str> {
+    clauses(text, false).map(|(clause, _)| clause)
+}
+
+// Keep the separator so a leading location can span commas but stop at
+// sentence boundaries. Quoted arguments and file extensions stay intact.
+fn clauses(mut text: &str, split_sentences: bool) -> impl Iterator<Item = (&str, Option<char>)> {
     std::iter::from_fn(move || {
         if text.is_empty() {
             return None;
@@ -546,40 +552,81 @@ fn chinese_clauses(mut text: &str) -> impl Iterator<Item = &str> {
             if quote == Some(ch) {
                 quote = None;
             } else if quote.is_none() {
-                if matches!(ch, '，' | '。' | '；' | '！' | '？' | ',' | ';' | '\n') {
+                if matches!(ch, '，' | '。' | '；' | '！' | '？' | ',' | ';' | '\n')
+                    || (split_sentences
+                        && matches!(ch, '.' | '!' | '?')
+                        && text[index + 1..].starts_with(char::is_whitespace))
+                {
                     let clause = &text[..index];
                     text = &text[index + ch.len_utf8()..];
-                    return Some(clause);
+                    return Some((clause, Some(ch)));
                 }
                 if ch != '\'' || !text[..index].ends_with(char::is_alphanumeric) {
                     quote = closing_quote(ch);
                 }
             }
         }
-        Some(std::mem::take(&mut text))
+        Some((std::mem::take(&mut text), None))
     })
 }
 
-// A comma can separate a leading location from its operation. Keep the
-// location available to both destination selection and paired-device checks.
-fn located_clauses(text: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
+fn names_computer(text: &str) -> bool {
+    [
+        "bot computer",
+        "bot screen",
+        "bot 电脑",
+        "bot电脑",
+        "bot 屏幕",
+        "bot屏幕",
+    ]
+    .iter()
+    .any(|name| text.contains(name))
+}
+
+// A leading location governs coordinated actions until an explicit target
+// switch. A trailing selector ("read A on X") applies to that action alone.
+fn located_clauses<'a>(
+    text: &'a str,
+    devices: &'a [Device],
+) -> impl Iterator<Item = (Option<&'a str>, &'a str)> {
     let mut location = None;
-    chinese_clauses(text).map(move |clause| {
-        let previous = location.take();
-        let trimmed = clause
-            .trim()
-            .trim_start_matches("then ")
-            .trim_start_matches("然后")
-            .trim();
-        if trimmed.starts_with("on ")
-            || trimmed.starts_with("in ")
-            || trimmed.starts_with("from ")
-            || (trimmed.starts_with('在') && trimmed.ends_with(['上', '里', '中']))
-        {
-            location = Some(trimmed);
-        }
-        (previous, clause)
-    })
+    let mut continued = false;
+    clauses(text, true)
+        .flat_map(move |(part, separator)| {
+            let inherit = continued;
+            continued = matches!(separator, Some(',' | '，'));
+            operations(part, devices)
+                .enumerate()
+                .map(move |(index, clause)| (inherit || index > 0, clause))
+        })
+        .map(move |(inherit, clause)| {
+            if !inherit {
+                location = None;
+            }
+            let trimmed = request_body(
+                clause
+                    .trim()
+                    .trim_start_matches("then ")
+                    .trim_start_matches("然后")
+                    .trim_start_matches('请'),
+            );
+            if names_desktop(trimmed, devices)
+                || names_workspace(trimmed)
+                || names_computer(trimmed)
+                || chinese_desktop_selectors(trimmed, devices).next().is_some()
+            {
+                location = (trimmed.starts_with("on ")
+                    || trimmed.starts_with("in ")
+                    || trimmed.starts_with("from ")
+                    || trimmed.starts_with('在')
+                    || ENGLISH_SENDING_DESKTOPS.contains(&trimmed)
+                    || trimmed == "这台电脑")
+                    .then_some(trimmed);
+                (None, clause)
+            } else {
+                (location, clause)
+            }
+        })
 }
 
 fn is_workspace_selector(selector: &str) -> bool {
@@ -688,14 +735,17 @@ fn names_workspace(text: &str) -> bool {
     .any(|phrase| text.contains(phrase))
 }
 
-fn operation_tool(text: &str) -> Option<&'static str> {
+fn request_body(text: &str) -> &str {
     let text = text.trim_start();
     let text = text
         .strip_prefix("could you ")
         .or_else(|| text.strip_prefix("can you "))
         .unwrap_or(text);
-    let text = text.strip_prefix("please ").unwrap_or(text);
-    match text.split_whitespace().next()? {
+    text.strip_prefix("please ").unwrap_or(text).trim_start()
+}
+
+fn operation_tool(text: &str) -> Option<&'static str> {
+    match request_body(text).split_whitespace().next()? {
         "read" | "list" | "find" | "search" | "open" | "show" | "check" | "inspect" | "print"
         | "count" | "attach" => Some(Read::NAME),
         "edit" | "update" | "append" => Some(Edit::NAME),
@@ -815,34 +865,31 @@ fn sending_desktop_target_allowed(
     } else {
         text
     };
-    let mut operations = operations(&text, devices).peekable();
-    let first = operations.next().unwrap_or_default();
-    let sender_selected = devices[target].id == sender;
-    let inherited_sender = operation_tool(first).is_none() && names_sending_desktop(first);
-    let matches_target = |operation: &str| {
-        let mut named = english_desktop_selectors(operation, devices).peekable();
-        if names_sending_desktop(operation) {
-            sender_selected
-                && named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
-        } else if named.peek().is_some() {
-            named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
+    let mut steps = located_clauses(&text, devices).peekable();
+    let first = steps.next().unwrap_or_default();
+    let matches_target = |location: &str| {
+        let mut named = english_desktop_selectors(location, devices).peekable();
+        let sender_matches = if names_sending_desktop(location) {
+            devices[target].id == sender
         } else {
-            inherited_sender && sender_selected && !names_workspace(operation)
-        }
+            named.peek().is_some()
+        };
+        sender_matches
+            && named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
     };
-    if operations.peek().is_none() {
-        return matches_target(first);
+    if steps.peek().is_none() {
+        return matches_target(first.1);
     }
     let Some(scope) = source_scope(function, name) else {
         return false;
     };
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut matched = false;
-    for operation in std::iter::once(first).chain(operations) {
+    for (location, operation) in std::iter::once(first).chain(steps) {
         if !mentions_scope(operation, &scope) && !mentions_scope(operation, basename) {
             continue;
         }
-        if !matches_target(operation) {
+        if !matches_target(location.unwrap_or(operation)) {
             return false;
         }
         matched = true;
@@ -873,7 +920,7 @@ fn chinese_target_allowed(
     };
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut matched = false;
-    for (location, clause) in located_clauses(text) {
+    for (location, clause) in located_clauses(text, devices) {
         let lower = clause.to_lowercase().replace('\\', "/");
         let exact = chinese_mentions_scope(&lower, devices, &scope);
         if !exact && !chinese_mentions_scope(&lower, devices, basename) {
