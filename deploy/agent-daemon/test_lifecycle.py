@@ -52,6 +52,10 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
             os.environ['METHEUS_BOT_SCREEN_IDLE_SECONDS'] = str(idle_seconds)
         if limit:
             os.environ['METHEUS_BOT_SCREEN_LIMIT'] = str(limit)
+        # The embedded server runs on a new loop per test. Close its one
+        # shared Chromium process before that loop goes away.
+        self.enterContext(patch.object(screens, 'CHROMIUM', screens.Chromium()))
+        self.addAsyncCleanup(screens.CHROMIUM.shutdown)
         server = asyncio.create_task(screens.serve(listener, clock=self.clock))
 
         async def shutdown():
