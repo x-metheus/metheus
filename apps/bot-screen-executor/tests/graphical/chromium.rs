@@ -62,7 +62,7 @@ fn fixture(held: Option<std::sync::mpsc::Sender<std::net::TcpStream>>) -> String
                     write!(client.get_mut(), "HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                     return;
                 }
-                if request.starts_with("GET /armed ") {
+                if request.starts_with("GET /armed ") || request.starts_with("GET /popup ") {
                     held.unwrap().send(client.into_inner()).unwrap();
                     return;
                 }
@@ -243,7 +243,7 @@ fn browser_pid(root: &Path, bot: Uuid) -> i32 {
         .unwrap()
 }
 
-fn wait_for(mut condition: impl FnMut() -> bool) {
+pub(super) fn wait_for(mut condition: impl FnMut() -> bool) {
     let start = std::time::Instant::now();
     while !condition() {
         assert!(

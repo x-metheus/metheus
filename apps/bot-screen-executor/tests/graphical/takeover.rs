@@ -1,10 +1,7 @@
+use super::chromium::wait_for;
 use super::*;
-use metheus_bot_screen_protocol::{Input, InputEvent};
-use x11rb::protocol::{
-    Event,
-    xproto::{KEY_PRESS_EVENT, KeyButMask},
-    xtest::ConnectionExt as _,
-};
+use std::io::Read;
+use x11rb::protocol::xproto::KeyButMask;
 use x11rb::{
     connection::Connection,
     protocol::xproto::{ConnectionExt, CreateWindowAux, EventMask, WindowClass},
@@ -100,28 +97,82 @@ pub(super) fn stop(executor: &mut Executor, bot: Uuid, revision: Uuid) -> Uuid {
     next_revision
 }
 
-pub(super) fn input(executor: &mut Executor, bot: Uuid, revision: Uuid, event: InputEvent) {
-    assert!(matches!(
-        executor.call(
-            bot,
-            Operation::Input {
-                revision,
-                input: Input::Event { event }
-            }
-        ),
-        State::Delivered { .. }
-    ));
-}
-
-fn key(code: &str, pressed: bool) -> InputEvent {
-    InputEvent::Key {
-        code: code.into(),
-        pressed,
-    }
+pub(super) fn controller(executor: &mut Executor, bot: Uuid, revision: Uuid) -> UnixStream {
+    let lease = Uuid::new_v4();
+    let observation = executor.observe(
+        bot,
+        Operation::Retain {
+            revision,
+            lease,
+            kind: LeaseKind::Controller,
+        },
+    );
+    let mut stream = UnixStream::connect(observation.rfb_socket.unwrap()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut version = [0; 12];
+    stream.read_exact(&mut version).unwrap();
+    assert_eq!(&version, b"RFB 003.008\n");
+    stream.write_all(&version).unwrap();
+    let mut count = [0];
+    stream.read_exact(&mut count).unwrap();
+    let mut types = vec![0; usize::from(count[0])];
+    stream.read_exact(&mut types).unwrap();
+    assert!(types.contains(&1));
+    stream.write_all(&[1]).unwrap();
+    let mut result = [0; 4];
+    stream.read_exact(&mut result).unwrap();
+    assert_eq!(result, [0; 4]);
+    stream.write_all(&[1]).unwrap();
+    let mut init = [0; 24];
+    stream.read_exact(&mut init).unwrap();
+    assert_eq!(&init[..4], &[5, 0, 3, 32]);
+    executor.send(bot, Operation::Release { revision, lease });
+    stream
 }
 
 #[test]
-fn input_and_drain_stay_on_the_owning_bot_screen() {
+fn rfb_cut_text_reaches_the_stopped_screens_clipboard() {
+    let mut executor = Executor::start();
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let (conn, window) = client(&executor, &[]);
+    let grant = stop(&mut executor, bot, revision);
+    let mut stream = controller(&mut executor, bot, grant);
+    let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let clipboard = atom(b"CLIPBOARD");
+    let property = atom(b"TEST_PASTE");
+    let utf8 = atom(b"UTF8_STRING");
+    stream.write_all(b"\x06\0\0\0\0\0\0\x04caf\xe9").unwrap();
+    wait_for(|| {
+        conn.get_selection_owner(clipboard)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .owner
+            != x11rb::NONE
+    });
+    conn.convert_selection(window, clipboard, utf8, property, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    wait_for(|| {
+        matches!(
+            conn.poll_for_event().unwrap(),
+            Some(x11rb::protocol::Event::SelectionNotify(_))
+        )
+    });
+    let result = conn
+        .get_property(true, window, property, utf8, 0, 64)
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(result.value, "café".as_bytes());
+}
+
+#[test]
+fn rfb_input_and_release_stay_on_the_owning_stopped_screen() {
     let mut executor = Executor::start();
     let [a, b] = [Uuid::new_v4(), Uuid::new_v4()];
     let revision = executor.open(a);
@@ -129,85 +180,45 @@ fn input_and_drain_stay_on_the_owning_bot_screen() {
     let previous = executor.children();
     let other = executor.open(b);
     let (second, _) = client(&executor, &previous);
+    let grant = stop(&mut executor, a, revision);
+    let other = stop(&mut executor, b, other);
+    let mut left = controller(&mut executor, a, grant);
+    let mut right = controller(&mut executor, b, other);
     let shift =
         |conn: &RustConnection| conn.query_keymap().unwrap().reply().unwrap().keys[6] & 4 != 0;
-    for conn in [&first, &second] {
-        conn.xtest_fake_input(KEY_PRESS_EVENT, 50, 0, 0, 0, 0, 0)
-            .unwrap()
-            .check()
-            .unwrap();
-        assert!(shift(conn));
-    }
-    let grant = stop(&mut executor, a, revision);
-    assert!(!shift(&first));
-    assert!(shift(&second));
-    assert_eq!(executor.probe(b, ScreenState::Active), other);
-    for (bot, rev, code) in [
-        (a, revision, "KeyA"),
-        (b, grant, "KeyA"),
-        (b, other, "KeyA"),
-        (a, grant, "Unknown"),
-    ] {
-        assert!(matches!(
-            executor.call(
-                bot,
-                Operation::Input {
-                    revision: rev,
-                    input: Input::Event {
-                        event: key(code, true)
-                    }
-                }
-            ),
-            State::TemporarilyUnavailable { .. }
-        ));
-    }
-    input(&mut executor, a, grant, key("ShiftLeft", true));
-    assert!(shift(&first));
-    input(&mut executor, a, grant, InputEvent::Move { x: 640, y: 405 });
-    input(
-        &mut executor,
-        a,
-        grant,
-        InputEvent::Wheel {
-            x: 640,
-            y: 405,
-            dx: -1,
-            dy: 2,
-        },
-    );
-    input(
-        &mut executor,
-        a,
-        grant,
-        InputEvent::Button {
-            x: 650,
-            y: 410,
-            button: 1,
-            pressed: true,
-        },
-    );
     let pointer = || first.query_pointer(window).unwrap().reply().unwrap();
+    let key = [4, 1, 0, 0, 0, 0, 0xff, 0xe1];
+    left.write_all(&key).unwrap();
+    left.write_all(&[5, 1, 2, 138, 1, 154]).unwrap();
+    right.write_all(&key).unwrap();
+    wait_for(|| shift(&first) && shift(&second) && pointer().mask.contains(KeyButMask::BUTTON1));
     assert_eq!((pointer().root_x, pointer().root_y), (650, 410));
-    assert!(pointer().mask.contains(KeyButMask::BUTTON1));
-    let mut presses = Vec::new();
-    while let Some(event) = first.poll_for_event().unwrap() {
-        if let Event::ButtonPress(event) = event {
-            presses.push(event.detail);
-        }
-    }
-    assert_eq!(presses, [6, 5, 5, 1]);
-    let next_revision = Uuid::new_v4();
+    // A handback must fail closed if the relay hasn't released its input.
+    assert!(matches!(
+        executor.call(
+            a,
+            Operation::Resume {
+                revision: grant,
+                next_revision: Uuid::new_v4()
+            }
+        ),
+        State::TemporarilyUnavailable { .. }
+    ));
+    left.write_all(&[4, 0, 0, 0, 0, 0, 0xff, 0xe1, 5, 0, 2, 138, 1, 154])
+        .unwrap();
+    wait_for(|| !shift(&first) && !pointer().mask.contains(KeyButMask::BUTTON1));
+    drop(left);
+    let grant = stop(&mut executor, a, grant);
     executor.observe(
         a,
         Operation::Resume {
             revision: grant,
-            next_revision,
+            next_revision: Uuid::new_v4(),
         },
     );
-    assert!(!shift(&first));
-    assert!(!pointer().mask.contains(KeyButMask::BUTTON1));
     assert!(shift(&second));
-    assert_eq!(executor.probe(b, ScreenState::Active), other);
+    drop(right);
+    wait_for(|| !shift(&second));
 }
 
 #[test]
@@ -356,137 +367,6 @@ fn a_pending_stop_fences_later_requests_while_an_active_observation_drains() {
     ));
     assert!(
         matches!(executor.receive(&transition),State::Stopped(stop) if stop.confirms(next_revision))
-    );
-}
-
-#[test]
-fn handback_cancels_pending_text_and_rejects_queued_input_before_acknowledging() {
-    let mut executor = Executor::start();
-    let bot = Uuid::new_v4();
-    let revision = executor.open(bot);
-    let (conn, _) = client(&executor, &[]);
-    let revision = stop(&mut executor, bot, revision);
-    let clipboard = conn
-        .intern_atom(false, b"CLIPBOARD")
-        .unwrap()
-        .reply()
-        .unwrap()
-        .atom;
-    let owner = || {
-        conn.get_selection_owner(clipboard)
-            .unwrap()
-            .reply()
-            .unwrap()
-            .owner
-    };
-    let paste = executor.send(
-        bot,
-        Operation::Input {
-            revision,
-            input: Input::Text {
-                text: "pending".into(),
-            },
-        },
-    );
-    for _ in 0..100 {
-        if owner() != x11rb::NONE {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert_ne!(owner(), x11rb::NONE);
-    let queued = executor.send(
-        bot,
-        Operation::Input {
-            revision,
-            input: Input::Event {
-                event: key("ShiftLeft", true),
-            },
-        },
-    );
-    let next_revision = Uuid::new_v4();
-    let start = std::time::Instant::now();
-    let handback = executor.send(
-        bot,
-        Operation::Resume {
-            revision,
-            next_revision,
-        },
-    );
-    assert!(matches!(
-        executor.receive(&paste),
-        State::Interrupted { .. }
-    ));
-    assert!(matches!(
-        executor.receive(&handback),
-        State::Available { .. }
-    ));
-    assert!(matches!(
-        executor.receive(&queued),
-        State::TemporarilyUnavailable { .. }
-    ));
-    assert_eq!(owner(), x11rb::NONE);
-    assert!(start.elapsed() < Duration::from_millis(400));
-    assert_eq!(executor.probe(bot, ScreenState::Active), next_revision);
-}
-
-#[test]
-fn focused_client_receives_exact_utf8_once() {
-    let mut executor = Executor::start();
-    let bot = Uuid::new_v4();
-    let revision = executor.open(bot);
-    let (conn, window) = client(&executor, &[]);
-    let grant = stop(&mut executor, bot, revision);
-    let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
-    let (clipboard, utf8, property) = (
-        atom(b"CLIPBOARD"),
-        atom(b"UTF8_STRING"),
-        atom(b"TEST_PASTE"),
-    );
-    let text = "e\u{301} é 你好 ♥️ 🧑🏿‍💻\n\t\"$\\";
-    let request = executor.send(
-        bot,
-        Operation::Input {
-            revision: grant,
-            input: Input::Text { text: text.into() },
-        },
-    );
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    let mut received = None;
-    while std::time::Instant::now() < deadline {
-        match conn.poll_for_event().unwrap() {
-            Some(Event::KeyPress(e)) if e.detail == 55 && e.state.contains(KeyButMask::CONTROL) => {
-                conn.convert_selection(window, clipboard, utf8, property, e.time)
-                    .unwrap()
-                    .check()
-                    .unwrap();
-            }
-            Some(Event::SelectionNotify(e)) => {
-                assert_eq!(e.property, property);
-                received = Some(
-                    conn.get_property(true, window, property, utf8, 0, 4096)
-                        .unwrap()
-                        .reply()
-                        .unwrap()
-                        .value,
-                );
-                break;
-            }
-            _ => std::thread::sleep(Duration::from_millis(2)),
-        }
-    }
-    assert_eq!(received.as_deref(), Some(text.as_bytes()));
-    assert!(matches!(
-        executor.receive(&request),
-        State::Delivered { .. }
-    ));
-    assert_eq!(
-        conn.get_selection_owner(clipboard)
-            .unwrap()
-            .reply()
-            .unwrap()
-            .owner,
-        x11rb::NONE
     );
 }
 

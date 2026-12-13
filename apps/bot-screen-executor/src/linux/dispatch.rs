@@ -138,8 +138,7 @@ impl Screens {
                 }
                 session.control(&request)
             }
-            Operation::Input { .. }
-            | Operation::Retain {
+            Operation::Retain {
                 kind: LeaseKind::Controller,
                 ..
             } if session.control != Control::Stopped => session.unavailable(),
@@ -147,7 +146,6 @@ impl Screens {
                 && !matches!(
                     op,
                     Operation::Open { .. }
-                        | Operation::Input { .. }
                         | Operation::Retain {
                             kind: LeaseKind::Controller,
                             ..

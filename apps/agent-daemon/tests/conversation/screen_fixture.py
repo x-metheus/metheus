@@ -18,8 +18,6 @@ def step(request):
     fields = dict(request['operation'], bot=request['bot'], version=request['version'])
     if fields['op'] == 'browser':
         fields.update(fields.pop('action'))
-    elif fields['op'] == 'input':
-        fields.update(fields.pop('input'))
     elif fields['op'] == 'retain':
         fields['stream'] = True
     return fields
@@ -36,28 +34,23 @@ def response(request, fields):
     return line(result)
 
 
-async def serve(request, channel, frames):
+async def serve(request, channel):
     try:
         reader, writer = await asyncio.open_connection('127.0.0.1', PORT, limit=6 * 1024**2)
     except ConnectionRefusedError:
         channel.close()
         return
     try:
-        while True:
-            fields = step(request)
-            writer.write(line(fields))
-            data = await reader.readline()
-            if not data:
-                channel.write(response(request, dict(status='interrupted', revision=fields['revision'])))
-                return
-            channel.write(response(request, json.loads(data)))
-            if frames is None:
-                return
-            if fields.get('kind') == 'help':
-                await reader.read(1)
-                channel.write(response(request, dict(status='released', revision=fields['revision'], lease=fields['lease'])))
-                return
-            request = await frames.get()
+        fields = step(request)
+        writer.write(line(fields))
+        data = await reader.readline()
+        if not data:
+            channel.write(response(request, dict(status='interrupted', revision=fields['revision'])))
+            return
+        channel.write(response(request, json.loads(data)))
+        if fields['op'] == 'retain':
+            await reader.read(1)
+            channel.write(response(request, dict(status='released', revision=fields['revision'], lease=fields['lease'])))
     finally:
         writer.close()
 
@@ -75,17 +68,13 @@ async def main():
             if task:
                 task.cancel()
         elif op['op'] == 'release':
-            task, _ = leases.pop(op['lease'])
-            task.cancel()
-        elif op['op'] == 'frame':
-            leases[op['lease']][1].put_nowait(request)
+            leases.pop(op['lease']).cancel()
         else:
-            frames = asyncio.Queue() if op['op'] == 'retain' else None
-            task = asyncio.create_task(serve(request, channel, frames))
+            task = asyncio.create_task(serve(request, channel))
             calls[request['id']] = task
             task.add_done_callback(lambda _, key=request['id']: calls.pop(key, None))
-            if frames is not None:
-                leases[op['lease']] = (task, frames)
+            if op['op'] == 'retain':
+                leases[op['lease']] = task
 
 
 asyncio.run(main())

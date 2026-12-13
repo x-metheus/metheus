@@ -2,12 +2,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, type ScreenCommand, type ScreenControl, type ScreenInput, type ScreenTransition } from "../lib/agentDaemon.ts";
+import { agentDaemon, type ScreenCommand, type ScreenControl, type ScreenTransition } from "../lib/agentDaemon.ts";
 import type { ConnectionScope, ScreenGrant } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { ScreenDisplay } from "./ScreenDisplay.tsx";
-import { ScreenInputSurface } from "./ScreenInputSurface.tsx";
 
 export function useTakeoverAction(disabled: boolean, onClick: () => void) {
   const { locale } = useDisplayLanguage();
@@ -42,7 +41,6 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
   const actions = useRef<{
     change: (action: ScreenTransition, revision?: string) => void;
     connected: (grant: ScreenGrant) => void;
-    send: (event: ScreenInput) => void;
     disconnect: () => void;
   } | null>(null);
 
@@ -52,19 +50,10 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
     let deadline: ReturnType<typeof setTimeout>;
     let current: ScreenControl | undefined;
     let first = true;
-    let accepting = false;
     let leaving = false;
-    let sending = false;
-    const pending: ScreenInput[] = [];
-
-    function discard() {
-      accepting = false;
-      pending.length = 0;
-      clearTimeout(deadline);
-    }
     function disconnect() {
       if (signal.aborted) return;
-      discard();
+      clearTimeout(deadline);
       stream.abort();
       setView({ status: "disconnected" });
     }
@@ -75,44 +64,24 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
     const post = (grant: ScreenControl, command: ScreenCommand) =>
       agentDaemon.changeScreenControl(botId, AbortSignal.any([signal, AbortSignal.timeout(5000)]), scope, grant, command);
 
-    async function dispatch() {
-      if (sending) return;
-      sending = true;
-      try {
-        while (accepting && current && pending.length) await post(current, pending.shift()!);
-      } catch {
-        if (!leaving) disconnect();
-      } finally {
-        sending = false;
-      }
-    }
-    function send(input: ScreenInput) {
-      if (!accepting || signal.aborted) return;
-      // Serialize authorized input within this grant only. Coalesce moves,
-      // never drop an up event or replay a failed/uncertain delivery.
-      const last = pending.at(-1);
-      if (input.action === "event" && input.event.kind === "move" && last?.action === "event" && last.event.kind === "move") pending.pop();
-      if (pending.length >= 128) return disconnect();
-      pending.push(input);
-      void dispatch();
-    }
     function change(action: ScreenTransition, revision?: string) {
       if (signal.aborted || !current) return;
       if (action === "handback" && (leaving || revision !== current.revision)) return;
-      discard();
       leaving = action === "handback";
-      setView({ status: leaving ? "handing_back" : "stopping" });
+      // Disable input immediately, but let the daemon fence this revision
+      // before closing RFB. An early close would race the handback request.
+      if (leaving) setView(view => ({ ...view, status: "handing_back", ready: false }));
+      else setView({ status: "stopping" });
       expectUpdate();
       void post(current, { action }).catch(disconnect);
     }
     function connected(grant: ScreenGrant) {
       if (signal.aborted || leaving || current?.status !== "controlled" || !current.controller || current.revision !== grant.revision) return;
-      accepting = true;
       setView(view => view.grant === grant ? { ...view, ready: true } : view);
     }
     function receive(update: ScreenControl) {
       if (signal.aborted) return;
-      discard();
+      clearTimeout(deadline);
       if (current && current.connection !== update.connection) return disconnect();
       current = update;
       const { status, controller, reason } = update;
@@ -149,14 +118,14 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
     }
     const visibility = () => { if (document.hidden) disconnect(); };
     document.addEventListener("visibilitychange", visibility);
-    actions.current = { change, send, connected, disconnect };
+    actions.current = { change, connected, disconnect: () => { if (!leaving) disconnect(); } };
     expectUpdate();
     if (document.hidden) disconnect();
     else void agentDaemon.controlScreen(botId, signal, scope, receive).then(disconnect, disconnect);
     return () => {
       document.removeEventListener("visibilitychange", visibility);
       actions.current = null;
-      discard();
+      clearTimeout(deadline);
       stream.abort();
     };
   }, [botId, scope, intent, request]);
@@ -187,11 +156,8 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
           <Button size="sm" onClick={handback}>{translate(locale, "botScreen.handback")}</Button>}
       </div>
       <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
-        {grant ? <ScreenInputSurface ready={!!view.ready} send={input => actions.current?.send(input)}
-          disconnect={() => actions.current?.disconnect()}>
-          <ScreenDisplay botId={botId} scope={scope} grant={grant} actual={actual} ready={!!view.ready}
-            connected={() => actions.current?.connected(grant)} disconnected={() => actions.current?.disconnect()} />
-        </ScreenInputSurface> :
+        {grant ? <ScreenDisplay botId={botId} scope={scope} grant={grant} actual={actual} ready={!!view.ready}
+          connected={() => actions.current?.connected(grant)} disconnected={() => actions.current?.disconnect()} /> :
           <div className="m-auto flex items-center gap-2" role="status">
             {["checking", "stopping", "controlled", "handing_back"].includes(view.status) ? <Spinner aria-hidden /> :
               <Button variant="outline" onClick={close}>{translate(locale, "botScreen.closeViewer")}</Button>}

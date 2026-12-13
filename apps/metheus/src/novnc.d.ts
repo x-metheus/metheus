@@ -4,6 +4,7 @@ declare module "@novnc/novnc" {
     viewOnly: boolean;
     focusOnClick: boolean;
     scaleViewport: boolean;
+    clipboardPasteFrom(text: string): void;
     disconnect(): void;
   }
 }

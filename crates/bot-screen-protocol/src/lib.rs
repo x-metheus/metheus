@@ -4,8 +4,6 @@
 //! before delivery. A probe never allocates or observes a desktop.
 
 pub mod browser;
-mod input;
-pub use input::{Input, InputEvent, valid_text};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -74,10 +72,6 @@ pub enum Operation {
         revision: Uuid,
         next_revision: Uuid,
     },
-    Input {
-        revision: Uuid,
-        input: Input,
-    },
     /// One-way. Cancel only this Bot's request with the given request ID.
     Cancel {
         target: Uuid,
@@ -107,8 +101,7 @@ impl Operation {
             | Self::Retain { revision, .. }
             | Self::Release { revision, .. }
             | Self::Stop { revision, .. }
-            | Self::Resume { revision, .. }
-            | Self::Input { revision, .. } => Some(revision),
+            | Self::Resume { revision, .. } => Some(revision),
         }
     }
 }
@@ -284,9 +277,6 @@ pub enum State {
         screen: Option<ScreenState>,
     },
     Stopped(StopEvidence),
-    Delivered {
-        revision: Uuid,
-    },
     /// A second reply to Retain means the original screen was lost.
     Released {
         revision: Uuid,
@@ -327,7 +317,6 @@ impl Reply {
             (Operation::Stop { next_revision, .. }, State::Stopped(stop)) => {
                 stop.confirms(*next_revision)
             }
-            (Operation::Input { .. }, State::Delivered { revision }) => current(revision),
             (
                 Operation::Retain { lease, .. },
                 State::Released {
@@ -378,7 +367,6 @@ impl Request {
                     next_revision,
                 } => !next_revision.is_nil() && revision != next_revision,
                 Operation::Browser { action, .. } => action.valid(self.bot),
-                Operation::Input { input, .. } => input.valid(),
                 Operation::Retain { lease, .. } | Operation::Release { lease, .. } => {
                     !lease.is_nil()
                 }

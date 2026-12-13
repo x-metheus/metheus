@@ -1,6 +1,5 @@
 use metheus_bot_screen_protocol::{
-    Input, InputEvent, LeaseKind, MAX_REPLY_BYTES, Observation, Operation, Reply, Request,
-    ScreenState, State, VERSION,
+    LeaseKind, MAX_REPLY_BYTES, Observation, Operation, Reply, Request, ScreenState, State, VERSION,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -53,25 +52,10 @@ fn stop_requires_new_revision_and_all_attestations() {
 }
 
 #[test]
-fn input_is_bounded_at_both_ends() {
+fn executor_rejects_legacy_input() {
     let bot = Uuid::new_v4();
     let revision = Uuid::new_v4();
-    let input = |input| Request::new(bot, Operation::Input { revision, input }).encode();
-    for text in [String::new(), "a\0b".into(), "字".repeat(4096)] {
-        assert!(input(Input::Text { text }).is_err());
-    }
-    let wire = input(Input::Text {
-        text: "你好🌍".into(),
-    })
-    .unwrap();
-    assert!(Request::decode(&wire).is_ok());
-    assert!(
-        input(Input::Event {
-            event: InputEvent::Move { x: 1280, y: 0 }
-        })
-        .is_err()
-    );
-    let invalid = json!({"version":1,"id":bot,"bot":bot,"operation":{"op":"input","revision":revision,"input":{"event":{"kind":"wheel","x":1,"y":2,"dx":5,"dy":0}}}});
+    let invalid = json!({"version":1,"id":bot,"bot":bot,"operation":{"op":"input","revision":revision,"input":{"text":"hello"}}});
     assert!(Request::decode(format!("{invalid}\n").as_bytes()).is_err());
 }
 
