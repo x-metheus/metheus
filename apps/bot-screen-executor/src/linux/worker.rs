@@ -166,10 +166,9 @@ impl Session {
                 }
             }
             Operation::Browser { action, .. } => self.browser(request.bot, action),
-            Operation::Stop { .. }
-            | Operation::Resume { .. }
-            | Operation::Input { .. }
-            | Operation::ControlFrame { .. } => self.control(request),
+            Operation::Stop { .. } | Operation::Resume { .. } | Operation::Input { .. } => {
+                self.control(request)
+            }
             op => self.observe(op),
         }
     }

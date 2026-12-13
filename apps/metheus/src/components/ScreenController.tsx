@@ -3,9 +3,10 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { agentDaemon, type ScreenCommand, type ScreenControl, type ScreenInput, type ScreenTransition } from "../lib/agentDaemon.ts";
-import type { ConnectionScope } from "../lib/generated/bindings.ts";
+import type { ConnectionScope, ScreenGrant } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { ScreenDisplay } from "./ScreenDisplay.tsx";
 import { ScreenInputSurface } from "./ScreenInputSurface.tsx";
 
 export function useTakeoverAction(disabled: boolean, onClick: () => void) {
@@ -27,7 +28,8 @@ type Props = { botId: string; scope: ConnectionScope } & (
 );
 type View = {
   status: ScreenControl["status"] | "checking" | "occupied" | "help_unavailable" | "disconnected" | Exclude<ScreenControl["reason"], "stop_unconfirmed" | undefined>;
-  jpeg?: string;
+  grant?: ScreenGrant;
+  ready?: boolean;
   revision?: string;
 };
 
@@ -39,6 +41,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
   const [actual, setActual] = useState(false);
   const actions = useRef<{
     change: (action: ScreenTransition, revision?: string) => void;
+    connected: (grant: ScreenGrant) => void;
     send: (event: ScreenInput) => void;
     disconnect: () => void;
   } | null>(null);
@@ -102,17 +105,13 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
       expectUpdate();
       void post(current, { action }).catch(disconnect);
     }
-    function receive(update: ScreenControl | string | null) {
+    function connected(grant: ScreenGrant) {
+      if (signal.aborted || leaving || current?.status !== "controlled" || !current.controller || current.revision !== grant.revision) return;
+      accepting = true;
+      setView(view => view.grant === grant ? { ...view, ready: true } : view);
+    }
+    function receive(update: ScreenControl) {
       if (signal.aborted) return;
-      if (typeof update === "string" || update === null) {
-        if (leaving || current?.status !== "controlled" || !current.controller) return;
-        expectUpdate();
-        if (update) {
-          accepting = true;
-          setView({ status: "controlled", jpeg: update, revision: current.revision });
-        }
-        return;
-      }
       discard();
       if (current && current.connection !== update.connection) return disconnect();
       current = update;
@@ -141,14 +140,16 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
       if (status === "failed_to_stop" || status === "running" || status === "paused") {
         leaving = false;
       }
-      if (status === "stopping" || status === "handing_back" || (status === "controlled" && controller)) expectUpdate();
-      if (status === "controlled" && !controller) setView({ status: "occupied" });
+      if (status === "stopping" || status === "handing_back") expectUpdate();
+      if (status === "controlled") setView(controller
+        ? { status, revision: update.revision, grant: { connection: update.connection, revision: update.revision } }
+        : { status: "occupied" });
       else if (status === "failed_to_stop" && reason && reason !== "stop_unconfirmed") setView({ status: reason });
       else setView({ status, revision: update.revision });
     }
     const visibility = () => { if (document.hidden) disconnect(); };
     document.addEventListener("visibilitychange", visibility);
-    actions.current = { change, send, disconnect };
+    actions.current = { change, send, connected, disconnect };
     expectUpdate();
     if (document.hidden) disconnect();
     else void agentDaemon.controlScreen(botId, signal, scope, receive).then(disconnect, disconnect);
@@ -160,6 +161,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
     };
   }, [botId, scope, intent, request]);
 
+  const { grant } = view;
   const handback = () => actions.current?.change("handback", view.revision);
   const description = view.status === "queue_full" ? "botScreen.queue_full" : `botScreen.control.${view.status}` as const;
   // Bind the drawer gesture to the pause the user sees. Opening another stream
@@ -176,7 +178,7 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
       <div className="flex flex-wrap items-center gap-3 pe-12">
         <DialogTitle>{translate(locale, "botScreen.title")}</DialogTitle>
         <DialogDescription aria-live="polite">{translate(locale, description)}</DialogDescription>
-        {view.jpeg && <Button className="ms-auto" size="sm" variant="outline" onClick={() => setActual(!actual)}>
+        {view.ready && <Button className="ms-auto" size="sm" variant="outline" onClick={() => setActual(!actual)}>
           {translate(locale, actual ? "botScreen.fit" : "botScreen.actualSize")}
         </Button>}
         {(view.status === "screen_lost" || view.status === "queue_full") && <Button size="sm" onClick={() => actions.current?.change("reopen")}>{translate(locale, "botScreen.reopen")}</Button>}
@@ -185,8 +187,11 @@ export function ScreenController({ botId, scope, intent, request, close, reenter
           <Button size="sm" onClick={handback}>{translate(locale, "botScreen.handback")}</Button>}
       </div>
       <div className="flex min-h-0 flex-1 overflow-auto rounded-lg bg-muted">
-        {view.jpeg ? <ScreenInputSurface jpeg={view.jpeg} actual={actual} send={input => actions.current?.send(input)}
-          disconnect={() => actions.current?.disconnect()} /> :
+        {grant ? <ScreenInputSurface ready={!!view.ready} send={input => actions.current?.send(input)}
+          disconnect={() => actions.current?.disconnect()}>
+          <ScreenDisplay botId={botId} scope={scope} grant={grant} actual={actual} ready={!!view.ready}
+            connected={() => actions.current?.connected(grant)} disconnected={() => actions.current?.disconnect()} />
+        </ScreenInputSurface> :
           <div className="m-auto flex items-center gap-2" role="status">
             {["checking", "stopping", "controlled", "handing_back"].includes(view.status) ? <Spinner aria-hidden /> :
               <Button variant="outline" onClick={close}>{translate(locale, "botScreen.closeViewer")}</Button>}

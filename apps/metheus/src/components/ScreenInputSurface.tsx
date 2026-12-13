@@ -1,30 +1,30 @@
-import { useEffect, useRef, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { ScreenInput } from "../lib/agentDaemon.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 
-type Props = { jpeg: string; actual: boolean; send: (input: ScreenInput) => void; disconnect: () => void };
+type Props = { children: ReactNode; ready: boolean; send: (input: ScreenInput) => void; disconnect: () => void };
 
-function coordinates(image: HTMLImageElement, event: { clientX: number; clientY: number }, dragging = false) {
-  const rect = image.getBoundingClientRect();
-  const scale = Math.min(rect.width / 1280, rect.height / 800);
-  if (!scale) return;
-  const x = Math.floor((event.clientX - rect.left - (rect.width - 1280 * scale) / 2) / scale);
-  const y = Math.floor((event.clientY - rect.top - (rect.height - 800 * scale) / 2) / scale);
+function coordinates(surface: HTMLDivElement, event: { clientX: number; clientY: number }, dragging = false) {
+  const rect = surface.querySelector("canvas")?.getBoundingClientRect();
+  if (!rect?.width || !rect.height) return;
+  const x = Math.floor((event.clientX - rect.left) * 1280 / rect.width);
+  const y = Math.floor((event.clientY - rect.top) * 800 / rect.height);
   if (!dragging && (x < 0 || y < 0 || x >= 1280 || y >= 800)) return;
   return { x: Math.max(0, Math.min(1279, x)), y: Math.max(0, Math.min(799, y)) };
 }
 
 const physicalKey = /^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[012])|Arrow(?:Left|Right|Up|Down)|(?:Control|Shift|Alt|Meta)(?:Left|Right)|Enter|NumpadEnter|Space|Tab|Escape|Backspace|Delete|Home|End|PageUp|PageDown|Insert|Minus|Equal|Backquote|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
 
-export function ScreenInputSurface({ jpeg, actual, send, disconnect }: Props) {
+export function ScreenInputSurface({ children, ready, send, disconnect }: Props) {
   const { locale } = useDisplayLanguage();
-  const image = useRef<HTMLImageElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
   const keys = useRef(new Set<string>());
   const buttons = useRef(new Set<number>());
   useEffect(() => {
-    const target = image.current!;
+    if (!ready) return;
+    const target = surface.current!;
     function wheel(event: WheelEvent) {
       const point = coordinates(target, event);
       if (!point || (!event.deltaX && !event.deltaY)) return;
@@ -54,9 +54,10 @@ export function ScreenInputSurface({ jpeg, actual, send, disconnect }: Props) {
       field.removeEventListener("input", input);
       field.removeEventListener("compositionend", composed);
     };
-  }, [send]);
+  }, [ready, send]);
 
-  function pointer(event: PointerEvent<HTMLImageElement>) {
+  function pointer(event: PointerEvent<HTMLDivElement>) {
+    if (!ready) return;
     const held = buttons.current;
     const point = coordinates(event.currentTarget, event, held.size > 0);
     if (!point) return;
@@ -89,17 +90,15 @@ export function ScreenInputSurface({ jpeg, actual, send, disconnect }: Props) {
   }
 
   return <>
-    <img ref={image} alt={translate(locale, "botScreen.title")} draggable={false}
-      className={actual ? "m-auto max-w-none shrink-0 touch-none" : "size-full touch-none object-contain"}
-      src={`data:image/jpeg;base64,${jpeg}`} onError={disconnect}
+    <div ref={surface} className="size-full touch-none"
       onContextMenu={event => event.preventDefault()} onPointerMove={pointer} onPointerDown={pointer} onPointerUp={pointer}
-      onPointerCancel={disconnect} onLostPointerCapture={() => { if (buttons.current.size) disconnect(); }} />
+      onPointerCancel={disconnect} onLostPointerCapture={() => { if (buttons.current.size) disconnect(); }}>{children}</div>
     {/* Override sr-only's nowrap so WebKit preserves typed spaces as U+0020. */}
-    <textarea ref={keyboard} className="sr-only whitespace-pre-wrap" aria-label={translate(locale, "botScreen.title")}
+    {ready && <textarea ref={keyboard} className="sr-only whitespace-pre-wrap" aria-label={translate(locale, "botScreen.title")}
       autoComplete="off" autoCapitalize="off" spellCheck={false} onKeyDown={key} onKeyUp={key}
       onBlur={() => {
         for (const code of keys.current) send({ action: "event", event: { kind: "key", code, pressed: false } });
         keys.current.clear();
-      }} />
+      }} />}
   </>;
 }

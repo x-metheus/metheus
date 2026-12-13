@@ -325,10 +325,12 @@ fn lost_paused_screen_reopens_chromium_before_a_fresh_takeover() {
     ));
     assert_ne!(browser_pid(root.path(), bot), original);
     let grant = crate::takeover::stop(&mut executor, bot, revision);
-    assert!(matches!(
-        executor.call(bot, Operation::ControlFrame { revision: grant }),
-        State::ControlFrame { .. }
-    ));
+    assert!(
+        executor
+            .observe(bot, controller_view(grant))
+            .rfb_socket
+            .is_some()
+    );
 }
 
 #[test]

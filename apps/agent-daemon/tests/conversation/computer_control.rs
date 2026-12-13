@@ -599,15 +599,48 @@ async fn cancelling_a_pending_view_and_taking_control_close_only_their_own_viewe
     daemon.stop().await;
 }
 
-fn test_thumbnail() -> String {
-    test_jpeg(320, 200)
+#[tokio::test]
+async fn controller_view_requires_the_current_device_and_grant_and_ends_on_handback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = Executor::start(&dir.path().join("executor.sock"));
+    let provider = Provider::start().await;
+    let daemon = start(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let token = pair(&daemon, &client, "controller").await;
+    let other = pair(&daemon, &client, "viewer").await;
+    let mut control = Control::open(&daemon, id, &token).await;
+    control.takeover(&mut executor, id).await;
+    let connection = control.state["connection"].as_str().unwrap();
+    let revision = control.state["revision"].as_str().unwrap();
+    let url = format!(
+        "{}/bots/{id}/computer/watch?connection={connection}&revision=",
+        daemon.url
+    );
+    let grant = format!("{url}{revision}");
+    closed(&mut upgrade(&client, &grant, &other).await).await;
+    closed(&mut upgrade(&client, &format!("{url}{}", Uuid::new_v4()), &token).await).await;
+    let mut view = upgrade(&client, &grant, &token).await;
+    let Request(retain, mut socket, _) = executor.expect(id, "retain").await;
+    assert_eq!(retain["revision"], revision);
+    assert_eq!(retain["kind"], "controller");
+    let mut display = attach_display(dir.path(), &retain, &mut socket).await;
+    display.write_all(b"RFB 003.008\n").await.unwrap();
+    expect_bytes(&mut view, b"RFB 003.008\n").await;
+    control.handback(&mut executor, id).await;
+    closed(&mut view).await;
+    closed(&mut display).await;
+    closed(&mut socket).await;
+    closed(&mut upgrade(&client, &grant, &token).await).await;
+    daemon.stop().await;
 }
 
-fn test_jpeg(width: u32, height: u32) -> String {
+fn test_thumbnail() -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new(&mut bytes)
-        .encode_image(&image::RgbImage::new(width, height))
+        .encode_image(&image::RgbImage::new(320, 200))
         .unwrap();
     STANDARD.encode(bytes)
 }
@@ -728,7 +761,7 @@ async fn revocation_during_a_thumbnail_discards_the_in_flight_frame() {
 }
 
 #[tokio::test]
-async fn controller_frames_follow_only_the_granted_connection_until_handback() {
+async fn control_events_identify_the_granted_connection_until_handback() {
     let dir = tempfile::tempdir().unwrap();
     let mut executor = Executor::start(&dir.path().join("executor.sock"));
     let provider = Provider::start().await;
@@ -746,18 +779,8 @@ async fn controller_frames_follow_only_the_granted_connection_until_handback() {
     owner.expect("controlled").await;
     other.expect("controlled").await;
     assert_eq!(other.state["controller"], false);
-    let jpeg = test_jpeg(1280, 800);
-    let revision = &owner.state["revision"];
-    let frame = executor.expect(id, "control_frame").await;
-    assert_eq!(&frame.0["revision"], revision);
-    frame
-        .reply(json!({"status":"control_frame","jpeg":jpeg,"revision":revision}))
-        .await;
-    assert_eq!(owner.events.expect("frame").await, json!({"jpeg":jpeg}));
-    let late = executor.expect(id, "control_frame").await;
+    assert_eq!(owner.state["controller"], true);
     assert_eq!(owner.change("handback").await, StatusCode::ACCEPTED);
-    late.reply(json!({"status":"control_frame","jpeg":jpeg,"revision":revision}))
-        .await;
     for session in [&mut owner, &mut other] {
         assert_eq!(
             session.events.expect("control").await["status"],

@@ -15,7 +15,6 @@ use uuid::Uuid;
 pub const VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_REPLY_BYTES: usize = 5 * 1024 * 1024;
-const MAX_JPEG_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +29,7 @@ pub struct Request {
 #[serde(rename_all = "snake_case")]
 pub enum LeaseKind {
     Viewer,
+    Controller,
     Help,
 }
 
@@ -61,10 +61,6 @@ pub enum Operation {
         lease: Uuid,
         kind: LeaseKind,
     },
-    Frame {
-        revision: Uuid,
-        lease: Uuid,
-    },
     /// One-way. Also sent if the retain acknowledgement has not arrived.
     Release {
         revision: Uuid,
@@ -77,9 +73,6 @@ pub enum Operation {
     Resume {
         revision: Uuid,
         next_revision: Uuid,
-    },
-    ControlFrame {
-        revision: Uuid,
     },
     Input {
         revision: Uuid,
@@ -96,7 +89,6 @@ impl Operation {
     pub fn reply_limit(&self) -> usize {
         match self {
             Self::Screenshot { .. } => MAX_REPLY_BYTES,
-            Self::Frame { .. } | Self::ControlFrame { .. } => 1_400_000,
             Self::Browser { .. } => 1024 * 1024,
             _ => 64 * 1024,
         }
@@ -112,9 +104,7 @@ impl Operation {
             | Self::Windows { revision }
             | Self::Thumbnail { revision }
             | Self::Screenshot { revision }
-            | Self::ControlFrame { revision }
             | Self::Retain { revision, .. }
-            | Self::Frame { revision, .. }
             | Self::Release { revision, .. }
             | Self::Stop { revision, .. }
             | Self::Resume { revision, .. }
@@ -181,7 +171,7 @@ impl Observation {
             }
             Operation::Probe {} | Operation::Resume { .. } => payloads == 0,
             Operation::Retain {
-                kind: LeaseKind::Viewer,
+                kind: LeaseKind::Viewer | LeaseKind::Controller,
                 ..
             } => {
                 active
@@ -206,13 +196,8 @@ impl Observation {
                                 .all(|title| title.len() <= 4096 && !title.contains('\0'))
                     })
             }
-            Operation::Thumbnail { .. } | Operation::Frame { .. } => {
-                let limit = if matches!(operation, Operation::Thumbnail { .. }) {
-                    45 * 1024
-                } else {
-                    MAX_JPEG_BYTES
-                };
-                active && payloads == 1 && self.jpeg.as_ref().is_some_and(|s| image(s, limit))
+            Operation::Thumbnail { .. } => {
+                active && payloads == 1 && self.jpeg.as_ref().is_some_and(|s| image(s, 45 * 1024))
             }
             Operation::Screenshot { .. } => {
                 active
@@ -302,10 +287,6 @@ pub enum State {
     Delivered {
         revision: Uuid,
     },
-    ControlFrame {
-        revision: Uuid,
-        jpeg: String,
-    },
     /// A second reply to Retain means the original screen was lost.
     Released {
         revision: Uuid,
@@ -347,9 +328,6 @@ impl Reply {
                 stop.confirms(*next_revision)
             }
             (Operation::Input { .. }, State::Delivered { revision }) => current(revision),
-            (Operation::ControlFrame { .. }, State::ControlFrame { revision, jpeg }) => {
-                current(revision) && image(jpeg, MAX_JPEG_BYTES)
-            }
             (
                 Operation::Retain { lease, .. },
                 State::Released {
@@ -401,9 +379,9 @@ impl Request {
                 } => !next_revision.is_nil() && revision != next_revision,
                 Operation::Browser { action, .. } => action.valid(self.bot),
                 Operation::Input { input, .. } => input.valid(),
-                Operation::Retain { lease, .. }
-                | Operation::Release { lease, .. }
-                | Operation::Frame { lease, .. } => !lease.is_nil(),
+                Operation::Retain { lease, .. } | Operation::Release { lease, .. } => {
+                    !lease.is_nil()
+                }
                 Operation::Cancel { target } => !target.is_nil() && *target != self.id,
                 _ => true,
             }

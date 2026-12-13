@@ -8,11 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::{Stream, stream};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use tokio::{
-    sync::watch,
-    time::{Duration, Instant, sleep_until},
-};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{BotComputer, Executor, Operation, ScreenState, State, executor};
@@ -120,65 +116,15 @@ impl Controls {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ControlFeed {
-    Status,
-    WithFrames,
-}
-
 struct Connection {
     computer: BotComputer,
     bot: Uuid,
     id: Uuid,
-    feed: ControlFeed,
-    previous: Option<String>,
-    due: Instant,
 }
 
 impl Connection {
-    async fn frame(&mut self, revision: Uuid) -> Option<StreamEvent> {
-        sleep_until(self.due).await;
-        self.due = Instant::now() + Duration::from_millis(250);
-        let request = Operation::ControlFrame { revision };
-        let State::ControlFrame {
-            revision: ack,
-            jpeg,
-        } = self.computer.exchange(self.bot, request).await?
-        else {
-            return None;
-        };
-        if revision != ack {
-            return None;
-        }
-        if self.previous.as_ref() == Some(&jpeg) {
-            return Some(StreamEvent::json("unchanged", json!({})));
-        }
-        if jpeg.len() > 1_398_104 || super::jpeg_dimensions(&jpeg) != Some((1280, 800)) {
-            return None;
-        }
-        self.previous = Some(jpeg);
-        Some(StreamEvent::json("frame", json!({"jpeg": self.previous})))
-    }
-
-    async fn next(&mut self, events: &mut watch::Receiver<Snapshot>) -> Option<StreamEvent> {
-        // Deliver a grant before sampling. A control change cancels even an
-        // in-flight frame and the next grant always starts with a full frame.
-        let state = *events.borrow();
-        if self.feed == ControlFeed::WithFrames
-            && state.status == Status::Controlled
-            && state.owner == Some(self.id)
-        {
-            tokio::select! {
-                biased;
-                result = events.changed() => result.ok()?,
-                frame = self.frame(state.revision) => {
-                    if !events.has_changed().ok()? { return frame; }
-                }
-            }
-        } else {
-            events.changed().await.ok()?;
-        }
-        self.previous = None;
+    async fn next(&self, events: &mut watch::Receiver<Snapshot>) -> Option<StreamEvent> {
+        events.changed().await.ok()?;
         let state = *events.borrow_and_update();
         let control = ScreenControl {
             connection: self.id,
@@ -272,6 +218,35 @@ impl BotComputer {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) async fn while_controlled(
+        &self,
+        bot: Uuid,
+        device: Uuid,
+        connection: Uuid,
+        revision: Uuid,
+        work: impl Future<Output = ()>,
+    ) {
+        let Some(controls) = self.controls() else {
+            return;
+        };
+        let Some(mut events) = controls.screen(bot, |screen| {
+            let state = *screen.state.borrow();
+            (state.status == Status::Controlled
+                && state.revision == revision
+                && state.owner == Some(connection)
+                && screen.connections.get(&connection) == Some(&device))
+            .then(|| screen.state.subscribe())
+        }) else {
+            return;
+        };
+        tokio::select! {
+            biased;
+            _ = events.changed() => (),
+            () = work => (),
+        }
+    }
+
     /// Preserve the caller's turn while paused. A dropped caller cancels the wait
     /// without leaving a retry in the executor or retaining an approval.
     pub async fn wait_for_handback(&self, bot: Uuid) {
@@ -287,15 +262,6 @@ impl BotComputer {
         bot: Uuid,
         device: Uuid,
     ) -> Option<impl Stream<Item = StreamEvent> + use<>> {
-        self.connect_feed(bot, device, ControlFeed::Status)
-    }
-
-    pub fn connect_feed(
-        &self,
-        bot: Uuid,
-        device: Uuid,
-        feed: ControlFeed,
-    ) -> Option<impl Stream<Item = StreamEvent> + use<>> {
         let controls = self.controls()?;
         let id = Uuid::new_v4();
         let mut events = controls.screen(bot, |screen| {
@@ -307,13 +273,10 @@ impl BotComputer {
             computer: self.clone(),
             bot,
             id,
-            feed,
-            previous: None,
-            due: Instant::now(),
         };
         Some(stream::unfold(
             (connection, events),
-            |(mut connection, mut events)| async move {
+            |(connection, mut events)| async move {
                 let event = connection.next(&mut events).await?;
                 Some((event, (connection, events)))
             },

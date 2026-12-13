@@ -169,15 +169,6 @@ impl Session {
                     Err(_) => self.unavailable(),
                 }
             }
-            Operation::ControlFrame { revision } if self.control == Control::Stopped => {
-                let Desktop::Active(display) = &self.desktop else {
-                    return self.unavailable();
-                };
-                match display.frame() {
-                    Ok(jpeg) => State::ControlFrame { revision, jpeg },
-                    Err(_) => self.unavailable(),
-                }
-            }
             _ => self.unavailable(),
         }
     }

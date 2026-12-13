@@ -232,10 +232,7 @@ impl Client {
             Operation::Browser { .. } => 20,
             Operation::Screenshot { .. } => 10,
             Operation::Open { .. } => 6,
-            Operation::Thumbnail { .. }
-            | Operation::Frame { .. }
-            | Operation::ControlFrame { .. }
-            | Operation::Retain { .. } => 2,
+            Operation::Thumbnail { .. } | Operation::Retain { .. } => 2,
             _ => 1,
         };
         let probe = matches!(operation, Operation::Probe {});

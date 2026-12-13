@@ -40,8 +40,8 @@ impl StreamRequest {
             if self.last_event_id.is_some() {
                 return Err(request_denied("lastEventId"));
             }
-            // A 1 MiB JPEG in base64 plus the JSON and SSE envelope.
-            return Ok(1_400_000);
+            // Control status and the current grant only.
+            return Ok(4096);
         }
         if self.path != "/conversations/events" {
             let bot = self

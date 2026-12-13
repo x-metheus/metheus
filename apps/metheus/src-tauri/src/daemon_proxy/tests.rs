@@ -1424,10 +1424,11 @@ fn conversation_stream_resumes_and_waits_for_the_webview_before_delivering_each_
 fn watch_screen(
     window: &WebviewWindow<MockRuntime>,
     origin: &str,
+    grant: Option<Value>,
 ) -> (Value, thread::JoinHandle<Result<Value, Value>>) {
     let handle = json!({"expectedOrigin":origin, "connectionGeneration":"0", "cancellationId":uuid::Uuid::new_v4()});
     invoke_window(window, "register_daemon_request", json!({"handle":handle})).unwrap();
-    let args = json!({"handle":handle, "bot":uuid::Uuid::from_u128(1), "frames":"__CHANNEL__:42"});
+    let args = json!({"handle":handle, "bot":uuid::Uuid::from_u128(1), "grant":grant, "frames":"__CHANNEL__:42"});
     let target = window.clone();
     let stream = thread::spawn(move || invoke_window(&target, "watch_bot_screen", args));
     (handle, stream)
@@ -1437,7 +1438,7 @@ fn watch_screen(
 fn live_view_rejects_a_jpeg_only_daemon_before_sending_credentials() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
-    let (_, stream) = watch_screen(&window, &fixture.origin);
+    let (_, stream) = watch_screen(&window, &fixture.origin, None);
     let mut health = accept_request(&fixture.listener);
     assert_eq!(health.request, "GET /health HTTP/1.1");
     assert!(!health.headers.contains_key("authorization"));
@@ -1467,7 +1468,12 @@ fn live_view_uses_bounded_binary_delivery_and_cancels_idle_or_blocked_reads() {
         });
         let (_app, window) = fixture.app_with(builder);
         let (sent, ready) = mpsc::channel();
-        let server = fixture.serve_request("GET /bots/00000000-0000-0000-0000-000000000001/computer/watch HTTP/1.1", move |request| {
+        let expected = if idle {
+            "GET /bots/00000000-0000-0000-0000-000000000001/computer/watch?connection=00000000-0000-0000-0000-000000000002&revision=00000000-0000-0000-0000-000000000003 HTTP/1.1"
+        } else {
+            "GET /bots/00000000-0000-0000-0000-000000000001/computer/watch HTTP/1.1"
+        };
+        let server = fixture.serve_request(expected, move |request| {
             assert_eq!(request.headers["upgrade"], "rfb");
             assert!(request.headers["connection"].eq_ignore_ascii_case("upgrade"));
             write!(request.wire, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: rfb\r\n\r\nRFB 003.008\n").unwrap();
@@ -1478,7 +1484,10 @@ fn live_view_uses_bounded_binary_delivery_and_cancels_idle_or_blocked_reads() {
             sent.send(()).unwrap();
             assert_eq!(request.wire.read(&mut [0]).unwrap(), 0);
         });
-        let (handle, stream) = watch_screen(&window, &fixture.origin);
+        let grant = idle.then(
+            || json!({"connection":uuid::Uuid::from_u128(2),"revision":uuid::Uuid::from_u128(3)}),
+        );
+        let (handle, stream) = watch_screen(&window, &fixture.origin, grant);
         let wait = Duration::from_secs(3);
         assert_eq!(frames.recv_timeout(wait).unwrap(), b"RFB 003.008\n");
         let oversized = invoke_window(
