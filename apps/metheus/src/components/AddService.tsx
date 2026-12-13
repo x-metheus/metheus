@@ -30,7 +30,7 @@ export function AddService({ local, baseUrl, connectionGeneration, pairingError,
   const { locale } = useDisplayLanguage();
   const tab = useAppUi(state => state.onboardingConnectionTab);
   const [mode, setMode] = useState<(typeof localModes)[number]>("background");
-  const [serviceUrl, setServiceUrl] = useState(() => URL.parse(baseUrl)?.protocol === "https:" ? baseUrl : "");
+  const [serviceUrl, setServiceUrl] = useState(baseUrl);
   const [code, setCode] = useState("");
   const codeInput = useRef<HTMLInputElement>(null);
   const [starting, setStarting] = useState(false);
@@ -111,8 +111,8 @@ export function AddService({ local, baseUrl, connectionGeneration, pairingError,
         <form noValidate onSubmit={event => { event.preventDefault(); submitRemote(); }}>
           <FieldGroup>
             <Field data-disabled={pending} data-invalid={!!address.error}>
-              <FieldLabel htmlFor="daemon-address">{translate(locale, "connection.httpsAddress")}</FieldLabel>
-              <Input id="daemon-address" type="url" placeholder="https://daemon.example.com" value={serviceUrl} onChange={event => setServiceUrl(event.target.value)} required disabled={pending}
+              <FieldLabel htmlFor="daemon-address">{translate(locale, "connection.daemonAddress")}</FieldLabel>
+              <Input id="daemon-address" type="url" placeholder="http://192.168.1.10:8766" value={serviceUrl} onChange={event => setServiceUrl(event.target.value)} required disabled={pending}
                 {...address.control} />
               {address.error && <ProblemDisplay problem={address.error} variant="field" id={address.id}
                 actions={{ ...(retryPairing && { retry: retryPairing }) }} busy={pending} />}

@@ -26,7 +26,7 @@ export const zhHantProblems = problemMessages({
   shell_keychain_unavailable: "無法存取系統鑰匙圈。請先解鎖，再重新開啟 Metheus。",
   shell_saved_connection_invalid: "已儲存的連線無效。請從系統鑰匙圈移除 Metheus 的 Agent Daemon 連線，再重新開啟 Metheus 並配對。",
   shell_pairing_save_failed: "配對碼已使用，但 Metheus 無法儲存連線。請檢查系統鑰匙圈並取得新的配對碼。",
-  shell_daemon_address_invalid: "請輸入 Agent Daemon 的 HTTPS 位址，或含已設定連接埠的本機 HTTP 位址。請勿包含路徑或憑證。",
+  shell_daemon_address_invalid: "請輸入 Agent Daemon 的 HTTPS 位址。私人 IP 位址或主機名稱也可以使用 HTTP。請勿包含路徑或憑證。",
   shell_pairing_link_required: "若要切換連線，請開啟新的 Agent Daemon 提供的配對連結。",
   shell_pairing_code_invalid: "請輸入 Agent Daemon 提供的有效配對碼。",
   shell_pairing_code_unavailable: "無法從本機 Agent Daemon 取得配對碼。請重試，或手動輸入配對碼。",
@@ -246,7 +246,7 @@ export const zhHantProblems = problemMessages({
   update_install_failed: "Agent Daemon 無法安裝更新。請在主機上查看 Agent Daemon 日誌。",
 
   // desktop-local (#182)
-  desktop_remote_daemon_address_invalid: "請輸入 Agent Daemon 的 HTTPS 位址，請勿包含路徑或憑證。",
+  desktop_remote_daemon_address_invalid: "請輸入 Agent Daemon 的 HTTPS 位址。私人 IP 位址或主機名稱也可以使用 HTTP。請勿包含路徑或憑證。",
   desktop_not_agent_daemon: "此位址並未指向 Agent Daemon。請使用 Agent Daemon 提供的位址。",
   desktop_unknown_daemon_problem: "Agent Daemon 回報了錯誤。",
   desktop_pairing_protocol_mismatch: "這個 Agent Daemon 使用不同的通訊協定版本。請先更新 Metheus 或 Agent Daemon，再進行配對。",

@@ -193,7 +193,7 @@ export const zhHant = {
   "connection.startAndPairPending": "正在啟動並配對本機 Agent Daemon…",
   "connection.localTab": "本機",
   "connection.remoteTab": "遠端",
-  "connection.httpsAddress": "Agent Daemon 的 HTTPS 位址",
+  "connection.daemonAddress": "Agent Daemon 位址（HTTPS 或私人網路上的 HTTP）",
   "connection.pairLinkHint": "如果 Agent Daemon 提供了 {scheme} 連結，可以開啟連結直接配對。",
   "connection.checkingLinks": "正在檢查是否有配對連結…",
   "connection.pairingFromLink": "正在透過連結配對…",

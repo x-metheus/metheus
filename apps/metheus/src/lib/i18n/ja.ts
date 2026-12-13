@@ -193,7 +193,7 @@ export const ja = {
   "connection.startAndPairPending": "ローカルの Agent Daemon を起動してペアリングしています…",
   "connection.localTab": "ローカル",
   "connection.remoteTab": "リモート",
-  "connection.httpsAddress": "Agent Daemon の HTTPS アドレス",
+  "connection.daemonAddress": "Agent Daemon のアドレス（HTTPS またはプライベートネットワーク上の HTTP）",
   "connection.pairLinkHint": "Agent Daemon が発行した {scheme} リンクを開くと、直接ペアリングできます。",
   "connection.checkingLinks": "ペアリングリンクを確認しています…",
   "connection.pairingFromLink": "リンクからペアリングしています…",
