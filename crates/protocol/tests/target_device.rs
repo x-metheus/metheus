@@ -2,7 +2,7 @@ use metheus_protocol::operation::{
     EditArgs, Operation, ReadArgs, Replacement, ShellArgs, WriteArgs,
 };
 use metheus_protocol::target_device::{
-    Approval, AuthorizationResponse, Call, Cancel, CompletedOutput, ContentItem, CredentialDetail,
+    AuthorizationResponse, Call, Cancel, CompletedOutput, ContentItem, CredentialDetail,
     CredentialPayload, Execution, MAX_RESULT_PAYLOAD_BYTES, Platform, Presence, Ready, Request,
 };
 use metheus_protocol::{Problem, ProblemBody};
@@ -284,8 +284,7 @@ fn write_call_preserves_empty_file_content() {
 }
 
 #[test]
-fn shell_call_preserves_native_consent_metadata_and_confirmation_challenge() {
-    let confirmation = Uuid::from_u128(4);
+fn shell_call_preserves_native_consent_metadata() {
     let mut call = Call::new(
         CALL_ID,
         Operation::Shell(ShellArgs {
@@ -295,16 +294,12 @@ fn shell_call_preserves_native_consent_metadata_and_confirmation_challenge() {
         }),
     );
     assert!(!call.requires_native_approval());
-    call.approval = Approval::OutcomeUnknown { confirmation };
-    assert!(call.requires_native_approval());
-    call.approval = Approval::Ordinary;
     call.credential_detail = Some(CredentialDetail {
         credential_labels: vec!["First credential".into(), "Second credential".into()],
         field_names: vec!["token".into(), "username".into()],
         plaintext_command_access: true,
     });
     assert!(call.requires_native_approval());
-    call.approval = Approval::OutcomeUnknown { confirmation };
     assert_call_round_trip(
         call,
         json!({
@@ -315,9 +310,7 @@ fn shell_call_preserves_native_consent_metadata_and_confirmation_challenge() {
                 "credentialLabels": ["First credential", "Second credential"],
                 "fieldNames": ["token", "username"],
                 "plaintextCommandAccess": true
-            },
-            "outcomeUnknown": true,
-            "confirmation": confirmation
+            }
         }),
     );
 }

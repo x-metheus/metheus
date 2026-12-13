@@ -114,16 +114,13 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     args["target"] = json!("Mac mini");
     args["credentials"] = json!([{"handle":handle, "field":"sample"}]);
     let approve = |session: &Value, request: &Value, token: &str, proof: Option<&str>| {
-        let mut authorization = client
+        let authorization = client
             .post(format!(
                 "{url}/{}/{}/authorize",
                 session.as_str().unwrap(),
                 request["id"].as_str().unwrap()
             ))
             .bearer_auth(token);
-        if let Some(confirmation) = request["confirmation"].as_str() {
-            authorization = authorization.header("x-metheus-native-confirmation", confirmation);
-        }
         match proof {
             Some(proof) => authorization.header(PROOF, proof),
             None => authorization,
@@ -271,10 +268,12 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     tool(call, 4, "shell", equivalent).await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("outcome_unknown"));
+    let mut events = daemon.events(&client, bot, 0).await;
     tool(call, 6, "shell", args.clone()).await;
+    decide_repeat(&daemon, &client, bot, &mut events, "approve").await;
     let stale = replacement.expect("request").await;
     assert_proposal(&stale);
-    assert_eq!(stale["outcomeUnknown"], true);
+    assert!(stale.get("outcomeUnknown").is_none());
     assert_eq!(client.patch(format!("{vault}/{handle}")).bearer_auth(owner)
         .json(&json!({"revision":credential["revision"], "fields":[{"name":"sample", "value":ROTATED}]}))
         .send().await.unwrap().status(), StatusCode::OK);
@@ -287,9 +286,10 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     assert!(latest_result(&call).contains("credential changed"));
 
     tool(call, 7, "shell", args.clone()).await;
+    decide_repeat(&daemon, &client, bot, &mut events, "approve").await;
     let fresh = replacement.expect("request").await;
     assert_proposal(&fresh);
-    assert_eq!(fresh["outcomeUnknown"], true);
+    assert!(fresh.get("outcomeUnknown").is_none());
     assert_ne!(fresh["id"], stale["id"]);
     let response = approve(&session, &fresh, owner, Some(NATIVE))
         .await
@@ -304,10 +304,6 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
         ))
         .bearer_auth(owner)
         .header(PROOF, NATIVE)
-        .header(
-            "x-metheus-native-confirmation",
-            fresh["confirmation"].as_str().unwrap(),
-        )
         .header("x-forwarded-proto", "https")
         .send()
         .await

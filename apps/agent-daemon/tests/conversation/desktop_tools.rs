@@ -149,6 +149,89 @@ async fn discovery_with_host_disabled_tracks_live_paired_targets() {
 }
 
 #[tokio::test]
+async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconnections() {
+    use crate::scheduled_tasks::tool_definition;
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let token = pair(&daemon, &client, "Laptop").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let connect = |platform| {
+        client
+            .get(format!("{url}?platform={platform}"))
+            .bearer_auth(&token)
+            .send()
+    };
+    let mut desktop = ReplyStream::new(connect("macos").await.unwrap());
+    let ready = desktop.expect("ready").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(
+        client
+            .post(format!("{}/bots/{id}/messages", daemon.url))
+            .bearer_auth(&token)
+            .json(&json!({"text":"Read Documents/build.txt on this computer."}))
+            .send()
+            .await
+            .unwrap(),
+    );
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "read").await;
+    let loaded = tool_definition(&call, "read").unwrap().clone();
+    assert!(loaded["description"].as_str().unwrap().contains("macos"));
+    assert!(call.body["messages"][0].to_string().contains("macos"));
+    client
+        .delete(format!("{url}/{}", ready["session"].as_str().unwrap()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    tool(
+        call,
+        1,
+        "read",
+        json!({"target":"Laptop", "path":"Documents/build.txt"}),
+    )
+    .await;
+    let next = provider.next().await;
+    assert!(latest_result(&next).contains("offline"));
+    assert_eq!(tool_definition(&next, "read"), Some(&loaded));
+    assert!(!next.body["messages"][0].to_string().contains("macos"));
+    let mut replacement = ReplyStream::new(connect("windows").await.unwrap());
+    let session = replacement.expect("ready").await;
+    tool(
+        next,
+        2,
+        "read",
+        json!({"target":"Laptop", "path":"Documents/build.txt"}),
+    )
+    .await;
+    let request = replacement.expect("request").await;
+    assert_eq!(request["name"], "read");
+    client
+        .post(format!(
+            "{url}/{}/{}",
+            session["session"].as_str().unwrap(),
+            request["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&token)
+        .json(&Execution::Denied {})
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let last = provider.next().await;
+    assert_eq!(tool_definition(&last, "read"), Some(&loaded));
+    assert!(last.body["messages"][0].to_string().contains("windows"));
+    chat_reply(last, &mut stream, "The operation was denied.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -207,7 +290,7 @@ async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
     .await;
     let review = tokio::select! {
         request = desktop.expect("request") => panic!("device dispatch bypassed review: {request}"),
-        review = super::host_tools::review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"match"}"#) => review,
+        review = super::host_tools::review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"authorized"}"#) => review,
     };
     assert_eq!(
         review["proposed_call"]["target"],
@@ -297,6 +380,36 @@ async fn an_explicit_device_command_is_reviewed_and_a_permission_change_blocks_r
     daemon.stop().await;
 }
 
+async fn decide_repeat(
+    daemon: &Daemon,
+    client: &Client,
+    bot: &str,
+    events: &mut ReplyStream,
+    decision: &str,
+) {
+    loop {
+        let event = super::host_tools::approval(events).await;
+        if event["status"] != "pending" {
+            continue;
+        }
+        assert_eq!(event["reason"]["code"], "approval_outcome_unknown");
+        assert_eq!(event["outcomeUnknown"], true);
+        let id = event["id"].as_str().unwrap();
+        assert_eq!(
+            client
+                .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
+                .bearer_auth(SETTINGS_TOKEN)
+                .json(&json!({"decision":decision}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::ACCEPTED
+        );
+        return;
+    }
+}
+
 #[tokio::test]
 async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let directory = tempfile::tempdir().unwrap();
@@ -366,7 +479,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         first,
         1,
         "write",
-        json!({"target":"Mac", "path":"Documents/denied.txt", "content":"calibration\n"}),
+        json!({"target":"Mac mini", "path":"Documents/denied.txt", "content":"calibration\n"}),
     )
     .await;
     let request: Call = serde_json::from_value(desktop.expect("request").await).unwrap();
@@ -585,34 +698,26 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let call = provider.next().await;
     assert!(latest_result(&call).contains("outcome_unknown"));
     assert!(latest_result(&call).contains("Verify external state"));
+    let mut events = daemon.events(&client, bot, 0).await;
     tool(call, 71, "write", arguments.clone()).await;
-    let denied = reconnected.expect("request").await;
-    assert_eq!(denied["outcomeUnknown"], true);
-    assert_eq!(
-        client
-            .post(format!(
-                "{url}/{new_session}/{}",
-                denied["id"].as_str().unwrap()
-            ))
-            .bearer_auth(&token)
-            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .json(&Execution::Denied {})
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+    tokio::select! {
+        _ = decide_repeat(&daemon, &client, bot, &mut events, "deny") => (),
+        request = reconnected.expect("request") => panic!("unapproved repeat reached desktop: {request}"),
+    }
     let call = provider.next().await;
     assert!(latest_result(&call).contains("denied"));
 
-    // Denial preserves the guard and requires a new native decision on another invocation.
+    // Denial preserves the guard and requires a fresh Bot approval even in Run All.
     tool(call, 72, "write", arguments).await;
+    decide_repeat(&daemon, &client, bot, &mut events, "approve").await;
     let retried = reconnected.expect("request").await;
     assert_eq!(retried["name"], "write");
-    assert_eq!(retried["outcomeUnknown"], true);
+    assert!(
+        !serde_json::from_value::<Call>(retried.clone())
+            .unwrap()
+            .requires_native_approval()
+    );
     assert_ne!(retried["id"], request["id"]);
-    assert_ne!(retried["confirmation"], denied["confirmation"]);
     assert_eq!(
         retried["arguments"],
         json!({"path":"Documents/sample.txt", "content":"must stay on desktop"})
@@ -628,54 +733,27 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
             .send()
     };
     assert_eq!(complete().await.unwrap().status(), StatusCode::NOT_FOUND);
-    let authorize = |session: Uuid, token: &str, confirmation: Option<&str>| {
-        let mut request = client
+    let authorize = |session: Uuid, token: &str| {
+        client
             .post(format!("{url}/{session}/{new_id}/authorize"))
             .bearer_auth(token)
-            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
-        if let Some(confirmation) = confirmation {
-            request = request.header("x-metheus-native-confirmation", confirmation);
-        }
-        request.send()
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .send()
     };
-    let confirmation = retried["confirmation"].as_str();
     assert_eq!(
-        authorize(new_session, &other, confirmation)
-            .await
-            .unwrap()
-            .status(),
+        authorize(new_session, &other).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        authorize(session, &token, confirmation)
-            .await
-            .unwrap()
-            .status(),
+        authorize(session, &token).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        authorize(new_session, &token, None).await.unwrap().status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        authorize(new_session, &token, denied["confirmation"].as_str())
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        authorize(new_session, &token, confirmation)
-            .await
-            .unwrap()
-            .status(),
+        authorize(new_session, &token).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        authorize(new_session, &token, confirmation)
-            .await
-            .unwrap()
-            .status(),
+        authorize(new_session, &token).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
     std::fs::write(mac_files.join("sample.txt"), "must stay on desktop").unwrap();
@@ -780,6 +858,8 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     let mac = pair(&daemon, &client, "Mac mini").await;
     let windows = pair(&daemon, &client, "Windows").await;
     pair(&daemon, &client, "Mac Studio").await;
+    pair(&daemon, &client, "Office").await;
+    pair(&daemon, &client, "OFFICE").await;
     let url = format!("{}/api/desktop-tools", daemon.url);
     let mut mac_peer = ReplyStream::new(
         client
@@ -835,7 +915,8 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         assert!(!description.contains("Mac Studio"));
         for (index, (target, reason)) in [
             (None, "which target"),
-            (Some("Mac"), "ambiguous"),
+            (Some("Mac"), "unknown or revoked"),
+            (Some("Office"), "ambiguous"),
             (Some("Unknown"), "unknown or revoked"),
             (Some("Mac Studio"), "offline"),
         ]
@@ -890,7 +971,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             (
                 "windows_notes",
                 "read",
-                json!({"target":"this computer", "path":"West/report.txt"}),
+                json!({"target":"Windows", "path":"West/report.txt"}),
             ),
         ])
         .await;
@@ -976,7 +1057,7 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
         provider.next().await,
         1,
         "read",
-        json!({"target":"this computer","path":path}),
+        json!({"target":"Laptop","path":path}),
     )
     .await;
     let request = desktop.expect("request").await;
@@ -1109,7 +1190,7 @@ async fn a_failed_device_read_blocks_even_a_literal_workspace_write() {
         provider.next().await,
         1,
         "read",
-        json!({"target":"this computer","path":"Documents/order.txt"}),
+        json!({"target":"Laptop","path":"Documents/order.txt"}),
     )
     .await;
     let call = provider.next().await;

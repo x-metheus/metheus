@@ -315,6 +315,8 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
       await screen.prepare(browser);
       await click("Watch live");
       await screen.connect();
+      const pasteField = () => document.querySelector('input[aria-label="Paste text here to send to the Bot Screen clipboard"]') as InstanceType<typeof browser.HTMLInputElement> | null;
+      expect(pasteField()).toBeNull();
       await click("Take control");
       await state("running", false);
       await state("stopping", true);
@@ -326,6 +328,7 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
       expect(document.querySelector("textarea")).toBeNull();
       expect(screen.views[0]?.signal.aborted).toBe(true);
       expect(screen.views[1]?.grant).toEqual({ connection, revision });
+      expect(pasteField()).toBeNull();
       const image = document.querySelector("canvas")!;
       // Happy DOM has no layout. noVNC fits the canvas to the parent at ServerInit.
       image.parentElement!.getBoundingClientRect = image.getBoundingClientRect = () => new browser.DOMRect(10, 120, 640, 400);
@@ -338,7 +341,13 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
         for (const type of ["keydown", "keyup"]) image.dispatchEvent(new browser.KeyboardEvent(type, { key: "a", code: "KeyA", bubbles: true }));
         const clipboardData = new browser.DataTransfer();
         clipboardData.setData("text/plain", "abc");
-        image.dispatchEvent(new browser.ClipboardEvent("paste", { bubbles: true, clipboardData }));
+        const field = pasteField()!;
+        field.focus();
+        const shortcut = new browser.KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true, cancelable: true });
+        field.dispatchEvent(shortcut);
+        expect(shortcut.defaultPrevented).toBe(false);
+        field.dispatchEvent(new browser.ClipboardEvent("paste", { bubbles: true, clipboardData }));
+        expect(document.activeElement).toBe(image);
       });
       expect(screen.writes.slice(before)).toEqual([
         [5, 1, 2, 128, 0, 200], [5, 0, 2, 128, 0, 200],

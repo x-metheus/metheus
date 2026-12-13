@@ -443,9 +443,9 @@ impl Review<'_> {
         }
         let Some(mut matches) = self.matches.filter(|report| {
             self.request.is_some()
-                && (proposal.arguments.execution_place().is_some()
-                    || report.request_authorization.is_some()
-                        == matches!(proposal.arguments, ReviewArguments::Mcp { .. }))
+                && report.request_authorization.is_some()
+                    == (proposal.arguments.execution_place().is_some()
+                        || matches!(proposal.arguments, ReviewArguments::Mcp { .. }))
                 && (!self.settings.always_ask.is_empty()
                     || matches!(report.always_ask, RuleMatch::NoMatch))
                 && (!self.settings.allow_without_asking.is_empty()
@@ -473,7 +473,6 @@ fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
     let verified_read = match &proposal.arguments {
         ReviewArguments::PublicWeb(_) => true,
         ReviewArguments::BotComputer(review) => review.verified_read(),
-        ReviewArguments::WorkspaceRead(_) | ReviewArguments::Device(Operation::Read(_)) => true,
         _ => false,
     };
     match matches {
@@ -768,7 +767,7 @@ mod tests {
         let matches = Matches {
             always_ask: RuleMatch::NoMatch,
             allow_without_asking: RuleMatch::Match,
-            request_authorization: None,
+            request_authorization: Some(RequestAuthorization::Authorized),
         };
         let request = ReviewRequest::Text("Write a report".to_owned());
         let review = Review {

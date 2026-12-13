@@ -102,6 +102,7 @@ export const zhHant = {
   "botScreen.watch": "即時檢視",
   "botScreen.readOnly": "唯讀 · 檢視時 Bot 會繼續工作。",
   "botScreen.actualSize": "實際大小",
+  "botScreen.paste": "在此貼上文字，傳送至 Bot 螢幕的剪貼簿",
   "botScreen.fit": "符合視窗大小",
   "botScreen.reconnect": "重新連線",
   "botScreen.closeViewer": "關閉檢視器",

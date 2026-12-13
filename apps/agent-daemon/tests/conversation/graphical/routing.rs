@@ -69,7 +69,7 @@ async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed
         first,
         1,
         "read",
-        json!({"target":"this computer","path":"Documents/order.txt"}),
+        json!({"target":"Laptop","path":"Documents/order.txt"}),
     )
     .await;
     reply.expect("fragment").await;
@@ -105,7 +105,7 @@ async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed
         call,
         3,
         "read",
-        json!({"target":"this computer","path":"Documents/order.txt"}),
+        json!({"target":"Laptop","path":"Documents/order.txt"}),
     )
     .await;
     let call = provider.next().await;
@@ -158,7 +158,7 @@ async fn transfer_is_a_separate_decision_even_when_workspace_permissions_allow_e
         provider.next().await,
         1,
         "read",
-        json!({"target":"this computer","path":"Documents/order.txt"}),
+        json!({"target":"Laptop","path":"Documents/order.txt"}),
     )
     .await;
     let request = desktop.expect("request").await;

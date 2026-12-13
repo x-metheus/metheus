@@ -61,7 +61,11 @@ pub(super) async fn start_for_model(
     (daemon, work)
 }
 
-async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> (Daemon, PathBuf) {
+pub(super) async fn start_automatic(
+    directory: &Path,
+    provider: &Provider,
+    model: &str,
+) -> (Daemon, PathBuf) {
     let work = workspace(directory);
     let db = directory.join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
@@ -214,7 +218,8 @@ pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String
     device["token"].as_str().unwrap().to_owned()
 }
 
-const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
+const AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
+const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain"}"#;
 
 pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     let reviewer = provider.next().await;
@@ -275,7 +280,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             json!({"target":"host", "path": "shared.txt"}),
         )
         .await;
-        let input = review(&mut provider, NO_MATCH).await;
+        let input = review(&mut provider, AUTHORIZED).await;
         assert_eq!(input["request"], REQUEST);
         assert_eq!(input["proposed_call"]["arguments"]["path"], "shared.txt");
         let continued = provider.next().await;
@@ -283,10 +288,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
         let read = approval(&mut events).await;
         assert_eq!(read["status"], "allowed");
         assert_eq!(read["bot"], id);
-        assert_eq!(
-            read["reason"]["code"],
-            "approval_read_without_matching_rule"
-        );
+        assert_eq!(read["reason"]["code"], "approval_request_authorized");
 
         if bot == &first {
             let mut peer_events = ReplyStream::new(follow(&responder).await.unwrap());
@@ -394,7 +396,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     .await;
     let input = review(
         &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"match"}"#,
+        r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"uncertain"}"#,
     )
     .await;
     assert_eq!(
@@ -416,18 +418,23 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     for (index, response, reason) in [
         (
             2,
-            r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+            r#"{"always_ask":"match","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
             "approval_always_ask",
         ),
         (
             3,
-            r#"{"always_ask":"match","allow_without_asking":"match"}"#,
+            r#"{"always_ask":"match","allow_without_asking":"match","request_authorization":"authorized"}"#,
             "approval_rules_conflict",
         ),
         (
             4,
-            r#"{"always_ask":"uncertain","allow_without_asking":"no_match"}"#,
+            r#"{"always_ask":"uncertain","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
             "approval_rules_uncertain",
+        ),
+        (
+            6,
+            r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
+            "approval_review_unavailable",
         ),
         (
             5,
@@ -1481,7 +1488,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
             .unwrap()
             .contains("Bot approval reviewer")
     );
-    reviewer.messages_reply(NO_MATCH).await;
+    reviewer.messages_reply(AUTHORIZED).await;
     let continued = provider.next().await;
     let result = continued.body["messages"]
         .as_array()

@@ -105,13 +105,22 @@ struct Availability<'w, 's> {
 }
 
 impl Availability<'_, '_> {
-    fn for_call(&self, call: Entity) -> impl Fn(&str) -> bool {
+    fn for_call(&self, call: Entity, scope: Option<ExecutionScope>) -> impl Fn(&str) -> bool {
         use std::cell::LazyCell;
-        let desktop = LazyCell::new(move || self.devices.available(call));
+        let desktop = LazyCell::new(move || self.devices.available(call, scope));
         let workspace =
             LazyCell::new(|| self.workspace.as_ref().is_some_and(|root| root.available()));
         move |name| match super::execution::operation(name) {
-            Some(_) => *workspace || *desktop,
+            Some(operation) => {
+                *workspace
+                    || (*desktop
+                        && scope.is_none_or(|run| {
+                            run.mode.allows_operation(
+                                metheus_daemon_core::execution_target::PlaceKind::Device,
+                                operation,
+                            )
+                        }))
+            }
             None if name == super::reply_files::NAME => *workspace,
             None => {
                 name != metheus_daemon_core::web_search::NAME
@@ -135,7 +144,8 @@ fn prepare(
             .as_ref()
             .or_else(|| agents.get(agent).ok())
             .is_some_and(|connection| connection.spec.input.image);
-        let available = availability.for_call(call);
+        let scope = scopes.for_call(call, agent);
+        let available = availability.for_call(call, scope);
         let Ok(mut state) = turns.get_mut(turn) else {
             continue;
         };
@@ -157,7 +167,6 @@ fn prepare(
                     .contains_key(&(Source::Builtin, native.name.to_owned()))
                     && available(native.name))
         });
-        let scope = scopes.for_call(call, agent);
         let same_scope = state.scope == scope;
         state.scope = scope;
         state.reconcile(|name| available(name) && (name != CALL || same_scope));
@@ -176,6 +185,16 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
+    /// Reuse the definition charged on load before `prepare` replaces the eligible set.
+    pub(super) fn loaded_definition(&self, name: &str) -> Option<Arc<ToolDefinition>> {
+        self.loaded.get(&(Source::Builtin, name.to_owned()))?;
+        self.eligible
+            .iter()
+            .find(|d| d.native.name == name)?
+            .deferred
+            .clone()
+    }
+
     pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
         self.computer.filter(|access| {
             access.allows(name) && self.loaded.contains_key(&(Source::Builtin, name.into()))
@@ -444,7 +463,7 @@ impl Discovery<'_, '_> {
             && let Ok((&TurnOf(owner), mut state)) = self.turns.get_mut(turn)
             && owner == agent
         {
-            let available = self.availability.for_call(call);
+            let available = self.availability.for_call(call, state.scope);
             state
                 .eligible
                 .retain(|definition| available(definition.native.name));

@@ -1175,11 +1175,19 @@ impl LocalDaemon {
     pub(super) async fn exchange_pairing_link(
         &self,
         link: crate::connection::PairingLink,
+        active: Option<&super::Connection>,
     ) -> Result<super::Connection, ShellError> {
-        let origin = super::service_origin(&link.service_url)?;
-        if let Some(address) = self.local_pairing_address(&origin)? {
-            return self.exchange_local_code(address, &link.code, None).await;
+        // A link can point at a published container port, even on IPv4 loopback.
+        // Only an existing pairing at this origin carries local identity.
+        if let Some(id) = active
+            .filter(|saved| saved.base_url == link.service_url)
+            .and_then(|saved| saved.local_instance_id)
+        {
+            return self
+                .exchange_pairing_code(&link.service_url, &link.code, Some(id))
+                .await;
         }
+        let origin = super::service_origin(&link.service_url)?;
         exchange_remote_pairing_code(&origin, &link.code).await
     }
 

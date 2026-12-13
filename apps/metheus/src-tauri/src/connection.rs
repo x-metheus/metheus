@@ -684,10 +684,18 @@ pub(super) async fn resolve_pairing_request(
     decision: PairingDecision,
 ) -> Result<Option<BootstrapState>, ShellError> {
     daemon_proxy::require_main(&webview)?;
-    let Some(pending) = state.commit.lock().await.decide_pairing(id, decision)? else {
-        return Ok(None);
+    let (pending, proxy) = {
+        let mut commit = state.commit.lock().await;
+        let Some(pending) = commit.decide_pairing(id, decision)? else {
+            return Ok(None);
+        };
+        let proxy = app.state::<CurrentProxy>().get();
+        proxy.require_generation(pending.info.connection_generation)?;
+        (pending, proxy)
     };
-    let connection = daemon.exchange_pairing_link(pending.link).await;
+    let connection = daemon
+        .exchange_pairing_link(pending.link, proxy.connection.as_ref())
+        .await;
     save_connection(
         &app,
         &state,

@@ -429,6 +429,20 @@ impl BotComputer {
         }
     }
 
+    async fn control_exchange(&self, bot: Uuid, request: Operation) -> Result<State, Failure> {
+        let transport_failure = match request {
+            Operation::Stop { .. } => Failure::StopUnconfirmed,
+            Operation::Resume { .. } => Failure::HandbackUnconfirmed,
+            _ => Failure::ExecutorUnavailable,
+        };
+        self.exchange(bot, request)
+            .await
+            .map_err(|error| match error {
+                executor::CallError::QueueFull => Failure::QueueFull,
+                executor::CallError::Transport(_) => transport_failure,
+            })
+    }
+
     // Replacing a lost desktop is explicit. An open is never proof that the
     // new desktop has stopped, even when its reply still reports a pause.
     async fn reopen_paused(
@@ -437,19 +451,18 @@ impl BotComputer {
         state: &watch::Sender<Snapshot>,
     ) -> Result<Uuid, Failure> {
         let probe = Operation::Probe {};
-        let Some(State::Paused { revision, .. }) = self.exchange(bot, probe).await else {
+        let State::Paused { revision, .. } = self.control_exchange(bot, probe).await? else {
             return Err(Failure::ExecutorUnavailable);
         };
         if state.borrow().owner.is_none() {
             return Err(Failure::ScreenLost);
         }
         let open = Operation::Open { revision };
-        match self.exchange(bot, open).await {
-            Some(State::QueueFull { .. }) => Err(Failure::QueueFull),
-            Some(State::Paused {
+        match self.control_exchange(bot, open).await? {
+            State::Paused {
                 revision: current,
                 screen: Some(screen),
-            }) if current == revision => match screen {
+            } if current == revision => match screen {
                 ScreenState::Active => Ok(revision),
                 ScreenState::Lost | ScreenState::Idle => Err(Failure::ScreenLost),
             },
@@ -459,8 +472,8 @@ impl BotComputer {
 
     async fn drain(&self, bot: Uuid) -> Result<Uuid, Failure> {
         let request = Operation::Probe {};
-        let Some(State::Available { revision, .. } | State::Paused { revision, .. }) =
-            self.exchange(bot, request).await
+        let (State::Available { revision, .. } | State::Paused { revision, .. }) =
+            self.control_exchange(bot, request).await?
         else {
             return Err(Failure::ExecutorUnavailable);
         };
@@ -473,12 +486,12 @@ impl BotComputer {
             revision,
             next_revision: next,
         };
-        match self.exchange(bot, request).await {
-            Some(State::Stopped(stop)) if stop.confirms(next) => Ok(next),
-            Some(State::TransitionInProgress { .. }) => Err(Failure::TransitionInProgress),
-            Some(State::TemporarilyUnavailable {
+        match self.control_exchange(bot, request).await? {
+            State::Stopped(stop) if stop.confirms(next) => Ok(next),
+            State::TransitionInProgress { .. } => Err(Failure::TransitionInProgress),
+            State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),
-            }) => Err(Failure::ScreenLost),
+            } => Err(Failure::ScreenLost),
             _ => Err(Failure::StopUnconfirmed),
         }
     }
@@ -515,14 +528,13 @@ impl BotComputer {
             revision,
             next_revision: next,
         };
-        match self.exchange(bot, request).await {
-            Some(State::TemporarilyUnavailable {
+        match self.control_exchange(bot, request).await {
+            Err(reason) => failed(&state, reason),
+            Ok(State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),
             }) => failed(&state, Failure::ScreenLost),
-            Some(State::TransitionInProgress { .. }) => {
-                failed(&state, Failure::TransitionInProgress)
-            }
-            Some(State::Available {
+            Ok(State::TransitionInProgress { .. }) => failed(&state, Failure::TransitionInProgress),
+            Ok(State::Available {
                 revision,
                 observation,
             }) if revision == next

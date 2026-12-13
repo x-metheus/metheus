@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use futures::{Stream, stream};
 use metheus_protocol::operation::Operation;
 use metheus_protocol::target_device::{
-    Approval, Call, Cancel, CredentialPayload, Execution, Platform, Ready, Request,
+    Call, Cancel, CredentialPayload, Execution, Platform, Ready, Request,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -96,7 +96,6 @@ struct Pending {
     pending_consent: Option<crate::store::PendingDesktopConsent>,
     effect: Option<EffectPermit>,
     reservation: Option<Reservation>,
-    confirmation: Option<Uuid>,
 }
 
 impl Pending {
@@ -110,11 +109,23 @@ impl Pending {
     }
 }
 
-/// An ordinary operation needs Bot approval. Credential delivery instead uses
-/// the mandatory native challenge bound to the requested fields and command.
+/// Credential delivery uses native consent for each command. Repeating any
+/// effect additionally requires a fresh, manual Bot approval.
 pub enum Consent {
     Ordinary(crate::approvals::Authorization),
-    Credentials(Proposal),
+    Credentials {
+        proposal: Proposal,
+        repeat: Option<crate::approvals::Authorization>,
+    },
+}
+
+impl Consent {
+    fn authorization(&self) -> Option<crate::approvals::Authorization> {
+        match self {
+            Self::Ordinary(approval) => Some(*approval),
+            Self::Credentials { repeat, .. } => *repeat,
+        }
+    }
 }
 
 pub enum AuthorizeError {
@@ -214,7 +225,6 @@ impl TargetDevices {
         session: Uuid,
         id: Uuid,
         native_approved: bool,
-        confirmation: Option<Uuid>,
     ) -> Result<Option<CredentialPayload>, AuthorizeError> {
         let (consent, effect) = {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
@@ -227,45 +237,44 @@ impl TargetDevices {
                 .get_mut(&id)
                 .filter(|pending| !pending.result.is_closed() && pending.approval.is_pending())
                 .ok_or(AuthorizeError::Unavailable)?;
-            // Only the native approval challenge can release an outcome-unknown repeat.
-            if pending.confirmation != confirmation
-                || (matches!(pending.consent, Some(Consent::Credentials(_)))
-                    && !(peer.credential_delivery && native_approved))
+            if matches!(pending.consent, Some(Consent::Credentials { .. }))
+                && !(peer.credential_delivery && native_approved)
             {
                 return Err(AuthorizeError::Unavailable);
             }
             let consent = pending.consent.take().ok_or(AuthorizeError::Unavailable)?;
             (consent, pending.effect.take())
         };
-        let revision = match &consent {
-            Consent::Ordinary(approval) => Some(approval.revision()),
-            Consent::Credentials(_) => None,
-        };
+        let revision = consent
+            .authorization()
+            .map(crate::approvals::Authorization::revision);
         let delivery = match consent {
             Consent::Ordinary(_) => None,
-            Consent::Credentials(proposal) => match proposal.deliver(&self.store.vault()).await {
-                Ok(delivery) => Some(delivery),
-                Err(credentials::CredentialFailure::Protection(error)) => {
-                    self.fail_dispatch(
-                        device,
-                        session,
-                        id,
-                        DispatchFailure::VaultProtection(error),
-                    );
-                    return Err(AuthorizeError::VaultProtection(error));
+            Consent::Credentials { proposal, .. } => {
+                match proposal.deliver(&self.store.vault()).await {
+                    Ok(delivery) => Some(delivery),
+                    Err(credentials::CredentialFailure::Protection(error)) => {
+                        self.fail_dispatch(
+                            device,
+                            session,
+                            id,
+                            DispatchFailure::VaultProtection(error),
+                        );
+                        return Err(AuthorizeError::VaultProtection(error));
+                    }
+                    Err(credentials::CredentialFailure::Refused(message)) => {
+                        self.result(
+                            device,
+                            session,
+                            id,
+                            Execution::Refused {
+                                message: message.into(),
+                            },
+                        );
+                        return Err(AuthorizeError::CredentialsChanged);
+                    }
                 }
-                Err(credentials::CredentialFailure::Refused(message)) => {
-                    self.result(
-                        device,
-                        session,
-                        id,
-                        Execution::Refused {
-                            message: message.into(),
-                        },
-                    );
-                    return Err(AuthorizeError::CredentialsChanged);
-                }
-            },
+            }
         };
         let (payload, checks) = delivery.map_or((None, None), |delivery| {
             (Some(delivery.payload), Some(delivery.checks))
@@ -385,6 +394,16 @@ impl TargetDevices {
         consent: Consent,
         effect: Option<EffectPermit>,
     ) -> Result<Execution, DispatchFailure> {
+        if effect
+            .as_ref()
+            .is_some_and(EffectPermit::requires_confirmation)
+            && !matches!(
+                consent.authorization(),
+                Some(crate::approvals::Authorization::Once(_))
+            )
+        {
+            return Err(DispatchFailure::Guard(DispatchError::Stale));
+        }
         let session = target.session.ok_or(DispatchFailure::Offline)?;
         let id = Uuid::new_v4();
         let (result, receive) = oneshot::channel();
@@ -397,18 +416,11 @@ impl TargetDevices {
             else {
                 return Err(DispatchFailure::Offline);
             };
-            if matches!(consent, Consent::Credentials(_)) && !connected.credential_delivery {
+            if matches!(consent, Consent::Credentials { .. }) && !connected.credential_delivery {
                 return Err(DispatchFailure::NativeConsentRequired);
             }
             let mut request = Call::new(id, operation);
-            let confirmation = effect
-                .as_ref()
-                .filter(|effect| effect.requires_confirmation())
-                .map(|_| Uuid::new_v4());
-            if let Some(confirmation) = confirmation {
-                request.approval = Approval::OutcomeUnknown { confirmation };
-            }
-            if let Consent::Credentials(proposal) = &consent {
+            if let Consent::Credentials { proposal, .. } = &consent {
                 request.credential_detail = Some(proposal.detail.clone());
             }
             needs_consent = request.requires_native_approval();
@@ -428,7 +440,6 @@ impl TargetDevices {
                     consent: Some(consent),
                     effect,
                     reservation: None,
-                    confirmation,
                     pending_consent: if needs_consent {
                         self.store.begin_desktop_consent(target.bot)
                     } else {

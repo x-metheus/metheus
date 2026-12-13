@@ -27,7 +27,7 @@ async fn refused_shell(
     let connection = sessions.connect(device.id, None, false);
     futures::pin_mut!(connection);
     assert_eq!(connection.next().await.unwrap().name, "ready");
-    let place = sessions.resolve_target("Laptop", None).unwrap();
+    let place = Place::Device(sessions.resolve_device("Laptop").unwrap().session.unwrap());
     let desktops = Desktops { sessions, store };
     let call = DeviceCall {
         desktops: &desktops,

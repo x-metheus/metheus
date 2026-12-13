@@ -960,27 +960,29 @@ async fn an_http_pairing_link_outside_the_local_endpoint_ignores_local_configura
     let home = tempfile::tempdir().unwrap();
     configure(home.path(), 0);
     let daemon = launcher(home.path(), home.path());
-    let listener = AsyncTcpListener::bind("[::1]:0").await.unwrap();
-    let link = crate::pairing_request(&format!(
-        "metheus://pair?service=http://{}&code=fixture-code",
-        listener.local_addr().unwrap()
-    ))
-    .unwrap();
-    let (paired, ()) = tokio::time::timeout(REQUEST_TIMEOUT, async {
-        tokio::join!(daemon.exchange_pairing_link(link), async {
-            let mut stream = accept_health_request(&listener).await;
-            write_health(&mut stream, r#"{"service":"other-service"}"#).await;
+    for endpoint in ["[::1]:0", "127.0.0.1:0"] {
+        let listener = AsyncTcpListener::bind(endpoint).await.unwrap();
+        let link = crate::pairing_request(&format!(
+            "metheus://pair?service=http://{}&code=fixture-code",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let (paired, ()) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            tokio::join!(daemon.exchange_pairing_link(link, None), async {
+                let mut stream = accept_health_request(&listener).await;
+                write_health(&mut stream, r#"{"service":"other-service"}"#).await;
+            })
         })
-    })
-    .await
-    .expect("probe the remote listener");
-    let Err(error) = paired else {
-        panic!("paired to another service")
-    };
-    assert_eq!(
-        serde_json::to_value(error).unwrap()["code"],
-        "shell_daemon_response_invalid"
-    );
+        .await
+        .expect("probe the remote listener");
+        let Err(error) = paired else {
+            panic!("paired to another service")
+        };
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["code"],
+            "shell_daemon_response_invalid"
+        );
+    }
 }
 
 #[tokio::test]

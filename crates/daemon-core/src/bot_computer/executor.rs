@@ -1,18 +1,22 @@
 //! The supervisor owns the only transport. Dropping a caller cancels its request,
 //! never the connection or another Bot's work.
-use std::{collections::HashMap, env, io, path::Path, process::Stdio, time::Duration};
+use std::{collections::HashMap, env, io, path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use metheus_bot_screen_protocol::{MAX_REPLY_BYTES, Operation, Reply, Request, State};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{mpsc, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     task::JoinHandle,
     time::timeout,
 };
 use uuid::Uuid;
 
-const CAPACITY: usize = 128;
+#[cfg(test)]
+mod tests;
+
+// Leave room for the executor to report its per-Bot queue limit (128 waiting).
+const CAPACITY: usize = 256;
 const CLOSED: io::ErrorKind = io::ErrorKind::BrokenPipe;
 
 pub struct Executor {
@@ -22,7 +26,8 @@ pub struct Executor {
 
 #[derive(Clone)]
 pub(super) struct Client {
-    send: mpsc::Sender<Dispatch>,
+    send: mpsc::UnboundedSender<Dispatch>,
+    slots: Arc<Semaphore>,
     stop: watch::Sender<()>,
     started: tokio::time::Instant,
 }
@@ -30,6 +35,19 @@ pub(super) struct Client {
 struct Pending {
     request: Request,
     replies: mpsc::Sender<io::Result<State>>,
+    slot: Option<OwnedSemaphorePermit>,
+}
+
+#[derive(Debug)]
+pub(super) enum CallError {
+    QueueFull,
+    Transport(io::Error),
+}
+
+impl From<io::Error> for CallError {
+    fn from(error: io::Error) -> Self {
+        Self::Transport(error)
+    }
 }
 
 enum Dispatch {
@@ -56,13 +74,8 @@ impl Executor {
         workspace: &Path,
         settings: ExecutorSettings,
     ) -> Self {
-        let (send, receive) = mpsc::channel(CAPACITY);
-        let (stop, mut stopped) = watch::channel(());
-        let client = Client {
-            send,
-            stop,
-            started: tokio::time::Instant::now(),
-        };
+        let (client, receive) = Client::channel();
+        let mut stopped = client.stop.subscribe();
         let mut command = Command::new(binary);
         command.kill_on_drop(true).env_clear().stderr(Stdio::null());
         for key in [
@@ -157,7 +170,7 @@ fn spawn(
 async fn dispatch(
     reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
-    mut receive: mpsc::Receiver<Dispatch>,
+    mut receive: mpsc::UnboundedReceiver<Dispatch>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(reader);
     let mut pending = HashMap::<Uuid, Pending>::new();
@@ -172,20 +185,22 @@ async fn dispatch(
                 let size = line.len();
                 let reply = Reply::decode(&line)?;
                 line.clear();
-                let Some(call) = pending.get(&reply.id) else { continue }; // cancelled
+                let Some(call) = pending.get_mut(&reply.id) else { continue }; // cancelled
                 if size > call.request.operation.reply_limit() || !reply.matches(&call.request) {
                     let _ = call.replies.try_send(Err(io::ErrorKind::InvalidData.into()));
                     pending.remove(&reply.id);
                     continue;
                 }
                 let retained = matches!(call.request.operation,Operation::Retain {..}) && matches!(reply.state,State::Available {..});
+                // A retained viewer stays addressable for loss and release, but its
+                // request is complete as soon as the first reply arrives.
+                call.slot.take();
                 let _ = call.replies.try_send(Ok(reply.state));
                 if !retained {pending.remove(&reply.id);}
             }
             command = receive.recv() => {
                 let line = match command.ok_or(CLOSED)? {
                     Dispatch::Start(call) => {
-                        if pending.len() >= CAPACITY { continue; }
                         let Ok(line) = call.request.encode() else {continue};
                         pending.insert(call.request.id,call);
                         line
@@ -213,9 +228,8 @@ pub(super) struct Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        // A lost cancellation could leave an action or lease live indefinitely.
-        if self.client.send.try_send(Dispatch::Drop(self.id)).is_err() {
-            self.client.stop.send_replace(());
+        if !self.replies.is_closed() {
+            let _ = self.client.send.send(Dispatch::Drop(self.id));
         }
     }
 }
@@ -227,7 +241,32 @@ impl Call {
 }
 
 impl Client {
-    pub(super) async fn call(&self, bot: Uuid, operation: Operation) -> io::Result<(State, Call)> {
+    fn channel() -> (Self, mpsc::UnboundedReceiver<Dispatch>) {
+        // Bound Start messages through their first reply. Every admitted call can
+        // also enqueue one cancellation or lease release, even under saturation.
+        let (send, receive) = mpsc::unbounded_channel();
+        let (stop, _) = watch::channel(());
+        (
+            Self {
+                send,
+                stop,
+                slots: Arc::new(Semaphore::new(CAPACITY)),
+                started: tokio::time::Instant::now(),
+            },
+            receive,
+        )
+    }
+
+    pub(super) async fn call(
+        &self,
+        bot: Uuid,
+        operation: Operation,
+    ) -> Result<(State, Call), CallError> {
+        let slot = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| CallError::QueueFull)?;
         let seconds = match operation {
             Operation::Browser { .. } => 20,
             Operation::Screenshot { .. } => 10,
@@ -240,11 +279,12 @@ impl Client {
         let id = request.id;
         let (send, replies) = mpsc::channel(2);
         self.send
-            .try_send(Dispatch::Start(Pending {
+            .send(Dispatch::Start(Pending {
                 request,
                 replies: send,
+                slot: Some(slot),
             }))
-            .map_err(|_| CLOSED)?;
+            .map_err(|_| io::Error::from(CLOSED))?;
         let mut call = Call {
             client: self.clone(),
             id,
@@ -257,8 +297,12 @@ impl Client {
             budget = budget.max(Duration::from_secs(6).saturating_sub(self.started.elapsed()));
         }
         let state = timeout(budget, call.replies.recv())
-            .await?
-            .ok_or(CLOSED)??;
+            .await
+            .map_err(io::Error::from)?
+            .ok_or_else(|| io::Error::from(CLOSED))??;
+        if matches!(state, State::QueueFull { .. }) {
+            return Err(CallError::QueueFull);
+        }
         Ok((state, call))
     }
 }
