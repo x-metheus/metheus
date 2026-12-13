@@ -275,33 +275,6 @@ impl Store {
         .map(Some)
     }
 
-    /// Shared-account effects survive a screen revision or a change of Bot.
-    pub async fn prepare_computer_effect(
-        &self,
-        bot: Uuid,
-        owner: Option<ReceiptOwner>,
-        work: &crate::bot_computer::work::Work,
-    ) -> Result<Option<EffectPermit>, DispatchError> {
-        use crate::bot_computer::work::Work;
-        let operation = match work {
-            Work::Read(_) | Work::Attach(_) => return Ok(None),
-            Work::Write(_) => "bot_computer_write",
-            Work::Edit(_) => "bot_computer_edit",
-            Work::Shell(_)
-            | Work::Install { .. }
-            | Work::Serve { .. }
-            | Work::Wsgi { .. }
-            | Work::Unserve { .. } => "bot_computer_shell",
-        };
-        let arguments =
-            serde_json::to_value(work).map_err(|error| DispatchError::storage(error.into()))?;
-        self.prepare_effect_with(bot, owner, move |db| {
-            super::effect_key(db, EffectScope::BotComputer, operation, arguments)
-        })
-        .await
-        .map(Some)
-    }
-
     /// Use the resolved device and the decoded native request. Credential files
     /// are delivered separately but their ordered bindings belong to this call.
     pub async fn prepare_desktop_effect(

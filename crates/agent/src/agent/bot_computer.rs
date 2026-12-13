@@ -4,7 +4,6 @@ use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_daemon_core::{
     approvals::{Check, Proposal, ReviewArguments, Source},
-    attachments::Stored,
     bot_computer::{BotComputer, ToolSession},
     store::recovery::dispatch::{EffectPermit, Reservation},
     store::{
@@ -30,23 +29,18 @@ use super::{
     execution_permissions::ExecutionScopes,
     recovery::Journal,
     scheduled_tasks::ActionAttempt,
-    staged_reply::StagedReply,
     tool_discovery::{Loading, Native, Visibility},
 };
 
 mod application;
 pub(super) mod browser;
 pub(super) mod help;
-pub(super) mod work;
 pub(super) use application::{CLICK, SCREENSHOT, TYPE_TEXT, is_application};
 
 pub(super) const WINDOWS: &str = "bot_computer_windows";
 
 pub(super) fn is_computer_tool(name: &str) -> bool {
-    matches!(name, WINDOWS | help::NAME)
-        || is_application(name)
-        || browser::contains(name)
-        || work::operation(name).is_some()
+    matches!(name, WINDOWS | help::NAME) || is_application(name) || browser::contains(name)
 }
 
 #[derive(Resource)]
@@ -96,7 +90,6 @@ pub(super) fn install(app: &mut App, computer: BotComputer) {
         .register_required_components::<Turn, Observations>()
         .add_systems(AgentPass, protect_results.in_set(GateSystems::After));
     help::register(app);
-    work::install(app);
     application::register(app);
     browser::register(app);
     Native::shared(
@@ -114,7 +107,7 @@ pub(super) const UNAVAILABLE: &str =
 const INTERRUPTED: &str = "Bot Computer operation interrupted by Takeover. After handback, list pages again and inspect the current page or application. Verify the original destination, account, permissions, approvals and receipts. Skip completed steps, including the user's work. For an uncertain submission, ask before repeating. Do not retry on another computer.";
 
 fn changes_state(name: &str) -> bool {
-    browser::changes_state(name) || work::changes_state(name) || matches!(name, CLICK | TYPE_TEXT)
+    browser::changes_state(name) || matches!(name, CLICK | TYPE_TEXT)
 }
 
 // Only successful calls enter Observations. Keep the fact of delivery without
@@ -211,10 +204,7 @@ fn called<T: application::Operation>(
             .while_running(access.bot, access.control, attempt)
             .await
         {
-            Some(result) => result.map(|content| Observed {
-                content,
-                attachment: None,
-            }),
+            Some(result) => result,
             None => {
                 computer.wait_for_handback(access.bot).await;
                 Err(INTERRUPTED)
@@ -235,23 +225,18 @@ fn called<T: application::Operation>(
 enum Observation {
     Tool {
         access: Access,
-        result: Result<Box<Observed>, &'static str>,
+        result: Result<Box<ToolResultContent>, &'static str>,
     },
     Help(HelpStatus),
 }
 
 impl Observation {
-    fn tool(access: Access, result: Result<Observed, &'static str>) -> Self {
+    fn tool(access: Access, result: Result<ToolResultContent, &'static str>) -> Self {
         Self::Tool {
             access,
             result: result.map(Box::new),
         }
     }
-}
-
-struct Observed {
-    content: ToolResultContent,
-    attachment: Option<Stored>,
 }
 
 // The model can be in flight for an entire Takeover before discovering any tools.
@@ -285,16 +270,14 @@ fn on_turn(
 fn observed(
     ready: On<Add<Done<Observation>>>,
     mut calls: Query<(&CallOf, &mut Done<Observation>, &ToolRequest), Without<Outcome>>,
-    mut turns: Query<(&mut Visibility, &mut Observations, &Turn, &TurnOf), Without<TurnOutcome>>,
-    mut staged: Query<&mut StagedReply>,
+    mut turns: Query<(&mut Visibility, &mut Observations, &TurnOf), Without<TurnOutcome>>,
     computer: Res<Computer>,
     mut commands: Commands,
 ) {
     let Ok((&CallOf(turn), mut done, request)) = calls.get_mut(ready.entity) else {
         return;
     };
-    let Ok((mut visibility, mut observations, current, &TurnOf(agent))) = turns.get_mut(turn)
-    else {
+    let Ok((mut visibility, mut observations, &TurnOf(agent))) = turns.get_mut(turn) else {
         return;
     };
     let (access, result) = match &mut done.0 {
@@ -321,25 +304,6 @@ fn observed(
     } else {
         match result {
             Ok(result) => {
-                if let Some(file) = result.attachment.take() {
-                    let stage = |staged: &mut StagedReply| {
-                        staged.attach_computer_file(current.index, file, computer.0.clone(), access)
-                    };
-                    let attached = if let Ok(mut reply) = staged.get_mut(agent) {
-                        stage(&mut reply)
-                    } else {
-                        let mut reply = StagedReply::new(current.index);
-                        let attached = stage(&mut reply);
-                        commands.entity(agent).insert(reply);
-                        attached
-                    };
-                    if !attached {
-                        commands
-                            .entity(ready.entity)
-                            .insert(Outcome::refused("Reply attachment limit reached."));
-                        return;
-                    }
-                }
                 if !changes_state(request.call.function.name.as_str()) {
                     if observations.needs_inspection(access) {
                         observations.after_handback = Some(browser::Inspections::default());
@@ -350,7 +314,7 @@ fn observed(
                     }
                 }
                 observations.calls.push((request.call.id.clone(), access));
-                ToolResult::success(result.content.clone().into()).into()
+                ToolResult::success(result.as_ref().clone().into()).into()
             }
             Err(message) => {
                 visibility.update_computer(None);

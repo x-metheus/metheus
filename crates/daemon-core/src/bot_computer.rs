@@ -14,7 +14,7 @@
 //!
 //! `op: "windows"` includes the discovered `revision`. Only return `windows` (an array
 //! of titles) while the requested Bot owns the screen and the revision still matches.
-//! User work names paths on the Bot Computer only. Never pass daemon credentials,
+//! Never pass daemon credentials,
 //! daemon file handles or display selectors to this API.
 
 //! For `stop` and `resume`, compare `revision` at dispatch, fence old requests
@@ -32,7 +32,6 @@ pub mod browser;
 pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 mod viewer;
-pub mod work;
 pub use control::{Action, ControlError, ControlFeed, Controls, ScreenControl};
 
 use crate::{
@@ -93,7 +92,6 @@ struct Observation {
     jpeg: Option<String>,
     screen: Option<ScreenState>,
     windows: Option<Vec<String>>,
-    result: Option<work::Output>,
     #[serde(default)]
     application: bool,
     #[serde(default)]
@@ -400,13 +398,7 @@ impl<'a> ToolSession<'a> {
         if self.approval.is_none()
             || !matches!(
                 op,
-                "windows"
-                    | "controls"
-                    | "screenshot"
-                    | "read"
-                    | "attach"
-                    | "web_read"
-                    | "web_pages"
+                "windows" | "controls" | "screenshot" | "web_read" | "web_pages"
             )
         {
             return self.computer.request(self.bot, request).await;
@@ -484,10 +476,6 @@ async fn exchange(
     // Bound the entire exchange, including connect and partial or unterminated responses.
     // Desktop startup has its own five-second deadline. Keep short observations bounded.
     let (seconds, limit) = match request["op"].as_str() {
-        Some("shell" | "install") => (35, 256 * 1024),
-        Some("attach") => (5, 2 * 1024 * 1024),
-        Some("read" | "write" | "edit") => (5, 512 * 1024),
-        Some("wsgi") => (5, 64 * 1024),
         Some("screenshot") => (10, 5 * 1024 * 1024),
         Some("controls" | "type_text" | "click") => (10, 1024 * 1024),
         Some("open") => (6, 64 * 1024),

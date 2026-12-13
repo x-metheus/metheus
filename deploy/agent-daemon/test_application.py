@@ -207,29 +207,18 @@ def exercise(directory, path):
         # Lose the application response after dispatch. Reaping the helper
         # cannot establish that the toolkit finished processing the input.
         note_b = find(b, 'Note B')
-        with socket.create_server(('127.0.0.1', 0)) as server:
-            port = server.getsockname()[1]
-            command = f"""python3 -c 'import socket; socket.create_connection(("127.0.0.1", {port})).recv(1)'"""
-            job = pool.submit(b, 'shell', command=command)
-            server.settimeout(8)
-            connection, _ = server.accept()
-        with connection:
-            (directory / 'B.block').touch()
-            pending = pool.submit(b, 'type_text', element=note_b['element'], text='!')
-            until(lambda: state('B')[0].endswith('!'))
-            try:
-                stopping = pool.submit(b, 'stop', next_revision=str(uuid.uuid4()))
-                # The stalled toolkit cannot delay cancellation of other work.
-                connection.settimeout(8)
-                assert connection.recv(1) == b'' and not pending.done()
-                assert 'result' not in job.result()
-                failed = stopping.result()
-                assert failed['status'] == 'temporarily_unavailable', failed
-                assert b('probe')['status'] == 'paused'
-                assert pending.result()['status'] != 'available'
-            finally:
-                second.kill()
-                second.wait()
+        (directory / 'B.block').touch()
+        pending = pool.submit(b, 'type_text', element=note_b['element'], text='!')
+        until(lambda: state('B')[0].endswith('!'))
+        try:
+            stopping = pool.submit(b, 'stop', next_revision=str(uuid.uuid4()))
+            failed = stopping.result()
+            assert failed['status'] == 'temporarily_unavailable', failed
+            assert b('probe')['status'] == 'paused'
+            assert pending.result()['status'] != 'available'
+        finally:
+            second.kill()
+            second.wait()
 
 
 if __name__ == '__main__':

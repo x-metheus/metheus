@@ -12,7 +12,6 @@ import threading
 import unittest
 from unittest.mock import patch
 import uuid
-import zipfile
 
 import screens
 
@@ -131,6 +130,27 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class Sessions(SessionTest):
+    async def test_screen_rejects_legacy_workspace_operations_without_allocating_a_display(self):
+        await self.start()
+        bot = identifier()
+        idle = await self.request(bot)
+        operations = {
+            'unserve': dict(port=18212),
+            'serve': dict(port=18212, cwd='projects/demo'),
+            'wsgi': dict(port=18212, cwd='projects/demo'),
+            'shell': dict(command='pwd'),
+            'install': dict(cwd='projects/demo', package='example'),
+            'read': dict(path='report.txt'),
+            'write': dict(path='report.txt', content='test'),
+            'edit': dict(path='report.txt', old_text='test', new_text='edited'),
+            'attach': dict(path='report.txt'),
+        }
+        for op, fields in operations.items():
+            reply = await self.request(bot, op, idle['revision'], **fields)
+            self.assertEqual(reply['status'], 'temporarily_unavailable', op)
+            self.assertNotIn('result', reply)
+        self.assertEqual(await self.request(bot), idle)
+
     async def test_stop_cannot_confirm_idle_while_an_upload_is_reading(self):
         await self.start(limit=2)
         bot, other = identifier(), identifier()
@@ -184,36 +204,11 @@ class Sessions(SessionTest):
         read = (await self.request(bot, 'web_read', resumed, **page, account='demo', identity_path='/identity'))['web']
         self.assertNotIn('delivered', read['text'])
 
-    async def test_project_install_uses_the_image_uv_and_a_fresh_local_target(self):
-        await self.start()
-        bot = identifier()
-        revision = (await self.request(bot))['revision']
-        root = Path('projects')
-        root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as directory:
-            project = Path(directory)
-            wheel = project / 'demo-1.0-py3-none-any.whl'
-            with zipfile.ZipFile(wheel, 'w') as archive:
-                archive.writestr('demo.py', 'answer = 42\n')
-                archive.writestr('demo-1.0.dist-info/METADATA', 'Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n')
-                archive.writestr('demo-1.0.dist-info/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
-                archive.writestr('demo-1.0.dist-info/RECORD', 'demo.py,,\n')
-            target = project / '.packages'
-            target.symlink_to(Path.home())
-            args = dict(cwd=str(project), package=wheel.name)
-            self.assertNotIn('result', await self.request(bot, 'install', revision, **args))
-            target.unlink()
-            result = await self.request(bot, 'install', revision, **args)
-            self.assertEqual(result.get('screen'), 'idle', result)
-            self.assertEqual(result['result']['exit_code'], 0, result)
-            self.assertEqual((target / 'demo.py').read_text(), 'answer = 42\n')
-            self.assertNotIn('result', await self.request(bot, 'install', revision, **args))
-
     async def test_thumbnail_requires_active_screen_and_preserves_idle_deadline(self):
         await self.start(idle_seconds=12, limit=1)
         a, b, lease = identifier(), identifier(), identifier()
         ra = await self.open(a)
-        await self.request(a, 'retain', ra, kind='work', lease=lease)
+        await self.request(a, 'retain', ra, kind='viewer', lease=lease)
         idle = await self.request(b)
         rb = idle['revision']
         self.assertNotIn('jpeg', await self.request(b, 'thumbnail', rb))
@@ -266,217 +261,6 @@ class Sessions(SessionTest):
             self.assertEqual((await self.wait_screen(b, 'active'))['revision'], rb)
             self.assertNotIn('jpeg', await self.request(a, 'frame', ra, lease=lease))
 
-    async def test_loopback_survives_viewer_disconnect_and_idle_reclamation(self):
-        await self.exercise_loopback('serve', 'index.html', 'Friday report', 'Friday report', 'Friday report')
-
-    async def test_project_application_keeps_state_across_screen_reclamation(self):
-        source = '''
-visits = 0
-def application(environ, start_response):
-    global visits
-    visits += 1
-    start_response('200 OK', [('Content-Type', 'text/plain')])
-    return [f"{environ['QUERY_STRING']} visit {visits}".encode()]
-'''
-        await self.exercise_loopback('wsgi', 'wsgi.py', source, 'day=Fri visit 1', 'day=Fri visit 2')
-
-    async def exercise_loopback(self, op, filename, source, initial, after_reclaim):
-        await self.start(idle_seconds=12)
-        bot, lease = identifier(), identifier()
-        revision = await self.open(bot)
-        reader, viewer = await asyncio.open_unix_connection(self.path)
-        self.addCleanup(viewer.close)
-        viewer.write(json.dumps(dict(version=1, bot=bot, op='retain', kind='viewer',
-                                     revision=revision, stream=True, lease=lease)).encode() + b'\n')
-        self.assertEqual(json.loads(await reader.readline())['screen'], 'active')
-        root = Path('projects')
-        root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as directory:
-            (Path(directory) / filename).write_text(source)
-            start = await self.request(bot, op, revision, cwd=directory, port=18080)
-            self.assertEqual(start.get('result', {}).get('exit_code'), 0, start)
-            fetch = '''python3 -c 'import socket, urllib.request
-with socket.socket() as other:
-    assert other.connect_ex(("127.0.0.2", 18080)) != 0
-print(urllib.request.urlopen("http://127.0.0.1:18080/?day=Fri", timeout=2).read().decode())' '''
-            first = await self.request(bot, 'shell', revision, command=fetch)
-            self.assertEqual(first['result']['output'], initial + '\n')
-            viewer.close()
-            await viewer.wait_closed()
-            async with asyncio.timeout(10):
-                while (current := await self.request(bot))['screen'] != 'idle':
-                    self.clock.advance(12)
-            fresh = current['revision']
-            self.assertNotEqual(fresh, revision)
-            self.assertNotIn('result', await self.request(bot, 'unserve', revision, port=18080))
-            later = await self.request(bot, 'shell', fresh, command=fetch)
-            self.assertEqual(later['screen'], 'idle')
-            self.assertEqual(later['result']['output'], after_reclaim + '\n')
-            stop = await self.request(bot, 'unserve', fresh, port=18080)
-            self.assertEqual(stop['result']['exit_code'], 0)
-            final = await self.request(bot, 'shell', fresh, command=fetch)
-            self.assertNotEqual(final['result']['exit_code'], 0)
-
-    async def test_project_cannot_reach_desktop_or_start_other_work_even_during_import(self):
-        await self.start()
-        bot, peer = identifier(), identifier()
-        revision = (await self.request(bot))['revision']
-        other = (await self.request(peer))['revision']
-        root = Path('projects')
-        root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as directory:
-            project = Path(directory)
-            (project / 'data').write_text('original')
-            (project / 'wsgi.py').write_text(f'''
-import ctypes, errno, os, socket
-
-def check():
-    def fork():
-        if os.fork() == 0:
-            os._exit(0)
-    for attempt in (
-        lambda: socket.socket(socket.AF_UNIX),
-        lambda: socket.socket(socket.AF_INET),
-        lambda: open('/proc/self/fd/0'),
-        lambda: open('data', 'w'),
-        lambda: open('../../.bashrc', 'a'),
-        lambda: os.kill({os.getpid()}, 0),
-        lambda: os.execv('/unused', ['/unused']),
-        os.setsid, fork,
-    ):
-        try:
-            attempt()
-        except PermissionError:
-            continue
-        return b'unrestricted'
-    # Even on an existing descriptor, attempts to direct traffic to a
-    # destination must be denied before the kernel looks up the descriptor.
-    libc = ctypes.CDLL(None, use_errno=True)
-    for attempt in (lambda: libc.connect(-1, b'x', 1),
-                    lambda: libc.sendto(-1, b'x', 1, 0, b'x', 1)):
-        if attempt() != -1 or ctypes.get_errno() != errno.EPERM:
-            return b'outbound call allowed'
-    return b'confined'
-
-initial = check()
-def application(environ, start_response):
-    start_response('200 OK', [('Content-Type', 'text/plain')])
-    return [initial, b' ', check()]
-''')
-            fields = dict(cwd=directory, port=18083)
-            start = await self.request(bot, 'wsgi', revision, **fields)
-            self.assertEqual(start['result']['exit_code'], 0, start)
-            denied = await self.request(peer, 'unserve', other, port=18083)
-            self.assertNotEqual(denied['result']['exit_code'], 0)
-            fetch = '''python3 -c 'from urllib.request import urlopen
-print(urlopen("http://127.0.0.1:18083/", timeout=2).read().decode())' '''
-            # Chromium can preconnect without sending a request. A speculative
-            # connection must not monopolize the single-process application.
-            _, speculative = await asyncio.open_connection('127.0.0.1', 18083)
-            try:
-                result = await self.request(peer, 'shell', other, command=fetch)
-                self.assertEqual(result['result']['output'], 'confined confined\n')
-            finally:
-                speculative.close()
-                await speculative.wait_closed()
-            self.assertEqual((project / 'data').read_text(), 'original')
-            stop = await self.request(bot, 'unserve', revision, port=18083)
-            self.assertEqual(stop['result']['exit_code'], 0)
-
-    async def test_disconnect_during_wsgi_startup_cancels_the_pending_service(self):
-        await self.interrupt_startup(takeover=False)
-
-    async def test_pending_application_cannot_delay_takeover(self):
-        await self.interrupt_startup(takeover=True)
-
-    async def interrupt_startup(self, *, takeover):
-        await self.start()
-        bot = identifier()
-        revision = await self.open(bot) if takeover else (await self.request(bot))['revision']
-        root = Path('projects')
-        root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as directory:
-            (Path(directory) / 'wsgi.py').write_text('while True: pass')
-            fields = dict(cwd=directory, port=18084)
-            _, client = await asyncio.open_unix_connection(self.path)
-            self.addCleanup(client.close)
-            client.write(json.dumps(dict(version=1, bot=bot, op='wsgi', revision=revision,
-                                         **fields)).encode() + b'\n')
-            async with asyncio.timeout(2):
-                while True:
-                    try:
-                        _, pending = await asyncio.open_connection('127.0.0.1', 18084)
-                        break
-                    except ConnectionRefusedError:
-                        await asyncio.sleep(.01)
-            pending.close()
-            await pending.wait_closed()
-            if takeover:
-                control, fresh = identifier(), identifier()
-                async with asyncio.timeout(1.5):
-                    stopped = await self.request(bot, 'stop', revision, next_revision=control)
-                    self.assertEqual(stopped['status'], 'stopped', stopped)
-                await self.request(bot, 'resume', control, next_revision=fresh)
-                revision = fresh
-            client.close()
-            await client.wait_closed()
-            async with asyncio.timeout(1.5):
-                static = await self.request(bot, 'serve', revision, **fields)
-                self.assertEqual(static['result']['exit_code'], 0, static)
-                await self.request(bot, 'unserve', revision, port=18084)
-
-    async def test_static_files_are_independent_of_graphical_work_and_control(self):
-        await self.start(idle_seconds=12)
-        bot, other, work = identifier(), identifier(), identifier()
-        revision = await self.open(bot)
-        peer = (await self.request(other))['revision']
-        root = Path('projects')
-        root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as directory:
-            public = Path(directory)
-            (public / 'index.html').write_text('shared')
-            (public / 'assets').mkdir()
-            (public / 'secret').symlink_to('/etc/passwd')
-            (public / 'sitecustomize.py').write_text("open('executed', 'w').close()")
-            fields = dict(cwd=directory, port=18082)
-            spoof = await self.request(bot, 'serve', revision, **fields, command='xdotool type unwanted')
-            self.assertNotIn('result', spoof)
-            start = await self.request(bot, 'serve', revision, **fields)
-            self.assertEqual(start['result']['exit_code'], 0)
-            self.assertFalse((public / 'executed').exists())
-            lease = await self.request(bot, 'retain', revision, kind='work', lease=work)
-            self.assertEqual(lease['screen'], 'active')
-            self.clock.advance(60)
-            self.assertIn('Terminal', (await self.request(bot, 'windows', revision))['windows'])
-            failed = identifier()
-            blocked = await self.request(bot, 'stop', revision, next_revision=failed)
-            self.assertEqual(blocked['status'], 'temporarily_unavailable')
-            await self.request(bot, 'release', failed, lease=work)
-            control = identifier()
-            stopped = await self.request(bot, 'stop', failed, next_revision=control)
-            self.assertEqual(stopped['status'], 'stopped')
-            self.assertNotIn('result', await self.request(bot, 'unserve', control, port=18082))
-            foreign = await self.request(other, 'unserve', peer, port=18082)
-            self.assertNotEqual(foreign['result']['exit_code'], 0)
-            command = '''python3 -c 'import http.client
-c = http.client.HTTPConnection("127.0.0.1", 18082, timeout=2)
-for _ in range(64):
-    c.request("GET", "/assets")
-    response = c.getresponse()
-    assert response.status == 404
-    response.read()
-for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
-    c.request("GET", path)
-    response = c.getresponse()
-    print(response.status)
-    response.read()' '''
-            check = await self.request(other, 'shell', peer, command=command)
-            self.assertEqual(check['result']['output'], '200\n404\n404\n200\n')
-            fresh = identifier()
-            await self.request(bot, 'resume', control, next_revision=fresh)
-            stop = await self.request(bot, 'unserve', fresh, port=18082)
-            self.assertEqual(stop['result']['exit_code'], 0)
-
     async def test_help_holds_only_the_original_screen_until_disconnect_or_stop(self):
         await self.start(limit=1)
         a, b = identifier(), identifier()
@@ -509,14 +293,13 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         await self.start(idle_seconds=12)
         bot = identifier()
         revision = await self.open(bot)
-        for kind in ('viewer', 'work'):
-            lease = identifier()
-            self.clock.advance(11)
-            result = await self.request(bot, 'retain', revision, kind=kind, lease=lease)
-            self.assertEqual(result.get('screen'), 'active', result)
-            self.clock.advance(900)
-            self.assertEqual((await self.request(bot))['screen'], 'active')
-            await self.request(bot, 'release', revision, lease=lease)
+        lease = identifier()
+        self.clock.advance(11)
+        result = await self.request(bot, 'retain', revision, kind='viewer', lease=lease)
+        self.assertEqual(result.get('screen'), 'active', result)
+        self.clock.advance(900)
+        self.assertEqual((await self.request(bot))['screen'], 'active')
+        await self.request(bot, 'release', revision, lease=lease)
         self.clock.advance(11)
         await self.request(bot, 'release', revision, lease=lease)
         self.assertEqual((await self.request(bot))['screen'], 'active')
@@ -625,19 +408,10 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         await self.start(idle_seconds=12)
         bot = identifier()
         revision = await self.open(bot)
-        work, viewer = identifier(), identifier()
-        await self.request(bot, 'retain', revision, kind='work', lease=work)
+        viewer = identifier()
         await self.request(bot, 'retain', revision, kind='viewer', lease=viewer)
-        failed = identifier()
-        result = await self.request(bot, 'stop', revision, next_revision=failed)
-        self.assertEqual(result['status'], 'temporarily_unavailable')
-        self.assertEqual((await self.request(bot))['status'], 'paused')
-        self.assertEqual((await self.request(bot, 'resume', failed, next_revision=identifier()))['status'],
-                         'temporarily_unavailable')
-        self.assertEqual((await self.request(bot))['revision'], failed)
-        await self.request(bot, 'release', failed, lease=work)
         controlled = identifier()
-        self.assertEqual((await self.request(bot, 'stop', failed, next_revision=controlled))['status'], 'stopped')
+        self.assertEqual((await self.request(bot, 'stop', revision, next_revision=controlled))['status'], 'stopped')
         self.clock.advance(1000)
         self.assertEqual((await self.request(bot, 'input', controlled, text='a'))['status'], 'delivered')
         # #397 sends a second stop on disconnect and keeps the pause durable.
@@ -724,7 +498,7 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         rc = (await self.request(c))['revision']
         one, two = identifier(), identifier()
         await self.request(a, 'retain', ra, kind='viewer', lease=one)
-        await self.request(a, 'retain', ra, kind='work', lease=two)
+        await self.request(a, 'retain', ra, kind='viewer', lease=two)
         self.assertEqual((await self.request(b, 'windows', rb))['screen'], 'queued')
         self.assertEqual((await self.request(c, 'open', rc))['screen'], 'queued')
         stopped = identifier()
@@ -783,12 +557,12 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         await self.start(limit=2)
         a, b, c = identifier(), identifier(), identifier()
         ra, rb, rc = await self.open(a), await self.open(b), (await self.request(c))['revision']
-        viewer, work = identifier(), identifier()
+        viewer, other = identifier(), identifier()
         await self.request(a, 'retain', ra, kind='viewer', lease=viewer)
-        await self.request(b, 'retain', rb, kind='work', lease=work)
+        await self.request(b, 'retain', rb, kind='viewer', lease=other)
         self.assertEqual((await self.request(c, 'open', rc))['screen'], 'queued')
         await asyncio.gather(self.request(a, 'release', ra, lease=viewer),
-                             self.request(b, 'release', rb, lease=work))
+                             self.request(b, 'release', rb, lease=other))
         await self.wait_screen(c, 'active')
         self.assertCountEqual([(await self.request(bot))['screen'] for bot in (a, b)], ['idle', 'active'])
 
@@ -802,7 +576,7 @@ for path in ("/", "/secret", "/%2e%2e/index.html", "/sitecustomize.py"):
         self.assertEqual((len(active), len(queued)), (2, 3), results)
         first, second = active
         protected = identifier()
-        await self.request(second['bot'], 'retain', second['revision'], kind='work', lease=protected)
+        await self.request(second['bot'], 'retain', second['revision'], kind='viewer', lease=protected)
         closes = await asyncio.gather(*(self.request(first['bot'], 'close', first['revision']) for _ in range(2)))
         self.assertCountEqual([r['status'] for r in closes], ['available', 'temporarily_unavailable'])
         async with asyncio.timeout(10):

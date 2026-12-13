@@ -118,11 +118,11 @@ test.each([
 });
 
 test.each([
-  ["en", "Bot Computer", "Agent Workspace", "Target Device", "Replace"],
-  ["zh-Hans", "Bot 电脑", "Agent 工作区", "目标设备", "替换"],
-  ["zh-Hant", "Bot 電腦", "Agent 工作區", "目標裝置", "取代"],
-  ["ja", "Bot のコンピューター", "Agent ワークスペース", "対象デバイス", "置き換え"],
-] as const)("%s localizes computer operations and transfer endpoints without translating arguments", (locale, computer, workspace, device, replace) => {
+  ["en", "Bot Computer", "Agent Workspace", "Target Device"],
+  ["zh-Hans", "Bot 电脑", "Agent 工作区", "目标设备"],
+  ["zh-Hant", "Bot 電腦", "Agent 工作區", "目標裝置"],
+  ["ja", "Bot のコンピューター", "Agent ワークスペース", "対象デバイス"],
+] as const)("%s localizes Workspace attachments and transfers without translating arguments", (locale, computer, workspace, device) => {
   const render = (approval: BotApproval) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
     preferredLanguages: [locale], children: createElement(ConversationApproval, {
       approval, disabled: false, respond: async () => true,
@@ -130,12 +130,12 @@ test.each([
   }));
   for (const status of ["pending", "allowed"] as const) {
     const approval: BotApproval = {
-      id: "file", bot: "bot", botName: "Proofreader", tool: "bot_computer_write", status,
-      target: "bot_computer", operation: "legacy English description", reason: "User rule",
-      display: { kind: "write", path: "projects/Target Device/note.txt", bytes: 17 },
+      id: "file", bot: "bot", botName: "Proofreader", tool: "attach_images", status,
+      target: { kind: "daemon_host", id: "host" }, operation: "legacy English description", reason: "User rule",
+      display: { kind: "workspace_attach", paths: ["projects/Target Device/note.txt", "chart.png"] },
     };
     const file = render(approval);
-    for (const text of [computer, replace, "projects/Target Device/note.txt", "17", approval.tool]) expect(file).toContain(text);
+    for (const text of [workspace, "projects/Target Device/note.txt", "chart.png", approval.tool]) expect(file).toContain(text);
     expect(file).not.toContain(approval.operation);
     const route = render({ ...approval, target: "legacy route", tool: "transfer", operation: "write sample.txt",
       display: { kind: "transfer", sources: [{ kind: "workspace" }, { kind: "device", name: "Laptop → Bot Computer" }], destination: { kind: "computer" } } });

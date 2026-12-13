@@ -3,9 +3,7 @@
 mod routing;
 mod transfer;
 
-use super::bot_computer::{
-    Computer, WINDOWS, is_computer_tool, work::operation as computer_operation,
-};
+use super::bot_computer::{Computer, WINDOWS, is_computer_tool};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
@@ -30,7 +28,7 @@ use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
-use super::reply_images::NAME as ATTACH_IMAGES;
+use super::reply_files::NAME as ATTACH_FILES;
 use super::tool_errors::{dispatch_error, dispatch_reply, protection_error, reference_error};
 use metheus_daemon_core::credential_attachments::MAX_ATTACHMENTS;
 use metheus_daemon_core::desktop_tools::credentials::{
@@ -54,11 +52,11 @@ const DESKTOP_TOOLS: [(&str, &str); 4] = [
 ];
 
 const COMPUTER_GUIDANCE: &str = "For unqualified computer work use tool_search for 'computer' first. \
-    Only use paired devices when named, and the Agent Workspace when explicitly requested. \
+    Use host_tools in the Agent Workspace for files and commands. Only use paired devices when named. \
     Ask in Chat before acting if a device, file or account is ambiguous. Never change targets \
     after refusal, disconnect, unavailability or retry. Transfers need separate approval.";
 
-const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Bot Computer file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
+const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Agent Workspace file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
 const SCHEDULED_COMPUTER: &str = "Use tool_search for Bot Computer operations, including structured browser tools. Keep each step on the target in the saved plan. Each operation and cross-environment transfer needs its own authorization. Never run commands on a paired desktop. Report unavailable, paused or uncertain steps without changing targets or assuming success. For verification, stop and request human help.";
 
 const GUIDANCE: &str = "Route each file or shell operation using the request and Conversation. \
@@ -150,7 +148,7 @@ impl RoutingInput {
         let destination = Selection::new(&self.normalized, &[]).single_environment();
         move |&name| match name {
             _ if is_computer_tool(name) => destination == Some(Environment::Computer),
-            _ if NAMES.contains(&name) || name == ATTACH_IMAGES => {
+            _ if NAMES.contains(&name) || name == ATTACH_FILES => {
                 destination == Some(Environment::Workspace)
             }
             _ => true,
@@ -323,7 +321,7 @@ fn guide(
                         .as_ref()
                         .is_none_or(|s| s.allows(Environment::Desktop));
             }
-            let operation = if name == ATTACH_IMAGES {
+            let operation = if name == ATTACH_FILES {
                 Read::NAME
             } else {
                 name
@@ -951,7 +949,7 @@ fn workspace_allowed(text: &str, devices: &[Device], function: &ToolFunction) ->
         return true;
     }
     let tool = function.name.as_str();
-    if tool == ATTACH_IMAGES {
+    if tool == ATTACH_FILES {
         return function
             .arguments
             .get("paths")
@@ -1050,7 +1048,7 @@ fn route(
         let name = function.name.as_str();
         let desktop_tool = native_tool(name);
         if desktop_tool.is_none()
-            && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES)
+            && !matches!(name, TASK | MESSAGE | ATTACH_FILES)
             && !is_computer_tool(name)
             && !NAMES.contains(&name)
         {

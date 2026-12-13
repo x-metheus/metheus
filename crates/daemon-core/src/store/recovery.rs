@@ -64,14 +64,6 @@ pub(super) fn effect_key(
     // MCP tool's arguments, even if its name matches a built-in operation.
     if let Some(fields) = arguments.as_object_mut() {
         match scope {
-            EffectScope::BotComputer if operation == "bot_computer_shell" => {
-                if fields
-                    .get("cwd")
-                    .is_some_and(|cwd| cwd.is_null() || cwd == ".")
-                {
-                    fields.remove("cwd");
-                }
-            }
             EffectScope::Desktop { .. } => {
                 fields.remove("device");
             }

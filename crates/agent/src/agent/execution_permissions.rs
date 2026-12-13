@@ -27,8 +27,7 @@ fn allows_tool(mode: PermissionMode, name: &str) -> bool {
                 | WAIT
                 | super::tool_discovery::SEARCH
                 | metheus_daemon_core::host_tools::READ
-                | super::bot_computer::work::READ
-                | super::reply_images::NAME
+                | super::reply_files::NAME
                 | super::web_fetch::NAME
                 | super::http_request::LIST
                 | super::http_request::REQUEST
@@ -322,7 +321,7 @@ mod tests {
         let mut allowed = Vec::new();
         for name in [
             metheus_daemon_core::host_tools::READ,
-            super::super::reply_images::NAME,
+            super::super::reply_files::NAME,
             super::super::http_request::LIST,
             super::super::http_request::REQUEST,
             super::super::credential_requests::NAME,

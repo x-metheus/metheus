@@ -47,7 +47,6 @@ def main():
         parser.error('The downgrade refusal test requires two different images')
     profile = args.profile.resolve()
     run(sys.executable, '-B', HERE / 'test_notices.py', candidate)
-    run(sys.executable, '-B', HERE / 'test_work.py', candidate)
     run(sys.executable, '-B', HERE / 'test_upgrade.py', previous, candidate, profile)
     run(sys.executable, '-B', HERE / 'test.py', previous, candidate)
     for test in ('test_lifecycle.py', 'test_automation.py', 'test_concurrency.py'):

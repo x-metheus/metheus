@@ -1,10 +1,10 @@
 //! A tool name supplied by the model cannot select an environment. Apply the
 //! same operation boundaries to discovery and to direct calls, including retries.
 use rig_core::{message::ToolFunction, tool::Tool};
-use rig_harness::rig_tools::{Read, Shell};
+use rig_harness::rig_tools::Read;
 
 use super::{
-    ATTACH_IMAGES, Device, chinese_desktop_selectors, chinese_mentions_scope, chinese_operation,
+    ATTACH_FILES, Device, chinese_desktop_selectors, chinese_mentions_scope, chinese_operation,
     chinese_workspace_clause, located_clauses, mentions_scope, names_computer, names_desktop,
     names_workspace, normalized_scope, operation_tool, request_body, source_scope,
 };
@@ -54,8 +54,7 @@ fn ambiguous(text: &str, qualified: bool) -> bool {
         || text.contains('或')
 }
 
-// In a mixed request, `job.py` inside `run python job.py` is a filename,
-// never approval to execute `job.py` by itself. Strip only target grammar.
+// Preserve explicit screen scopes when matching a mixed request.
 fn computer_step(clause: &str) -> Option<(&'static str, &str)> {
     let clause = clause.trim_start_matches("然后").trim();
     if let Some(qualified) = clause.strip_prefix('在')
@@ -85,15 +84,6 @@ fn computer_step(clause: &str) -> Option<(&'static str, &str)> {
     Some((action, args.trim()))
 }
 
-fn exact_command(args: &str, command: &str) -> bool {
-    let args = args.trim();
-    let quoted = args.chars().next().and_then(|open| {
-        args.strip_prefix(open)?
-            .strip_suffix(super::closing_quote(open)?)
-    });
-    args == command || quoted == Some(command)
-}
-
 impl<'a> Selection<'a> {
     pub(super) fn new(text: &'a str, devices: &'a [Device]) -> Self {
         let mut steps = Vec::new();
@@ -119,10 +109,26 @@ impl<'a> Selection<'a> {
             if workspace {
                 steps.push((Environment::Workspace, clause));
             }
-            let action = operation_tool(clause).is_some()
-                || chinese_operation(clause.trim_start_matches("然后")).is_some();
-            if computer || (!desktop && !workspace && action) {
+            if computer {
                 steps.push((Environment::Computer, clause));
+            } else if !desktop && !workspace {
+                let body = request_body(clause.trim_start_matches("然后"));
+                let operation =
+                    operation_tool(body).or_else(|| chinese_operation(body).map(|(op, _)| op));
+                if let Some(operation) = operation {
+                    // Keep ambiguous observations such as “show windows” or
+                    // “inspect the page” on the screen, even if it is offline.
+                    let file = operation != Read::NAME
+                        || matches!(body.split_whitespace().next(), Some("read" | "attach"))
+                        || body.starts_with("读取")
+                        || body.starts_with("附上");
+                    let target = if file {
+                        Environment::Workspace
+                    } else {
+                        Environment::Computer
+                    };
+                    steps.push((target, clause));
+                }
             }
         }
         if steps.is_empty() {
@@ -162,10 +168,7 @@ impl<'a> Selection<'a> {
         devices: &[Device],
     ) -> bool {
         let name = function.name.as_str();
-        let computer_tool = super::computer_operation(name);
-        if (destination == Environment::Computer && computer_tool.is_none())
-            || self.single_environment().is_some()
-        {
+        if destination == Environment::Computer || self.single_environment().is_some() {
             return true;
         }
         let matches = |scope: &str| {
@@ -185,18 +188,8 @@ impl<'a> Selection<'a> {
                 if target != destination {
                     return false;
                 }
-                if target == Environment::Computer
-                    && let Some(tool) = computer_tool
-                {
-                    let Some((action, args)) = step else {
-                        return false;
-                    };
-                    if action != tool || (tool == Shell::NAME && !exact_command(args, scope)) {
-                        return false;
-                    }
-                }
                 if target == Environment::Workspace {
-                    let tool = if function.name.as_str() == ATTACH_IMAGES {
+                    let tool = if function.name.as_str() == ATTACH_FILES {
                         Read::NAME
                     } else {
                         function.name.as_str()
@@ -211,7 +204,7 @@ impl<'a> Selection<'a> {
             }
             found
         };
-        if name == ATTACH_IMAGES {
+        if name == ATTACH_FILES {
             return function
                 .arguments
                 .get("paths")
@@ -224,11 +217,8 @@ impl<'a> Selection<'a> {
                     })
                 });
         }
-        source_scope(
-            function,
-            super::native_tool(name).or(computer_tool).unwrap_or(name),
-        )
-        .is_some_and(|scope| matches(&scope))
+        source_scope(function, super::native_tool(name).unwrap_or(name))
+            .is_some_and(|scope| matches(&scope))
     }
 
     pub(super) fn refusal(&self) -> &'static str {

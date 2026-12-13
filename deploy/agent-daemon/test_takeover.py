@@ -8,8 +8,6 @@ import io
 import json
 from pathlib import Path
 import queue
-import select
-import shlex
 import ssl
 import subprocess
 import sys
@@ -67,7 +65,6 @@ COLORS = {'A': 'bb3311', 'B': '1177aa', 'childA': '22aa33', 'childB': 'ddaa22'}
 changed = threading.Condition()
 records = []
 positions = {}
-interrupted_side = None
 
 
 def record(*entry):
@@ -104,7 +101,6 @@ def get(path, timeout=TIMEOUT):
 
 def terminal(side):
     # A desktop macro launched through the paired terminal before handback.
-    # It inherits only this screen's session. An approved command starts it.
     def x(*args):
         subprocess.run(['xdotool', *map(str, args)], check=True, timeout=TIMEOUT, stdout=subprocess.DEVNULL)
 
@@ -119,7 +115,8 @@ def terminal(side):
     x('key', 'ctrl+a', 'ctrl+c')
     click(55)
     x('type', 'bot' + side.lower())
-    get('/typing/' + side, 60)
+    if get('/typing/' + side, 60) == 'finished':
+        return
     x('key', 'ctrl+v')
     click(125)
     get('/popup/' + side)
@@ -160,25 +157,14 @@ class Fixture(BaseHTTPRequestHandler):
         if action == 'browser-visible':
             record(side, action)
             return self.reply('ok')
-        if action in ('ready', 'work', 'typing', 'popup', 'main', 'chosen', 'done'):
+        if action in ('ready', 'typing', 'popup', 'main', 'chosen', 'done'):
             record(side, action)
             if action == 'ready':
-                with changed:
-                    assert changed.wait_for(lambda: (side, 'work') in records, 90)
+                wait(side, 'start')
                 return self.reply(json.dumps(positions[side]))
-            if action in ('work', 'typing') and side == interrupted_side:
-                # Release both scripts at the grant. If either is still alive
-                # it can now paste or deliver its result. Waiting for the
-                # scripts' own timeouts would hide a missed cancellation.
-                wait(side, 'controlled')
-                if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1):
-                    record(side, action, 'closed')
-                    return
-                record(side, action, 'late')
-                return self.reply('completed-' + side)
-            if action == 'work':
-                wait(side, 'done')
-            elif action != 'done':
+            if action == 'typing' and (side, 'finish') in records:
+                return self.reply('finished')
+            if action != 'done':
                 wait(side, action, 'continue')
             return self.reply('completed-' + side)
         if self.path == '/identity':
@@ -374,11 +360,6 @@ def invoke(call, name, **args):
     response.put([(name, args)])
 
 
-def service():
-    with urllib.request.urlopen('http://127.0.0.1:18081/', timeout=3) as response:
-        assert response.read().strip() == b'surviving'
-
-
 def verification(client):
     # No frame wait before requesting help. A cold browser can reach the
     # verification page before the native window acquires focus.
@@ -434,8 +415,7 @@ def simultaneous(human, bot):
     with bot.request(bot.bot + '/computer/watch', stream=True) as watch:
         feed = events(watch)
         positions[other] = bot.frame(feed, other)
-        command = bot.start('shell', command='python3 /test.py work ' + other)
-        bot.approve('shell')
+        record(other, 'start')
         wait(other, 'typing')
         wait(other, 'input', 'bot' + other.lower())
         text = 'bot' + side.lower()
@@ -454,15 +434,13 @@ def simultaneous(human, bot):
             wait(side, 'input', text)
             human.frame(human.controls, side)
             record(other, stage, 'continue')
-        request, response = model()
-        assert 'completed-' + other in str(request['messages'][-1])
-        response.put([])
-        assert b'event: committed' in command.read()
+        wait(other, 'done')
         automated = ('bot' + other + 'clip' + other + 'clip' + other).lower()
         wait(other, 'input', automated)
         human.key('ControlLeft', 'KeyV')
         text += 'clip' + side.lower()
         wait(side, 'input', text)
+
         # An extra keystroke must fail even if a later edit corrected it.
         expected = {side: text, other: automated, 'child' + other: 'child' + other.lower()}
         for entry in records:
@@ -476,18 +454,13 @@ def interrupt(human, bot):
     side = human.side
     with human.request(human.bot + '/computer/watch', stream=True) as watch:
         positions[side] = human.frame(events(watch), side)
-        command = human.message('submit this form and delegate the coding task.')
-        prompt = 'Run the local coding task on Bot Computer ' + side
-        model()[1].put([('task', dict(description='Coding task', prompt=prompt))])
-        first, second = model(), model()
-        root, child = (first, second) if first[0]['messages'][-1]['role'] == 'tool' else (second, first)
-        assert prompt in str(child[0]['messages'][-1])
-        invoke(child, 'shell', command='python3 /test.py work ' + side)
-        human.approve('shell')
+        record(side, 'finish')
+        record(side, 'start')
         wait(side, 'typing')
+        command = human.message('submit this form.')
         wait(side, 'input', 'bot' + side.lower())
         submit = next(e['element'] for e in human.elements if e['label'] == 'Submit')
-        invoke(root, 'browser_click', **human.page, element=submit)
+        invoke(model(), 'browser_click', **human.page, element=submit)
         human.approve('browser_click')
         wait(side, 'submit', 'counted')
         record('identity', 'hold')
@@ -496,11 +469,7 @@ def interrupt(human, bot):
         wait('identity', 'started')
         before = len(received)
         human.takeover()
-        record(side, 'controlled')
         wait('identity', 'closed')
-        service()
-        wait(side, 'work', 'closed')
-        wait(side, 'typing', 'closed')
         human.frame(human.controls, side)
         assert human.request(human.bot + '/computer/thumbnail') == dict(botComputer='paused')
         checks = records.count(('identity', 'request'))
@@ -508,35 +477,19 @@ def interrupt(human, bot):
         # The new popup checks its account. No other account reads or old
         # page retries may slip through while the person is typing.
         assert records.count(('identity', 'request')) == checks + 1
-        # Only the other Bot's discovery, tool and result requests were sent.
-        assert len(received) == before + 3, 'Unexpected model request during Takeover'
-        for request in received[before:]:
-            assert 'On Bot Computer ' + bot.side + ' use bot_computer_shell.' in str(request['messages'])
-            assert 'data:image/' not in str(request) and '中文' not in str(request['messages'])
+        assert len(received) == before, 'Unexpected model request during Takeover'
         human.handback()
-        for _ in range(2):
-            request, response = model()
-            assert 'interrupted' in str(request['messages'][-1])
-            assert 'completed-' + side not in str(request) and 'data:image/' not in str(request)
-            response.put([])
-        report, response = model()
-        assert 'Done.' in str(report['messages'][-1]) and 'data:image/' not in str(report)
+        request, response = model()
+        assert 'interrupted' in str(request['messages'][-1])
         response.put([])
         assert b'event: committed' in command.read()
         assert records.count((side, 'submit', 'counted')) == 1
-        print('Interrupted Subagent, terminal and browser with one counted submission')
+        print('Interrupted browser with one counted submission')
 
 
 def dual(a, b):
-    retry = 'echo late > projects/public/retry'
-    first = a.start('shell', command=retry)
-    a.request(a.approval('shell'), dict(decision='deny'), status=202)
-    denied, response = model()
-    assert 'denied' in str(denied['messages'][-1])
-    response.put([])
-    assert b'event: committed' in first.read()
-    stream = a.start('shell', command=retry)
-    pending = a.approval('shell')
+    stream = a.start('screenshot')
+    pending = a.approval('screenshot')
     before = len(received)
     together = threading.Barrier(2, timeout=TIMEOUT)
 
@@ -551,8 +504,7 @@ def dual(a, b):
 
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(control, (a, b)))
-    assert a.approval('shell', 'stale') == pending
-    service()
+    assert a.approval('screenshot', 'stale') == pending
     stale = a.state
     a.change('event', event=dict(kind='key', code='ShiftLeft', pressed=True))
     with b.request(a.bot + '/computer/control', stream=True) as observer:
@@ -583,8 +535,6 @@ def dual(a, b):
     assert 'interrupted' in str(request['messages'][-1])
     response.put([])
     assert b'event: committed' in stream.read()
-    service()
-    assert 'no-retry' in a.tool('shell', command='test ! -e projects/public/retry && echo no-retry')
     print('Both controlled, one disconnected, stale input, handback and pending approval rejected')
 
 
@@ -605,15 +555,8 @@ def desktop_workflow(client=None):
     link = json.loads(operation('browser_read', **page))['elements'][0]
     report = json.loads(operation('browser_download', **page, element=link['element']))['path']
     assert report.startswith('Downloads/') and report.endswith('/report.txt')
-    assert 'Metheus-418-核对' in operation('shell', command='cat ' + shlex.quote(report))
-    assert 'Attached' in operation('attach', path=report)
-    setup = 'mkdir -p projects/public && echo Metheus-loopback > projects/public/index.html'
-    assert json.loads(operation('shell', command=setup))['exit_code'] == 0
-    assert 'Serving' in operation('shell', command='http.server start 18081', cwd='projects/public')
-    local = json.loads(operation('browser_open', url='http://127.0.0.1:18081/'))
-    assert 'Metheus-loopback' in operation('browser_read', **local)
     call[1].put([])
-    print('Verified report, approved commands, attachment and loopback page', flush=True)
+    print('Verified approved browser download', flush=True)
 
 
 def scheduled(client):
@@ -655,24 +598,15 @@ def scheduled(client):
 
 
 def run(cert, codes, human):
-    global interrupted_side
-    interrupted_side = human
     tls = ssl.create_default_context(cadata=cert)
     server = ThreadingHTTPServer(('127.0.0.1', 5800), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     a, b = [Client(side, code, tls) for side, code in zip('AB', codes)]
     a.request('/settings', dict(provider='openai', model='gpt-4.1-mini', apiKey='fixture-provider-key'), method='PUT')
     if human == 'desktop':
-        with a.message('download, inspect and attach the report, then serve and read the local project.') as reply:
+        with a.message('download the report in the browser.') as reply:
             desktop_workflow(a)
             assert b'event: committed' in reply.read()
-        timeline = a.request(a.bot)['items']
-        message = [item['message'] for item in timeline if item['kind'] == 'message'][-1]
-        attachment, = message['attachments']
-        assert attachment['name'] == 'report.txt'
-        with a.request(a.bot + '/attachments/' + attachment['id'], stream=True) as result:
-            assert result.read().decode() == 'Metheus-418-核对'
-        print('Verified paired attachment bytes')
         return
     if human == 'scheduled':
         scheduled(a)
@@ -699,9 +633,6 @@ def run(cert, codes, human):
         verification(b)
         return
     owner, other = (a, b) if human == 'A' else (b, a)
-    setup = 'mkdir -p projects/public && echo surviving > projects/public/index.html'
-    assert json.loads(owner.tool('shell', command=setup))['exit_code'] == 0
-    assert 'Serving' in owner.tool('shell', command='http.server start 18081', cwd='projects/public')
     for client in (a, b):
         client.request(client.bot + '/computer/open', method='POST')
         client.takeover()
@@ -721,8 +652,6 @@ def run(cert, codes, human):
     capture(owner)
     dual(a, b)
     assert records.count((human, 'submit', 'counted')) == 1
-    assert 'Stopped' in owner.tool('shell', command='http.server stop 18081', cwd='projects/public')
-    print('Independent service survived,', len(received), 'model requests received')
 
 
 if __name__ == '__main__':
@@ -733,8 +662,6 @@ if __name__ == '__main__':
             get('/browser-visible/' + sys.argv[2])
         elif sys.argv[1] == 'terminal':
             terminal(sys.argv[2])
-        else:
-            print(get('/work/' + sys.argv[2], 60))
     elif sys.argv[1:] == ['--desktop-fixture'] and __debug__:
         TIMEOUT = 600
         with ThreadingHTTPServer(('127.0.0.1', 5800), Fixture) as server:

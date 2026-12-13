@@ -84,7 +84,12 @@ pub struct Event {
     pub operation: String,
     /// Localizable details for current clients. Older clients still consume
     /// the original operation and target strings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stored_display"
+    )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ApprovalDisplay>))]
     pub display: Option<ApprovalDisplay>,
     pub status: Status,
     pub reason: Reason,
@@ -96,45 +101,22 @@ pub struct Event {
     pub outcome_unknown: Option<OutcomeUnknown>,
 }
 
+// Timeline rows can outlive their tools. Unknown display hints fall back to the
+// persisted operation and target so an upgrade can still open the Conversation.
+fn stored_display<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ApprovalDisplay>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
 /// Only arguments already disclosed by the approval may appear here.
 #[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalDisplay {
-    Read {
-        path: String,
-    },
-    Attach {
-        path: String,
-    },
-    Write {
-        path: String,
-        bytes: u32,
-    },
-    Edit {
-        path: String,
-    },
-    Shell {
-        cwd: String,
-        command: String,
-    },
-    Install {
-        cwd: String,
-        command: String,
-    },
-    Serve {
-        cwd: String,
-        port: u16,
-        command: String,
-    },
-    Wsgi {
-        cwd: String,
-        port: u16,
-        command: String,
-    },
-    Unserve {
-        port: u16,
-        command: String,
+    WorkspaceAttach {
+        paths: Vec<String>,
     },
     Transfer {
         sources: Vec<TransferLocation>,
@@ -279,8 +261,7 @@ pub enum ReviewArguments {
     },
     PublicWeb(Value),
     BotComputerWindows,
-    BotComputerRead(crate::bot_computer::work::File),
-    BotComputerProject(Value),
+    WorkspaceAttach,
     BotComputerExplicit,
     BotComputerControls,
     BotComputerApplication(Value),
@@ -381,6 +362,12 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     fn decision(self, proposal: &Proposal) -> ReviewDecision {
+        if matches!(proposal.arguments, ReviewArguments::WorkspaceAttach) {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                "Confirm the Workspace files to send to this Conversation.",
+            ));
+        }
         if matches!(proposal.arguments, ReviewArguments::BotComputerExplicit) {
             return ReviewDecision::Manual(activity_problems::problem(
                 Problem::ApprovalRequestUnverified,
@@ -425,7 +412,6 @@ fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
         &proposal.arguments,
         ReviewArguments::PublicWeb(_)
             | ReviewArguments::BotComputerWindows
-            | ReviewArguments::BotComputerRead(_)
             | ReviewArguments::BotComputerControls
     ) || (matches!(&proposal.arguments, ReviewArguments::DaemonHost(_))
         && proposal.tool == WORKSPACE_READ);
@@ -687,6 +673,19 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn stored_approvals_for_retired_tools_keep_the_original_operation() {
+        let event: Event = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "bot": Uuid::new_v4(), "botName": "Editor",
+            "target": "bot_computer", "tool": "bot_computer_write", "status": "allowed",
+            "operation": "Write report.txt", "reason": "Approved",
+            "display": {"kind": "write", "path": "report.txt", "bytes": 42}
+        }))
+        .unwrap();
+        assert_eq!(event.operation, "Write report.txt");
+        assert!(event.display.is_none());
+    }
 
     #[tokio::test]
     async fn an_empty_allow_list_cannot_authorize_a_write_or_publish_review_arguments() {

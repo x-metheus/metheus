@@ -1,4 +1,4 @@
-//! Stage approved Workspace images until their assistant reply commits.
+//! Stage approved Workspace files until their assistant reply commits.
 
 use super::tool_discovery::{Loading, Native};
 use std::io::Read;
@@ -8,10 +8,8 @@ use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_private_fs::open_absolute_dir;
 use rig_harness::prelude::*;
-use rig_harness::rig_tools::workspace::{Local, Workspace};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::json;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
@@ -22,15 +20,16 @@ use super::host_approval::Host;
 use super::host_tools::WorkspaceRoot;
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
-use metheus_daemon_core::approvals::{self, Proposal, ReviewArguments, Source};
+use metheus_daemon_core::approvals::{self, ApprovalDisplay, Proposal, ReviewArguments, Source};
 use metheus_daemon_core::attachments::{MAX_IMAGE_BYTES, Stored};
 use metheus_daemon_core::execution_scope::ExecutionScope;
 use metheus_daemon_core::host_tools::READ;
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::workspace_path;
 
+// Preserve the tool name used by saved plans and ongoing Conversations.
 pub(crate) const NAME: &str = "attach_images";
-pub(super) const MAX_REPLY_IMAGES: usize = 20;
+pub(super) const MAX_REPLY_FILES: usize = 20;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -39,30 +38,42 @@ struct Arguments {
 }
 
 pub(crate) fn install(app: &mut App) {
-    Native::shared(Loading::Deferred, NAME, "Attach images to the reply")
-        .aliases(&["send a picture", "attach an image", "附上图片", "发送图片"])
-        .register(app);
+    Native::shared(
+        Loading::Deferred,
+        NAME,
+        "Attach Workspace text files or images to the reply",
+    )
+    .aliases(&[
+        "send a picture",
+        "attach an image",
+        "attach files",
+        "attach CSV",
+        "附上图片",
+        "发送图片",
+        "附上文件",
+    ])
+    .register(app);
     app.add_open_tool(
         NAME,
-        "Attach images to the reply from relative Agent Workspace paths in display order.",
-        // Serialize calls in the same reply so argument order determines the gallery and limit.
+        "Attach up to 20 files per reply from relative Agent Workspace paths in display order. Each batch requires explicit approval. Use UTF-8 text such as CSV (64 KiB) or PNG, JPEG, GIF or WebP (1 MiB, 2048 pixels per side). PDFs and other binaries are unsupported.",
+        // Serialize calls in the same reply so argument order determines the attachment order and limit.
         ToolOptions::default(),
         attach,
     )
-    .add_observer(stage_images)
+    .add_observer(stage_files)
     .add_systems(
         AgentPass,
-        restrict_image_tool.in_set(super::tool_discovery::Eligibility),
+        restrict_file_tool.in_set(super::tool_discovery::Eligibility),
     );
 }
 
 #[derive(SystemParam)]
-struct ImageAccess<'w, 's> {
+struct FileAccess<'w, 's> {
     replies: ReplyAccess<'w, 's>,
     tools: Query<'w, 's, &'static ToolAccess>,
 }
 
-impl ImageAccess<'_, '_> {
+impl FileAccess<'_, '_> {
     fn allows(&self, agent: Entity) -> bool {
         self.tools
             .get(agent)
@@ -71,9 +82,9 @@ impl ImageAccess<'_, '_> {
     }
 }
 
-fn restrict_image_tool(
+fn restrict_file_tool(
     mut requests: Query<(&ForAgent, &mut ModelRequest), Added<ModelRequest>>,
-    access: ImageAccess,
+    access: FileAccess,
 ) {
     for (&ForAgent(agent), mut request) in &mut requests {
         if !access.allows(agent) {
@@ -85,13 +96,13 @@ fn restrict_image_tool(
     }
 }
 
-type ImageCalls<'w, 's> = (
+type FileCalls<'w, 's> = (
     Query<'w, 's, (&'static CallOf, Option<&'static UserMessageOrigin>)>,
     Query<'w, 's, &'static Turn>,
     Query<'w, 's, &'static StagedReply>,
 );
 
-type ImageReads<'w> = (
+type FileReads<'w> = (
     Res<'w, Host>,
     Res<'w, WorkspaceRoot>,
     Res<'w, Journal>,
@@ -101,11 +112,11 @@ type ImageReads<'w> = (
 
 fn attach(
     called: On<ToolCalled<Arguments>>,
-    (calls, turns, staged): ImageCalls,
-    access: ImageAccess,
+    (calls, turns, staged): FileCalls,
+    access: FileAccess,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     scopes: ExecutionScopes,
-    (host, workspace, journal, runtime, wake): ImageReads,
+    (host, workspace, journal, runtime, wake): FileReads,
     mut commands: Commands,
 ) {
     let call = called.call;
@@ -113,16 +124,16 @@ fn attach(
     let mut call_commands = commands.entity(call);
     let refuse = |message| Outcome::refused(message);
     let Ok((&CallOf(turn_entity), source)) = calls.get(call) else {
-        call_commands.insert(refuse("Image attachments require an assistant reply."));
+        call_commands.insert(refuse("Attachments require an assistant reply."));
         return;
     };
     let (Ok(turn), Some(bot)) = (turns.get(turn_entity), owning_bot(agent, &agents)) else {
-        call_commands.insert(refuse("Image attachments require an assistant reply."));
+        call_commands.insert(refuse("Attachments require an assistant reply."));
         return;
     };
     if !access.allows(agent) {
         call_commands.insert(refuse(
-            "Image attachments require Daemon-host reads and a reply published to the Conversation.",
+            "Attachments require Daemon-host reads and a reply published to the Conversation.",
         ));
         return;
     }
@@ -132,9 +143,9 @@ fn attach(
         .ok()
         .and_then(|staged| staged.for_turn(turn.index))
         .map_or(0, |parts| parts.attachments.len());
-    if paths.is_empty() || paths.len() > MAX_REPLY_IMAGES - count {
+    if paths.is_empty() || paths.len() > MAX_REPLY_FILES - count {
         call_commands.insert(refuse(
-            "Give at least one file path and attach at most 20 images per reply.",
+            "Give at least one file path and attach at most 20 files per reply.",
         ));
         return;
     }
@@ -145,7 +156,7 @@ fn attach(
         call_commands.insert(refuse(error));
         return;
     }
-    let job = runtime.0.spawn(load_images(
+    let job = runtime.0.spawn(load_files(
         journal.store.clone(),
         host.0,
         bot,
@@ -160,16 +171,16 @@ fn attach(
         async move {
             let _abort = abort;
             job.await
-                .unwrap_or_else(|_| Err("The Workspace image read did not complete.".to_owned()))
+                .unwrap_or_else(|_| Err("The Workspace file read did not complete.".to_owned()))
         },
     ));
 }
 
-type ImageBatch = Done<Result<Vec<Stored>, String>>;
+type FileBatch = Done<Result<Vec<Stored>, String>>;
 
-fn stage_images(
-    ready: On<Add<ImageBatch>>,
-    mut calls: Query<(&ForAgent, &CallOf, &mut ImageBatch), Without<Outcome>>,
+fn stage_files(
+    ready: On<Add<FileBatch>>,
+    mut calls: Query<(&ForAgent, &CallOf, &mut FileBatch), Without<Outcome>>,
     turns: Query<&Turn, Without<TurnOutcome>>,
     scopes: ExecutionScopes,
     mut commands: Commands,
@@ -179,8 +190,8 @@ fn stage_images(
     };
     let Ok(turn) = turns.get(turn) else { return };
     let outcome = match std::mem::replace(&mut batch.0, Ok(Vec::new())) {
-        Ok(images) => {
-            let count = images.len();
+        Ok(files) => {
+            let count = files.len();
             let index = turn.index;
             commands.queue(move |world: &mut World| {
                 let Ok(mut agent) = world.get_entity_mut(agent) else {
@@ -192,17 +203,17 @@ fn stage_images(
                     .into_mut()
                     .for_turn_mut(index)
                     .attachments
-                    .extend(images);
+                    .extend(files);
             });
             let condition = if scopes
                 .for_call(ready.entity, agent)
                 .is_some_and(ExecutionScope::reports_new_findings)
             {
-                " Images publish only with new findings or required input requests."
+                " Attachments publish only with new findings or required input requests."
             } else {
                 ""
             };
-            ToolResult::success(format!("Attached {count} images to this reply.{condition}").into())
+            ToolResult::success(format!("Attached {count} files to this reply.{condition}").into())
                 .into()
         }
         Err(error) => Outcome::refused(error),
@@ -210,7 +221,7 @@ fn stage_images(
     commands.entity(ready.entity).try_insert_if_new(outcome);
 }
 
-async fn load_images(
+async fn load_files(
     store: Store,
     host: Uuid,
     bot: Uuid,
@@ -218,58 +229,35 @@ async fn load_images(
     workspace: PathBuf,
     paths: Vec<String>,
 ) -> Result<Vec<Stored>, String> {
-    // Approval uses the canonical operation, while the read enforces the original relative path.
-    let check = approvals::Check::database(|_| Ok(true));
-    let mut reviewed_revision = None;
-    for path in &paths {
-        let proposal = Proposal {
-            display: None,
-            bot,
-            source,
-            target: approvals::Target::daemon_host(host),
-            tool: READ.to_owned(),
-            operation: format!("{:?}", Local.canonical(&workspace.join(path))),
-            arguments: ReviewArguments::DaemonHost(json!({"path": path})),
-        };
-        let revision = match authorize_attempt(&store, proposal, check.clone()).await {
-            Ok(Some(authorization)) => authorization.revision(),
-            Ok(None) => {
-                return Err(format!(
-                    "Reading {path:?} was denied or its approval expired."
-                ));
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Could not authorize Workspace image read");
-                return Err("The Daemon could not authorize a Workspace image read.".to_owned());
-            }
-        };
-        if reviewed_revision
-            .replace(revision)
-            .is_some_and(|previous| previous != revision)
-        {
-            return Err(
-                "Bot permissions changed while approving the Workspace image reads.".to_owned(),
-            );
+    let proposal = Proposal {
+        display: Some(ApprovalDisplay::WorkspaceAttach {
+            paths: paths.clone(),
+        }),
+        bot,
+        source,
+        target: approvals::Target::daemon_host(host),
+        tool: NAME.to_owned(),
+        operation: format!("Attach Agent Workspace files to this Conversation: {paths:?}"),
+        arguments: ReviewArguments::WorkspaceAttach,
+    };
+    let check = approvals::Check::bot_exists(bot);
+    match authorize_attempt(&store, proposal, check).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err("Attachment denied or approval expired.".to_owned()),
+        Err(error) => {
+            tracing::warn!(%error, "Could not authorize Workspace attachments");
+            return Err("The Daemon could not authorize Workspace attachments.".to_owned());
         }
     }
-    if !store
-        .approval_is_current(reviewed_revision, check)
+    tokio::task::spawn_blocking(move || read_files(&workspace, &paths))
         .await
-        .is_ok_and(|current| current)
-    {
-        return Err(
-            "The approvals for the Workspace image reads are no longer current.".to_owned(),
-        );
-    }
-    tokio::task::spawn_blocking(move || read_images(&workspace, &paths))
-        .await
-        .map_err(|_| "The Workspace image read did not complete.".to_owned())?
+        .map_err(|_| "The Workspace file read did not complete.".to_owned())?
 }
 
-fn read_images(workspace: &Path, paths: &[String]) -> Result<Vec<Stored>, String> {
+fn read_files(workspace: &Path, paths: &[String]) -> Result<Vec<Stored>, String> {
     let root = open_absolute_dir(workspace)
         .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
-    let mut images = Vec::with_capacity(paths.len());
+    let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         let (file, name) = root
             .try_clone()
@@ -281,10 +269,10 @@ fn read_images(workspace: &Path, paths: &[String]) -> Result<Vec<Stored>, String
         file.take(MAX_IMAGE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| format!("Could not read {path:?} in the Agent Workspace."))?;
-        let image = Stored::reply_image(name, bytes).ok_or_else(|| {
-            format!("{path:?} must be a valid PNG, JPEG, GIF, or WebP of at most 1 MiB and 2048 pixels per side.")
+        let attachment = Stored::reply_file(name, bytes).ok_or_else(|| {
+            format!("{path:?} must be nonempty UTF-8 text of at most 64 KiB or a valid PNG, JPEG, GIF, or WebP of at most 1 MiB and 2048 pixels per side.")
         })?;
-        images.push(image);
+        files.push(attachment);
     }
-    Ok(images)
+    Ok(files)
 }

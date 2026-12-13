@@ -153,10 +153,12 @@ async fn read_only_run_can_inspect_existing_pages_but_cannot_write_or_navigate()
     for (index, (name, status)) in [
         ("bot_computer_browser_pages", "loaded"),
         (READ, "loaded"),
-        ("bot_computer_read", "loaded"),
+        ("bot_computer_read", "no_match"),
         (OPEN, "no_match"),
         (CLICK, "no_match"),
         ("bot_computer_write", "no_match"),
+        ("bot_computer_edit", "no_match"),
+        ("bot_computer_attach", "no_match"),
         ("bot_computer_shell", "no_match"),
         ("desktop_shell", "no_match"),
     ]
@@ -174,24 +176,9 @@ async fn read_only_run_can_inspect_existing_pages_but_cannot_write_or_navigate()
         assert_eq!(tool_definition(&next, name).is_some(), status == "loaded");
         run = next;
     }
-    for (index, (name, args)) in [
-        (
-            "bot_computer_write",
-            json!({"path":"projects/demo/out", "content":"no"}),
-        ),
-        (OPEN, json!({"url":NOTICE})),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        tool(run, index, name, args).await;
-        run = provider.next().await;
-        assert!(
-            latest_result(&run).contains("Scheduled Task is read-only"),
-            "{}",
-            latest_result(&run)
-        );
-    }
+    tool(run, 1, OPEN, json!({"url":NOTICE})).await;
+    run = provider.next().await;
+    assert!(latest_result(&run).contains("Scheduled Task is read-only"));
     assert!(executor.actions.lock().unwrap().is_empty());
     let mut events = daemon.events(&client, id, 0).await;
     executor.reply.lock().unwrap()["web"] = json!({"text":"Existing notice", "elements":[]});

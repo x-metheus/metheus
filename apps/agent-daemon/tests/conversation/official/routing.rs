@@ -392,46 +392,30 @@ async fn a_preposed_target_applies_to_the_group_of_reads_across_a_comma() {
     );
     desktop.expect("ready").await;
     for (text, selected, excluded) in [
-        (
-            "On this computer, read report.txt",
-            "desktop_read",
-            "bot_computer_read",
-        ),
-        (
-            "在这台电脑上，读取 report.txt",
-            "desktop_read",
-            "bot_computer_read",
-        ),
-        (
-            "请在这台电脑上，读取 report.txt",
-            "desktop_read",
-            "bot_computer_read",
-        ),
+        ("On this computer, read report.txt", "desktop_read", "read"),
+        ("在这台电脑上，读取 report.txt", "desktop_read", "read"),
+        ("请在这台电脑上，读取 report.txt", "desktop_read", "read"),
         (
             "Please on this computer, read report.txt",
             "desktop_read",
-            "bot_computer_read",
+            "read",
         ),
         (
             "On this computer, please read report.txt and read budget.txt",
             "desktop_read",
-            "bot_computer_read",
+            "read",
         ),
         (
             "在这台电脑上，读取 report.txt，然后读取 budget.txt",
             "desktop_read",
-            "bot_computer_read",
+            "read",
         ),
         (
-            "On the Bot Computer, read report.txt",
-            "bot_computer_read",
+            "In the Agent Workspace, read report.txt",
+            "read",
             "desktop_read",
         ),
-        (
-            "在 Bot 电脑上，读取 report.txt",
-            "bot_computer_read",
-            "desktop_read",
-        ),
+        ("在 Agent 工作区里，读取 report.txt", "read", "desktop_read"),
     ] {
         let mut reply = send(&daemon, id, &sender, text).await;
         let first = provider.next().await;
@@ -439,11 +423,11 @@ async fn a_preposed_target_applies_to_the_group_of_reads_across_a_comma() {
             &mut provider,
             first,
             "wrong",
-            json!({"query":excluded,"source":"builtin"}),
+            json!({"query":excluded,"source":"builtin","target":excluded}),
         )
         .await;
         assert_eq!(result["status"], "no_match", "{text}");
-        let call = if excluded == "bot_computer_read" {
+        let call = if excluded == "read" {
             let path = if text.contains("budget.txt") {
                 "budget.txt"
             } else {
@@ -562,6 +546,25 @@ async fn mixed_steps_never_substitute_a_different_computer_or_file() {
         chat_reply(call, &mut reply, "Only the separate steps succeeded.").await;
     }
     assert_eq!(executor.actions.lock().unwrap().len(), requests.len());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn unqualified_file_work_uses_the_workspace_even_with_a_screen_executor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = container(dir.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Read private.txt").await);
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "read").await;
+    tool(call, 1, "read", json!({"path":"private.txt"})).await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("workspace only"));
+    chat_reply(call, &mut reply, "The file is in the Workspace.").await;
+    assert!(executor.actions.lock().unwrap().is_empty());
     daemon.stop().await;
 }
 

@@ -1955,7 +1955,10 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     let mut events = daemon.events(&client, id, 0).await;
 
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
-    stage_chart(&mut provider).await.finish().await;
+    stage_chart(&mut provider, &daemon, id, &mut events)
+        .await
+        .finish()
+        .await;
     timeout(DEADLINE, async {
         while plans(&daemon, &client, id).await[0]["running"] == true {
             sleep(Duration::from_millis(10)).await;
@@ -1973,7 +1976,7 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
 
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
     reply(
-        stage_chart(&mut provider).await,
+        stage_chart(&mut provider, &daemon, id, &mut events).await,
         r#"{"findings":[{"key":"chart:1","text":"Chart one is ready."}]}"#,
     )
     .await;
@@ -1985,8 +1988,15 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     assert_eq!(result["attachments"][0]["name"], "chart.png");
 
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
-    reply(stage_chart(&mut provider).await, "Malformed findings").await;
-    stage_chart(&mut provider).await.finish().await;
+    reply(
+        stage_chart(&mut provider, &daemon, id, &mut events).await,
+        "Malformed findings",
+    )
+    .await;
+    stage_chart(&mut provider, &daemon, id, &mut events)
+        .await
+        .finish()
+        .await;
     timeout(DEADLINE, async {
         while plans(&daemon, &client, id).await[0]["running"] == true {
             sleep(Duration::from_millis(10)).await;
@@ -2003,7 +2013,7 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     assert_eq!(last["id"], result["id"]);
 
     assert_eq!(trigger().await.unwrap().status(), StatusCode::ACCEPTED);
-    let cancelled = stage_chart(&mut provider).await;
+    let cancelled = stage_chart(&mut provider, &daemon, id, &mut events).await;
     assert_eq!(
         client
             .delete(format!("{}/bots/{id}/scheduled-tasks/{task}", daemon.url))
@@ -2028,13 +2038,20 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
     daemon.stop().await;
 }
 
-async fn stage_chart(provider: &mut Provider) -> ProviderCall {
+async fn stage_chart(
+    provider: &mut Provider,
+    daemon: &Daemon,
+    id: &str,
+    events: &mut ReplyStream,
+) -> ProviderCall {
     let run = provider.next().await;
     let run = super::tool_discovery_search::load_native(provider, run, "attach_images").await;
     assert!(tool_definition(&run, "write").is_none());
     run.text("I am collecting the chart for findings validation.")
         .await;
     run.tools(&[("attach", "attach_images", json!({"paths":["chart.png"]}))])
+        .await;
+    super::host_tools::decide_attachments(daemon, id, events, &json!(["chart.png"]), "approve")
         .await;
     let run = provider.next().await;
     assert!(super::host_tools::latest_result(&run).contains("Attached 1"));
