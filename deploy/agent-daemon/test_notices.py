@@ -1,4 +1,4 @@
-"""Check the shipped files as the ordinary desktop user with no network."""
+"""Inventory the runtime's Debian packages and check notices in the builder."""
 
 import gzip
 import hashlib
@@ -7,15 +7,19 @@ import sys
 from pathlib import Path
 
 
-def check():
-    root = Path('/usr/share/doc/metheus')
+def check(image):
+    root = image / 'usr/share/doc/metheus'
     assert 'ColinShen' in (root / 'LICENSE').read_text()
-    packages = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\t${source:Package}\t${source:Version}\n'])
-    assert packages == (root / 'debian.tsv').read_bytes()
-    for row in packages.decode().splitlines():
+    packages = subprocess.check_output([
+        'dpkg-query', f'--admindir={image}/var/lib/dpkg', '-W',
+        '-f=${Package}\t${Version}\t${source:Package}\t${source:Version}\n',
+    ])
+    openbox = (root / 'openbox.tsv').read_bytes()
+    assert openbox.startswith(b'openbox\t')
+    for row in (packages + openbox).decode().splitlines():
         name, version, source, revision = row.split('\t')
-        assert version and source and revision and (Path('/usr/share/doc') / name / 'copyright').read_bytes(), name
-    assert Path('/usr/share/common-licenses/GPL-2').is_file()
+        assert version and source and revision and (image / 'usr/share/doc' / name / 'copyright').read_bytes(), name
+    assert (image / 'usr/share/common-licenses/GPL-2').is_file()
     rust = root / 'rust'
     entries = (rust / 'crates.tsv').read_text().splitlines()
     for row in entries:
@@ -25,7 +29,7 @@ def check():
         if 'MPL-2.0' in license_id:
             archive = rust / f'{name}-{version}.crate'
             assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
-    assert {'rig-core', 'specta', 'selectors', 'ring', 'webpki-root-certs'} <= {r.split('\t')[0] for r in entries}
+    assert {'rig-core', 'specta', 'selectors', 'ring', 'webpki-root-certs', 'x11rb', 'jpeg-encoder'} <= {r.split('\t')[0] for r in entries}
     assert (rust / 'COPYRIGHT-library.html').is_file()
     for path in ['mise/LICENSE', 'uv/LICENSE-APACHE', 'uv/LICENSE-MIT', 'python/LICENSE.tcl.txt',
                  'python/LICENSE.openssl-3.txt', 'SOURCES.md']:
@@ -38,22 +42,16 @@ def check():
         name, version, tools, license_id, digest, refs = row.split('\t')
         assert name and version and tools and license_id and len(digest) == 64
         assert all(1 <= int(ref) <= count for ref in refs.split(','))
-    runtime = next(Path('/opt/desktop/python').glob('cpython-3.13.12-*'))
+    runtime = next((image / 'opt/desktop/python').glob('cpython-3.13.12-*'))
     assert (runtime / 'BUILD').read_text().strip() == '20260320'
     python = runtime / 'lib/python3.13'
     assert (python / 'LICENSE.txt').is_file()
     assert list(python.glob('site-packages/pip-*.dist-info/licenses/src/pip/_vendor/*/LICENSE*'))
-    print('Verified notices for', len(packages.splitlines()), 'Debian packages and', len(entries), 'daemon dependencies')
+    Path('debian.tsv').write_bytes(packages)
+    print('Verified notices for', len(packages.splitlines()), 'Debian packages and', len(entries), 'Rust dependencies')
 
 
 if __name__ == '__main__':
     if not __debug__:
         sys.exit('Assertions must be enabled')
-    if sys.argv == ['-']:
-        check()
-    elif len(sys.argv) == 2:
-        subprocess.run(['docker', 'run', '--pull=never', '--rm', '--network=none', '--user=desktop',
-                        '--cap-drop=ALL', '--security-opt=no-new-privileges', '--entrypoint=python3',
-                        '-i', sys.argv[1], '-I', '-'], input=Path(__file__).read_bytes(), check=True)
-    else:
-        sys.exit('Usage: python3 test_notices.py IMAGE')
+    check(Path('/image'))

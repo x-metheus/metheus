@@ -1,267 +1,61 @@
-# Official Agent Daemon container
+# Agent Daemon on private Linux
 
-Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon with native HTTPS. Closing the desktop app leaves the daemon running. A private executor starts an independent Bot Screen with Openbox and a terminal on demand. The viewer runs in the paired desktop app. The image omits the local Recall model.
+Use one dedicated, unprivileged account per trust boundary. Every paired device can change settings. With `--host-tools`, Bot shell commands run as the daemon user and can access that account’s files, including credentials and browser sessions. Use a private network and publish only HTTPS.
 
-See [release checks and platform evidence](acceptance.md), [measured defaults](screen-capacity.md) and [third-party notices and source retrieval](notices/SOURCES.md). The built image keeps the notices under `/usr/share/doc/metheus`.
+## Certificate and first start
 
-## First start
-
-Use Docker Engine, a private network such as a VPN, and a DNS name with a certificate trusted by the desktop. Keep the host and the Docker socket private. Allow only your clients to reach the chosen address and port. Never publish this service to the public internet. Docker's default port publication listens on all interfaces, so specify the host's private IPv4 address explicitly.
-
-From the repository root, build and tag the image. These commands assume a Linux Docker host and a clean checkout. Record the revision for upgrades and recovery.
+Use a certificate whose DNS name matches the address the desktop will use. Trust its issuing CA on every device. As the daemon user, combine the PEM chain (leaf first) and matching unencrypted private key outside the checkout.
 
 ```sh
-image="metheus-agent-daemon:$(git rev-parse --short HEAD)"
-docker build -f deploy/agent-daemon/Dockerfile -t "$image" .
+install -d -m 700 "$HOME/tls"
+(umask 077 && cat /path/fullchain.pem /path/privkey.pem > "$HOME/tls/server.pem")
+chmod 400 "$HOME/tls/server.pem"
+```
+
+For a remote Linux host, build from the repository root with the pinned Rust toolchain. On Debian Bookworm, install `xvfb openbox xdotool chromium chromium-sandbox fonts-dejavu-core fonts-liberation fonts-wqy-zenhei` and allow unprivileged user namespaces for Bot Screens. Install `mise`, `uv` and project Python on the service account’s `PATH` as needed.
+
+```sh
+cargo build --locked --release --no-default-features --bins \
+  -p metheus-agent-daemon -p metheus-bot-screen-executor
+sudo install -m 755 target/release/{metheus-agent-daemon,pair-device,metheus-bot-screen-executor} /usr/local/bin/
+sudo install -Dm644 apps/bot-screen-executor/chromium-policy.json /etc/chromium/policies/managed/metheus.json
+metheus-agent-daemon --https-listen 10.0.0.5:8443 --tls-cert "$HOME/tls/server.pem" \
+  --no-self-update --host-tools --bot-screen-executor /usr/local/bin/metheus-bot-screen-executor
+```
+
+Replace `10.0.0.5` with the host’s private IP. The managed policy applies system-wide and blocks the DevTools frontend while allowing the executor’s debugging connection. Omit `--bot-screen-executor` and graphical setup for a chat-only host. See [startup options](../../apps/agent-daemon/README.md) for separate `--tls-key`, Workspace, Vault and environment overrides.
+
+## Docker alternative
+
+Build from the repository root on Linux arm64 or amd64. Prepare the PEM above, then copy it for UID 12000. Keep the host path, hostname and both named volumes stable across replacements.
+
+```sh
+docker build -f deploy/agent-daemon/Dockerfile -t metheus:local .
+sudo install -o 12000 -g 12000 -m 400 -D "$HOME/tls/server.pem" /etc/metheus/server.pem
 docker volume create metheus-home
 docker volume create metheus-vault
-docker volume create metheus-desktop
-python3 deploy/agent-daemon/browser-seccomp.py > metheus-browser.json
+docker run -d --name metheus --hostname metheus --shm-size=1g \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --security-opt seccomp=deploy/agent-daemon/browser-seccomp.json \
+  -p 10.0.0.5:8443:8443 \
+  --mount type=bind,src=/etc/metheus/server.pem,dst=/home/daemon/tls/server.pem,readonly \
+  --mount type=volume,src=metheus-home,dst=/home/daemon/.metheus \
+  --mount type=volume,src=metheus-vault,dst=/home/daemon/.config/metheus \
+  metheus:local
 ```
 
-Chromium needs a Linux kernel with unprivileged user namespaces. Inspect `browser-seccomp.py` and the generated profile before use. It checks a pinned Moby 27.5.1 default profile and allows specific namespace flags for `clone` and `unshare`, plus `chroot`, for this container only. These allowances apply to desktop programs too. Reassess the baseline on Engine upgrades. Use an appropriate host security policy. If namespaces are blocked, leave the browser unavailable. Do not disable Chromium’s sandbox, seccomp or the host’s security protections.
+The image runs `tini -- metheus-agent-daemon` with the flags above, listening on `0.0.0.0:8443` inside Docker with `/home/daemon/tls/server.pem`. Docker arguments replace the entire default flag list. The image omits Recall and includes `mise`, `uv` and user-project Python on `PATH`. Name the Agent Workspace explicitly when asking a Bot to use shell or file tools, for example “Run `uv venv --python python3 .venv` in the Agent Workspace.” Persist additional tool caches separately if needed.
 
-Provision the certificate chain and its unencrypted private key outside the repository. Use PEM files issued for your private DNS name. Replace the example address and paths with your own. A private CA must be trusted by every client. Do not disable certificate verification.
+Docker reads [browser-seccomp.json](browser-seccomp.json) on the host. It extends the [Moby 27.5.1 default](https://github.com/moby/moby/blob/v27.5.1/profiles/seccomp/default.json) under [Apache-2.0](notices/uv/LICENSE-APACHE) with Chromium’s namespace `clone` and `unshare` flags and `chroot`. Keep the Chromium sandbox enabled and user namespaces available.
 
-```sh
-address=100.64.10.20
-tls=/srv/metheus/tls
-sudo install -d -o 12000 -g 12000 -m 0700 "$tls"
-sudo sh -c 'umask 077; cat "$1" "$2" > "$3/server.pem"' sh /path/fullchain.pem /path/privkey.pem "$tls"
-sudo chown 12000:12000 "$tls/server.pem"
-sudo chmod 0400 "$tls/server.pem"
-```
+## Pair and operate
 
-The bind mount must be readable by container UID 12000. Adjust host ownership for user namespace mapping if applicable. Mount just this directory. Use the same `start_metheus` function, address, certificate directory and volume names on each replacement.
+1. First start creates Daemon Home (`~/.metheus`) and its Workspace. Check `curl -fsS https://daemon.example.net:8443/health` for `metheus-agent-daemon` and record `instanceId`. Keep the default administrative listener `127.0.0.1:8765` private.
+2. As the same user, run `pair-device "My desktop"` or `docker exec metheus pair-device "My desktop"`. The Rust CLI checks daemon identity on loopback. Enter the HTTPS URL and one-time code in the desktop, then configure a provider in Settings and send a message. The desktop keeps its token for reconnects.
+3. Open a Bot Screen to start its Xvfb/Openbox desktop and sandboxed Chromium. Each Bot keeps sign-ins under `~/.metheus/chromium/<bot-id>/` outside the Workspace. Downloads go to `Downloads/<bot-id>/` inside the Workspace (`~/.metheus/workspace` by default). Both directories must be writable. Takeover pauses Bot computer activity until explicit Handback, including across disconnects.
 
-```sh
-start_metheus() {
-  docker volume inspect "${2:-metheus-home}" "${3:-metheus-vault}" "${4:-metheus-desktop}" >/dev/null || return 1
-  docker run -d --name metheus --restart unless-stopped \
-    --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
-    --security-opt "seccomp=$PWD/metheus-browser.json" --shm-size 256m \
-    -p "$address:8443:8443" \
-    --mount "type=volume,src=${2:-metheus-home},dst=/home/daemon/.metheus" \
-    --mount "type=volume,src=${3:-metheus-vault},dst=/home/daemon/.config/metheus" \
-    --mount "type=volume,src=${4:-metheus-desktop},dst=/home/desktop" \
-    --mount "type=bind,src=$tls,dst=/home/daemon/tls,readonly" \
-    "$1"
-}
-start_metheus "$image"
-curl --fail https://daemon.example.net:8443/health
-```
+For startup failures check `docker logs metheus` or service logs, PEM ownership and hostname, and port conflicts. For a missing browser, check the policy, user namespaces, seccomp profile and shared memory. If the executor exits, chat and pairing remain available. Restart the daemon to restore screens.
 
-The previous daemon-only invocation still runs as `metheus` with no executor. To enable Bot Screens, create the third volume and use the startup flags above. PID 1 uses only `SETUID` and `SETGID` at startup to launch the executor as `desktop` and permanently switch itself to `metheus` before starting the daemon. Keep `no-new-privileges`. Never run with `--privileged`. Docker host operators should specify `docker exec -u desktop -w /home/desktop` and a clean environment for ordinary shell work. In this mode Docker exec defaults to the bootstrap identity. `pair-device` drops to `metheus` automatically.
+For replacement, run `docker stop -t 30 metheus`, back up Daemon Home and the separate `~/.config/metheus/vault.key` volume securely, then `docker rm metheus`. Repeat `docker run` with the new image, same mounts and hostname. Verify the same `instanceId` and reopen the paired desktop. Never run two daemons against one home.
 
-Use your certificate's DNS name in place of `daemon.example.net`. Check that `service` is `metheus-agent-daemon` and record `instanceId`. Only `8443/tcp` is published. The daemon serves HTTPS directly on `0.0.0.0:8443` and local HTTP on `127.0.0.1:8765` inside the container. The remote listener uses the certificate chain and matching unencrypted private key in `/home/daemon/tls/server.pem`. Only an accepted TLS connection can establish HTTPS trust for credential delivery. The existing one-time pairing code, per-device bearer token and protocol version checks apply. Health remains public to the private network. Treat every paired desktop as trusted with daemon settings.
-
-## Pair and reconnect
-
-On the Docker host, choose a recognizable name for each device and run the following command in a private terminal.
-
-```sh
-docker exec metheus pair-device "Work laptop"
-```
-
-Enter `https://daemon.example.net:8443` with your own hostname and the printed code in the desktop app's remote connection flow. The code expires after ten minutes and works once. The helper checks the local instance and uses its operator token on the same connection. Keep that token inside the container. Do not put the code in a URL, shell argument, issue or log.
-
-In desktop Settings, configure a model provider. Open a Bot, send a message and wait for its reply. Quit the app and check the same `/health` URL. Reopen the app to see the existing Conversation. The desktop keeps its device credential in the OS keychain. Issue a fresh code only for a new pairing.
-
-## Storage and process boundaries
-
-| Resource | Contract |
-| --- | --- |
-| `metheus-home` | `/home/daemon/.metheus` contains Daemon Home, including the lock, instance identity, operator token, database, Agent Workspace and `config.toml`. Use a local filesystem with working locks and one writer. |
-| `metheus-vault` | `/home/daemon/.config/metheus` receives `vault.key` on first secret write. Keep this volume and its backups separate from Daemon Home. |
-| `metheus` | The daemon runs as UID 12000. Keep `/home/daemon` private and do not delegate this identity to a desktop process. |
-| `metheus-desktop` | UID 12001 (`desktop`) owns `/home/desktop`. It holds shared working files, user software and settings. This account has no sudo or daemon credentials. Keep this volume separate from the daemon and Vault volumes. |
-
-The image sets `METHEUS_BOT_SCREEN_SOCKET=/home/daemon/bot-computer.sock` for the [private executor protocol](../../crates/daemon-core/src/bot_computer.rs). The declaration only enables probing. The desktop and daemon both support ordinary requests from protocol 10 onwards. Bot Computer requires protocol 11 or newer on both sides. Without a responding executor, current paired clients see `temporarily_unavailable` on `GET /bots/{bot}/capabilities`. Chat remains usable. Keep the socket outside persistent storage and inaccessible to `desktop`.
-
-Start with empty named volumes so Docker copies the image's initial permissions and configuration. Keep `self_update = false`, the default listener port and the default Linux Vault key location. Do not pass secrets in Docker environment variables or command arguments. Keep Agent Workspace host tools off unless you explicitly trust commands with daemon-account access. Loopback is shared within the container. Future control services must authenticate callers or use private Unix sockets. Do not publish management, display or browser debugging ports.
-
-## Files, commands and Conversation attachments
-
-When `host_tools_enabled = true`, Bots use `read`, `write`, `edit` and `shell` against the Agent Workspace. Shell commands run as the daemon user and can access other files available to that account. Enable these tools only for trusted users.
-
-To send Workspace files in a Conversation, use `attach_images` with up to 20 relative paths per reply. The approval lists every file in the batch. Even with **Run all**, a person must approve the batch before any files are read. Supported files include nonempty UTF-8 text such as CSV (64 KiB per file) and PNG, JPEG, GIF or WebP images (1 MiB and 2048 pixels per side). PDF and other binary formats are unsupported.
-
-The image pins mise 2026.3.10, uv 0.11.1 and uv-managed CPython 3.13.12 for Linux arm64 and amd64. Image builds require access to the upstream releases. Terminals and commands share the same offline interpreter in `/opt/desktop`. Try `mise exec -- uv run --offline --no-project python -V`. New tools and dependencies may require connectivity. Use `uv venv` in the project, `mise install` for additional runtimes and `~/.local/bin` for persistent user tools. To install additional Python versions, set `UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python"` for the relevant uv commands. The baked inventory is read-only. Account-wide settings such as `mise use -g` affect other Bots and require explicit approval. Leave system packages and administration to the deployer.
-
-## Bot Screens
-
-Open **Bot Screen and Scheduled Tasks** in the current Bot's toolbar to check its status. Choose **Open screen** to start or reuse that Bot's desktop and preview it every two seconds. If the screen limit has been reached, try again after another screen becomes idle. If an open times out, choose **Check again** to refresh the status. Once the desktop is active, choose **Open screen** again to begin previewing it. **Stop preview** leaves the desktop running until normal reclamation. Hiding the preview, switching Bots or changing the connection discards the image. A paused Bot supplies no preview.
-
-Creating a Bot or checking capabilities starts no display. Each screen has a dedicated X server with TCP disabled, a fresh authorization cookie, a window manager, a session bus and a terminal. The terminal starts in the shared home. This separates focus, clipboard, pointer and windows during normal use. Programs running as the same Linux user can still interfere with one another. No browser debugging service, remote display listener or unauthenticated input route is started.
-
-Each desktop is reclaimed after 900 continuous idle seconds. Set `-e METHEUS_BOT_SCREEN_IDLE_SECONDS=300` on `docker run` for a five-minute timeout. The default limit is **two active Bot Screens** per container. A Bot waiting for handback still occupies its slot. Set `-e METHEUS_BOT_SCREEN_LIMIT=3` to allow three on a host with sufficient CPU and memory. See [screen measurements and replay instructions](screen-capacity.md) before increasing it. Both settings take positive 32-bit integers. Invalid values disable the executor. At capacity the executor reclaims the oldest eligible idle desktop before its deadline or reports `busy` immediately if all screens are in use. Closing a display disconnects its graphical clients. Keep independent services outside the graphical session.
-
-The daemon passes a listening descriptor to the executor. Only the daemon can connect through the private path. Use one newline-delimited JSON request per connection with `version` 1, the daemon-selected `bot` UUID and `op`. `probe` returns `screen` (`idle`, `active` or `lost`) and an opaque `revision`. Every other operation requires that Bot's current revision. `open` starts or reuses the screen. `windows` also starts an idle screen for graphical work. `close` releases one screen. A failed display or window manager invalidates the revision. Observations then fail until explicit reopen. Re-probe after each lifecycle or control change and discard stale work.
-
-When the executor returns `status: busy` with the current revision, paired `POST /bots/{bot}/computer/open` returns `{"botComputer":"busy"}`. No work remains pending. Retry explicitly when capacity is available. A failed recovery reports `screen_limit` and leaves the Bot paused. Restart the screen again to request a fresh control grant. Probes never start a desktop or refresh its idle deadline.
-
-Before watching, send `retain` on an active screen with `kind` equal to `viewer` and a fresh `lease` UUID per user of the screen. Require `status: available` and `screen: active` at the expected revision. A lease protects against closure and grants no observation or input rights. Send `release` with the same lease and current revision when finished, including on disconnect. Releasing it twice is harmless. The final release starts a new idle interval. A stop revokes viewers. Takeover and pending handback protect the screen until successful resume.
-
-The drawer's **Watch live** action uses paired `GET /bots/{bot}/computer/watch` over the existing HTTPS and native SSE path. Each `frame` carries an independent 1280 × 800 JPEG in `jpeg` (base64, at most 1 MiB before encoding). Identical samples send an `unchanged` heartbeat. The viewer requests up to four samples per second, with no replay cursor. Closing, hiding or switching away drops the stream. Reconnecting checks the current screen again. Watching never registers a controller or sends keyboard, pointer or clipboard events.
-
-The private streaming exception to the single-request rule is `retain` with `kind: viewer`, `stream: true` and a unique lease. Only after confirmation can the daemon pull `frame` requests with that same Bot, revision and lease on the socket. A disconnect, stalled consumer, failure or control change releases the lease. The capture helper reads only on request and exits after the last viewer leaves.
-
-`thumbnail` samples an existing active screen only while observation is allowed. It returns a base64 JPEG of 320 × 200 pixels, up to 45 KiB before encoding. Preview requests never reserve a slot, acquire a lease or reset the idle deadline. If takeover begins during capture, the executor discards the frame.
-
-For protocol 11 and later, authenticated `GET /bots/{bot}/capabilities` includes `screen` when the graphical executor reports its state. Earlier builds may omit this field. Only paired devices can call `POST /bots/{bot}/computer/open` or `GET /bots/{bot}/computer/thumbnail`. Both use the current Bot and accept no display selector. A thumbnail response includes `jpeg` only on success. Read-only responses contain no control credentials.
-
-### Take control and hand back
-
-Database schema 16 extends the Bot Card schema (13) with pauses, help requests and handback recovery. The daemon refuses private Bot Computer test databases numbered 10–12 with `database_private_computer_schema` because their migration history differs from the Bot Card release. Keep those experimental volumes separate. Never change the schema number by hand. After handback, the daemon retains a recovery marker until it commits the inspection requirements for interrupted Runs and queued Triggers. A restart during that interval resumes those checks without requiring a second handback.
-
-Choose **Take control** in the live viewer. Wait for confirmation and a fresh picture before typing. Click the screen to send keyboard input. Keyboard shortcuts operate on the remote desktop. Closing the viewer, changing Bots, hiding the window or disconnecting leaves the Bot paused. In the drawer, choose **Re-enter** to regain control or **Hand back** to end the pause. If the desktop was lost, **Restart screen** starts a new desktop and requires a new stop confirmation. It cannot recover the original windows.
-
-A browser verification or an account that cannot be confirmed pauses the affected step. The Bot can also request help with a visual step using `bot_computer_request_help`. The Conversation shows the reason and offers **Take control** or **Cancel work**. The request keeps the original screen active while you decide. It opens no viewer and takes no screenshots. A socket-bound `retain` with `kind` equal to `help` and `stream` set to `true` holds that screen without frame access. Disconnect, screen loss or Takeover releases the hold. Other work can continue until you choose **Take control**. That choice pauses computer work across this Bot and uses the same stop confirmation as the live viewer. **Cancel work** ends the blocked work without repeating the action. A daemon restart expires outstanding requests and preserves any existing control pause. Check the Conversation for interrupted work and the drawer for pending handback.
-
-The `computer_help` Timeline item carries `help.id`, `help.reason` and `help.status`. Send `action` equal to `assist` with `request` equal to the pending ID on the control connection, or send `POST /bots/{bot}/computer/cancel` with only `request` to cancel. Both require a paired device. An expired request or a replaced desktop cannot authorize a new session.
-
-If you disconnect after clicking a button that opened a site prompt, choose **Re-enter** to answer the same prompt. Resolve it before handing back. If the executor cannot verify the foreground prompt or account for pending input, the Bot stays paused.
-
-The paired `GET /bots/{bot}/computer/controller` stream supplies `control` events. Only the current owner receives frames on that same stream after the stop is confirmed. The original `GET /bots/{bot}/computer/control` remains status-only. Send `POST` to `/bots/{bot}/computer/control` with the stream's current `connection`, `revision` and `action`. Transitions (`takeover`, `assist`, `reopen`, `handback`) return 202 while pending. `input` carries committed `text`. `event` carries a keyboard, pointer or wheel event in `event`. Coordinates are 1280 × 800 desktop pixels, mouse buttons are numbered 1 through 3 and wheel deltas are signed steps. A 204 response acknowledges input delivery. Never replay an input after a timeout, lost acknowledgement or change of control. Ordinary live viewing and thumbnails remain suspended until handback.
-
-The private `control_frame` request needs the stopped revision and returns a single JPEG. The pause itself protects the screen from reclamation. The executor implements the daemon's `stop`, `input` and `resume` handshake for its own observations, keyboard and pointer input. It rejects a stop without a verifiable active target, preserves the pause and requires a fresh control transition. An explicit open may recreate a missing target without resuming automation. The browser waits for the owning GTK input queue, releases held page input and verifies its Chromium targets before acknowledging a stop. Takeover pauses graphical automation. Commands in the Agent Workspace and programs launched from an interactive terminal can continue running.
-
-If the executor cannot confirm cleanup, the Bot stays paused. Retry Takeover once the executor responds and verify uncertain effects before repeating any action.
-
-### Chromium on a Bot Screen
-
-Press Ctrl+Alt+B on the desired screen to open a tab. Ctrl+L selects the address, Ctrl+T opens another tab and Ctrl+W closes one. Use the arrows and Reload for navigation. Ctrl+D toggles a bookmark, Ctrl+Shift+B toggles the bookmark bar and Alt+1 through Alt+9 open visible bookmarks. A popup appears as a tab on its opener’s screen. The native chooser selects regular files in the desktop home outside the browser profile. Downloads go to `~/Downloads/<Bot UUID>/` without overwriting existing names. Site dialogs and one-time text clipboard permissions are local to the requesting tab. Other device permissions and the full headed Chromium interface are unsupported. Never assume that a tab still has the same signed-in user after another Bot used the site.
-
-One ordinary-user Chromium owns `~/.local/share/metheus/chromium` on the desktop volume. The executor checks Chromium’s namespace and seccomp sandbox before navigating. It uses inherited connected sockets with no debugging listener. It starts no browser on a probe or ordinary desktop open. Cookies, site data, bookmarks and the bookmark bar setting are shared and persistent. Sessions can expire or depend on a particular live tab. Keep this volume private, use only one writer, and stop the container gracefully before replacement so Chromium can flush data and release its profile lock. After an abrupt shutdown check for another live writer before recovery. Never work around a profile lock by starting a second writer.
-
-The private `browser` operation opens a new tab on the selected Bot’s screen with an optional HTTP(S) `url`. The default is `about:blank`. Apply the same admission, revision, lease and pause checks as for `windows`. `probe` can include `browser` equal to `active`, `idle`, `unavailable` or `lost` after use. A failed launch returns `temporarily_unavailable` with `browser` equal to `unavailable`. Inspect container namespace support and profile ownership. Browser loss requires an explicit fresh open. Never redirect input to the terminal or a personal browser. A failed browser input drain leaves the Bot paused. After Chromium exits, retry Takeover to verify the disabled loss notice and release held input. Old input stays invalid. Hand back control explicitly and reopen the browser to create a fresh tab.
-
-### Structured browser work
-
-A live executor advertises `browser_actions` on `probe`. The Bot can discover `bot_computer_browser_pages`, `bot_computer_browser_open`, `bot_computer_browser_read`, `bot_computer_browser_fill`, `bot_computer_browser_upload`, `bot_computer_browser_click` and `bot_computer_browser_download` individually. They work with a text-only model. Each requires its own decision. Moving information from another environment also requires transfer approval. No debugging methods, JavaScript, selectors or screen identifiers are accepted.
-
-Open an HTTP(S) page or list existing tabs. Opening a page uses the shared Chromium sign-in and needs separate approval. For explicitly approved public content, including a local HTTP service, call `bot_computer_browser_read` with just the returned `page` and `url`. This repeats a GET without credentials or referrer and extracts text from the response without running its scripts. It returns no controls or signed-in DOM data. Only use it for public, read-only URLs. Redirects, URLs with hidden queries or fragments, service-worker-controlled pages, challenges and responses other than HTML or plain text up to 1 MiB require assistance. A script-rendered app can yield incomplete text.
-
-For a signed-in read or any form action supply `page`, `url`, the expected `account` and a known `identity_path`. The path must be read-only and same-origin with no signed-in redirect. A plain-text response such as `demo` at `/identity` must also agree with any current-user markers on the document. Without a marker, only use a site whose sign-in cookie changes when accounts switch. The executor compares a keyed in-memory digest of the applicable cookies from before `browser_open` with the current session and refuses missing or changed cookies. Cookie contents and digests stay out of tool results and logs. This check cannot detect a server changing the account behind an unchanged cookie before the first read. Use Takeover for such sites or if the sign-in mechanism is unknown. A signed-in HTML account page such as `/settings` also works when both the visible document and a fresh account response have a matching current-user marker. Supported markers are the content of a `user-login` or `current-user` meta tag, a `data-current-user` attribute, or the exact text of an element with ID `account-email` or `current-user`. All markers must agree exactly after trimming. The account page must distinguish a credential-free request, which may return HTML without a populated marker, deny access or redirect to login. Never use an arbitrary public profile, a body mention or an editable field as proof of identity. Only use a trusted account path and expected identifier confirmed for that site. The executor checks the live session before reading or acting and checks again before releasing sensitive results. A document already bound to another identity requires fresh navigation. If the site cannot verify identity, needs a visual check or presents a challenge, stop and offer Takeover or cancellation. Human viewing remains available independently of model input support.
-
-Pages on one Bot Screen can work in parallel while another page waits for a response. Each page orders its own checks, interaction and verification. A browser prompt, a transient HTML dialog or an unavailable control can invalidate an earlier selection. Changes to cookies applicable to the page or identity URL during an identity check also invalidate that check, including benign session rotation. Inspect the current page and account again before proceeding. These checks cannot make a third-party submission atomic with an account change.
-
-A signed-in read provides up to 64 single-use controls in the main document. Read again after each input. Upload requires explicit approval for one home-relative regular file up to 1 MiB under `projects/<name>/` or directly in `Downloads/<Bot UUID>/` for this Bot. Hidden path components, symbolic links, hard links and other roots are rejected. A page can send the file as soon as it is selected. A same-origin link download reports the completed home-relative path. For downloads in the Agent Workspace, use `read` and `attach_images`. This Python executor still uses the separate desktop home, so those downloads are unavailable to Workspace tools. A click alone cannot establish business success. Check the receipt on the site before requesting another submission. After handback list pages and inspect again. Unconfirmed submissions require reconciliation and fresh approval.
-
-### Scheduled browser work
-
-A Scheduled Task can use its Bot’s Chromium without an open viewer or a connected desktop client. Name the execution target in the saved instructions. For a normal Run that checks a public notice, a narrowly scoped **Allow without asking** rule could say “Allow Scheduled Tasks on the Bot Computer to open `https://example.org/notice` in shared Chromium and read that URL anonymously.” Opening the page can run scripts and send shared cookies. Use only a trusted site. The daemon reviews opening and anonymous reading separately. A missing, uncertain or conflicting rule requires confirmation. The plan, webhook data and **Run all** setting cannot grant this access on their own.
-
-Read-only Runs can list and inspect existing pages with approval. They cannot navigate, enter data, download, upload, write files or run commands. Listing pages, accessing signed-in content and acting on a form still require individual approval. Scheduled Tasks can never run shell commands on a paired desktop. If the Bot is paused, a verification step needs help or the executor is unavailable, check the original Bot Screen and the last confirmed result before continuing.
-
-## Restart, replace and recover
-
-`docker restart -t 30 metheus` keeps all three volumes. Open applications and live screens are lost. Recheck `/health` and open the same connection in the desktop. The previous `instanceId`, device authorization and Conversations should still be present. Renew the PEM file before expiry and restart to reload it.
-
-Stop before taking an offline backup. Back up each whole volume, including SQLite journal files, with your encrypted volume backup system. Preserve numeric owners and modes. Keep the Vault backup in a separate security domain and record the image revision with both backups. Daemon Home alone still contains the operator token, model provider keys and private Conversations.
-
-Record the previous image ID, the three actual volume names, TLS location, image architecture and screen settings. Keep the previous image locally or save a verified copy. Pause inbound triggers and finish or cancel outstanding work before stopping. Build the new revision before stopping the original. Run the replacement with the same three volumes and certificate as above.
-
-```sh
-previous=$(docker inspect --format '{{.Image}}' metheus)
-home_volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/daemon/.metheus"}}{{.Name}}{{end}}{{end}}' metheus)
-vault_volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/daemon/.config/metheus"}}{{.Name}}{{end}}{{end}}' metheus)
-desktop_volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/desktop"}}{{.Name}}{{end}}{{end}}' metheus)
-docker volume inspect "${home_volume:?}" "${vault_volume:?}" "${desktop_volume:?}" --format '{{.Name}}'
-```
-
-Verify the three names against the current deployment, especially after a rollback. Stop here if any lookup fails. Keep the variables in the same shell for the replacement.
-
-```sh
-next="metheus-agent-daemon:$(git rev-parse --short HEAD)"
-docker build -f deploy/agent-daemon/Dockerfile -t "$next" .
-docker stop -t 30 metheus
-docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' metheus
-```
-
-Confirm shutdown and investigate a forced termination. With the service stopped, take and verify all three encrypted backups as one recovery point. Include hidden files, extended attributes, symlinks and journal sidecars. Test restoration to isolated storage with no network access. Retain the certificate and key separately. Continue only after recording the backup identifiers and verifying access to the old image.
-
-```sh
-docker volume inspect "${home_volume:?}" "${vault_volume:?}" "${desktop_volume:?}" >/dev/null &&
-  docker rm metheus &&
-  start_metheus "$next" "${home_volume:?}" "${vault_volume:?}" "${desktop_volume:?}"
-curl --fail https://daemon.example.net:8443/health
-```
-
-Never run a second deployment against those volumes. On failure check `docker logs metheus` locally. A lock failure means another writer may still be using the home. Stop it and retry. Do not remove `daemon.lock`. If the identity changes, stop immediately and check the mounted volumes before pairing again. If a migration fails, restore the matching pre-upgrade backups into fresh volumes and start the old image against those copies. Keep the failed volumes offline for diagnosis. Do not point an older binary at a migrated database.
-
-For rollback, stop the replacement, keep its offline volumes and restore the matching pre-upgrade set to **new** volume names using your backup system. For example, after restoring to `restore-home`, `restore-vault` and `restore-desktop`, use the following commands with the original image ID. Keep ingress and outbound access restricted during recovery. An older backup can resurrect deleted secrets, revoked pairings, pending work and old website sessions. Reconcile those changes before reconnecting clients or allowing scheduled work. Account for any external actions since the backup before resuming a Run.
-
-```sh
-docker stop -t 30 metheus
-docker rm metheus
-start_metheus "$previous" restore-home restore-vault restore-desktop
-curl --fail https://daemon.example.net:8443/health
-```
-
-For either path, check the original identity, existing device pairing, provider settings, an approved use of a known test Vault credential, files, bookmarks and current browser and CLI identities. Verify a Conversation reply, a newly opened terminal and any pending handback. Keep using the restored names for future starts and backups. Deleted credentials must stay absent on current storage. A backup made before deletion requires explicit cleanup. Browser expiry, tab-only state, keyring-bound sessions and active windows or processes cannot be recovered reliably. User-installed software under the desktop home survives restart, but a changed ABI, interpreter, external dependency or image layout can require reinstalling it after replacement. Changes outside mounted storage are lost.
-
-If Vault access fails, verify the separate key volume and ownership first. Restore the original `vault.key` with directory mode `0700` and file mode `0600`. A new key cannot decrypt existing secrets. Lost keys require replacing the affected secret values. Avoid restoring revoked access from old backups.
-
-## Inspecting the Bot Screen
-
-`bot_computer_windows` lists window titles. When `probe` advertises `screenshots: true`, image-capable models can request `bot_computer_screenshot`. The executor captures a 1280 × 800 PNG from the Bot’s own display. Both reads can start an idle screen and require current approval and a matching revision. For manual input, use Takeover and hand back control when finished.
-
-## Verify a build
-
-For the serial release suite, an isolated desktop rehearsal and known gaps, see [acceptance.md](acceptance.md). The individual checks below can also be run independently.
-
-Exercise Takeover and terminal input in a disposable container.
-
-```sh
-docker run --rm --init --network none --user desktop --cap-drop ALL \
-  --security-opt no-new-privileges -w /home/desktop \
-  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_automation.py,dst=/tests/test_automation.py,readonly" \
-  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_lifecycle.py,dst=/tests/test_lifecycle.py,readonly" \
-  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_screens.py,dst=/tests/test_screens.py,readonly" \
-  --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
-  PYTHONPATH=/usr/local/lib/metheus python3 -B /tests/test_automation.py -v
-```
-
-From the repository root, use a local Docker engine with host loopback port forwarding, Python 3.9 or later and OpenSSL with `req -addext` support. The test creates disposable certificates, a loopback model fixture, a randomly published host loopback port and three isolated volumes. It checks paired HTTPS, streaming replies, control transitions, desktop account isolation, Daemon Home locking, restart and container recreation. The included `test_screens.py` drives two real terminals and modal dialogs concurrently, checks clipboard and pixels on each display, and kills one display while typing on the other. During the paired test each dialog updates a text counter every 100 ms. Two clients sample 12 changed frames concurrently, then one reconnects while the other task continues unattended. The test reports time from request to first JPEG, frame rate and SSE payload bandwidth before TLS overhead. It also decodes every frame and checks the expected color on each screen. Pass a second local image to exercise replacement with a different build. Without it the test recreates from the same image.
-
-```sh
-python3 deploy/agent-daemon/test.py "$image" "$next"
-
-# The lifecycle checks launch sandboxed Chromium. Use the profile from First start.
-docker run --rm --init --network none --user desktop -w /home/desktop \
-  --cap-drop ALL --security-opt no-new-privileges --shm-size 256m \
-  --security-opt "seccomp=$PWD/metheus-browser.json" \
-  --mount "type=bind,src=$PWD/deploy/agent-daemon/test_lifecycle.py,dst=/tests/test_lifecycle.py,readonly" \
-  --entrypoint env "$image" -i HOME=/home/desktop LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
-  PYTHONPATH=/usr/local/lib/metheus python3 -B /tests/test_lifecycle.py -v
-```
-
-Run the concurrency fixture in a fresh container. A loopback site and a GTK ledger hold responses while the other windows work. It checks account changes, control replacement, dialogs, input destinations, counted submissions and Takeover with another Bot still running.
-
-```sh
-docker run --rm --init --network none --user desktop -w /home/desktop \
-  --cap-drop ALL --security-opt no-new-privileges --shm-size 256m \
-  --security-opt "seccomp=$PWD/metheus-browser.json" \
-  --mount "type=bind,src=$PWD/deploy/agent-daemon,dst=/tests,readonly" \
-  --entrypoint env "$image" -i HOME=/home/desktop USER=desktop SHELL=/bin/bash \
-  LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin python3 -B /tests/test_concurrency.py
-```
-
-### Paired Takeover under load
-
-From the repository root, run `python3 deploy/agent-daemon/test_takeover.py IMAGE metheus-browser.json` with a local image, Docker, Python 3.9 or later, OpenSSL and the browser seccomp profile generated above. The test starts six disposable containers with external networking disabled, no published ports and fresh synthetic credentials. All clients pair through the image's HTTPS listener. A loopback Chat Completions server supplies tool calls and checks the actual model requests. The test uses real approvals, the image's sandboxed browser and a desktop script started from each paired terminal. It needs no local display or model subscription.
-
-The first run opens cold Chromium with Ctrl+Alt+B during Takeover and checks navigation and handback. The second requests assistance on a cold verification page as soon as the Conversation offers it. The next two exchange the roles of the person and the automated Bot. A counted form submission, a pending account check and a partially typed field establish the interruption points. While one screen is controlled, the other pastes, completes a popup and chooses a real file. The test checks the resulting page values, paired JPEGs, clipboard contents, model input and stale approvals. Both controllers then type at once and one disconnects. The script prints each confirmed Takeover and checked outcome. A timeout or unconfirmed stop fails the run.
-
-The final runs check a webhook-triggered Scheduled Task interrupted by Takeover and an approved browser download.
-
-### Browser and handback checks
-
-For an offline structured browser test run `python3 deploy/agent-daemon/test_browser_actions.py CONTAINER --conversation` from the repository root with a disposable graphical container. It uses the synthetic loopback site on port 8703 and a temporary Unix relay to exercise the paired Conversation against the Linux executor. Omit `--conversation` for the private protocol tests alone.
-
-On a fresh disposable container use `--handback` to drive a paired controller and the same site through a human submission, a rejection and a deliberately lost acknowledgement. The site counts actual POST requests, including rejected attempts. The test checks that the Bot reads each receipt after handback and that declining a repeat sends no further submission.
-
-For browser verification, use only a disposable graphical container with synthetic data and no concurrent clients. `python3 deploy/agent-daemon/test_browser.py CONTAINER` drives real X input on two screens against the loopback fixture. It uses TCP 8703 inside the container and synthetic files `A.txt`, `B.txt` in its disposable desktop home. Run `seed` as a second argument on a clean volume, stop gracefully, replace the container with the same storage and run `restored` to check persistent authentication and bookmarks. Use `input` to exercise simultaneous Takeover with Chinese and English text, Ctrl+A, pointer and wheel input. Each side uses a prompt while the other disconnects and re-enters. Additional modes `dialog`, `loss` and `fence` exercise prompts, a killed browser and a suspended view respectively. Use fresh containers for disruptive modes. `blocked` expects a host policy preventing the sandbox from starting.
-
-This checks the desktop protocol directly. It does not drive a native desktop UI or verify a production VPN, certificate issuer or model provider.
+Run `bash deploy/agent-daemon/smoke.sh metheus:local` with Docker, OpenSSL, curl and jq to exercise a fresh image with a local BusyBox provider fixture. See [redistribution notes](notices/SOURCES.md).
