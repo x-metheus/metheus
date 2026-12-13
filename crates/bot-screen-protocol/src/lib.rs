@@ -258,7 +258,13 @@ pub enum State {
         revision: Uuid,
         observation: Observation,
     },
-    Busy {
+    Pinned {
+        revision: Uuid,
+    },
+    TransitionInProgress {
+        revision: Uuid,
+    },
+    QueueFull {
         revision: Uuid,
     },
     TemporarilyUnavailable {
@@ -308,7 +314,13 @@ impl Reply {
         match (op, &self.state) {
             (Operation::Cancel { .. } | Operation::Release { .. }, _) => false,
             (_, State::TemporarilyUnavailable { .. }) => true,
-            (_, State::Busy { revision } | State::Interrupted { revision }) => {
+            (Operation::Close { .. }, State::Pinned { revision }) => current(revision),
+            (
+                Operation::Stop { .. } | Operation::Resume { .. },
+                State::TransitionInProgress { revision },
+            ) => current(revision),
+            (Operation::Stop { .. } | Operation::Resume { .. }, State::QueueFull { .. }) => false,
+            (_, State::QueueFull { revision } | State::Interrupted { revision }) => {
                 op.revision() == Some(*revision)
             }
             (_, State::Paused { revision, .. }) => current(revision),

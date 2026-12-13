@@ -55,7 +55,8 @@ enum Failure {
     Storage,
     ExecutorUnavailable,
     ScreenLost,
-    ScreenLimit,
+    QueueFull,
+    TransitionInProgress,
     StopUnconfirmed,
     HandbackUnconfirmed,
 }
@@ -370,7 +371,7 @@ impl BotComputer {
                     ) && (matches!(action, Action::Takeover)
                         || matches!(
                             current.reason,
-                            Some(Failure::ScreenLost | Failure::ScreenLimit)
+                            Some(Failure::ScreenLost | Failure::QueueFull)
                         )) =>
                 {
                     screen
@@ -476,9 +477,7 @@ impl BotComputer {
         }
         let open = Operation::Open { revision };
         match self.exchange(bot, open).await {
-            Some(State::Busy { revision: current }) if current == revision => {
-                Err(Failure::ScreenLimit)
-            }
+            Some(State::QueueFull { .. }) => Err(Failure::QueueFull),
             Some(State::Paused {
                 revision: current,
                 screen: Some(screen),
@@ -508,6 +507,7 @@ impl BotComputer {
         };
         match self.exchange(bot, request).await {
             Some(State::Stopped(stop)) if stop.confirms(next) => Ok(next),
+            Some(State::TransitionInProgress { .. }) => Err(Failure::TransitionInProgress),
             Some(State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),
             }) => Err(Failure::ScreenLost),
@@ -549,6 +549,9 @@ impl BotComputer {
             Some(State::TemporarilyUnavailable {
                 screen: Some(ScreenState::Idle | ScreenState::Lost),
             }) => failed(&state, Failure::ScreenLost),
+            Some(State::TransitionInProgress { .. }) => {
+                failed(&state, Failure::TransitionInProgress)
+            }
             Some(State::Available {
                 revision,
                 observation,

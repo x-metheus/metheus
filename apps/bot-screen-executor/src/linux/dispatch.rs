@@ -16,9 +16,8 @@ use uuid::Uuid;
 pub(super) struct Screens {
     sessions: HashMap<Uuid, Session>,
     busy: HashMap<Uuid, InFlight>,
-    // Never reactivate a control revision, even after desktop loss or eviction.
+    // Never reactivate a control revision, even after desktop loss or idle reclamation.
     control_revisions: HashSet<Uuid>,
-    limit: usize,
     idle: Duration,
 }
 
@@ -38,7 +37,6 @@ impl Screens {
             sessions: HashMap::new(),
             busy: HashMap::new(),
             control_revisions: HashSet::new(),
-            limit: setting("METHEUS_BOT_SCREEN_LIMIT", 2)? as usize,
             idle: Duration::from_secs(setting("METHEUS_BOT_SCREEN_IDLE_SECONDS", 900)?.into()),
         })
     }
@@ -93,23 +91,6 @@ impl Screens {
             }
         }
         Ok(())
-    }
-
-    fn make_room(&mut self) -> bool {
-        let active = |s: &&Session| s.state() == ScreenState::Active;
-        if self.sessions.values().filter(active).count() + self.busy.len() < self.limit {
-            return true;
-        }
-        let victim = self
-            .sessions
-            .values_mut()
-            .filter(|s| s.state() == ScreenState::Active && !s.pinned())
-            .min_by_key(|s| s.last_used);
-        if let Some(session) = victim {
-            *session = Session::default();
-            return true;
-        }
-        false
     }
 
     pub fn dispatch(&mut self, request: Request, writer: &mut impl Write) -> io::Result<()> {
@@ -187,7 +168,7 @@ impl Screens {
                 }
             }
             Operation::Retain { .. } => session.unavailable(),
-            Operation::Close { .. } if session.pinned() => State::Busy { revision },
+            Operation::Close { .. } if session.pinned() => State::Pinned { revision },
             Operation::Close { .. } => {
                 *session = Session::default();
                 State::Available {
@@ -206,14 +187,10 @@ impl Screens {
                     Operation::Open { .. } => session.state() != ScreenState::Active,
                     _ => false,
                 };
-                if start && !self.make_room() {
-                    State::Busy { revision }
-                } else {
-                    let session = self.sessions.remove(&bot).expect("ready session");
-                    self.busy
-                        .insert(bot, InFlight::start(session, request, start)?);
-                    return Ok(());
-                }
+                let session = self.sessions.remove(&bot).expect("ready session");
+                self.busy
+                    .insert(bot, InFlight::start(session, request, start)?);
+                return Ok(());
             }
         };
         writer.write_all(&request.reply(state)?)
@@ -244,7 +221,7 @@ impl InFlight {
                 screen: self.status.screen,
             },
             Operation::Stop { .. } | Operation::Resume { .. } if self.fencing() => {
-                State::Busy { revision }
+                State::TransitionInProgress { revision }
             }
             Operation::Resume { .. } if self.control != Control::Stopped => {
                 State::TemporarilyUnavailable {
@@ -259,7 +236,7 @@ impl InFlight {
             _ if self.waiting.len() >= 128
                 && !matches!(request.operation, Operation::Release { .. }) =>
             {
-                State::Busy { revision }
+                State::QueueFull { revision }
             }
             _ => {
                 self.waiting.push_back(request);
