@@ -1,6 +1,5 @@
 //! The daemon owns the durable pause and the controller identity. A local
 //! grant applies only to a successfully drained desktop at one revision.
-mod input;
 
 use super::{
     display::Display,
@@ -10,10 +9,7 @@ use metheus_bot_screen_protocol::{Operation, Request, State, StopEvidence};
 use std::time::Instant;
 use x11rb::{
     connection::Connection,
-    protocol::{
-        xproto::{AtomEnum, BUTTON_RELEASE_EVENT, ConnectionExt, KEY_RELEASE_EVENT, KeyButMask},
-        xtest::ConnectionExt as _,
-    },
+    protocol::xproto::{AtomEnum, ConnectionExt, KeyButMask},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -75,36 +71,25 @@ impl Display {
         Err("unverified input focus".into())
     }
 
-    fn held(&self) -> Result<Vec<(u8, u8)>> {
+    fn drain(&self) -> Result<()> {
+        // The relay releases input over its RFB connection before the transition.
+        // Independently verify the X server is idle before certifying the stop.
+        let before = self.foreground()?;
         let conn = &self.connection;
-        let mut held = Vec::new();
         let keys = conn.query_keymap()?.reply()?.keys;
-        for key in conn.setup().min_keycode..=conn.setup().max_keycode {
-            if keys[usize::from(key / 8)] & (1 << (key % 8)) != 0 {
-                held.push((KEY_RELEASE_EVENT, key));
-            }
-        }
-        let buttons = conn
+        let mask = conn
             .query_pointer(conn.setup().roots[0].root)?
             .reply()?
             .mask;
-        for button in 1..=5 {
-            if u16::from(buttons) & (u16::from(KeyButMask::BUTTON1) << (button - 1)) != 0 {
-                held.push((BUTTON_RELEASE_EVENT, button));
-            }
-        }
-        Ok(held)
-    }
-
-    fn drain(&self) -> Result<()> {
-        // Even if the initial focus is missing, release all held input.
-        let before = self.foreground();
-        for (event, detail) in self.held()? {
-            self.connection
-                .xtest_fake_input(event, detail, 0, 0, 0, 0, 0)?
-                .check()?;
-        }
-        if !self.held()?.is_empty() || before? != self.foreground()? {
+        let buttons = KeyButMask::BUTTON1
+            | KeyButMask::BUTTON2
+            | KeyButMask::BUTTON3
+            | KeyButMask::BUTTON4
+            | KeyButMask::BUTTON5;
+        if keys != [0; 32]
+            || u16::from(mask) & u16::from(buttons) != 0
+            || before != self.foreground()?
+        {
             return Err("input cleanup unconfirmed".into());
         }
         Ok(())
@@ -155,18 +140,6 @@ impl Session {
                 State::Available {
                     revision: self.revision,
                     observation: self.observation(),
-                }
-            }
-            Operation::Input {
-                revision,
-                ref input,
-            } if self.control == Control::Stopped => {
-                let Desktop::Active(display) = &self.desktop else {
-                    return self.unavailable();
-                };
-                match display.input(input, &self.cancelled) {
-                    Ok(()) => State::Delivered { revision },
-                    Err(_) => self.unavailable(),
                 }
             }
             _ => self.unavailable(),

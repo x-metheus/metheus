@@ -13,7 +13,6 @@ use uuid::Uuid;
 
 use super::{BotComputer, Executor, Operation, ScreenState, State, executor};
 use crate::{store::Store, stream_event::StreamEvent};
-use metheus_bot_screen_protocol::{Input, InputEvent, valid_text};
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -28,8 +27,6 @@ pub enum Action {
     Assist { request: Uuid },
     Reopen,
     Handback,
-    Input { text: String },
-    Event { event: InputEvent },
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -87,8 +84,37 @@ impl Snapshot {
     }
 }
 
+#[cfg(unix)]
+pub(super) struct Controller {
+    events: watch::Receiver<Snapshot>,
+    pub(super) revision: Uuid,
+    // One RFB writer per Bot. Stop and resume wait until it has released input.
+    _writer: tokio::sync::OwnedMutexGuard<()>,
+}
+
+#[cfg(unix)]
+impl Controller {
+    pub(super) async fn ended(&self) {
+        let _ = self.events.clone().changed().await;
+    }
+
+    /// Serialize the nonblocking write with the transition that revokes this grant.
+    /// A buffered record can span a handback even if the reader never yields.
+    pub(super) fn forward(
+        &self,
+        write: impl FnOnce() -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        let state = self.events.borrow();
+        if state.status != Status::Controlled || state.revision != self.revision {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        write()
+    }
+}
+
 struct Screen {
     state: watch::Sender<Snapshot>,
+    writer: Arc<tokio::sync::Mutex<()>>,
     connections: HashMap<Uuid, Uuid>,
     help: HashMap<Uuid, help::Pending>,
 }
@@ -97,6 +123,7 @@ impl Default for Screen {
     fn default() -> Self {
         Self {
             state: watch::Sender::new(Snapshot::new(Status::Running, None)),
+            writer: Arc::default(),
             connections: HashMap::new(),
             help: HashMap::new(),
         }
@@ -219,31 +246,34 @@ impl BotComputer {
     }
 
     #[cfg(unix)]
-    pub(super) async fn while_controlled(
+    pub(super) fn controller(
         &self,
         bot: Uuid,
         device: Uuid,
         connection: Uuid,
         revision: Uuid,
-        work: impl Future<Output = ()>,
-    ) {
-        let Some(controls) = self.controls() else {
-            return;
-        };
-        let Some(mut events) = controls.screen(bot, |screen| {
+    ) -> Option<Controller> {
+        self.controls()?.screen(bot, |screen| {
             let state = *screen.state.borrow();
-            (state.status == Status::Controlled
-                && state.revision == revision
-                && state.owner == Some(connection)
-                && screen.connections.get(&connection) == Some(&device))
-            .then(|| screen.state.subscribe())
-        }) else {
-            return;
-        };
-        tokio::select! {
-            biased;
-            _ = events.changed() => (),
-            () = work => (),
+            if state.status != Status::Controlled
+                || state.revision != revision
+                || state.owner != Some(connection)
+                || screen.connections.get(&connection) != Some(&device)
+            {
+                return None;
+            }
+            Some(Controller {
+                events: screen.state.subscribe(),
+                revision,
+                _writer: screen.writer.clone().try_lock_owned().ok()?,
+            })
+        })
+    }
+
+    async fn wait_for_writer(&self, bot: Uuid) {
+        if let Some(controls) = self.controls() {
+            let writer = controls.screen(bot, |screen| screen.writer.clone());
+            drop(writer.lock().await);
         }
     }
 
@@ -349,10 +379,6 @@ impl BotComputer {
                         .state
                         .send_replace(Snapshot::new(Status::HandingBack, None));
                 }
-                Action::Input { text }
-                    if owner && current.status == Status::Controlled && valid_text(text) => {}
-                Action::Event { event }
-                    if owner && current.status == Status::Controlled && event.valid() => {}
                 _ => return Err(ControlError::Conflict),
             }
             if matches!(
@@ -399,27 +425,6 @@ impl BotComputer {
             Action::Handback => {
                 tokio::spawn(async move { computer.resume(bot, revision, state).await });
                 Ok(())
-            }
-            Action::Input { .. } | Action::Event { .. } => {
-                let mut changed = state.subscribe();
-                if changed.borrow().revision != revision {
-                    return Err(ControlError::Conflict);
-                }
-                let input = match action {
-                    Action::Input { text } => Input::Text { text },
-                    Action::Event { event } => Input::Event { event },
-                    _ => return Err(ControlError::Conflict),
-                };
-                let request = Operation::Input { revision, input };
-                tokio::select! {
-                    biased;
-                    _ = changed.changed() => Err(ControlError::Conflict),
-                    reply = self.exchange(bot, request) => match reply {
-                        _ if changed.borrow().revision != revision => Err(ControlError::Conflict),
-                        Some(State::Delivered {revision: ack}) if ack == revision => Ok(()),
-                        _ => Err(ControlError::Unavailable),
-                    }
-                }
             }
         }
     }
@@ -479,6 +484,7 @@ impl BotComputer {
     }
 
     async fn stop(&self, bot: Uuid, state: watch::Sender<Snapshot>) {
+        self.wait_for_writer(bot).await;
         self.stop_target(bot, state, None).await;
     }
 
@@ -503,6 +509,7 @@ impl BotComputer {
     }
 
     async fn resume(&self, bot: Uuid, revision: Uuid, state: watch::Sender<Snapshot>) {
+        self.wait_for_writer(bot).await;
         let next = Uuid::new_v4();
         let request = Operation::Resume {
             revision,
@@ -565,11 +572,23 @@ impl BotComputer {
     }
 
     fn disconnect(&self, bot: Uuid, id: Uuid) {
+        self.end_control(bot, id, None);
+    }
+
+    // Losing the RFB stream ends only this grant. The separate SSE connection
+    // can still observe the pause and explicitly hand back.
+    pub(super) fn end_control(&self, bot: Uuid, id: Uuid, revision: Option<Uuid>) {
         let Some(controls) = self.controls() else {
             return;
         };
         controls.screen(bot, |screen| {
-            screen.connections.remove(&id);
+            if let Some(revision) = revision {
+                if screen.state.borrow().revision != revision {
+                    return;
+                }
+            } else {
+                screen.connections.remove(&id);
+            }
             let mut cleanup = false;
             screen.state.send_if_modified(|current| {
                 if current.owner != Some(id) {

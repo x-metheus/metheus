@@ -607,7 +607,7 @@ export type ScheduledTasksList = {
 	failures: ScheduledRunFailure[],
 };
 
-export type ScreenCommand = { action: "takeover" } | { action: "assist"; request: string } | { action: "reopen" } | { action: "handback" } | { action: "input"; text: string } | { action: "event"; event: ScreenInputEvent };
+export type ScreenCommand = { action: "takeover" } | { action: "assist"; request: string } | { action: "reopen" } | { action: "handback" };
 
 export type ScreenControl = {
 	connection: string,
@@ -620,9 +620,6 @@ export type ScreenControl = {
 export type ScreenControlFailure = "storage" | "executor_unavailable" | "screen_lost" | "queue_full" | "transition_in_progress" | "stop_unconfirmed" | "handback_unconfirmed";
 
 export type ScreenControlStatus = "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
-
-/**  Coordinates are native Bot Screen pixels. Wheel deltas are signed steps. */
-export type ScreenInputEvent = { kind: "move"; x: number; y: number } | { kind: "button"; x: number; y: number; button: number; pressed: boolean } | { kind: "wheel"; x: number; y: number; dx: number; dy: number } | { kind: "key"; code: string; pressed: boolean };
 
 /**  Lifecycle of one Bot Screen reported by the graphical executor. */
 export type ScreenState = "idle" | "active" | "lost";

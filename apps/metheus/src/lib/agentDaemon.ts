@@ -227,8 +227,7 @@ const controlFailures = {
   transition_in_progress: true, stop_unconfirmed: true, handback_unconfirmed: true,
 } satisfies Record<NonNullable<ScreenControl["reason"]>, true>;
 
-export type ScreenInput = Extract<ScreenCommand, { action: "input" | "event" }>;
-export type ScreenTransition = Exclude<ScreenCommand, ScreenInput | { action: "assist" }>["action"];
+export type ScreenTransition = Exclude<ScreenCommand, { action: "assist" }>["action"];
 
 export const agentDaemon = {
   async updateStatus(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonUpdateStatus> {
@@ -278,7 +277,7 @@ export const agentDaemon = {
     const { status } = await request(`${botPath(id)}/computer/control`, {
       method: "POST", signal, body: JSON.stringify({ connection, revision, ...change }),
     }, scope);
-    if (status !== (change.action === "event" || change.action === "input" ? 204 : 202)) {
+    if (status !== 202) {
       throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
     }
   },

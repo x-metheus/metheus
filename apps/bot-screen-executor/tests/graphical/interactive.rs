@@ -1,21 +1,13 @@
 use super::*;
-use crate::takeover::{input, stop};
-use metheus_bot_screen_protocol::InputEvent;
+use crate::takeover::{controller, stop};
 
 fn manual_click(executor: &mut Executor, bot: Uuid, revision: Uuid) {
-    for pressed in [true, false] {
-        input(
-            executor,
-            bot,
-            revision,
-            InputEvent::Button {
-                x: 640,
-                y: 405,
-                button: 1,
-                pressed,
-            },
-        );
-    }
+    let mut stream = controller(executor, bot, revision);
+    stream
+        .write_all(&[5, 1, 2, 128, 1, 149, 5, 0, 2, 128, 1, 149])
+        .unwrap();
+    stream.shutdown(Shutdown::Write).unwrap();
+    std::io::copy(&mut stream, &mut std::io::sink()).unwrap();
 }
 
 fn actions(executor: &mut Executor, bot: Uuid, revision: Uuid) -> Document {
@@ -517,7 +509,8 @@ fn handback_reissues_page_ids_and_discovers_manual_popups() {
     let mut executor = executor(root.path());
     let bot = Uuid::new_v4();
     let revision = executor.open(bot);
-    let url = site().replace("fixture", "tabs");
+    let (opened, popup) = std::sync::mpsc::channel();
+    let url = fixture(Some(opened)).replace("fixture", "tabs");
     let old = open(&mut executor, bot, revision, &url);
     wait_for(|| {
         executor
@@ -529,6 +522,14 @@ fn handback_reissues_page_ids_and_discovers_manual_popups() {
     });
     let controlled = stop(&mut executor, bot, revision);
     manual_click(&mut executor, bot, controlled);
+    // Wait for the browser to act on the RFB click before handing back.
+    let mut request = popup.recv_timeout(Duration::from_secs(5)).unwrap();
+    write!(
+        request,
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nPopup"
+    )
+    .unwrap();
+    drop(request);
     let revision = resume(&mut executor, bot, controlled);
     wait_for(|| {
         pages(&mut executor, bot, revision)

@@ -295,7 +295,7 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
     if (String(url).endsWith("/control")) {
       const body = JSON.parse(String(init?.body));
       posts.push(body);
-      return new Response(null, { status: ["takeover", "reopen", "handback"].includes(body.action) ? 202 : 204 });
+      return new Response(null, { status: 202 });
     }
     if (String(url).endsWith("/controller")) {
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
@@ -326,41 +326,26 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
       expect(document.querySelector("textarea")).toBeNull();
       expect(screen.views[0]?.signal.aborted).toBe(true);
       expect(screen.views[1]?.grant).toEqual({ connection, revision });
+      const image = document.querySelector("canvas")!;
+      // Happy DOM has no layout. noVNC fits the canvas to the parent at ServerInit.
+      image.parentElement!.getBoundingClientRect = image.getBoundingClientRect = () => new browser.DOMRect(10, 120, 640, 400);
       await screen.connect();
       await screen.update(12);
-      const image = document.querySelector("canvas")!;
-      image.getBoundingClientRect = () => new browser.DOMRect(10, 120, 640, 400);
-      await act(async () => { image.dispatchEvent(new browser.PointerEvent("pointerdown", { bubbles: true, clientX: 330, clientY: 220, button: 0 })); });
-      expect(posts.at(-1)).toEqual({ connection, revision, action: "event", event: { kind: "button", pressed: true, button: 1, x: 640, y: 200 } });
-      const keyboard = document.querySelector("textarea")!;
-      // Happy DOM does not emulate WebKit's conversion of typed spaces to
-      // non-breaking spaces in a nowrap textarea. Guard the override as well.
-      expect(keyboard.classList.contains("whitespace-pre-wrap")).toBe(true);
-      for (const text of [" ", "  ", "\u00a0"]) {
-        await act(async () => {
-          keyboard.value = text;
-          keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, data: text }));
-        });
-        expect(posts.at(-1)).toEqual({ connection, revision, action: "input", text });
-      }
+      const before = screen.writes.length;
       await act(async () => {
-        keyboard.value = "中文English";
-        keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, data: keyboard.value }));
+        image.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, clientX: 330, clientY: 220, buttons: 1 }));
+        image.dispatchEvent(new browser.MouseEvent("mouseup", { bubbles: true, clientX: 330, clientY: 220, buttons: 0 }));
+        for (const type of ["keydown", "keyup"]) image.dispatchEvent(new browser.KeyboardEvent(type, { key: "a", code: "KeyA", bubbles: true }));
+        const clipboardData = new browser.DataTransfer();
+        clipboardData.setData("text/plain", "abc");
+        image.dispatchEvent(new browser.ClipboardEvent("paste", { bubbles: true, clipboardData }));
       });
-      expect(posts.at(-1)).toEqual({ connection, revision, action: "input", text: "中文English" });
-      await act(async () => {
-        keyboard.value = "输入法";
-        keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, isComposing: true }));
-      });
-      expect(posts.at(-1)?.text).toBe("中文English");
-      await act(async () => {
-        keyboard.dispatchEvent(Object.assign(new browser.CompositionEvent("compositionend", { bubbles: true }), { data: "输入法" }));
-      });
-      expect(posts.at(-1)?.text).toBe("输入法");
-      await act(async () => {
-        image.dispatchEvent(Object.assign(new browser.MouseEvent("wheel", { bubbles: true, clientX: 330, clientY: 220 }), { deltaX: 0, deltaY: -120 }));
-      });
-      expect(posts.at(-1)?.event).toEqual({ kind: "wheel", x: 640, y: 200, dx: 0, dy: -1 });
+      expect(screen.writes.slice(before)).toEqual([
+        [5, 1, 2, 128, 0, 200], [5, 0, 2, 128, 0, 200],
+        [4, 1, 0, 0, 0, 0, 0, 97], [4, 0, 0, 0, 0, 0, 0, 97],
+        [6, 0, 0, 0, 0, 0, 0, 3, 97, 98, 99],
+      ]);
+      expect(posts).toEqual([{ connection, revision, action: "takeover" }]);
       paused = true;
       await click("Close viewer");
       expect(document.querySelector("canvas")).toBeNull();
@@ -399,7 +384,15 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
       await screen.connect();
       await click("Hand back");
       expect(posts.at(-1)?.action).toBe("handback");
-      expect(screen.views.at(-1)?.signal.aborted).toBe(true);
+      // Closing RFB before the control request arrives would revoke the grant.
+      expect(screen.views.at(-1)?.signal.aborted).toBe(false);
+      const sent = screen.writes.length;
+      await act(async () => {
+        document.querySelector("canvas")!.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true }));
+      });
+      expect(screen.writes).toHaveLength(sent);
+      await screen.close();
+      await state("handing_back", false);
       expect(document.querySelector("canvas")).toBeNull();
       await state("running", false);
       expect(document.body.textContent).toContain("The Bot has control");

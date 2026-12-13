@@ -145,7 +145,9 @@ async fn watch(
     tokio::spawn(async move {
         tokio::select! {
             biased;
-            _ = revoked.changed() => (),
+            // disconnect_device fences controllers directly. Let the relay
+            // release held input before dropping its Xvnc socket.
+            _ = revoked.changed(), if grant.is_none() => (),
             _ = async {
                 if let Ok(stream) = upgrade.await {
                     computer.watch_screen(bot, device, grant, TokioIo::new(stream)).await;
@@ -196,12 +198,6 @@ async fn change(
     if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
         return Err(BOT_NOT_FOUND);
     }
-    let success = match change.action {
-        Action::Input { .. } | Action::Event { .. } => StatusCode::NO_CONTENT,
-        Action::Assist { .. } | Action::Takeover | Action::Reopen | Action::Handback => {
-            StatusCode::ACCEPTED
-        }
-    };
     Ok(
         match daemon
             .computer
@@ -214,7 +210,7 @@ async fn change(
             )
             .await
         {
-            Ok(()) => success,
+            Ok(()) => StatusCode::ACCEPTED,
             Err(ControlError::Conflict) => StatusCode::CONFLICT,
             Err(ControlError::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
         },

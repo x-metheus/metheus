@@ -73,16 +73,6 @@ async fn assist(control: &Control, request: &Value) -> StatusCode {
         .status()
 }
 
-async fn controller_view(daemon: &Daemon, bot: &str, control: &Control) -> reqwest::Upgraded {
-    let url = format!(
-        "{}/bots/{bot}/computer/watch?connection={}&revision={}",
-        daemon.url,
-        control.state["connection"].as_str().unwrap(),
-        control.state["revision"].as_str().unwrap()
-    );
-    super::upgrade(&http_client(), &url, &control.token).await
-}
-
 pub(crate) async fn complete_linux_verification(daemon: &Daemon, bot: &str, request: &Value) {
     let token = pair(daemon, &http_client(), "helper").await;
     super::browser_control::wait_for_form(daemon, bot, &token).await;
@@ -91,19 +81,7 @@ pub(crate) async fn complete_linux_verification(daemon: &Daemon, bot: &str, requ
     assert_eq!(assist(&control, request).await, StatusCode::ACCEPTED);
     control.expect("stopping").await;
     control.expect("controlled").await;
-    let mut view = controller_view(daemon, bot, &control).await;
-    super::expect_bytes(&mut view, b"RFB 003.008\n").await;
-    // Opening a tab focuses the address bar. Click the verification field
-    // covering the middle of the screen, just as a viewer must do.
-    for pressed in [true, false] {
-        let response = http_client().post(&control.url).bearer_auth(&control.token)
-            .json(&json!({
-                "connection": control.state["connection"], "revision": control.state["revision"],
-                "action":"event", "event":{"kind":"button", "button":1, "x":640, "y":400, "pressed":pressed}
-            })).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    }
-    assert_eq!(control.change("input").await, StatusCode::NO_CONTENT);
+    let _view = control.click_and_type(b"synthetic").await;
     assert_eq!(control.change("handback").await, StatusCode::ACCEPTED);
     control.expect("handing_back").await;
     control.expect("running").await;
@@ -153,23 +131,21 @@ async fn text_only_verification_needs_an_explicit_stop_grant_and_handback() {
     assert_eq!(control.state["status"], "running");
     assert_eq!(assist(&control, &request).await, StatusCode::ACCEPTED);
     control.expect("stopping").await;
-    assert_eq!(control.change("input").await, StatusCode::CONFLICT);
+    control.expect_denied().await;
     executor.expect(bot, "stop").await.stopped().await;
     control.expect("controlled").await;
     assert_eq!(control.state["controller"], true);
-    let mut view = controller_view(&daemon, bot, &control).await;
-    let super::Request(retain, mut socket, _) = executor.expect(bot, "retain").await;
-    let mut display = super::attach_display(dir.path(), &retain, &mut socket).await;
+    let (mut view, mut display, _lease) = control.attach(&mut executor, bot).await;
     let private = "private display data";
     tokio::io::AsyncWriteExt::write_all(&mut display, private.as_bytes())
         .await
         .unwrap();
     super::expect_bytes(&mut view, private.as_bytes()).await;
-    let (status, text) = tokio::join!(control.change("input"), async {
-        executor.expect(bot, "input").await.deliver().await
-    });
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(text.as_deref(), Some("synthetic"));
+    let click = [5, 1, 2, 128, 1, 144, 5, 0, 2, 128, 1, 144];
+    tokio::io::AsyncWriteExt::write_all(&mut view, &click)
+        .await
+        .unwrap();
+    super::expect_bytes(&mut display, &click).await;
     assert_eq!(
         cancel(&daemon, bot, &token, &request).await,
         StatusCode::CONFLICT
