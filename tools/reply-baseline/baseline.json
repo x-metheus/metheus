@@ -1,0 +1,796 @@
+{
+  "repository": "x-metheus/metheus",
+  "revision": "9dcb80b762467bb927aaa493520beda6353cbad3",
+  "scenarios_sha256": "fccdc6ee01a10ae40b97e9e351b9160818ced5b9cc97c50bb3e8e807188731d0",
+  "provider": "scripted /v1/chat/completions at pinned revision, Rig 0.47.1",
+  "sampling": "temperature, top_p and seed omitted, no inference",
+  "context": "fresh Lumen and Daemon Home per case, UTC, no Recall engine, no MCP servers",
+  "discovery": "pinned defaults, scheduled_tasks discovered only in webhook setup",
+  "cache": "fresh keys, no Provider cache or billing",
+  "estimator": "tiktoken 0.14.0 o200k_base on compact JSON inputs and argument strings or final text",
+  "unavailable": [
+    "model choices",
+    "billed and cached tokens",
+    "network inference latency",
+    "native rendering"
+  ],
+  "profiles": {
+    "11eeed1b7987": {
+      "settings": {
+        "max_tokens": 32768,
+        "model": "gpt-4.1-mini",
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "has_prompt_cache_key": true
+      },
+      "tools": [
+        "ask_question",
+        "card_components",
+        "discover_scheduled_tasks",
+        "forget_user_memory",
+        "http_request",
+        "inspect_user_memory",
+        "mcp_register",
+        "message",
+        "recall",
+        "redirect_work",
+        "remember_user_memory",
+        "request_credential",
+        "set_bot_duties",
+        "set_status",
+        "show_card",
+        "stop_work",
+        "task",
+        "vault_list",
+        "wait",
+        "web_fetch",
+        "web_search",
+        "work_status"
+      ],
+      "definitions_sha256": "613349ad1f369d9a4ae8e094cfb9956c491ad408803a642d9e8d6ef46a5fa7b6",
+      "definitions": {
+        "bytes": 15941,
+        "estimated_tokens": 3310
+      }
+    },
+    "527e9aa1ed61": {
+      "settings": {
+        "max_tokens": 32768,
+        "model": "gpt-4.1-mini",
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "has_prompt_cache_key": true
+      },
+      "tools": [
+        "ask_question",
+        "card_components",
+        "discover_scheduled_tasks",
+        "forget_user_memory",
+        "http_request",
+        "inspect_user_memory",
+        "mcp_register",
+        "message",
+        "recall",
+        "redirect_work",
+        "remember_user_memory",
+        "request_credential",
+        "scheduled_tasks",
+        "set_bot_duties",
+        "set_status",
+        "show_card",
+        "stop_work",
+        "task",
+        "vault_list",
+        "wait",
+        "web_fetch",
+        "web_search",
+        "work_status"
+      ],
+      "definitions_sha256": "1c27bc5d9f8fbd6f367c2c1880b657555f4ccb5367ed986571aab8950a6db224",
+      "definitions": {
+        "bytes": 22217,
+        "estimated_tokens": 4699
+      }
+    },
+    "ca47a974ba97": {
+      "settings": {
+        "model": "gpt-4.1-mini",
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "has_prompt_cache_key": true
+      },
+      "tools": [
+        "ask_question",
+        "card_components",
+        "http_request",
+        "message",
+        "request_credential",
+        "show_card",
+        "task",
+        "vault_list",
+        "wait",
+        "web_fetch",
+        "web_search"
+      ],
+      "definitions_sha256": "68197f94483df76e12369346855c1e398f695fe98ff8aa867c6a1cb71aa6174d",
+      "definitions": {
+        "bytes": 9099,
+        "estimated_tokens": 1961
+      }
+    },
+    "46cf6c920f49": {
+      "settings": {
+        "max_tokens": 32768,
+        "model": "gpt-4.1-mini",
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "has_prompt_cache_key": true
+      },
+      "tools": [
+        "ask_question",
+        "card_components",
+        "http_request",
+        "message",
+        "request_credential",
+        "show_card",
+        "task",
+        "vault_list",
+        "wait",
+        "web_fetch",
+        "web_search"
+      ],
+      "definitions_sha256": "68197f94483df76e12369346855c1e398f695fe98ff8aa867c6a1cb71aa6174d",
+      "definitions": {
+        "bytes": 9099,
+        "estimated_tokens": 1961
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "ordinary-code",
+      "mode": "chat",
+      "published": true,
+      "cards": [],
+      "commit_us": 157916,
+      "requests": 1,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 3864,
+      "estimated_output_tokens": 19,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18530,
+            "estimated_tokens": 3864
+          },
+          "output": {
+            "bytes": 80,
+            "estimated_tokens": 19
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "channels",
+      "mode": "chat",
+      "published": true,
+      "cards": [
+        "question"
+      ],
+      "commit_us": 270813,
+      "requests": 2,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 7850,
+      "estimated_output_tokens": 43,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18548,
+            "estimated_tokens": 3864
+          },
+          "tool": "ask_question",
+          "output": {
+            "bytes": 161,
+            "estimated_tokens": 43
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18969,
+            "estimated_tokens": 3986
+          },
+          "tool_result": {
+            "bytes": 49,
+            "estimated_tokens": 26
+          },
+          "output": {
+            "bytes": 0,
+            "estimated_tokens": 0
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "patch-and-branch",
+      "mode": "chat",
+      "published": true,
+      "cards": [
+        "question"
+      ],
+      "commit_us": 229180,
+      "requests": 2,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 7860,
+      "estimated_output_tokens": 71,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18564,
+            "estimated_tokens": 3870
+          },
+          "tool": "ask_question",
+          "output": {
+            "bytes": 143,
+            "estimated_tokens": 39
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18965,
+            "estimated_tokens": 3990
+          },
+          "tool_result": {
+            "bytes": 49,
+            "estimated_tokens": 28
+          },
+          "output": {
+            "bytes": 83,
+            "estimated_tokens": 32
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "independent-decisions",
+      "mode": "chat",
+      "published": true,
+      "cards": [
+        "question"
+      ],
+      "commit_us": 247811,
+      "requests": 3,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 1,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 11903,
+      "estimated_output_tokens": 61,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18623,
+            "estimated_tokens": 3877
+          },
+          "tool": "ask_question",
+          "output": {
+            "bytes": 80,
+            "estimated_tokens": 19
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18943,
+            "estimated_tokens": 3972
+          },
+          "tool_result": {
+            "bytes": 49,
+            "estimated_tokens": 27
+          },
+          "tool": "ask_question",
+          "output": {
+            "bytes": 89,
+            "estimated_tokens": 24
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 19269,
+            "estimated_tokens": 4054
+          },
+          "tool_result": {
+            "bytes": 50,
+            "estimated_tokens": 11
+          },
+          "rejected": "one interactive card",
+          "output": {
+            "bytes": 81,
+            "estimated_tokens": 18
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "read-only-trend",
+      "mode": "chat",
+      "published": true,
+      "cards": [
+        "bot_card"
+      ],
+      "commit_us": 232579,
+      "requests": 3,
+      "provider_retries": 0,
+      "schema_lookups": 1,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 15511,
+      "estimated_output_tokens": 75,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18530,
+            "estimated_tokens": 3870
+          },
+          "tool": "card_components",
+          "output": {
+            "bytes": 24,
+            "estimated_tokens": 6
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 25978,
+            "estimated_tokens": 5758
+          },
+          "tool_result": {
+            "bytes": 6322,
+            "estimated_tokens": 1605
+          },
+          "schemas": [
+            "Table"
+          ],
+          "tool": "show_card",
+          "output": {
+            "bytes": 184,
+            "estimated_tokens": 56
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 26432,
+            "estimated_tokens": 5883
+          },
+          "tool_result": {
+            "bytes": 58,
+            "estimated_tokens": 12
+          },
+          "output": {
+            "bytes": 50,
+            "estimated_tokens": 13
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "compare-options",
+      "mode": "chat",
+      "published": true,
+      "cards": [
+        "bot_card"
+      ],
+      "commit_us": 207461,
+      "requests": 2,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 7975,
+      "estimated_output_tokens": 145,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18580,
+            "estimated_tokens": 3878
+          },
+          "tool": "show_card",
+          "output": {
+            "bytes": 543,
+            "estimated_tokens": 145
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 19459,
+            "estimated_tokens": 4097
+          },
+          "tool_result": {
+            "bytes": 58,
+            "estimated_tokens": 12
+          },
+          "output": {
+            "bytes": 0,
+            "estimated_tokens": 0
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "plain-this-turn",
+      "mode": "chat",
+      "published": true,
+      "cards": [],
+      "commit_us": 61916,
+      "requests": 1,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 3947,
+      "estimated_output_tokens": 11,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18965,
+            "estimated_tokens": 3947
+          },
+          "output": {
+            "bytes": 28,
+            "estimated_tokens": 11
+          }
+        }
+      ],
+      "excluded_setup_profiles": [
+        "11eeed1b7987",
+        "11eeed1b7987"
+      ]
+    },
+    {
+      "id": "optional-action",
+      "mode": "chat",
+      "published": true,
+      "cards": [
+        "bot_card"
+      ],
+      "commit_us": 165887,
+      "requests": 2,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 7856,
+      "estimated_output_tokens": 58,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18552,
+            "estimated_tokens": 3869
+          },
+          "tool": "show_card",
+          "output": {
+            "bytes": 230,
+            "estimated_tokens": 54
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 19054,
+            "estimated_tokens": 3987
+          },
+          "tool_result": {
+            "bytes": 58,
+            "estimated_tokens": 12
+          },
+          "output": {
+            "bytes": 17,
+            "estimated_tokens": 4
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "missing-data",
+      "mode": "chat",
+      "published": true,
+      "cards": [],
+      "commit_us": 104794,
+      "requests": 1,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 3864,
+      "estimated_output_tokens": 18,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18551,
+            "estimated_tokens": 3864
+          },
+          "output": {
+            "bytes": 73,
+            "estimated_tokens": 18
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "invalid-table",
+      "mode": "chat",
+      "published": true,
+      "cards": [],
+      "commit_us": 274008,
+      "requests": 3,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 2,
+      "correction_attempts": 1,
+      "estimated_input_tokens": 14887,
+      "estimated_output_tokens": 86,
+      "calls": [
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 18539,
+            "estimated_tokens": 3864
+          },
+          "tool": "show_card",
+          "output": {
+            "bytes": 143,
+            "estimated_tokens": 37
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 22886,
+            "estimated_tokens": 4961
+          },
+          "tool_result": {
+            "bytes": 3513,
+            "estimated_tokens": 880
+          },
+          "rejected": "one cell per header",
+          "tool": "show_card",
+          "output": {
+            "bytes": 155,
+            "estimated_tokens": 41
+          }
+        },
+        {
+          "profile": "11eeed1b7987",
+          "input": {
+            "bytes": 27249,
+            "estimated_tokens": 6062
+          },
+          "tool_result": {
+            "bytes": 3513,
+            "estimated_tokens": 880
+          },
+          "rejected": "one cell per header",
+          "output": {
+            "bytes": 26,
+            "estimated_tokens": 8
+          }
+        }
+      ],
+      "excluded_setup_profiles": []
+    },
+    {
+      "id": "quiet-run",
+      "mode": "scheduled",
+      "published": false,
+      "cards": [],
+      "quiet_settlement_us": 64657,
+      "requests": 1,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 2675,
+      "estimated_output_tokens": 5,
+      "calls": [
+        {
+          "profile": "ca47a974ba97",
+          "input": {
+            "bytes": 12331,
+            "estimated_tokens": 2675
+          },
+          "output": {
+            "bytes": 15,
+            "estimated_tokens": 5
+          }
+        }
+      ],
+      "excluded_setup_profiles": [
+        "11eeed1b7987",
+        "527e9aa1ed61",
+        "527e9aa1ed61"
+      ]
+    },
+    {
+      "id": "blocked-run",
+      "mode": "scheduled",
+      "published": true,
+      "cards": [
+        "question"
+      ],
+      "commit_us": 132446,
+      "requests": 2,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 5453,
+      "estimated_output_tokens": 28,
+      "calls": [
+        {
+          "profile": "ca47a974ba97",
+          "input": {
+            "bytes": 12337,
+            "estimated_tokens": 2673
+          },
+          "tool": "ask_question",
+          "output": {
+            "bytes": 93,
+            "estimated_tokens": 23
+          }
+        },
+        {
+          "profile": "46cf6c920f49",
+          "input": {
+            "bytes": 12689,
+            "estimated_tokens": 2780
+          },
+          "tool_result": {
+            "bytes": 49,
+            "estimated_tokens": 29
+          },
+          "output": {
+            "bytes": 15,
+            "estimated_tokens": 5
+          }
+        }
+      ],
+      "excluded_setup_profiles": [
+        "11eeed1b7987",
+        "527e9aa1ed61",
+        "527e9aa1ed61"
+      ]
+    },
+    {
+      "id": "quiet-after-retry",
+      "mode": "scheduled",
+      "published": false,
+      "cards": [],
+      "quiet_settlement_us": 1918120,
+      "requests": 2,
+      "provider_retries": 1,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 5354,
+      "estimated_output_tokens": 5,
+      "calls": [
+        {
+          "profile": "ca47a974ba97",
+          "input": {
+            "bytes": 12331,
+            "estimated_tokens": 2677
+          },
+          "injected_server_error": true,
+          "output": {
+            "bytes": 0,
+            "estimated_tokens": 0
+          }
+        },
+        {
+          "profile": "ca47a974ba97",
+          "input": {
+            "bytes": 12331,
+            "estimated_tokens": 2677
+          },
+          "output": {
+            "bytes": 15,
+            "estimated_tokens": 5
+          }
+        }
+      ],
+      "excluded_setup_profiles": [
+        "11eeed1b7987",
+        "527e9aa1ed61",
+        "527e9aa1ed61"
+      ]
+    },
+    {
+      "id": "quiet-with-offer",
+      "mode": "scheduled",
+      "published": true,
+      "cards": [
+        "bot_card"
+      ],
+      "commit_us": 116587,
+      "requests": 2,
+      "provider_retries": 0,
+      "schema_lookups": 0,
+      "validation_failures": 0,
+      "correction_attempts": 0,
+      "estimated_input_tokens": 5496,
+      "estimated_output_tokens": 59,
+      "calls": [
+        {
+          "profile": "ca47a974ba97",
+          "input": {
+            "bytes": 12371,
+            "estimated_tokens": 2686
+          },
+          "tool": "show_card",
+          "output": {
+            "bytes": 242,
+            "estimated_tokens": 54
+          }
+        },
+        {
+          "profile": "46cf6c920f49",
+          "input": {
+            "bytes": 12904,
+            "estimated_tokens": 2810
+          },
+          "tool_result": {
+            "bytes": 58,
+            "estimated_tokens": 12
+          },
+          "output": {
+            "bytes": 15,
+            "estimated_tokens": 5
+          }
+        }
+      ],
+      "excluded_setup_profiles": [
+        "11eeed1b7987",
+        "527e9aa1ed61",
+        "527e9aa1ed61"
+      ]
+    }
+  ]
+}

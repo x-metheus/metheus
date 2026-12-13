@@ -1,0 +1,29 @@
+[
+  {
+    "request": { "version": "1.0", "callAgentFunction": {
+      "surfaceId": "card", "functionCallId": "call/α.01",
+      "callFunction": { "@call": "remoteLookup", "catalogId": "https://metheus.app/bot-card/v1", "args": { "value": "private" } }
+    } },
+    "response": { "version": "1.0", "agentFunctionResponse": {
+      "functionCallId": "call/α.01", "error": { "code": "UNKNOWN_FUNCTION", "message": "No such agent function." }
+    } }
+  },
+  {
+    "request": { "version": "1.0", "callAgentFunction": {
+      "surfaceId": "card", "functionCallId": "local-only",
+      "callFunction": { "@call": "openUrl", "catalogId": "https://metheus.app/bot-card/v1", "args": { "url": "https://example.org/" } }
+    } },
+    "response": { "version": "1.0", "agentFunctionResponse": {
+      "functionCallId": "local-only", "error": { "code": "INVALID_FUNCTION_CALL", "message": "Invalid agent function call." }
+    } }
+  },
+  {
+    "request": { "version": "1.0", "callAgentFunction": {
+      "surfaceId": "card", "functionCallId": "bad-args",
+      "callFunction": { "@call": "formatNumber", "catalogId": "https://metheus.app/bot-card/v1", "args": { "value": "private" } }
+    } },
+    "response": { "version": "1.0", "agentFunctionResponse": {
+      "functionCallId": "bad-args", "error": { "code": "INVALID_FUNCTION_CALL", "message": "Invalid agent function call." }
+    } }
+  }
+]

@@ -154,6 +154,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
                     status: approvals::Status::Pending,
                     reason: ApprovalReason::Legacy("Approval required.".to_owned()),
                     resolution: None,
+                    display: None,
                     credential_detail: None,
                     outcome_unknown: None,
                 },

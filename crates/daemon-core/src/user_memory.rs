@@ -23,13 +23,12 @@ const RELEVANT_LIMIT: usize = 6;
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
-    /// Stable key: profile.preferred_name, profile.time_zone, preferences.reply_language,
+    /// profile.preferred_name, profile.time_zone, preferences.reply_language,
     /// preferences.units, preferences.format, or facts.<snake_case topic>.
     key: String,
-    /// The exact value the user explicitly stated. Preserve the user's spelling.
+    /// Exact user-stated value.
     value: String,
-    /// A whole, verbatim sentence from the current user message that states the fact or
-    /// standing preference. Include its subject and wording that makes the intent clear.
+    /// Whole verbatim sentence from current user text explicitly stating this fact or default.
     evidence: String,
 }
 
@@ -94,7 +93,8 @@ impl CurrentMemory {
 }
 
 fn select<V: Clone>(entries: &BTreeMap<String, V>, words: &[String]) -> BTreeMap<String, V> {
-    let defaults = [REPLY_LANGUAGE, TIME_ZONE, PREFERRED_NAME];
+    // A reply format applies even when the request never names a presentation.
+    let defaults = [REPLY_LANGUAGE, FORMAT, TIME_ZONE, PREFERRED_NAME];
     let relevant = entries
         .iter()
         .filter(|(key, _)| !defaults.contains(&key.as_str()) && relevant(key, words))
@@ -320,7 +320,6 @@ fn relevant(key: &str, prompt: &[String]) -> bool {
             "weight",
             "weather",
         ],
-        FORMAT => &["formatting", "report", "table"],
         _ => &[],
     };
     words(topic)

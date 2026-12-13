@@ -30,7 +30,7 @@ use metheus_daemon_core::store::Store;
 use metheus_daemon_core::workspace_path;
 
 pub(crate) const NAME: &str = "attach_images";
-const MAX_REPLY_IMAGES: usize = 20;
+pub(super) const MAX_REPLY_IMAGES: usize = 20;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -198,7 +198,7 @@ fn stage_images(
                 .for_call(ready.entity, agent)
                 .is_some_and(ExecutionScope::reports_new_findings)
             {
-                " The images are published only if the reply is published as a finding."
+                " Images publish only with new findings or required input requests."
             } else {
                 ""
             };
@@ -223,6 +223,7 @@ async fn load_images(
     let mut reviewed_revision = None;
     for path in &paths {
         let proposal = Proposal {
+            display: None,
             bot,
             source,
             target: approvals::Target::daemon_host(host),

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use bevy_ecs::system::SystemParam;
-use rig_core::completion::{FinishReason, Message};
+use rig_core::completion::{FinishReason, Message, Section};
 use rig_core::effect::Answered;
 use rig_core::message::StopReason;
 use rig_harness::prelude::*;
@@ -20,6 +20,15 @@ pub(super) const CARD_TOOLS: &[&str] = &[
     super::bot_cards::SHOW_CARD,
     super::bot_cards::CARD_COMPONENTS,
 ];
+
+const REPLY_GUIDANCE: &str = "Honor this turn's format. Prefer the simplest fit. Keep code, diffs, static tables, \
+    standalone images and attachments native. Simple follow-ups in prose. Use tool_search to load ask_question for choices or short answers, \
+    show_card for charts, record actions or coordinated inputs, card_components only for missing schemas or examples. \
+    One submission path per decision, unrelated ones separate. \
+    Block only for necessary input. Offer useful visuals and only feasible, permitted actions (usually 1–3 suggestions, one primary per group). \
+    Use dedicated approvals and credential requests. State missing data, known timestamps, staleness and estimate basis. \
+    Label simulated data and use it only for explicitly requested examples or prototypes. \
+    Use Activity Status and task views for long work. No persistent dashboards.";
 
 type ReplyAgents<'w, 's> = Query<'w, 's, (), Or<(With<BotAgent>, With<ScheduledRun>)>>;
 
@@ -44,6 +53,10 @@ pub(super) fn restrict_card_tools(
                 .request_mut()
                 .tools
                 .retain(|tool| !CARD_TOOLS.contains(&tool.name.as_str()));
+        } else if let Some(prompt) = &mut request.prompt {
+            prompt
+                .sections
+                .push(Section::new("replies", REPLY_GUIDANCE));
         }
     }
 }
@@ -52,6 +65,11 @@ pub(super) fn restrict_card_tools(
 pub(super) struct StagedReply {
     turn: u64,
     parts: ReplyParts,
+    computer_files: Vec<(
+        uuid::Uuid,
+        metheus_daemon_core::bot_computer::BotComputer,
+        super::bot_computer::Access,
+    )>,
 }
 
 impl StagedReply {
@@ -59,6 +77,7 @@ impl StagedReply {
         Self {
             turn,
             parts: ReplyParts::default(),
+            computer_files: Vec::new(),
         }
     }
 
@@ -71,6 +90,37 @@ impl StagedReply {
             *self = Self::new(turn);
         }
         &mut self.parts
+    }
+
+    pub(super) fn attach_computer_file(
+        &mut self,
+        turn: u64,
+        file: metheus_daemon_core::attachments::Stored,
+        computer: metheus_daemon_core::bot_computer::BotComputer,
+        access: super::bot_computer::Access,
+    ) -> bool {
+        let parts = self.for_turn_mut(turn);
+        if parts.attachments.len() >= super::reply_images::MAX_REPLY_IMAGES {
+            return false;
+        }
+        let id = file.metadata.id;
+        parts.attachments.push(file);
+        self.computer_files.push((id, computer, access));
+        true
+    }
+
+    pub(super) fn update(
+        world: &World,
+        agent: Entity,
+        turn: u64,
+        id: uuid::Uuid,
+    ) -> Option<&CardPart> {
+        world
+            .get::<Self>(agent)?
+            .for_turn(turn)?
+            .updates
+            .iter()
+            .find(|card| card.update_id() == Some(id))
     }
 
     pub(super) fn stage_card(
@@ -87,10 +137,24 @@ impl StagedReply {
             .or_insert_with(|| Self::new(turn))
             .into_mut();
         let parts = staged.for_turn_mut(turn);
-        if card.is_interactive() && parts.has_interactive_card() {
-            return Err("Only one interactive card can be added to a reply.");
+        if let Some(id) = card.update_id() {
+            if let Some(previous) = parts
+                .updates
+                .iter_mut()
+                .find(|prior| prior.update_id() == Some(id))
+            {
+                if matches!(previous, CardPart::Withdrawn { .. })
+                    || matches!(card, CardPart::Withdrawn { .. })
+                {
+                    return Err("Withdrawal conflicts with another staged change to this card.");
+                }
+                *previous = card;
+            } else {
+                parts.updates.push(card);
+            }
+        } else {
+            parts.cards.push(card);
         }
-        parts.cards.push(card);
         Ok(())
     }
 
@@ -98,7 +162,13 @@ impl StagedReply {
         if turn < self.turn {
             return ReplyParts::default();
         }
-        std::mem::take(self.for_turn_mut(turn))
+        let mut parts = std::mem::take(self.for_turn_mut(turn));
+        for (id, computer, access) in self.computer_files.drain(..) {
+            if computer.automation_revision(access.bot) != Some(access.control) {
+                parts.attachments.retain(|file| file.metadata.id != id);
+            }
+        }
+        parts
     }
 }
 
@@ -133,10 +203,11 @@ pub(super) fn accept_empty_completion(
                 .any(|content| content.as_text().is_some());
         let accepts_empty_choice = reply.is_some_and(ReplyTurn::has_interim_reply)
             || parts.is_some_and(|parts| {
-                parts.cards.iter().any(|card| {
-                    matches!(card, CardPart::BotCard { .. })
-                        || matches!(response.finish_reason(), Some(FinishReason::Stop))
-                })
+                !parts.updates.is_empty()
+                    || parts.cards.iter().any(|card| {
+                        matches!(card, CardPart::BotCard { .. })
+                            || matches!(response.finish_reason(), Some(FinishReason::Stop))
+                    })
             });
         if image_only || (accepts_empty_choice && response.choice.is_empty()) {
             Arc::make_mut(response)
@@ -200,6 +271,8 @@ mod tests {
                 id: Uuid::nil(),
                 summary: "Build summary".into(),
                 catalog_version: 1,
+                revision: 1,
+                responses: Vec::new(),
                 messages: Box::new(BotCardMessages::new(
                     Uuid::nil(),
                     "1.0",

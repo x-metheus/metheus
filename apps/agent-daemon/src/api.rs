@@ -1,4 +1,7 @@
 mod approvals;
+mod card_errors;
+mod card_functions;
+mod computer;
 mod credential_requests;
 mod desktop;
 mod diagnostics;
@@ -50,6 +53,7 @@ use crate::store::{
     Message, MessageInput, Store,
 };
 use crate::updates::Updates;
+use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, QueuedOpen, ScreenState};
 
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
@@ -58,6 +62,10 @@ use request::{RequestJson, RequestPath, RequestQuery};
 pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
+        .register::<BotCapabilities>()
+        .register::<computer::BotScreenPreview>()
+        .register::<metheus_daemon_core::bot_computer::ScreenControl>()
+        .register::<metheus_daemon_core::bot_computer::Action>()
         .register::<crate::store::web_search::Status>()
         .register::<providers::Models>()
         .register::<update::InstallVersion>()
@@ -70,6 +78,7 @@ struct Daemon {
     conversations: ConversationWriter,
     recall: Recall,
     desktops: TargetDevices,
+    computer: BotComputer,
     pairing: Pairing,
     webhook_signer: webhooks::Signer,
 }
@@ -81,6 +90,7 @@ pub(crate) struct DiagnosticsSource {
 }
 
 pub(crate) struct StatusSources {
+    pub(crate) computer: BotComputer,
     pub(crate) diagnostics: DiagnosticsSource,
     pub(crate) updates: Updates,
 }
@@ -102,9 +112,12 @@ pub(crate) fn router(
             "/bots/{bot}",
             get(read_bot).patch(update_bot).delete(delete_bot),
         )
+        .route("/bots/{bot}/capabilities", get(bot_capabilities))
         .route("/bots/{bot}/timeline", get(read_timeline))
         .route("/bots/{bot}/messages", post(send_message))
         .route("/bots/{bot}/card-responses", post(respond_to_card))
+        .route("/bots/{bot}/card-functions", post(card_functions::reject))
+        .route("/bots/{bot}/card-errors", post(card_errors::report))
         .route("/bots/{bot}/work/{message}/retry", post(retry_work))
         .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
         .route("/bots/{bot}/events", get(events::read))
@@ -129,6 +142,7 @@ pub(crate) fn router(
         .merge(pairing.protect(vault::recovery_routes(), Access::Operator))
         .merge(pairing.protect(credential_requests::routes(), Access::Device))
         .merge(pairing.protect(desktop::routes(), Access::Device))
+        .merge(pairing.protect(computer::routes(), Access::Device))
         .merge(pairing.protect(diagnostics::routes(status.diagnostics), Access::Device))
         .merge(mcp::browser_routes())
         .merge(webhooks::ingress_routes())
@@ -138,6 +152,7 @@ pub(crate) fn router(
         conversations,
         recall,
         desktops,
+        computer: status.computer,
         pairing,
         webhook_signer: webhooks::Signer::new(settings_token),
     };
@@ -242,6 +257,37 @@ async fn update_bot(
         .map_err(store_error)?
         .map(Json)
         .ok_or(BOT_NOT_FOUND)
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+struct BotCapabilities {
+    bot_computer: BotComputerStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen: Option<ScreenState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<QueuedOpen>,
+}
+
+async fn bot_capabilities(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+    device: Option<Extension<PairedDevice>>,
+) -> Result<Json<BotCapabilities>, ApiError> {
+    if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
+        return Err(BOT_NOT_FOUND);
+    }
+    let device = device.map(|Extension(PairedDevice(id))| id);
+    let (bot_computer, screen, queue) = match daemon.computer.screen_for_device(bot, device).await {
+        Ok((screen, queue)) => (BotComputerStatus::Available, screen, queue),
+        Err(status) => (status, None, None),
+    };
+    Ok(Json(BotCapabilities {
+        bot_computer,
+        screen,
+        queue,
+    }))
 }
 
 async fn read_bot(
@@ -537,6 +583,11 @@ impl From<WriterError> for ApiError {
 impl From<CardRejection> for ApiError {
     fn from(rejection: CardRejection) -> Self {
         match rejection {
+            CardRejection::RequestConflict => Self::coded(
+                StatusCode::CONFLICT,
+                DaemonProblem::RequestInvalid,
+                "This request ID already belongs to a different answer.",
+            ),
             CardRejection::NotFound => Self::coded(
                 StatusCode::NOT_FOUND,
                 DaemonProblem::CardNotFound,

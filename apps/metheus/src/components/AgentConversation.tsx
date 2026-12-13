@@ -14,19 +14,20 @@ import { Message, MessageContent } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
-import { workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
+import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
 import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
-import type { Locale } from "../lib/i18n/locale.ts";
+import { approvalOperation, approvalTargetLabel } from "../lib/approvalDisplay.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
-import { BotCard } from "./BotCard.tsx";
-import { BotQuestionCard } from "./BotQuestionCard.tsx";
+import { ActionAnswer, BotCard } from "./BotCard.tsx";
+import { AnsweredQuestions, BotQuestionCard } from "./BotQuestionCard.tsx";
+import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
@@ -65,7 +66,6 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const { pending, waitingForUser, targetAnchor, turnError } = session;
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
-    if (part.kind === "response-work") return part.work.messageId === retryMessage;
     if (part.kind !== "message" || part.message.id !== retryMessage) return false;
     const work = session.work.get(retryMessage);
     return work !== undefined && getWorkNoticeProblem(work) !== undefined;
@@ -81,17 +81,18 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
         </MessageScrollerItem>;
       }
+      case "computer_help": {
+        const id = `computer-help-${part.help.id}`;
+        return <MessageScrollerItem key={id} messageId={id}>
+          <ComputerHelpPrompt key={`${bot.id}:${scope.expectedOrigin}:${scope.connectionGeneration}`} botId={bot.id}
+            scope={scope} help={part.help} disabled={connection !== "connected"} />
+        </MessageScrollerItem>;
+      }
       case "credential_request": {
         const { request } = part;
         const id = `credential-request-${request.id}`;
         return <MessageScrollerItem key={id} messageId={id} id={id} tabIndex={-1}>
           <CredentialRequestCard request={request} scope={scope} disabled={connection !== "connected"} />
-        </MessageScrollerItem>;
-      }
-      case "response-work": {
-        const { work } = part;
-        return <MessageScrollerItem key={work.messageId} messageId={String(work.messageId)}>
-          <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(work.messageId)} />
         </MessageScrollerItem>;
       }
       case "message": {
@@ -101,18 +102,15 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           <ConversationMessage message={message} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
-            {part.cards?.map(({ card, messageId, outcome }) => {
-              const feedback = session.cardResponseFeedback;
-              const target = feedback?.input.card;
-              const controls = {
-                disabled: session.composerDisabled || Boolean(session.cardSubmission?.submitting),
-                attempt: session.cardSubmission?.request,
-                feedback: target?.messageId === messageId && target.cardId === card.id ? feedback : undefined,
-                reload: session.reloadConversation,
-                respond: session.respondToCard,
-              };
-              if (card.kind === "bot_card") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} {...controls} />;
-              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }} {...controls} />;
+            {part.cards?.map(({ card, messageId, outcome, decisions }) => {
+              const controls = { reload: session.reloadConversation, respond: session.respondToCard };
+              if (card.kind !== "question") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} scope={scope} botId={bot.id}
+                decisions={decisions} disabled={session.composerDisabled}
+                reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
+              const submission = session.cardSubmissions.get(card.id);
+              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }}
+                disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
+                feedback={session.cardResponseFeedback.get(card.id)} {...controls} />;
             })}
             {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
           </ConversationMessage>
@@ -263,13 +261,17 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   const { locale } = useDisplayLanguage();
   const { role, text } = message;
   const fromUser = role === "user";
+  const response = "cardResponse" in message ? message.cardResponse : undefined;
   const align = fromUser ? "end" : "start";
   const attachments = attachmentContext && "id" in message && message.attachments?.length
     ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={translate(locale, fromUser ? "conversation.userMessage" : "conversation.botMessage")}>
     <MessageContent>
-      {!fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+      {response ? ("actionName" in response.botAuthored
+        ? <ActionAnswer answer={response} />
+        : <AnsweredQuestions response={response} />)
+        : !fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
@@ -290,14 +292,6 @@ const approvalLabel = {
   stale: "conversation.approval.expired",
 } as const;
 
-function approvalTargetLabel(locale: Locale, target: BotApproval["target"]) {
-  if (typeof target !== "string") {
-    return translate(locale, "conversation.approval.daemonHost", { id: target.id });
-  }
-  const legacyId = /^Agent Daemon host \(([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\)$/i.exec(target)?.[1];
-  return legacyId ? translate(locale, "conversation.approval.daemonHost", { id: legacyId }) : target;
-}
-
 export function ConversationApproval({ approval, disabled, respond }: {
   approval: BotApproval;
   disabled: boolean;
@@ -306,11 +300,11 @@ export function ConversationApproval({ approval, disabled, respond }: {
   const { locale } = useDisplayLanguage();
   if (approval.status === "pending") return <ApprovalPrompt approval={approval} disabled={disabled} respond={respond} />;
 
-  const target = approvalTargetLabel(locale, approval.target);
+  const target = approvalTargetLabel(locale, approval);
   const summary = translate(locale, "conversation.approval.summary", {
     tool: approval.tool,
     target,
-    operation: approval.credentialDetail?.method ?? approval.operation,
+    operation: approval.credentialDetail?.method ?? approvalOperation(locale, approval),
   });
   return <Collapsible className="min-w-0">
     <CollapsibleTrigger render={<Button variant="ghost" className="h-auto w-full min-w-0 justify-start py-1 text-start" />}>
@@ -338,7 +332,7 @@ function ApprovalDetails({ approval }: { approval: BotApproval }) {
   const detail = approval.credentialDetail;
   return <>
     <ItemDescription className="line-clamp-none wrap-break-word whitespace-pre-wrap">
-      {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approval.operation}
+      {detail?.method && detail.targetHost ? `${detail.method} ${detail.targetHost}` : approvalOperation(locale, approval)}
       {detail && <>
         {"\n"}{detail.plaintextCommandAccess && detail.credentialLabels.length === detail.fieldNames.length
           ? detail.fieldNames.map((field, index) => `METHEUS_CREDENTIAL_FILE_${index + 1}: ${JSON.stringify(detail.credentialLabels[index])} / ${JSON.stringify(field)}`).join("\n")
@@ -371,7 +365,7 @@ export function ApprovalPrompt({ approval, disabled, respond }: {
     <ItemContent className="min-w-0 basis-52">
       <ItemTitle>{translate(locale, "conversation.activity.botRequestsTool", { bot: approval.botName, tool: approval.tool })}</ItemTitle>
       <div className="text-muted-foreground">
-        <ItemDescription className="line-clamp-none wrap-break-word">{approvalTargetLabel(locale, approval.target)}</ItemDescription>
+        <ItemDescription className="line-clamp-none wrap-break-word">{approvalTargetLabel(locale, approval)}</ItemDescription>
         <ApprovalDetails approval={approval} />
       </div>
       {"outcomeUnknown" in approval && approval.outcomeUnknown === true && <Alert variant="destructive">

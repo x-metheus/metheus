@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc as sync};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use metheus_protocol::conversation::AttachmentWarning;
@@ -781,10 +782,44 @@ pub async fn run(
     let mut proposals = JoinSet::new();
     let shutdown = store.shutdown();
     let mut stopping = false;
+    const INITIAL_RETRY: Duration = Duration::from_millis(100);
+    let mut retry_at = None;
+    let mut backoff = INITIAL_RETRY;
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
         let command = tokio::select! {
             command = commands.recv() => command,
+            _ = async {
+                let released = store.scheduled_pauses.released.notified();
+                if let Some(deadline) = retry_at {
+                    let _ = tokio::time::timeout_at(deadline, released).await;
+                } else {
+                    released.await;
+                }
+            }, if !stopping => {
+                // Re-read the live revisions on retry. A new Takeover may have
+                // withdrawn the release while the writer handled other work.
+                retry_at = None;
+                for (bot, revision) in store.scheduled_pauses.ready() {
+                    let runs = match store.resume_scheduled(bot, revision).await {
+                        Ok(runs) => runs,
+                        Err(error) => {
+                            log_storage_error(error);
+                            retry_at = Some(tokio::time::Instant::now() + backoff);
+                            continue;
+                        }
+                    };
+                    for run in runs {
+                        if ctx.dispatch_scheduled(run).is_err() { return; }
+                    }
+                }
+                backoff = if retry_at.is_some() {
+                    (backoff * 2).min(Duration::from_secs(5))
+                } else {
+                    INITIAL_RETRY
+                };
+                continue;
+            },
             _ = shutdown.wait_for_work_cancellation(), if !stopping => {
                 stopping = true;
                 proposals.abort_all();
@@ -907,18 +942,11 @@ pub async fn run(
                     Ok(answer) => {
                         let committed_duties = duties.as_ref().map(|update| update.duties.clone());
                         let authored_turn = !work.started.is_empty();
-                        let saved = match answer {
-                            Some(answer) => ctx
-                                .store
-                                .commit_reply(bot, turn_id, answer, duties, work)
-                                .await
-                                .map(|(record, id)| (record, Some(id))),
-                            None => ctx
-                                .store
-                                .settle_reply_without_message(bot, turn_id, duties, work)
-                                .await
-                                .map(|record| (record, None)),
-                        };
+                        let history_changed = answer.is_some();
+                        let saved = ctx
+                            .store
+                            .commit_turn(bot, turn_id, answer, duties, work)
+                            .await;
                         match saved {
                             Ok((record, message_id)) => {
                                 let source = reply.zip(message_id);
@@ -929,7 +957,7 @@ pub async fn run(
                                         duties: committed_duties,
                                     };
                                 }
-                                if message_id.is_some() {
+                                if history_changed {
                                     ctx.recall.history_changed();
                                 }
                                 if authored_turn && !stopping && !shutdown.requested() {

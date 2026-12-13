@@ -949,6 +949,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
                 approvals::authorize_repeat(
                     &store,
                     Proposal {
+                        display: None,
                         bot,
                         source: None,
                         target: "Agent Daemon".into(),

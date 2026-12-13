@@ -135,6 +135,7 @@ impl CredentialApproval {
             ),
         };
         let event = Event {
+            display: None,
             id: Uuid::new_v4(),
             bot,
             bot_name: store.approval_bot_name(bot).await?,

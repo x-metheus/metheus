@@ -17,6 +17,7 @@ use super::AbortOnDrop;
 use super::Writer;
 use super::conversation::{BotAgent, ModelUserInput, UserMessageOrigin};
 use super::credential_scopes::CredentialScopeOwner;
+use super::desktop_tools::RoutingInput;
 use super::execution_permissions::RunScope;
 use super::host_tools::WorkspaceRoot;
 use super::mcp::Connections;
@@ -42,18 +43,12 @@ pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
 pub(crate) const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
 const MAX_TRANSIENT_RETRIES: u8 = 2;
-pub(super) const FINDINGS_PROMPT: &[&str] = &[
-    r#"Return a JSON object as your final answer.
-Use this shape: {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]}
-Return {"findings":[]} when there are no findings to report.
-Give each finding a stable key based on its source, such as a repository and release tag or a feed and entry ID.
-Reuse that key every time you observe the same finding, even when its description changes.
-Include the observed version when each version is a distinct finding. Follow any identity rules in the task instructions.
-Keep wording and check timestamps out of the key. The Daemon filters previously reported keys before publishing.
-Use ask_question if you need user input."#,
-    "A reply with a Bot Question or Bot Card publishes even without new findings. Its text may be empty or contain JSON findings.\n\
-     Images from attach_images publish with new findings, a Bot Question, or a Bot Card.",
-];
+const FINDINGS_PROMPT: &str = r#"Return a JSON object as your final answer.
+Use {"findings":[{"key":"source:record-id","text":"User-facing finding in Markdown."}]} or {"findings":[]} for no findings.
+When a staged Bot Card shows the finding in full, omit text and keep its key.
+Follow the task's identity rules. Reuse the same source key across retries, wording and styling changes. Include a version only for distinct findings. Never key by check time or surface ID.
+The Daemon filters reported keys. Unchanged statistics, displays, images and optional actions alone stay quiet.
+Only missing input needed to continue can interrupt without a new finding. Mark optional questions and actions blocking=false. Keep approvals and credentials in their dedicated tools."#;
 
 #[derive(Component)]
 pub(super) struct Alarm {
@@ -68,6 +63,9 @@ struct ScheduledSpawn(ScheduledRun);
 #[derive(Clone, Component)]
 pub(super) struct ActionAttempt {
     request: SpawnSubagent,
+    routing: RoutingInput,
+    // Retain the original grant across replacement Agents and delegated work.
+    pub(super) control: Option<Uuid>,
     prechecked: bool,
     transient_retries: u8,
     retried_findings: bool,
@@ -228,6 +226,8 @@ pub(super) fn install(app: &mut App) {
         manage,
     )
     .add_systems(AgentPass, gate_action.in_set(GateSystems::After))
+    .add_observer(bind_run_route::<ModelRequest>)
+    .add_observer(bind_run_route::<ToolRequest>)
     .add_observer(connect_spawned_run)
     .add_observer(on_spawn_settled)
     .add_observer(on_report);
@@ -549,13 +549,49 @@ pub(super) fn spawn(
     let run = ScheduledRun::new(id, &task);
     let scope = action_scope(&task, id, finding.as_ref());
     let prechecked = finding.is_some();
+    let control = world
+        .get_resource::<super::bot_computer::Computer>()
+        .and_then(|computer| {
+            computer
+                .0
+                .automation_revision(world.get::<BotAgent>(root)?.0)
+        });
     let attempt = ActionAttempt {
+        routing: RoutingInput::new(&task.saved_instructions),
+        control,
         request: SpawnSubagent::task(task.name, brief(task.instructions, finding)),
         prechecked,
         transient_retries: 0,
         retried_findings: false,
     };
     world.spawn(attempt.spawn_bundle(root, run, scope, model, None, completed_effects));
+}
+
+// Only the saved instructions select destinations. A webhook payload, model
+// retry or delegated brief must not redirect a Run or become authored input.
+fn bind_run_route<T: Component>(
+    added: On<Add<T>>,
+    calls: Query<&ForAgent>,
+    attempts: Query<&ActionAttempt>,
+    parents: Query<&SpawnedBy>,
+    computer: Option<Res<super::bot_computer::Computer>>,
+    mut commands: Commands,
+) {
+    let Ok(&ForAgent(mut agent)) = calls.get(added.entity) else {
+        return;
+    };
+    if computer.is_none() {
+        return;
+    }
+    while let Ok(parent) = parents.get(agent) {
+        if let Ok(attempt) = attempts.get(agent) {
+            commands
+                .entity(added.entity)
+                .insert(attempt.routing.clone());
+            return;
+        }
+        agent = parent.parent();
+    }
 }
 
 fn gate_action(
@@ -640,7 +676,7 @@ fn connect_spawned_run(
                 PromptSection::new(
                     PromptSection::ORDER_ROLE + 2,
                     "scheduled_findings",
-                    FINDINGS_PROMPT.join("\n"),
+                    FINDINGS_PROMPT,
                 ),
                 SectionOf(agent),
             ));

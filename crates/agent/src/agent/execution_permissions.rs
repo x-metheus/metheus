@@ -20,12 +20,14 @@ pub(super) struct RunScope(pub(super) ExecutionScope);
 fn allows_tool(mode: PermissionMode, name: &str) -> bool {
     mode == PermissionMode::Normal
         || CARD_TOOLS.contains(&name)
+        || super::bot_computer::browser::is_read(name)
         || matches!(
             name,
             TASK | MESSAGE
                 | WAIT
                 | super::tool_discovery::SEARCH
                 | metheus_daemon_core::host_tools::READ
+                | super::bot_computer::work::READ
                 | super::reply_images::NAME
                 | super::web_fetch::NAME
                 | super::http_request::LIST
@@ -273,6 +275,7 @@ mod tests {
             autonomous: true,
             reporting_mode: ReportingMode::NewFindings,
             precheck_failure: false,
+            after_handback: false,
         };
         let root = world.spawn(AgentId("chat-root".into())).id();
         let action = world.spawn((AgentId("action".into()), child_of(root))).id();

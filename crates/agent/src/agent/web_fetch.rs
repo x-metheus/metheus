@@ -147,6 +147,7 @@ impl Call {
         reviewed: &Mutex<HashMap<Url, approvals::Authorization>>,
     ) -> Result<(), Failure> {
         let proposal = Proposal {
+            display: None,
             bot: self.bot,
             source: self.source,
             target: "Public Web".into(),

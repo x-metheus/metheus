@@ -29,7 +29,20 @@ pub(crate) struct StreamRequest {
 }
 
 impl StreamRequest {
-    fn validate(&self) -> Result<(), ShellError> {
+    fn validate(&self) -> Result<usize, ShellError> {
+        if let Some(bot) = self.path.strip_prefix("/bots/").and_then(|path| {
+            path.strip_suffix("/computer/watch")
+                .or_else(|| path.strip_suffix("/computer/controller"))
+        }) {
+            if !valid_segment(bot) {
+                return Err(request_denied("path"));
+            }
+            if self.last_event_id.is_some() {
+                return Err(request_denied("lastEventId"));
+            }
+            // A 1 MiB JPEG in base64 plus the JSON and SSE envelope.
+            return Ok(1_400_000);
+        }
         if self.path != "/conversations/events" {
             let bot = self
                 .path
@@ -47,11 +60,11 @@ impl StreamRequest {
                 return Err(request_denied("lastEventId"));
             }
         }
-        Ok(())
+        Ok(MAX_FRAME_BYTES)
     }
 }
 
-/// One delivery on a Conversation or Conversation Sync stream.
+/// One scoped delivery on a paired daemon stream.
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StreamFrame {
@@ -71,7 +84,7 @@ enum StreamPayload {
     },
 }
 
-/// Stream Conversation or Conversation Sync events for a registered request.
+/// Stream paired events for a registered request.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn stream_daemon_events<R: Runtime>(
@@ -86,7 +99,7 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
     proxy
         .run(&handle.scope, Some(handle.cancellation_id), async {
             let connection = proxy.paired_connection(&handle.scope)?;
-            request.validate()?;
+            let max_bytes = request.validate()?;
             let outgoing =
                 match paired_request(&webview, &proxy, connection, Method::GET, &request.path)
                     .await?
@@ -105,7 +118,7 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
             let mut response = outgoing.send().await.map_err(daemon_request_error)?;
             let status = response.status();
             let outcome = if status.is_success() {
-                forward_events(&proxy, &handle, &frames, &mut response).await?;
+                forward_events(&proxy, &handle, &frames, &mut response, max_bytes).await?;
                 JsonOutcome::Empty
             } else if let Some(outcome) = immediate_outcome(status, false)? {
                 outcome
@@ -156,6 +169,7 @@ async fn forward_events(
     handle: &CancellationHandle,
     frames: &Channel<StreamFrame>,
     response: &mut Response,
+    max_bytes: usize,
 ) -> Result<(), ShellError> {
     let event_stream = response
         .headers()
@@ -170,7 +184,7 @@ async fn forward_events(
     }
     let mut sequence: u32 = 0;
     deliver(proxy, handle, frames, sequence, StreamPayload::Connected).await?;
-    let mut decoder = SseDecoder::new(MAX_FRAME_BYTES);
+    let mut decoder = SseDecoder::new(max_bytes);
     while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
         for &byte in &chunk {
             if let Some(SseFrame::Event { id, event, data }) = decoder.push(byte)? {

@@ -25,10 +25,25 @@ use tokio_stream::wrappers::ReceiverStream;
 
 #[path = "conversation/activity_status.rs"]
 mod activity_status;
+#[path = "conversation/bot_card_lookup.rs"]
+mod bot_card_lookup;
+#[path = "conversation/bot_card_repair.rs"]
+mod bot_card_repair;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
+#[path = "conversation/bot_computer.rs"]
+mod bot_computer;
 #[path = "conversation/bot_questions.rs"]
 mod bot_questions;
+#[path = "conversation/card_functions.rs"]
+mod card_functions;
+#[path = "conversation/card_recall.rs"]
+mod card_recall;
+#[path = "conversation/card_withdrawal.rs"]
+mod card_withdrawal;
+#[cfg(unix)]
+#[path = "conversation/computer_control.rs"]
+mod computer_control;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]
@@ -113,6 +128,8 @@ impl Daemon {
             .env("HOME", profile)
             .env("USERPROFILE", profile)
             .env("CREDENTIALS_DIRECTORY", profile)
+            .env_remove("METHEUS_BOT_COMPUTER")
+            .env_remove("METHEUS_BOT_COMPUTER_SOCKET")
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
             .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
@@ -150,8 +167,18 @@ impl Daemon {
             logs
         });
         let stdout = child.0.stdout.take().expect("daemon stdout is piped");
+        // Even serial launches of the debug binary can take more than 15s on
+        // hosted Windows runners. Bound only the wait for LISTENING separately.
+        let startup_deadline = if cfg!(windows)
+            && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        {
+            Duration::from_secs(45)
+        } else {
+            DEADLINE
+        };
+        let started = std::time::Instant::now();
         let (received, line, mut stdout) = timeout(
-            DEADLINE,
+            startup_deadline,
             tokio::task::spawn_blocking(move || {
                 let mut reader = BufReader::new(stdout);
                 let mut line = String::new();
@@ -163,6 +190,9 @@ impl Daemon {
         .expect("daemon startup timed out")
         .expect("daemon startup reader task")
         .expect("read daemon startup line");
+        if started.elapsed() >= DEADLINE {
+            eprintln!("Slow test daemon startup took {:?}", started.elapsed());
+        }
         if received == 0 {
             let logs = stderr.await.expect("collect daemon stderr");
             assert_secret_free(&logs);
@@ -1741,6 +1771,7 @@ fn assert_secret_free(bytes: &[u8]) {
         REJECTED_API_KEY,
         ROLLBACK_KEY,
         INFERENCE_ERROR_BODY,
+        "deskcheck-secret-", // Synthetic CLI credentials from deploy/agent-daemon/test_cli.py.
     ]
     .into_iter()
     .chain(vault_settings::SECRETS.iter().copied())

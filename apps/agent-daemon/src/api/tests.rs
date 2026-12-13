@@ -58,6 +58,7 @@ impl Fixture {
             recall.clone(),
             desktops.clone(),
             StatusSources {
+                computer: Default::default(),
                 diagnostics: DiagnosticsSource {
                     started_at: Instant::now() - Duration::from_secs(90),
                     diagnostics: diagnostics.clone(),
@@ -197,7 +198,7 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
     for rejected in [
         paired(),
         paired().header(PROTOCOL_VERSION_HEADER, "invalid"),
-        paired().header(PROTOCOL_VERSION_HEADER, 8),
+        paired().header(PROTOCOL_VERSION_HEADER, 9),
         paired()
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
@@ -284,7 +285,7 @@ async fn diagnostics_returns_only_the_documented_fields() {
         body,
         json!({
             "buildVersion": expected_build_version,
-            "protocolVersion": 9,
+            "protocolVersion": PROTOCOL_VERSION,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "lastPanic": {"timestamp": "2026-01-01T00:00:00Z", "version": "1.2.3", "location": "redacted"},

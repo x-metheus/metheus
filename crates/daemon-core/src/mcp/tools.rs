@@ -209,6 +209,7 @@ impl Registry {
                     description.chars().take(2_000).collect()
                 });
                 let proposal = Proposal {
+                    display: None,
                     bot: call.bot,
                     source: call.source,
                     target: target.into(),
@@ -244,6 +245,7 @@ impl Registry {
                     status: approvals::Status::Pending,
                     reason: reason.into(),
                     resolution: None,
+                    display: None,
                     credential_detail: None,
                     outcome_unknown: outcome_unknown.then_some(approvals::OutcomeUnknown),
                 };
@@ -534,6 +536,10 @@ impl Failure {
             DispatchError::OutcomeUnknown => Self::new(
                 "The MCP operation may already have taken effect.",
                 Problem::ToolMcpOutcomeUnknown,
+            ),
+            DispatchError::CardTargetUnavailable => Self::new(
+                "The selected Bot Card target or operation changed. Review the current record before proceeding.",
+                Problem::CardActionUnavailable,
             ),
             DispatchError::Stale => CHANGED,
             DispatchError::InvalidArguments | DispatchError::Storage(_) => INTERNAL,

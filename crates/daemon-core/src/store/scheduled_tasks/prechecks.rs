@@ -62,6 +62,8 @@ pub(crate) struct Completion {
 pub(super) fn recover_detached(
     tx: &Transaction<'_>,
     model: Option<ModelAdmissionSnapshot>,
+    eligible: impl Fn(Uuid) -> bool,
+    after_handback: bool,
 ) -> Result<Vec<Run>> {
     let interrupted = tx
         .prepare(
@@ -75,14 +77,19 @@ pub(super) fn recover_detached(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut reruns = Vec::new();
     for (bot, mut input, run) in interrupted {
+        if !eligible(bot) {
+            continue;
+        }
         if let Some(failure) = input.failure.as_mut().filter(|failure| !failure.rerun) {
             // A confirmed Precheck retry can fail after its one-time plan was removed.
             failure.rerun = true;
             clear(tx, run)?;
             let mut task = input.check.task.clone();
+            task.after_handback |= after_handback;
             task.instructions = Attempt {
                 trigger: None,
                 rerun: true,
+                recheck: None,
             }
             .brief(task.instructions, true);
             let id = Uuid::new_v4();
@@ -380,7 +387,15 @@ fn complete(
     }
     clear(&tx, run)?;
     let release = plan
-        .map(|plan| release_plan(&tx, plan, db.settings.admission_snapshot(), shutdown))
+        .map(|plan| {
+            release_plan(
+                &tx,
+                plan,
+                db.settings.admission_snapshot(),
+                shutdown,
+                &db.scheduled_pauses,
+            )
+        })
         .transpose()?
         .unwrap_or_default();
     changed(&tx, bot)?;

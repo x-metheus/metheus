@@ -26,11 +26,12 @@ import {
   type WireTimelineItem,
   type WireTimelinePage,
 } from "./agentDaemon.ts";
-import { isInteractiveCard } from "./botCardGraph.ts";
+import { cardSelector, forgetCardSubmission, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
+import type { ComputerHelp } from "./generated/daemonApi.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeDaemonProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
@@ -41,6 +42,7 @@ export interface ConversationCard<T extends ReplyCard = ReplyCard> {
   card: T;
   messageId: number;
   outcome: T extends BotQuestion ? CardOutcome : CardOutcome | undefined;
+  decisions?: ReadonlyMap<string, Decision> | undefined;
 }
 
 export type ConversationQuestion = ConversationCard<BotQuestion>;
@@ -50,20 +52,22 @@ export interface CardResponseFeedback {
   problem: DisplayProblem;
 }
 
+type OnAccepted = (() => void) & { editIds?: string[] };
+
 export interface CardControls {
   disabled: boolean;
   attempt: CardResponseInput | undefined;
   feedback?: CardResponseFeedback | undefined;
   reload?: () => void;
-  respond: (input: CardResponseInput) => Promise<void>;
+  respond: (input: CardResponseInput, onAccepted?: OnAccepted) => Promise<void>;
 }
 
 const timelinePageSize = 30;
 
 type ConversationTimelinePart =
   | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
-  | { kind: "response-work"; work: AgentWork }
   | { kind: "approval"; approval: BotApproval }
+  | { kind: "computer_help"; help: ComputerHelp }
   | { kind: "credential_request"; request: CredentialRequest };
 
 type ItemPlacement = { position: bigint; outsidePage?: true };
@@ -83,6 +87,7 @@ export interface ConversationFeed {
   cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
   approvals: Map<string, BotApproval>;
+  computerHelp: Map<string, ComputerHelp>;
   credentialRequests: Map<string, CredentialRequest>;
   provisional: Map<string, ProvisionalReply>;
   closedSegments: Map<string, number>;
@@ -94,8 +99,9 @@ export interface ConversationFeed {
   attachments: DraftAttachment[];
   failure: "" | DisplayProblem;
   submitting: boolean;
-  cardSubmission?: { request: CardResponseRequest; submitting: boolean };
-  cardResponseFeedback?: CardResponseFeedback;
+  drafts?: { scope: ConnectionScope; botId: string } | undefined;
+  cardSubmissions: Map<string, { request: CardResponseRequest; submitting: boolean; onAccepted?: OnAccepted | undefined }>;
+  cardResponseFeedback: Map<string, CardResponseFeedback>;
   version: number;
   listeners: Set<() => void>;
 }
@@ -121,14 +127,18 @@ export interface ConversationTransport {
   respondToCard?: (botId: string, request: CardResponseRequest) => Promise<AgentMessage>;
 }
 
-export function createConversationFeed(): ConversationFeed {
+export function createConversationFeed(drafts?: ConversationFeed["drafts"]): ConversationFeed {
   return {
+    drafts,
     cursor: "0",
     messages: new Map(),
     placements: new Map(),
     cardOutcomes: new Map(),
+    cardSubmissions: new Map(),
+    cardResponseFeedback: new Map(),
     work: new Map(),
     approvals: new Map(),
+    computerHelp: new Map(),
     credentialRequests: new Map(),
     provisional: new Map(),
     closedSegments: new Map(),
@@ -157,12 +167,6 @@ export function conversationFeed(feeds: Map<string, ConversationFeed>, botId: st
 function notifyConversationFeed(feed: ConversationFeed): void {
   feed.version += 1;
   for (const listener of feed.listeners) listener();
-}
-
-function reconcileCardSubmission(feed: ConversationFeed, message: AgentMessage): void {
-  if (message.role !== "user") return;
-  if (feed.cardSubmission && message.id > feed.cardSubmission.request.card.messageId) delete feed.cardSubmission;
-  if (feed.cardResponseFeedback && message.id > feed.cardResponseFeedback.input.card.messageId) delete feed.cardResponseFeedback;
 }
 
 /** Merge a paired-client update and report whether the request is still pending. */
@@ -299,10 +303,11 @@ function decodeTimelineItem(wire: WireTimelineItem): ConversationItem | undefine
   switch (item.kind) {
     case "message": {
       const { cards } = item.message;
-      const known = cards?.filter(card => card?.kind === "question" || card?.kind === "bot_card");
+      const known = cards?.filter(card => card?.kind === "question" || card?.kind === "bot_card" || card?.kind === "withdrawn");
       return known && known.length !== cards?.length ? { ...item, message: { ...item.message, cards: known } } : item;
     }
     case "approval":
+    case "computer_help":
     case "credential_request":
       return item;
   }
@@ -312,6 +317,7 @@ function timelineItemId(item: ConversationItem): number | string {
   switch (item.kind) {
     case "message": return item.message.id;
     case "approval": return item.approval.id;
+    case "computer_help": return item.help.id;
     case "credential_request": return item.credentialRequest.id;
   }
 }
@@ -325,16 +331,21 @@ function placeTimelineItem(
     case "message": {
       const id = item.message.id;
       feed.messages.set(id, item.message);
+      restoreCardSubmissions(feed, item.message, item.cardStates);
       if (item.work) feed.work.set(id, item.work);
-      // Events and cached pages from protocol 4 carry question states under `questions`.
-      const { questions } = item as typeof item & { questions?: CardState[] };
-      const states = item.cardStates ?? questions;
-      if (states) feed.cardOutcomes.set(id, states);
+      if (!item.cardStates) feed.cardOutcomes.delete(id);
+      else {
+        feed.cardOutcomes.set(id, item.cardStates);
+        reconcileDecisions(feed, item.cardStates);
+      }
       reconcileCardSubmission(feed, item.message);
       break;
     }
     case "approval":
       feed.approvals.set(item.approval.id, item.approval);
+      break;
+    case "computer_help":
+      feed.computerHelp.set(item.help.id, item.help);
       break;
     case "credential_request":
       upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
@@ -362,6 +373,7 @@ export function reconcileConversationSnapshot(
   feed.cardOutcomes.clear();
   feed.work.clear();
   feed.approvals.clear();
+  feed.computerHelp.clear();
   feed.provisional = new Map(snapshot.provisional.map(reply => [replyKey(reply), reply]));
   feed.closedSegments.clear();
   feed.activityStatus = snapshot.activityStatus;
@@ -433,31 +445,22 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
   }
 
   const messages = selectOrderedMessages(feed);
-  const nextUser = messages.filter(message => message.role === "user");
-  let userIndex = 0;
+  const selectCard = cardSelector(feed, messages);
   for (const message of messages) {
     const work = feed.work.get(message.id);
     const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
-    if (message.cardResponse) {
-      if (work && getWorkNoticeProblem(work)) add(message.id, { kind: "response-work", work }, pendingWork);
-      continue;
-    }
-    while (nextUser[userIndex] && nextUser[userIndex]!.id <= message.id) userIndex++;
-    const following = nextUser[userIndex];
-    const saved = feed.cardOutcomes.get(message.id);
-    const cards = message.cards?.map((card): ConversationCard => {
-      const savedOutcome = saved?.find(state => state.cardId === card.id)?.outcome;
-      const response = following?.cardResponse;
-      const answered = response?.card.messageId === message.id && response.card.cardId === card.id ? response : undefined;
-      let outcome = savedOutcome ?? answered ?? (isInteractiveCard(card) ? "pending" : undefined);
-      if (outcome === "pending" && following) outcome = answered ?? "skipped";
-      return { card, messageId: message.id, outcome };
-    });
-    add(message.id, cards?.length ? { kind: "message", message, cards } : { kind: "message", message },
-      pendingWork || Boolean(cards?.some(card => card.outcome === "pending")));
+    const cards = message.cards?.map(card => selectCard(card, message.id));
+    const visibleCards = area === "page" ? cards : cards?.filter(({ card, outcome, decisions }) =>
+      card.kind === "question" ? outcome === "pending" && card.blocking :
+        decisions && [...decisions.values()].some(group => group.blocking && group.available));
+    add(message.id, visibleCards?.length ? { kind: "message", message, cards: visibleCards } : { kind: "message", message },
+      pendingWork || Boolean(visibleCards?.length));
   }
   for (const approval of feed.approvals.values()) {
     add(approval.id, { kind: "approval", approval }, approval.status === "pending");
+  }
+  for (const help of feed.computerHelp.values()) {
+    add(help.id, { kind: "computer_help", help }, help.status === "pending" || help.status === "waiting_for_handback");
   }
   for (const request of feed.credentialRequests.values()) {
     add(request.id, { kind: "credential_request", request }, request.status === "pending");
@@ -472,39 +475,42 @@ export async function submitCardResponse(
   feed: ConversationFeed,
   input: CardResponseInput,
   submit: (request: CardResponseRequest) => Promise<AgentMessage>,
+  onAccepted?: OnAccepted,
 ): Promise<void> {
-  const { card } = input;
-  const previous = feed.cardSubmission;
-  if (previous && (previous.submitting || previous.request.card.cardId !== card.cardId ||
-    previous.request.card.messageId !== card.messageId ||
+  const id = submissionKey(feed, input);
+  if (!id) return;
+  const previous = feed.cardSubmissions.get(id);
+  if (previous && (previous.submitting ||
+    previous.request.card.messageId !== input.card.messageId ||
     JSON.stringify(previous.request.answers ?? previous.request.selection ?? previous.request.action) !==
       JSON.stringify(input.answers ?? input.selection ?? input.action))) return;
-  for (const message of feed.messages.values()) {
-    if (message.role === "user" && message.id > card.messageId) return;
-  }
-
-  const attempt = { request: previous?.request ?? { ...input, requestId: crypto.randomUUID() }, submitting: true };
-  feed.cardSubmission = attempt;
-  delete feed.cardResponseFeedback;
+  const attempt = previous ?? { request: { ...input, requestId: crypto.randomUUID() }, submitting: true, onAccepted };
+  attempt.submitting = true;
+  feed.cardSubmissions.set(id, attempt);
+  if (!previous) rememberCardSubmission(feed, id);
+  feed.cardResponseFeedback.delete(id);
   notifyConversationFeed(feed);
   try {
     const message = await submit(attempt.request);
     if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
+    // A single-use decision can already be closed by the synced message.
+    attempt.onAccepted?.();
+    if (feed.cardSubmissions.get(id) === attempt) forgetCardSubmission(feed, id);
     reconcileCardSubmission(feed, message);
   } catch (error) {
-    if (feed.cardSubmission !== attempt) return;
+    if (feed.cardSubmissions.get(id) !== attempt) return;
     if (isTerminalDaemonError(error)) {
-      delete feed.cardSubmission;
+      forgetCardSubmission(feed, id);
     } else if (error instanceof DaemonError && (error.code === "provider_unconfigured" ||
       error.code === "shell_daemon_certificate_untrusted" || error.code === "desktop_connection_changed" ||
       (error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408))) {
-      delete feed.cardSubmission;
-      feed.cardResponseFeedback = { input, problem: error.problem };
+      forgetCardSubmission(feed, id);
+      feed.cardResponseFeedback.set(id, { input, problem: error.problem });
     } else {
       attempt.submitting = false;
       const problem = error instanceof DaemonError && error.code !== "shell_daemon_unreachable"
         && error.code !== "shell_daemon_response_invalid" ? error.problem : { code: "desktop_card_response_unconfirmed" } as const;
-      feed.cardResponseFeedback = { input, problem };
+      feed.cardResponseFeedback.set(id, { input, problem });
     }
   } finally {
     notifyConversationFeed(feed);
@@ -569,6 +575,7 @@ export function useConversationSession(
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    if (scope) feed.drafts = { scope, botId };
 
     void followWithReconnect(async () => {
     await activeTransport.verifyConnection?.(signal);
@@ -617,10 +624,9 @@ export function useConversationSession(
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
-  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount]);
+  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount, scope]);
 
   const reloadConversation = useCallback(() => {
-    delete feed.cardResponseFeedback;
     setConnection("connecting");
     setReloadCount(count => count + 1);
   }, [feed]);
@@ -710,10 +716,10 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
-  const respondToCard = useCallback(async (input: CardResponseInput) => {
+  const respondToCard = useCallback(async (input: CardResponseInput, onAccepted?: OnAccepted) => {
     const submit = activeTransport.respondToCard;
     if (connection !== "connected" || feed.submitting || !submit) return;
-    await submitCardResponse(feed, input, request => submit(botId, request));
+    await submitCardResponse(feed, input, request => submit(botId, request), onAccepted);
   }, [activeTransport, botId, connection, feed]);
 
   return {
@@ -727,12 +733,13 @@ export function useConversationSession(
     activityStatus: feed.activityStatus,
     pending,
     waitingForUser: feed.nativeDesktopConsentPending ||
+      [...feed.computerHelp.values()].some(help => help.status === "pending" || help.status === "waiting_for_handback") ||
       [...feed.approvals.values()].some(approval => approval.status === "pending") ||
       [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
     connection,
     connectionProblem,
     submitting: feed.submitting,
-    cardSubmission: feed.cardSubmission,
+    cardSubmissions: feed.cardSubmissions,
     cardResponseFeedback: feed.cardResponseFeedback,
     reloadConversation,
     hasHistory: feed.bot !== undefined,

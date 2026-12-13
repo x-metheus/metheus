@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BotIcon, CircleAlertIcon, ClockIcon, EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
+import { BotIcon, CircleAlertIcon, EllipsisIcon, MessageSquareIcon, MonitorIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -29,6 +29,7 @@ import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDa
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { removeCardDrafts } from "../lib/botCardDrafts.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
 import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup } from "../lib/pairing.ts";
@@ -229,7 +230,9 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const { expectedOrigin: baseUrl } = scope;
   const bots = useQuery(daemonQueries.bots(scope, current => {
     if (cacheAvailable && isCurrentConnection(scope)) {
-      void desktopTimelineCache.removeMissingBots(baseUrl, new Set(current.map(({ id }) => id)), () => isCurrentConnection(scope)).catch(error => {
+      const ids = new Set(current.map(({ id }) => id));
+      removeCardDrafts((origin, id) => origin === baseUrl && !ids.has(id));
+      void desktopTimelineCache.removeMissingBots(baseUrl, ids, () => isCurrentConnection(scope)).catch(error => {
         console.warn("Could not remove cached Conversations for missing Bots.", error);
       });
     }
@@ -328,6 +331,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     setMissingBot(problem);
     feeds.delete(id);
     if (cacheAvailable && isCurrentConnection(scope)) {
+      removeCardDrafts((origin, botId) => origin === baseUrl && botId === id);
       void desktopTimelineCache.remove(baseUrl, id).catch(error => {
         console.warn("Could not remove the Bot's cached Conversation.", error);
       });
@@ -347,9 +351,9 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
-          <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "scheduledTasks.title")} title={translate(locale, "scheduledTasks.title")}
+          <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "botScreen.drawer")} title={translate(locale, "botScreen.drawer")}
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
-            onClick={() => setTasksOpen(!tasksOpen)}><ClockIcon /></Button>
+            onClick={() => setTasksOpen(!tasksOpen)}><MonitorIcon /></Button>
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={translate(locale, "conversation.nav.actions")}
               title={translate(locale, "conversation.nav.actions")} />}>

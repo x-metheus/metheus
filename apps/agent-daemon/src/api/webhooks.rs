@@ -264,6 +264,7 @@ mod tests {
             Recall::start(&tokio::runtime::Handle::current(), None, store.clone()),
             TargetDevices::new(store.clone()),
             crate::api::StatusSources {
+                computer: Default::default(),
                 diagnostics: crate::api::DiagnosticsSource {
                     started_at: std::time::Instant::now(),
                     diagnostics: metheus_logging::Diagnostics::default(),

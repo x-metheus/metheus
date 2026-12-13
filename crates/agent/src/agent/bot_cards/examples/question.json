@@ -1,0 +1,10 @@
+{
+  "blocking": true,
+  "questions": [{
+    "id": "channels",
+    "prompt": "Which alert channels should I include?",
+    "kind": "multiple",
+    "options": [{"id": "email", "label": "Email"}, {"id": "sms", "label": "SMS"}],
+    "other": true
+  }]
+}

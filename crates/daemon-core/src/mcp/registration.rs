@@ -64,6 +64,7 @@ pub async fn confirm(
         )
         .into(),
         resolution: None,
+        display: None,
         credential_detail: None,
         outcome_unknown: None,
     };

@@ -117,6 +117,60 @@ test.each([
   }
 });
 
+test.each([
+  ["en", "Bot Computer", "Agent Workspace", "Target Device", "Replace"],
+  ["zh-Hans", "Bot 电脑", "Agent 工作区", "目标设备", "替换"],
+  ["zh-Hant", "Bot 電腦", "Agent 工作區", "目標裝置", "取代"],
+  ["ja", "Bot のコンピューター", "Agent ワークスペース", "対象デバイス", "置き換え"],
+] as const)("%s localizes computer operations and transfer endpoints without translating arguments", (locale, computer, workspace, device, replace) => {
+  const render = (approval: BotApproval) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: [locale], children: createElement(ConversationApproval, {
+      approval, disabled: false, respond: async () => true,
+    }),
+  }));
+  for (const status of ["pending", "allowed"] as const) {
+    const approval: BotApproval = {
+      id: "file", bot: "bot", botName: "Proofreader", tool: "bot_computer_write", status,
+      target: "bot_computer", operation: "legacy English description", reason: "User rule",
+      display: { kind: "write", path: "projects/Target Device/note.txt", bytes: 17 },
+    };
+    const file = render(approval);
+    for (const text of [computer, replace, "projects/Target Device/note.txt", "17", approval.tool]) expect(file).toContain(text);
+    expect(file).not.toContain(approval.operation);
+    const route = render({ ...approval, target: "legacy route", tool: "transfer", operation: "write sample.txt",
+      display: { kind: "transfer", sources: [{ kind: "workspace" }, { kind: "device", name: "Laptop → Bot Computer" }], destination: { kind: "computer" } } });
+    for (const text of [workspace, device, "Laptop → Bot Computer", computer, "write sample.txt"]) expect(route).toContain(text);
+    expect(route).not.toContain("legacy route");
+    const legacy = { ...approval };
+    delete legacy.display;
+    expect(render(legacy)).toContain(approval.operation);
+  }
+});
+
+test.each([
+  ["en", "anonymous text only", "[omitted]"],
+  ["zh-Hans", "仅匿名读取文本", "[已省略]"],
+  ["zh-Hant", "僅匿名讀取文字", "[已省略]"],
+  ["ja", "匿名でテキストのみ読み取り", "[省略済み]"],
+] as const)("%s translates only the browser approval markers", (locale, access, omitted) => {
+  const url = "https://example.invalid/[omitted]";
+  const render = (kind: string, operation: string) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: [locale], children: createElement(ConversationApproval, {
+      approval: { id: "browser", bot: "bot", botName: "Demo", tool: `bot_computer_browser_${kind}`,
+        target: "bot_computer", status: "pending", operation, reason: "" },
+      disabled: false, respond: async () => true,
+    }),
+  }));
+  const read = render("read", JSON.stringify({ op: "web_read", url, access: "anonymous text only" }));
+  expect(read).toContain(access);
+  expect(read).toContain(url);
+  if (locale !== "en") expect(read).not.toContain("anonymous text only");
+  const fill = render("fill", JSON.stringify({ op: "web_fill", url, account: "anonymous text only", text: "[omitted]" }));
+  for (const text of [url, "anonymous text only", omitted]) expect(fill).toContain(text);
+  if (locale !== "en") expect(fill.split("[omitted]")).toHaveLength(2);
+  expect(render("fill", "legacy [omitted]")).toContain("legacy [omitted]");
+});
+
 test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("warns before approving an unknown outcome in %s", locale => {
   const approval = {
     id: "repeat-write", bot: "bot-fixture", botName: "Proofreader", target: "Agent Daemon host",

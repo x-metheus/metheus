@@ -101,7 +101,11 @@ The ordered record of original messages in a **Conversation**, shared by the cli
 
 **Conversation Timeline**
 
-The durable, ordered record of messages, approvals, and **Credential Requests** in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.
+The durable, ordered record of messages, approvals, **Credential Requests**, and **Computer Help Requests** in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.
+
+**Computer Help Request**
+
+A **Bot**’s explanation of why a step needs the user’s help, with a choice to take control of the screen or cancel the work. The request and its outcome share one position in the **Conversation Timeline**.
 
 **Conversation Snapshot**
 

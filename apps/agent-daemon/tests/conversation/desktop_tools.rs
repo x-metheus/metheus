@@ -11,7 +11,7 @@ use super::host_tools::{latest_result, start, start_for_model, tool};
 use super::tool_discovery_search::{check_recall, external::unavailable, load_native};
 use super::{Daemon, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, chat_reply, http_client};
 
-async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
+pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
     let device = pair_exchange(daemon, client, name, None).await;
     assert!(device.get("nativeCredentialEnrolled").is_none());
     device["token"].as_str().unwrap().to_owned()
@@ -675,16 +675,27 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     assert!(latest_result(&call).contains("Ask in Chat for a specific file or folder"));
     chat_reply(call, &mut reply, "Which file should I read on Mac mini?").await;
 
-    for text in [
-        "Read Documents/notes.txt on this computer.",
-        "Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.",
+    for (text, wrong_device) in [
+        ("Read Documents/notes.txt on this computer.", "Mac mini"),
+        (
+            "Read Documents/report.txt on Mac mini and Documents/notes.txt on this computer.",
+            "Mac mini",
+        ),
+        (
+            "On this computer, read Documents/report.txt, then on Mac mini, read Documents/notes.txt.",
+            "this computer",
+        ),
+        (
+            "请在这台电脑上，读取 Documents/report.txt，然后在 Mac mini 上，读取 Documents/notes.txt。",
+            "这台电脑",
+        ),
     ] {
         let mut reply = ReplyStream::new(send(text).await.unwrap());
         tool(
             provider.next().await,
             11,
             "desktop_read",
-            json!({"device":"Mac mini", "path":"Documents/notes.txt"}),
+            json!({"device":wrong_device, "path":"Documents/notes.txt"}),
         )
         .await;
         let call = tokio::select! {
@@ -698,7 +709,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             "{text}: {}",
             latest_result(&call)
         );
-        chat_reply(call, &mut reply, "‘This computer’ refers to Windows.").await;
+        chat_reply(call, &mut reply, "I will check the target for each file.").await;
     }
 
     let mut reply = ReplyStream::new(
@@ -760,6 +771,186 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
                 && message["content"].as_str().unwrap().contains("Windows"))
     );
     chat_reply(call, &mut reply, "Both desktops denied their own read.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_transfer() {
+    independent_workspace_steps(
+        "Read Documents/order.txt on this computer for the label \"private\", then write OK to status.txt in the Agent Workspace regardless of the read result, then run echo workspace-check in the Agent Workspace.",
+        "Documents/order.txt", "workspace-check",
+    ).await;
+}
+
+#[tokio::test]
+async fn chinese_literal_workspace_steps_do_not_transfer_a_desktop_read() {
+    independent_workspace_steps(
+        "读取这台电脑上的 report.txt，然后在工作区里运行 echo ok，然后在工作区里写入 OK 到 status.txt。",
+        "report.txt", "ok",
+    ).await;
+}
+
+async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut desktop = ReplyStream::new(client.get(&url).bearer_auth(&sender).send().await.unwrap());
+    let session = desktop.expect("ready").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let _reply = ReplyStream::new(
+        client
+            .post(format!("{}/bots/{id}/messages", daemon.url))
+            .bearer_auth(&sender)
+            .json(&json!({"text":text}))
+            .send()
+            .await
+            .unwrap(),
+    );
+    tool(
+        provider.next().await,
+        1,
+        "desktop_read",
+        json!({"device":"this computer","path":path}),
+    )
+    .await;
+    let request = desktop.expect("request").await;
+    let result = format!(
+        "{url}/{}/{}",
+        session["session"].as_str().unwrap(),
+        request["id"].as_str().unwrap()
+    );
+    client
+        .post(format!("{result}/authorize"))
+        .bearer_auth(&sender)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .post(&result)
+        .bearer_auth(&sender)
+        .json(&Execution::Completed {
+            output: ContentItem::Text {
+                text: "private".into(),
+            }
+            .into(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut call = provider.next().await;
+    assert!(latest_result(&call).contains("private"));
+    for (index, name, args) in [
+        (2, "write", json!({"path":"status.txt","content":"OK"})),
+        (3, "shell", json!({"command":format!("echo {label}")})),
+    ] {
+        tool(call, index, name, args).await;
+        call = tokio::select! {
+            next = provider.next() => next,
+            approval = async { loop {
+                let event = super::host_tools::approval(&mut events).await;
+                if event["status"] == "pending" { break event; }
+            } } => panic!("independent operation blocked: {approval}"),
+        };
+        assert_eq!(
+            std::fs::read_to_string(work.join("status.txt")).unwrap(),
+            "OK"
+        );
+    }
+    assert!(
+        latest_result(&call).contains(label),
+        "{}",
+        latest_result(&call)
+    );
+    tool(
+        call,
+        4,
+        "write",
+        json!({"path":"status.txt","content":"private"}),
+    )
+    .await;
+    loop {
+        let event = super::host_tools::approval(&mut events).await;
+        if event["status"] == "pending" {
+            assert_eq!(event["tool"], "transfer");
+            break;
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(work.join("status.txt")).unwrap(),
+        "OK"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_offline_device_does_not_block_an_independent_workspace_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(
+        client
+            .post(format!("{}/bots/{id}/messages", daemon.url))
+            .bearer_auth(&sender)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(&json!({"text": "Read Documents/order.txt on this computer, then write OK to status.txt in the Agent Workspace regardless of the read result."}))
+            .send()
+            .await
+            .unwrap(),
+    );
+    tool(
+        provider.next().await,
+        1,
+        "desktop_read",
+        json!({"device":"this computer","path":"Documents/order.txt"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Laptop is offline"));
+    tool(
+        call,
+        2,
+        "write",
+        json!({"path":"status.txt","content":"guessed"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Laptop"));
+    assert!(!work.join("status.txt").exists());
+    tool(
+        call,
+        3,
+        "write",
+        json!({"path":"status.txt","content":"OK"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert_eq!(
+        std::fs::read_to_string(work.join("status.txt"))
+            .ok()
+            .as_deref(),
+        Some("OK"),
+        "{}",
+        latest_result(&call)
+    );
+    chat_reply(
+        call,
+        &mut reply,
+        "Laptop offline. Wrote the requested status.",
+    )
+    .await;
     daemon.stop().await;
 }
 

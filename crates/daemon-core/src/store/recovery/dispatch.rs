@@ -20,6 +20,7 @@ pub enum DispatchError {
     InvalidArguments,
     AlreadyRunning,
     OutcomeUnknown,
+    CardTargetUnavailable,
     Stale,
     Storage(anyhow::Error),
 }
@@ -30,6 +31,7 @@ impl fmt::Debug for DispatchError {
             Self::InvalidArguments => "InvalidArguments",
             Self::AlreadyRunning => "AlreadyRunning",
             Self::OutcomeUnknown => "OutcomeUnknown",
+            Self::CardTargetUnavailable => "CardTargetUnavailable",
             Self::Stale => "Stale",
             Self::Storage(_) => "Storage(..)",
         })
@@ -42,6 +44,7 @@ impl fmt::Display for DispatchError {
             Self::InvalidArguments => "Invalid desktop edit. Supply nonempty matches and replacements that change the text.",
             Self::AlreadyRunning => "An identical operation is already running. Wait for it to settle.",
             Self::OutcomeUnknown => "The operation may already have taken effect. Verify external state or consult the user in chat. Invoking the same operation again requires fresh manual approval.",
+            Self::CardTargetUnavailable => "The selected Bot Card target or operation is no longer available as shown. Do not retry. Check the current record, explain what changed and ask for a fresh decision if applicable.",
             Self::Stale => "The operation's approval or credential binding changed before dispatch. Review the Credential Vault in Desktop Settings or make a fresh Credential Request if needed.",
             Self::Storage(_) => "The Agent Daemon could not verify external effect recovery state.",
         })
@@ -72,6 +75,7 @@ impl DispatchError {
             Self::InvalidArguments => "invalid_arguments",
             Self::AlreadyRunning => "already_running",
             Self::OutcomeUnknown => "outcome_unknown",
+            Self::CardTargetUnavailable => "card_target_unavailable",
             Self::Stale => "effect_approval_stale",
             Self::Storage(_) => "effect_storage_unavailable",
         }
@@ -208,6 +212,96 @@ impl Store {
         .await
     }
 
+    /// Bind a possible browser submission to the shared site and account. A
+    /// fresh observation or handback changes every handle, even if the form
+    /// and its effects are unchanged. Never use those handles as retry keys.
+    pub async fn prepare_browser_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        action: &crate::bot_computer::browser::Action,
+    ) -> Result<Option<EffectPermit>, DispatchError> {
+        use crate::bot_computer::browser::Action;
+        let operation = match action {
+            Action::WebPages | Action::WebRead(_) => return Ok(None),
+            Action::WebOpen { .. } => "bot_computer_browser_open",
+            Action::WebClick { .. } => "bot_computer_browser_click",
+            Action::WebDownload { .. } => "bot_computer_browser_download",
+            Action::WebFill { .. } => "bot_computer_browser_fill",
+            Action::WebUpload { .. } => "bot_computer_browser_upload",
+        };
+        let mut arguments =
+            serde_json::to_value(action).map_err(|error| DispatchError::storage(error.into()))?;
+        if let Some(fields) = arguments.as_object_mut() {
+            fields.remove("page");
+            fields.remove("element");
+            fields.remove("identity_path");
+        }
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::BotComputer, operation, arguments)
+        })
+        .await
+        .map(Some)
+    }
+
+    /// Native element handles change on every inspection. Scope the effect to
+    /// this Bot's screen and retain the exact text for an append.
+    pub async fn prepare_application_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        action: &crate::bot_computer::ApplicationAction,
+    ) -> Result<Option<EffectPermit>, DispatchError> {
+        use crate::bot_computer::ApplicationAction;
+        // Only the executor can validate the whole handle. Its prefix binds
+        // app, role and label without volatile window or element IDs. Older
+        // executors lack this distinction, so group their matching inputs.
+        let target = |element: &str| element.split_once('.').map(|(key, _)| key.to_owned());
+        let (operation, arguments) = match action {
+            ApplicationAction::Controls | ApplicationAction::Screenshot => return Ok(None),
+            ApplicationAction::Click { element } => (
+                "bot_computer_click",
+                serde_json::json!({"bot": bot, "target": target(element)}),
+            ),
+            ApplicationAction::TypeText { element, text } => (
+                "bot_computer_type_text",
+                serde_json::json!({"bot": bot, "target": target(element), "text": text}),
+            ),
+        };
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::BotComputer, operation, arguments)
+        })
+        .await
+        .map(Some)
+    }
+
+    /// Shared-account effects survive a screen revision or a change of Bot.
+    pub async fn prepare_computer_effect(
+        &self,
+        bot: Uuid,
+        owner: Option<ReceiptOwner>,
+        work: &crate::bot_computer::work::Work,
+    ) -> Result<Option<EffectPermit>, DispatchError> {
+        use crate::bot_computer::work::Work;
+        let operation = match work {
+            Work::Read(_) | Work::Attach(_) => return Ok(None),
+            Work::Write(_) => "bot_computer_write",
+            Work::Edit(_) => "bot_computer_edit",
+            Work::Shell(_)
+            | Work::Install { .. }
+            | Work::Serve { .. }
+            | Work::Wsgi { .. }
+            | Work::Unserve { .. } => "bot_computer_shell",
+        };
+        let arguments =
+            serde_json::to_value(work).map_err(|error| DispatchError::storage(error.into()))?;
+        self.prepare_effect_with(bot, owner, move |db| {
+            super::effect_key(db, EffectScope::BotComputer, operation, arguments)
+        })
+        .await
+        .map(Some)
+    }
+
     /// Use the resolved device and the decoded native request. Credential files
     /// are delivered separately but their ordered bindings belong to this call.
     pub async fn prepare_desktop_effect(
@@ -315,6 +409,11 @@ impl Store {
             };
             let tracked_turn = match owner {
                 Some(ReceiptOwner::Turn(turn)) => match work_active(db, turn)? {
+                    Some(true)
+                        if !crate::store::card_responses::work_is_current(db, bot, turn)? =>
+                    {
+                        return Ok(Err(DispatchError::CardTargetUnavailable));
+                    }
                     Some(true) => Some(turn),
                     Some(false) => return Ok(Err(DispatchError::Stale)),
                     None => None,
@@ -365,10 +464,13 @@ impl EffectPermit {
         tx: &Transaction<'_>,
         call: Uuid,
     ) -> anyhow::Result<Result<(), DispatchError>> {
-        if let Some(turn) = self.tracked_turn
-            && work_active(tx, turn)? != Some(true)
-        {
-            return Ok(Err(DispatchError::Stale));
+        if let Some(turn) = self.tracked_turn {
+            if work_active(tx, turn)? != Some(true) {
+                return Ok(Err(DispatchError::Stale));
+            }
+            if !crate::store::card_responses::work_is_current(tx, self.bot, turn)? {
+                return Ok(Err(DispatchError::CardTargetUnavailable));
+            }
         }
         if let Some(ReceiptOwner::ScheduledRun(run)) = self.owner
             && !super::super::scheduled_tasks::run_is_active(tx, self.bot, run)?

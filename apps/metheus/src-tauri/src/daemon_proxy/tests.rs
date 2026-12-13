@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use metheus_daemon_instance::DaemonHome;
-use metheus_protocol::{PROTOCOL_VERSION, SERVICE};
+use metheus_protocol::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION, SERVICE};
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::MockRuntime;
@@ -568,7 +568,7 @@ fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
         .try_clone()
         .expect("share fixture listener");
     let instance_id = fixture.id;
-    let old_protocol = PROTOCOL_VERSION - 1;
+    let old_protocol = MIN_DAEMON_PROTOCOL_VERSION - 1;
     let server = thread::spawn(move || {
         let mut request = accept_request(&listener);
         assert_eq!(request.request, "GET /health HTTP/1.1");
@@ -610,6 +610,13 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "POST", "path": "/update/install?force=true"}),
         json!({"method": "POST", "path": "/api/pairing/exchange"}),
         json!({"method": "GET", "path": "/bots/abc/events"}),
+        json!({"method": "POST", "path": "/bots/abc/capabilities"}),
+        json!({"method": "GET", "path": "/bots/abc/capabilities?open=true"}),
+        json!({"method": "GET", "path": "/bots/abc/computer/open"}),
+        json!({"method": "POST", "path": "/bots/abc/computer/open", "body":"{}"}),
+        json!({"method": "POST", "path": "/bots/abc/computer/thumbnail"}),
+        json!({"method": "GET", "path": "/bots/abc/computer/thumbnail?display=1"}),
+        json!({"method": "POST", "path": "/bots/abc/computer/control"}),
         json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
         json!({"method": "GET", "path": "/bots/%2e%2e"}),
         json!({"method": "GET", "path": "/bots/%2Finternal"}),
@@ -647,6 +654,85 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
         json!({"connectionGeneration": "0", "status": 200, "outcome": {"kind": "json", "body": []}})
     );
     server.join().expect("daemon served request");
+}
+
+#[test]
+fn bot_capabilities_use_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.reply(
+        "GET /bots/abc/capabilities HTTP/1.1",
+        "200 OK",
+        r#"{"botComputer":"paused"}"#,
+    );
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"GET", "path":"/bots/abc/capabilities"}),
+    )
+    .unwrap();
+    assert_eq!(response["outcome"]["body"]["botComputer"], "paused");
+    server.join().unwrap();
+}
+
+#[test]
+fn bot_screen_operations_use_the_paired_json_proxy_only_from_main() {
+    for (method, operation, expected) in [
+        ("POST", "open", "POST /bots/abc/computer/open HTTP/1.1"),
+        ("POST", "cancel", "POST /bots/abc/computer/cancel HTTP/1.1"),
+        (
+            "POST",
+            "control",
+            "POST /bots/abc/computer/control HTTP/1.1",
+        ),
+        (
+            "GET",
+            "thumbnail",
+            "GET /bots/abc/computer/thumbnail HTTP/1.1",
+        ),
+    ] {
+        let path = format!("/bots/abc/computer/{operation}");
+        let mut request = json!({"method":method, "path":path});
+        if operation == "control" {
+            request["body"] = json!(r#"{"action":"takeover"}"#);
+        } else if operation == "cancel" {
+            request["body"] = json!(r#"{"request":"8c9570ec-eacd-4677-8513-7a308f7a3729"}"#);
+        }
+        let fixture = LocalFixture::new();
+        let (_app, window) = fixture.app();
+        let server = fixture.reply(expected, "200 OK", r#"{"screen":"active"}"#);
+        let response = json_request(&window, &fixture.origin, request.clone()).unwrap();
+        assert_eq!(response["outcome"]["body"]["screen"], "active");
+        server.join().unwrap();
+        let error = invoke(
+            "other",
+            Proxy::new(None, ConnectionGeneration::INITIAL),
+            "daemon_json_request",
+            json!({"scope":{"expectedOrigin": fixture.origin,"connectionGeneration":"0"},"request":request}),
+        ).unwrap_err();
+        assert_eq!(error["code"], "shell_command_failed");
+    }
+}
+
+#[test]
+fn oversized_screen_data_cannot_reach_the_webview() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let server = fixture.serve("GET /bots/abc/computer/thumbnail HTTP/1.1", |wire| {
+        write_response(
+            wire,
+            "200 OK",
+            &json!({"jpeg":"A".repeat(65536)}).to_string(),
+        );
+    });
+    let error = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"GET", "path":"/bots/abc/computer/thumbnail"}),
+    )
+    .expect_err("oversized thumbnail");
+    server.join().unwrap();
+    assert_eq!(error["code"], "shell_daemon_response_invalid");
 }
 
 #[test]
@@ -821,13 +907,13 @@ fn an_unverified_or_outdated_loopback_instance_never_receives_the_device_bearer(
         ),
         (
             uuid::Uuid::new_v4(),
-            PROTOCOL_VERSION - 1,
+            MIN_DAEMON_PROTOCOL_VERSION - 1,
             "/update",
             "shell_local_daemon_unverified",
         ),
         (
             fixture.id,
-            PROTOCOL_VERSION - 1,
+            MIN_DAEMON_PROTOCOL_VERSION - 1,
             "/bots",
             "protocol_version_mismatch",
         ),
@@ -874,19 +960,18 @@ fn a_verified_outdated_loopback_instance_receives_paired_update_requests() {
             .try_clone()
             .expect("share fixture listener");
         let id = fixture.id;
-        let server =
-            thread::spawn(move || {
-                let mut health = accept_request(&listener);
-                assert_eq!(health.request, "GET /health HTTP/1.1");
-                assert!(!health.headers.contains_key("authorization"));
-                write_response(&mut health.wire, "200 OK", &json!({
-                "service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION - 1,
+        let server = thread::spawn(move || {
+            let mut health = accept_request(&listener);
+            assert_eq!(health.request, "GET /health HTTP/1.1");
+            assert!(!health.headers.contains_key("authorization"));
+            write_response(&mut health.wire, "200 OK", &json!({
+                "service": SERVICE, "instanceId": id, "protocolVersion": MIN_DAEMON_PROTOCOL_VERSION - 1,
             }).to_string());
-                let mut request = accept_request(&listener);
-                assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
-                assert_eq!(request.headers["authorization"], "Bearer fixture");
-                write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
-            });
+            let mut request = accept_request(&listener);
+            assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
+            assert_eq!(request.headers["authorization"], "Bearer fixture");
+            write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
+        });
         let response = json_request(
             &window,
             &fixture.origin,
@@ -1279,6 +1364,35 @@ fn conversation_stream_resumes_and_waits_for_the_webview_before_delivering_each_
 }
 
 #[test]
+fn live_view_uses_the_paired_stream_without_replay() {
+    let fixture = LocalFixture::new();
+    let (_app, window, frames) = fixture.streaming_app();
+    let server = fixture.serve_request("GET /bots/abc/computer/watch HTTP/1.1", |request| {
+        assert_eq!(request.headers["accept"], "text/event-stream");
+        assert!(!request.headers.contains_key("last-event-id"));
+        write!(request.wire, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\nevent: frame\ndata: {{}}\n\n").unwrap();
+    });
+    let (handle, stream) = subscribe(&window, &fixture.origin, "/bots/abc/computer/watch", None);
+    for sequence in 0..=1 {
+        let frame = frames
+            .recv_timeout(Duration::from_secs(2))
+            .expect("live frame");
+        assert_eq!(frame["connectionGeneration"], "0");
+        if sequence == 1 {
+            assert_eq!(frame["payload"]["event"], "frame");
+        }
+        invoke_window(
+            &window,
+            "acknowledge_daemon_stream",
+            json!({"handle":handle,"sequence":sequence}),
+        )
+        .expect("acknowledge frame");
+    }
+    assert_eq!(stream.join().unwrap().unwrap()["status"], 200);
+    server.join().unwrap();
+}
+
+#[test]
 fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
     let fixture = LocalFixture::new();
     let (_app, window, frames) = fixture.streaming_app();
@@ -1287,6 +1401,12 @@ fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
         ("/bots", None, "path"),
         ("/bots/%2e%2e/events", None, "path"),
         ("/bots/abc/events?next=1", None, "path"),
+        ("/bots/abc/computer/watch", Some("1"), "lastEventId"),
+        ("/bots/abc/computer/controller", Some("1"), "lastEventId"),
+        ("/bots/abc/computer/controller?input=1", None, "path"),
+        ("/bots/abc/computer/watch?input=1", None, "path"),
+        ("/bots/abc/computer/control", None, "path"),
+        ("/bots/abc/def/computer/watch", None, "path"),
         ("/conversations/events#suffix", None, "path"),
         ("/conversations/events", Some("1\n"), "lastEventId"),
     ] {

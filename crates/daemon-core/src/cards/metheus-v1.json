@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metheus.app/bot-card/extensions/v1",
+  "catalogId": "https://metheus.app/bot-card/extensions/v1",
+  "protocolVersion": "1.0",
+  "title": "Metheus extensions",
+  "metadata": {"extensions": {"metheus": {"catalogVersion": 1}}},
+  "$defs": {
+    "Weight": {"type": "number"},
+    "ComponentId": {"type": "string", "minLength": 1},
+    "DataBinding": {
+      "type": "object",
+      "required": ["@path"],
+      "additionalProperties": false,
+      "properties": {
+        "@path": {
+          "type": "string",
+          "description": "A JSON Pointer into the initial data model. In a List template, a path without a leading slash is relative to the current item."
+        }
+      }
+    },
+    "FunctionCall": {
+      "type": "object",
+      "required": ["@call", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "@call": {"type": "string"},
+        "args": {"type": "object"},
+        "catalogId": {"const": "https://metheus.app/bot-card/v1"}
+      }
+    },
+    "DynamicString": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/DataBinding"}, {"$ref": "#/$defs/FunctionCall"}]},
+    "anyComponent": {"oneOf": [{"$ref": "#/components/Badge"}, {"$ref": "#/components/Chart"}, {"$ref": "#/components/Metric"}, {"$ref": "#/components/Progress"}, {"$ref": "#/components/Table"}]},
+    "anyFunction": {"not": {}}
+  },
+  "components": {
+    "Badge": {
+      "type": "object",
+      "required": ["component", "label"],
+      "properties": {
+        "component": {"const": "Badge"},
+        "label": {"$ref": "#/$defs/DynamicString"},
+        "variant": {"enum": ["default", "secondary", "outline", "destructive"], "default": "default"},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Passing", "variant": "secondary"}]
+    },
+    "Chart": {
+      "type": "object",
+      "description": "One time series over a known period. Bind points to 1–100 equally spaced observations in time order, each with a nonblank label and a numeric value. Include missing observations with value null. Never substitute zero.",
+      "required": ["component", "label", "period", "unit", "points"],
+      "properties": {
+        "component": {"const": "Chart"},
+        "label": {"type": "string", "pattern": "\\S"},
+        "period": {"type": "string", "pattern": "\\S"},
+        "unit": {"type": "string", "pattern": "\\S"},
+        "points": {"$ref": "#/$defs/DataBinding"},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Daily build time", "period": "1–7 June 2026", "unit": "min", "points": {"@path": "/times"}}]
+    },
+    "Metric": {
+      "type": "object",
+      "required": ["component", "label", "value"],
+      "properties": {
+        "component": {"const": "Metric"},
+        "label": {"$ref": "#/$defs/DynamicString"},
+        "value": {"anyOf": [{"$ref": "#/$defs/DynamicString"}, {"type": "number"}]},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Checks", "value": 42}]
+    },
+    "Progress": {
+      "type": "object",
+      "description": "A measured value in a known unit and range, with min < max. Supply a number within the inclusive range or bind to a number (null when unknown). Use Activity Status for transient activity and task views for ongoing work.",
+      "required": ["component", "label", "unit", "min", "max", "value"],
+      "properties": {
+        "component": {"const": "Progress"},
+        "label": {"type": "string", "pattern": "\\S"},
+        "unit": {"type": "string", "pattern": "\\S"},
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "value": {"anyOf": [{"type": "number"}, {"$ref": "#/$defs/DataBinding"}]},
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"label": "Storage used", "unit": "GB", "min": 0, "max": 100, "value": 35}]
+    },
+    "Table": {
+      "type": "object",
+      "required": ["component", "columns", "rows"],
+      "properties": {
+        "component": {"const": "Table"},
+        "rows": {"$ref": "#/$defs/DataBinding", "description": "Bind an array of records. Sorting, filtering and paging only explore these records."},
+        "rowKey": {"type": "string", "minLength": 1, "description": "Field containing a unique stable nonempty string per record. Omit for unkeyed display rows."},
+        "rowActions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/ComponentId"}, "description": "Button IDs repeated beside each record. Requires rowKey. Bind event context with item-relative paths and use single_use_per_item for independent decisions."},
+        "pageSize": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+        "columns": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["field", "label"], "additionalProperties": false,
+            "properties": {
+              "field": {"type": "string", "minLength": 1, "description": "Direct record field. Missing or null values display as gaps."},
+              "label": {"type": "string", "minLength": 1},
+              "format": {"enum": ["text", "number", "percent", "date", "badge"], "default": "text", "description": "Use strings for text and badges, numbers for number and percent (0.5 means 50%), and YYYY-MM-DD for dates."},
+              "align": {"enum": ["start", "center", "end"], "default": "start"},
+              "variant": {"enum": ["default", "secondary", "outline", "destructive"], "description": "Badge variant"}
+            }
+          }
+        },
+        "weight": {"$ref": "#/$defs/Weight"}
+      },
+      "examples": [{"columns": [{"field": "name", "label": "Plan"}, {"field": "seats", "label": "Seats", "format": "number", "align": "end"}], "rows": {"@path": "/plans"}}]
+    }
+  },
+  "functions": {}
+}

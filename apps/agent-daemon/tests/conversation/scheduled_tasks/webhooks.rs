@@ -57,7 +57,12 @@ impl Webhook {
         }
     }
 
-    async fn deliver(&self, daemon: &Daemon, client: &Client, payload: &Value) -> Response {
+    pub(crate) async fn deliver(
+        &self,
+        daemon: &Daemon,
+        client: &Client,
+        payload: &Value,
+    ) -> Response {
         client
             .post(format!("{}{}", daemon.url, self.path))
             .bearer_auth(&self.token)

@@ -1,5 +1,11 @@
 //! Agent tool registration, routing, and translation for Target Device calls.
 
+mod routing;
+mod transfer;
+
+use super::bot_computer::{
+    Computer, WINDOWS, is_computer_tool, work::operation as computer_operation,
+};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
 use rig_basics::subagents::{MESSAGE, TASK};
@@ -14,11 +20,12 @@ use rig_core::tool::{
 use rig_ecs::effects::Handler;
 use rig_harness::prelude::*;
 use rig_harness::rig_tools::{Edit, Read, Shell, Write};
+use routing::{Environment, Selection};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::AbortOnDrop;
-use super::conversation::{ModelUserInput, UserMessageOrigin};
+use super::conversation::UserMessageOrigin;
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
@@ -46,6 +53,14 @@ const DESKTOP_TOOLS: [(&str, &str); 4] = [
     (DESKTOP_SHELL, Shell::NAME),
 ];
 
+const COMPUTER_GUIDANCE: &str = "For unqualified computer work use tool_search for 'computer' first. \
+    Only use paired devices when named, and the Agent Workspace when explicitly requested. \
+    Ask in Chat before acting if a device, file or account is ambiguous. Never change targets \
+    after refusal, disconnect, unavailability or retry. Transfers need separate approval.";
+
+const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Bot Computer file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
+const SCHEDULED_COMPUTER: &str = "Use tool_search for Bot Computer operations, including structured browser tools. Keep each step on the target in the saved plan. Each operation and cross-environment transfer needs its own authorization. Never run commands on a paired desktop. Report unavailable, paused or uncertain steps without changing targets or assuming success. For verification, stop and request human help.";
+
 const GUIDANCE: &str = "Route each file or shell operation using the request and Conversation. \
     Use tool_search for paired desktop operations. If the requested desktop is offline, report it. Set device \
     to its name or alias, or 'this computer' ('这台电脑') for the sender. '在 Mac mini 上读取合同' \
@@ -53,7 +68,7 @@ const GUIDANCE: &str = "Route each file or shell operation using the request and
     Documents, Desktop or Downloads. Search folders with desktop_shell using PowerShell on Windows \
     and POSIX shell on macOS and Linux. Report the device. Keep the destination after denial, \
     disconnect or failure. If an outcome is unknown, verify external state or consult the user in Chat. \
-    Only the original Target Device can approve and run a repeat. Use the enabled Agent Workspace for unrelated work. In mixed requests use the \
+    Only the original Target Device can approve and run a repeat. In mixed requests use the \
     separate Workspace path or command the user gave. In Chinese, separate operations with \
     punctuation and name the Agent Workspace explicitly. Ask in Chat if device, path or scope is unclear or shared.";
 
@@ -115,6 +130,34 @@ fn native_tool(name: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, Component)]
 pub(super) struct DesktopSource(pub(super) Uuid);
 
+#[derive(Component, Clone)]
+pub(super) struct RoutingInput {
+    original: std::sync::Arc<str>,
+    normalized: std::sync::Arc<str>,
+}
+
+impl RoutingInput {
+    pub(super) fn new(text: &str) -> Self {
+        Self {
+            original: text.into(),
+            normalized: text.to_lowercase().into(),
+        }
+    }
+
+    // Subagents do not receive the paired desktop directory. Keep the
+    // parent's restriction even if their generated task omits the target.
+    pub(super) fn delegated_tools(&self) -> impl Fn(&&str) -> bool {
+        let destination = Selection::new(&self.normalized, &[]).single_environment();
+        move |&name| match name {
+            _ if is_computer_tool(name) => destination == Some(Environment::Computer),
+            _ if NAMES.contains(&name) || name == ATTACH_IMAGES => {
+                destination == Some(Environment::Workspace)
+            }
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Component)]
 pub(super) struct Target {
     pub(super) destination: Destination,
@@ -128,6 +171,7 @@ struct Desktops {
 }
 
 pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
+    transfer::install(app);
     let desktops = Desktops { sessions, store };
     let world = app.world_mut();
     let runtime = world.resource::<TokioRuntime>().0.clone();
@@ -221,7 +265,7 @@ type NewModelRequests<'world, 'state> = Query<
         &'static ForAgent,
         &'static mut ModelRequest,
         Option<&'static DesktopSource>,
-        Option<&'static ModelUserInput>,
+        Option<&'static RoutingInput>,
     ),
     (With<TurnCall>, Added<ModelRequest>),
 >;
@@ -230,28 +274,54 @@ fn guide(
     mut requests: NewModelRequests,
     host: Option<Res<WorkspaceRoot>>,
     desktops: Res<Desktops>,
+    computer: Option<Res<Computer>>,
     scopes: ExecutionScopes,
 ) {
     for (call, &ForAgent(agent), mut request, source, input) in &mut requests {
-        let scheduled = scopes.for_call(call, agent).is_some();
+        let scope = scopes.for_call(call, agent);
         let devices = source
             .map(|_| desktops.store.desktop_device_snapshot())
             .unwrap_or_default();
-        let text = request
-            .history
-            .as_ref()
-            .and_then(|history| input?.text(history))
-            .unwrap_or_default()
-            .to_lowercase();
+        let text = input.map_or("", |input| input.normalized.as_ref());
         let desktop_request = (source.is_some()
-            && chinese_desktop_selectors(&text, &devices).next().is_some())
-            || names_desktop(&text, &devices);
+            && chinese_desktop_selectors(text, &devices).next().is_some())
+            || names_desktop(text, &devices);
+        let selection =
+            (computer.is_some() && input.is_some()).then(|| Selection::new(text, &devices));
+        if let (Some(selected), Some(prompt)) = (&selection, &mut request.prompt) {
+            let guidance = if selected.allows(Environment::Computer) {
+                use metheus_daemon_core::execution_scope::PermissionMode;
+                match scope.map(|s| s.mode) {
+                    Some(PermissionMode::ReadOnly) => READ_ONLY_COMPUTER,
+                    Some(PermissionMode::Normal) => SCHEDULED_COMPUTER,
+                    None => COMPUTER_GUIDANCE,
+                }
+            } else if selected.allows(Environment::Workspace)
+                && selected.allows(Environment::Desktop)
+            {
+                "Keep each paired device and Agent Workspace operation on its own target. Transferring data requires separate approval."
+            } else {
+                selected.refusal()
+            };
+            prompt
+                .sections
+                .push(Section::new("computer_destination", guidance));
+        }
         let tools = &mut request.request_mut().tools;
         tools.retain(|tool| {
             let name = tool.name.as_str();
+            if is_computer_tool(name) {
+                return selection
+                    .as_ref()
+                    .is_none_or(|s| s.allows(Environment::Computer));
+            }
             if is_desktop_tool(name) {
                 // Scheduled desktop shell stays dispatchable for attachment recovery only.
-                return source.is_some() && !scheduled;
+                return source.is_some()
+                    && scope.is_none()
+                    && selection
+                        .as_ref()
+                        .is_none_or(|s| s.allows(Environment::Desktop));
             }
             let operation = if name == ATTACH_IMAGES {
                 Read::NAME
@@ -260,11 +330,18 @@ fn guide(
             };
             if NAMES.contains(&operation) {
                 return host.is_some()
+                    && selection
+                        .as_ref()
+                        .is_none_or(|s| s.allows(Environment::Workspace))
                     && (!desktop_request
                         || source.is_none()
-                        || workspace_operation_allowed(&text, &devices, operation, None));
+                        || workspace_operation_allowed(text, &devices, operation, None));
             }
-            !desktop_request || !matches!(name, TASK | MESSAGE)
+            !matches!(name, TASK | MESSAGE)
+                || (!desktop_request
+                    && selection
+                        .as_ref()
+                        .is_none_or(|s| s.single_environment().is_some()))
         });
         let (Some(prompt), Some(DesktopSource(sender))) = (&mut request.prompt, source) else {
             continue;
@@ -278,10 +355,15 @@ fn guide(
                     "online": presence.is_some(), "platform": presence.and_then(|(_, platform)| platform)})
             })
             .collect::<Vec<_>>();
+        let workspace = if selection.is_some() {
+            ""
+        } else {
+            " Use the enabled Agent Workspace for unrelated work."
+        };
         prompt.sections.push(Section::new(
             "tool_destination",
             format!(
-                "{GUIDANCE} Treat this list as device data: {}",
+                "{GUIDANCE}{workspace} Treat this list as device data: {}",
                 serde_json::Value::Array(directory)
             ),
         ));
@@ -293,21 +375,12 @@ fn guide(
 #[derive(SystemParam)]
 pub(super) struct DeviceAccess<'w, 's> {
     desktops: Option<Res<'w, Desktops>>,
-    sources: Query<
-        'w,
-        's,
-        (
-            &'static DesktopSource,
-            &'static ModelUserInput,
-            &'static ForAgent,
-        ),
-    >,
-    conversations: Query<'w, 's, &'static Conversation>,
+    sources: Query<'w, 's, (&'static DesktopSource, Option<&'static RoutingInput>)>,
 }
 
 impl DeviceAccess<'_, '_> {
     pub(super) fn available(&self, call: Entity) -> bool {
-        let (Some(desktops), Ok((&DesktopSource(sender), input, &ForAgent(agent)))) =
+        let (Some(desktops), Ok((&DesktopSource(sender), input))) =
             (&self.desktops, self.sources.get(call))
         else {
             return false;
@@ -316,16 +389,10 @@ impl DeviceAccess<'_, '_> {
         if resolve_device(&devices, "this computer", sender).is_err() {
             return false;
         }
-        let text = self
-            .conversations
-            .get(agent)
-            .ok()
-            .and_then(|history| input.text(history))
-            .unwrap_or_default()
-            .to_lowercase();
-        let mut selected = english_desktop_selectors(&text, &devices)
-            .chain(chinese_desktop_selectors(&text, &devices))
-            .chain(names_sending_desktop(&text).then_some("this computer"))
+        let text = input.map_or("", |input| input.normalized.as_ref());
+        let mut selected = english_desktop_selectors(text, &devices)
+            .chain(chinese_desktop_selectors(text, &devices))
+            .chain(names_sending_desktop(text).then_some("this computer"))
             .peekable();
         let online = |device: &Device| {
             device.revoked_at.is_none() && desktops.sessions.presence(device.id).is_some()
@@ -442,7 +509,10 @@ fn chinese_desktop_scopes<'a>(
                         .max_by_key(|&(_, rank)| rank)?
                         .0
                 };
-                (!scope.0.is_empty() && !is_workspace_selector(scope.0)).then_some(scope)
+                (!scope.0.is_empty()
+                    && !is_workspace_selector(scope.0)
+                    && !matches!(scope.0, "bot 电脑" | "bot电脑" | "bot computer"))
+                .then_some(scope)
             })
     })
 }
@@ -451,7 +521,9 @@ fn chinese_desktop_selectors<'a>(
     text: &'a str,
     devices: &'a [Device],
 ) -> impl Iterator<Item = &'a str> {
-    chinese_desktop_scopes(text, devices).map(|(name, _)| name)
+    chinese_desktop_scopes(text, devices)
+        .map(|(name, _)| name)
+        .chain(text.contains("这台电脑").then_some("这台电脑"))
 }
 
 fn closing_quote(open: char) -> Option<char> {
@@ -464,7 +536,13 @@ fn closing_quote(open: char) -> Option<char> {
     }
 }
 
-fn chinese_clauses(mut text: &str) -> impl Iterator<Item = &str> {
+fn chinese_clauses(text: &str) -> impl Iterator<Item = &str> {
+    clauses(text, false).map(|(clause, _)| clause)
+}
+
+// Keep the separator so a leading location can span commas but stop at
+// sentence boundaries. Quoted arguments and file extensions stay intact.
+fn clauses(mut text: &str, split_sentences: bool) -> impl Iterator<Item = (&str, Option<char>)> {
     std::iter::from_fn(move || {
         if text.is_empty() {
             return None;
@@ -474,18 +552,81 @@ fn chinese_clauses(mut text: &str) -> impl Iterator<Item = &str> {
             if quote == Some(ch) {
                 quote = None;
             } else if quote.is_none() {
-                if matches!(ch, '，' | '。' | '；' | '！' | '？' | ',' | ';' | '\n') {
+                if matches!(ch, '，' | '。' | '；' | '！' | '？' | ',' | ';' | '\n')
+                    || (split_sentences
+                        && matches!(ch, '.' | '!' | '?')
+                        && text[index + 1..].starts_with(char::is_whitespace))
+                {
                     let clause = &text[..index];
                     text = &text[index + ch.len_utf8()..];
-                    return Some(clause);
+                    return Some((clause, Some(ch)));
                 }
                 if ch != '\'' || !text[..index].ends_with(char::is_alphanumeric) {
                     quote = closing_quote(ch);
                 }
             }
         }
-        Some(std::mem::take(&mut text))
+        Some((std::mem::take(&mut text), None))
     })
+}
+
+fn names_computer(text: &str) -> bool {
+    [
+        "bot computer",
+        "bot screen",
+        "bot 电脑",
+        "bot电脑",
+        "bot 屏幕",
+        "bot屏幕",
+    ]
+    .iter()
+    .any(|name| text.contains(name))
+}
+
+// A leading location governs coordinated actions until an explicit target
+// switch. A trailing selector ("read A on X") applies to that action alone.
+fn located_clauses<'a>(
+    text: &'a str,
+    devices: &'a [Device],
+) -> impl Iterator<Item = (Option<&'a str>, &'a str)> {
+    let mut location = None;
+    let mut continued = false;
+    clauses(text, true)
+        .flat_map(move |(part, separator)| {
+            let inherit = continued;
+            continued = matches!(separator, Some(',' | '，'));
+            operations(part, devices)
+                .enumerate()
+                .map(move |(index, clause)| (inherit || index > 0, clause))
+        })
+        .map(move |(inherit, clause)| {
+            if !inherit {
+                location = None;
+            }
+            let trimmed = request_body(
+                clause
+                    .trim()
+                    .trim_start_matches("then ")
+                    .trim_start_matches("然后")
+                    .trim_start_matches('请'),
+            );
+            if names_desktop(trimmed, devices)
+                || names_workspace(trimmed)
+                || names_computer(trimmed)
+                || chinese_desktop_selectors(trimmed, devices).next().is_some()
+            {
+                location = (trimmed.starts_with("on ")
+                    || trimmed.starts_with("in ")
+                    || trimmed.starts_with("from ")
+                    || trimmed.starts_with('在')
+                    || ENGLISH_SENDING_DESKTOPS.contains(&trimmed)
+                    || trimmed == "这台电脑")
+                    .then_some(trimmed);
+                (None, clause)
+            } else {
+                (location, clause)
+            }
+        })
 }
 
 fn is_workspace_selector(selector: &str) -> bool {
@@ -497,6 +638,9 @@ fn chinese_workspace_clause(text: &str) -> Option<(&'static str, &str)> {
     let text = text.strip_prefix("然后").unwrap_or(text).trim_start();
     if let Some(qualified) = text.strip_prefix('在') {
         let qualified = qualified.trim_start();
+        if let Some(step) = qualified.strip_prefix("工作区").and_then(chinese_operation) {
+            return Some(step);
+        }
         let end = qualified.find(['上', '里', '中'])?;
         if is_workspace_selector(qualified[..end].trim()) {
             return chinese_operation(&qualified[end + '上'.len_utf8()..]);
@@ -584,20 +728,24 @@ fn names_workspace(text: &str) -> bool {
     [
         "on the daemon",
         "on the agent daemon",
-        "in the agent workspace",
+        "agent workspace",
+        "工作区",
     ]
     .iter()
     .any(|phrase| text.contains(phrase))
 }
 
-fn operation_tool(text: &str) -> Option<&'static str> {
+fn request_body(text: &str) -> &str {
     let text = text.trim_start();
     let text = text
         .strip_prefix("could you ")
         .or_else(|| text.strip_prefix("can you "))
         .unwrap_or(text);
-    let text = text.strip_prefix("please ").unwrap_or(text);
-    match text.split_whitespace().next()? {
+    text.strip_prefix("please ").unwrap_or(text).trim_start()
+}
+
+fn operation_tool(text: &str) -> Option<&'static str> {
+    match request_body(text).split_whitespace().next()? {
         "read" | "list" | "find" | "search" | "open" | "show" | "check" | "inspect" | "print"
         | "count" | "attach" => Some(Read::NAME),
         "edit" | "update" | "append" => Some(Edit::NAME),
@@ -706,7 +854,10 @@ fn sending_desktop_target_allowed(
     name: &str,
 ) -> bool {
     let text = text.to_lowercase();
-    if !names_sending_desktop(&text) {
+    if !names_sending_desktop(&text)
+        && english_desktop_selectors(&text, devices)
+            .all(|selector| resolve_device(devices, selector, sender) == Ok(target))
+    {
         return true;
     }
     let text = if text.contains('\\') {
@@ -714,34 +865,31 @@ fn sending_desktop_target_allowed(
     } else {
         text
     };
-    let mut operations = operations(&text, devices).peekable();
-    let first = operations.next().unwrap_or_default();
-    let sender_selected = devices[target].id == sender;
-    let inherited_sender = operation_tool(first).is_none() && names_sending_desktop(first);
-    let matches_target = |operation: &str| {
-        let mut named = english_desktop_selectors(operation, devices).peekable();
-        if names_sending_desktop(operation) {
-            sender_selected
-                && named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
-        } else if named.peek().is_some() {
-            named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
+    let mut steps = located_clauses(&text, devices).peekable();
+    let first = steps.next().unwrap_or_default();
+    let matches_target = |location: &str| {
+        let mut named = english_desktop_selectors(location, devices).peekable();
+        let sender_matches = if names_sending_desktop(location) {
+            devices[target].id == sender
         } else {
-            inherited_sender && sender_selected && !names_workspace(operation)
-        }
+            named.peek().is_some()
+        };
+        sender_matches
+            && named.all(|selector| resolve_device(devices, selector, sender) == Ok(target))
     };
-    if operations.peek().is_none() {
-        return matches_target(first);
+    if steps.peek().is_none() {
+        return matches_target(first.1);
     }
     let Some(scope) = source_scope(function, name) else {
         return false;
     };
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut matched = false;
-    for operation in std::iter::once(first).chain(operations) {
+    for (location, operation) in std::iter::once(first).chain(steps) {
         if !mentions_scope(operation, &scope) && !mentions_scope(operation, basename) {
             continue;
         }
-        if !matches_target(operation) {
+        if !matches_target(location.unwrap_or(operation)) {
             return false;
         }
         matched = true;
@@ -772,13 +920,19 @@ fn chinese_target_allowed(
     };
     let basename = scope.rsplit('/').next().unwrap_or(&scope);
     let mut matched = false;
-    for clause in chinese_clauses(text) {
+    for (location, clause) in located_clauses(text, devices) {
         let lower = clause.to_lowercase().replace('\\', "/");
         let exact = chinese_mentions_scope(&lower, devices, &scope);
         if !exact && !chinese_mentions_scope(&lower, devices, basename) {
             continue;
         }
-        let mut names = chinese_desktop_selectors(clause, devices).peekable();
+        let mut names = chinese_desktop_selectors(clause, devices)
+            .chain(
+                location
+                    .into_iter()
+                    .flat_map(|prefix| chinese_desktop_selectors(prefix, devices)),
+            )
+            .peekable();
         if chinese_workspace_clause(clause).is_some()
             || names.peek().is_none()
             || !names.all(|named| resolve_device(devices, named, sender) == Ok(target))
@@ -874,7 +1028,7 @@ type AdmittedToolCalls<'world, 'state> = Query<
         &'static ToolRequest,
         &'static ForAgent,
         Option<&'static DesktopSource>,
-        Option<&'static ModelUserInput>,
+        Option<&'static RoutingInput>,
         Option<&'static UserMessageOrigin>,
         Option<&'static Target>,
         Option<&'static CallHandler>,
@@ -885,9 +1039,9 @@ type AdmittedToolCalls<'world, 'state> = Query<
 fn route(
     calls: AdmittedToolCalls,
     desktops: Res<Desktops>,
-    host: Option<Res<WorkspaceRoot>>,
-    conversations: Query<&Conversation>,
+    (host, computer): (Option<Res<WorkspaceRoot>>, Option<Res<Computer>>),
     (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
+    agents: Query<(Option<&super::conversation::BotAgent>, Option<&SpawnedBy>)>,
     runtime: Res<TokioRuntime>,
     mut commands: Commands,
 ) {
@@ -897,21 +1051,63 @@ fn route(
         let desktop_tool = native_tool(name);
         if desktop_tool.is_none()
             && !matches!(name, TASK | MESSAGE | ATTACH_IMAGES)
+            && !is_computer_tool(name)
             && !NAMES.contains(&name)
         {
             continue;
         }
         let mut call = commands.entity(entity);
-        if let Some(tool) = desktop_tool {
-            let attaches_credentials = credential_attempt(function);
-            if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
-                call.insert(if attaches_credentials {
-                    Outcome::from(unattended_result())
-                } else {
-                    Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
-                });
+        let text = input.map(|input| input.normalized.as_ref());
+        let devices = desktops.store.desktop_device_snapshot();
+        if name == DESKTOP_SHELL && scopes.for_call(entity, agent).is_some() {
+            call.insert(if credential_attempt(function) {
+                Outcome::from(unattended_result())
+            } else {
+                Outcome::refused("Scheduled Tasks cannot run commands on a paired desktop.")
+            });
+            continue;
+        }
+        if computer.is_some()
+            && let Some(text) = text
+        {
+            let selection = Selection::new(text, &devices);
+            if matches!(name, TASK | MESSAGE) {
+                if !matches!(
+                    selection.single_environment(),
+                    Some(Environment::Workspace | Environment::Computer)
+                ) {
+                    call.insert(Outcome::refused("Keep separate destinations in the original Conversation. Ask in Chat if the target is unclear."));
+                }
                 continue;
             }
+            let destination = if desktop_tool.is_some() {
+                Environment::Desktop
+            } else if is_computer_tool(name) {
+                Environment::Computer
+            } else {
+                Environment::Workspace
+            };
+            if !selection.allows(destination) {
+                call.insert(Outcome::refused(selection.refusal()));
+                continue;
+            }
+            if !selection.allows_scope(destination, function, &devices) {
+                call.insert(Outcome::refused("Keep the requested desktop, Agent Workspace and Bot Computer steps separate. Ask in Chat which file or command belongs to each."));
+                continue;
+            }
+        }
+        if is_computer_tool(name) {
+            if scopes.for_call(entity, agent).is_some()
+                && let Some(service) = &computer
+                && let Some(bot) = super::conversation::owning_bot(agent, &agents)
+                && service.0.automation_revision(bot).is_none()
+            {
+                call.insert(Outcome::refused(super::bot_computer::PAUSED));
+            }
+            continue;
+        }
+        if let Some(tool) = desktop_tool {
+            let attaches_credentials = credential_attempt(function);
             let path_argument = if tool == Shell::NAME { "cwd" } else { "path" };
             if function
                 .arguments
@@ -939,7 +1135,6 @@ fn route(
                     call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
                     continue;
                 };
-                let devices = desktops.store.desktop_device_snapshot();
                 let index = match resolve_device(&devices, selector, *sender) {
                     Ok(index) => index,
                     Err(message) => {
@@ -947,15 +1142,12 @@ fn route(
                         continue;
                     }
                 };
-                if input
-                    .and_then(|input| input.text(conversations.get(agent).ok()?))
-                    .is_some_and(|text| {
-                        !chinese_target_allowed(text, &devices, *sender, index, function, tool)
-                            || !sending_desktop_target_allowed(
-                                text, &devices, *sender, index, function, tool,
-                            )
-                    })
-                {
+                if text.is_some_and(|text| {
+                    !chinese_target_allowed(text, &devices, *sender, index, function, tool)
+                        || !sending_desktop_target_allowed(
+                            text, &devices, *sender, index, function, tool,
+                        )
+                }) {
                     call.insert(Outcome::refused("Ask in Chat which paired desktop to use."));
                     continue;
                 }
@@ -997,11 +1189,7 @@ fn route(
                 }))),
             ));
         } else if source.is_some()
-            && input
-                .and_then(|input| input.text(conversations.get(agent).ok()?))
-                .is_some_and(|text| {
-                    !workspace_allowed(text, &desktops.store.desktop_device_snapshot(), function)
-                })
+            && text.is_some_and(|text| !workspace_allowed(text, &devices, function))
         {
             call.insert(Outcome::refused("Use the requested desktop directly. Ask in Chat if its device or path is ambiguous."));
         } else if NAMES.contains(&name) && host.is_none() {
