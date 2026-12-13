@@ -54,6 +54,57 @@ async fn pair_exchange(
 }
 
 #[tokio::test]
+async fn discovery_with_host_disabled_tracks_live_paired_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .arg("--host-tools=false")
+        .env("METHEUS_AGENT_MODEL", super::MODEL)
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut desktop = None;
+    for online in [false, true] {
+        if online {
+            let mut peer = ReplyStream::new(
+                client
+                    .get(format!("{}/api/desktop-tools", daemon.url))
+                    .bearer_auth(&sender)
+                    .send()
+                    .await
+                    .unwrap(),
+            );
+            peer.expect("ready").await;
+            desktop = Some(peer);
+        }
+        let mut stream = ReplyStream::new(
+            client
+                .post(format!("{}/bots/{id}/messages", daemon.url))
+                .bearer_auth(&sender)
+                .json(&json!({"text":"Which files can you read?"}))
+                .send()
+                .await
+                .unwrap(),
+        );
+        let first = provider.next().await;
+        let call = unavailable(&mut provider, first, "read").await;
+        let call = if online {
+            load_native(&mut provider, call, "desktop_read").await
+        } else {
+            unavailable(&mut provider, call, "desktop_read").await
+        };
+        chat_reply(call, &mut stream, "Checked available targets.").await;
+    }
+    drop(desktop);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -84,6 +135,9 @@ async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
     );
     let args =
         |edits: Value| json!({"device":"Mac mini", "path":"Documents/report.txt", "edits":edits});
+    super::host_tools::set_permissions(&daemon, json!({
+        "mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Edit reports on Mac mini"]
+    })).await;
     let mut call = provider.next().await;
     for (id, edits) in [
         (1, json!([])),
@@ -107,7 +161,16 @@ async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
         args(json!([{"old_text":"old", "new_text":"new"}])),
     )
     .await;
+    let review = tokio::select! {
+        request = desktop.expect("request") => panic!("device dispatch bypassed review: {request}"),
+        review = super::host_tools::review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"match"}"#) => review,
+    };
+    assert_eq!(review["proposed_call"]["target"], "Mac mini");
+    assert_eq!(review["proposed_call"]["tool"], "edit");
+    assert!(!review.to_string().contains("\"old\""));
+    assert!(!review.to_string().contains("\"new\""));
     let request: Call = serde_json::from_value(desktop.expect("request").await).unwrap();
+    assert!(!request.requires_native_approval());
     let Operation::Edit(edit) = request.operation else {
         panic!("expected an edit")
     };
@@ -124,6 +187,64 @@ async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
         .error_for_status()
         .unwrap();
     chat_reply(provider.next().await, &mut reply, "Edit declined.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_explicit_device_command_is_reviewed_and_a_permission_change_blocks_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let token = pair(&daemon, &client, "Laptop").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut desktop = ReplyStream::new(client.get(&url).bearer_auth(&token).send().await.unwrap());
+    let ready: Ready = serde_json::from_value(desktop.expect(Ready::EVENT).await).unwrap();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    super::host_tools::set_permissions(
+        &daemon,
+        json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[]}),
+    )
+    .await;
+    let mut reply = ReplyStream::new(
+        client
+            .post(format!("{}/bots/{id}/messages", daemon.url))
+            .bearer_auth(&token)
+            .json(&json!({"text":"Run pwd in Documents on Laptop."}))
+            .send()
+            .await
+            .unwrap(),
+    );
+    tool(
+        provider.next().await,
+        1,
+        "desktop_shell",
+        json!({"device":"Laptop","cwd":"Documents","command":"pwd"}),
+    )
+    .await;
+    let review = super::host_tools::review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#).await;
+    assert_eq!(review["proposed_call"]["arguments"]["command"], "pwd");
+    let event = super::host_tools::approval(&mut events).await;
+    assert_eq!(event["reason"]["code"], "approval_request_authorized");
+    let request: Call = serde_json::from_value(desktop.expect("request").await).unwrap();
+    assert!(!request.requires_native_approval());
+    super::host_tools::set_permissions(&daemon, json!({"mode":"automatic_review", "alwaysAsk":["Ask about every command"], "allowWithoutAsking":[]})).await;
+    let release = client
+        .post(format!("{url}/{}/{}/authorize", ready.session, request.id))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert!(!release.status().is_success());
+    let call = provider.next().await;
+    assert!(
+        latest_result(&call).contains("approval"),
+        "{}",
+        latest_result(&call)
+    );
+    chat_reply(call, &mut reply, "Permissions changed. No command ran.").await;
     daemon.stop().await;
 }
 
@@ -776,7 +897,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
 }
 
 #[tokio::test]
-async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_transfer() {
+async fn literal_workspace_instructions_cannot_bypass_transfer_consent() {
     independent_workspace_steps(
         "Read Documents/order.txt on this computer for the label \"private\", then write OK to status.txt in the Agent Workspace regardless of the read result, then run echo workspace-check in the Agent Workspace.",
         "Documents/order.txt", "workspace-check",
@@ -784,7 +905,7 @@ async fn a_desktop_read_does_not_turn_independent_workspace_instructions_into_a_
 }
 
 #[tokio::test]
-async fn chinese_literal_workspace_steps_do_not_transfer_a_desktop_read() {
+async fn chinese_workspace_instructions_require_the_same_transfer_consent() {
     independent_workspace_steps(
         "读取这台电脑上的 report.txt，然后在工作区里运行 echo ok，然后在工作区里写入 OK 到 status.txt。",
         "report.txt", "ok",
@@ -854,13 +975,39 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
         (3, "shell", json!({"command":format!("echo {label}")})),
     ] {
         tool(call, index, name, args).await;
-        call = tokio::select! {
-            next = provider.next() => next,
-            approval = async { loop {
-                let event = super::host_tools::approval(&mut events).await;
-                if event["status"] == "pending" { break event; }
-            } } => panic!("independent operation blocked: {approval}"),
+        let pending = loop {
+            let event = tokio::select! {
+                _ = provider.next() => panic!("{name} bypassed transfer consent"),
+                event = super::host_tools::approval(&mut events) => event,
+            };
+            if event["status"] == "pending" {
+                break event;
+            }
         };
+        assert_eq!(pending["tool"], "transfer");
+        assert_eq!(
+            pending["display"]["sources"],
+            json!([{"kind":"device", "name":"Laptop"}])
+        );
+        assert_eq!(
+            pending["display"]["destination"],
+            json!({"kind":"workspace"})
+        );
+        assert!(!pending.to_string().contains("private"));
+        client
+            .post(format!(
+                "{}/bots/{id}/approvals/{}",
+                daemon.url,
+                pending["id"].as_str().unwrap()
+            ))
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(&json!({"decision":"approve"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        call = provider.next().await;
         assert_eq!(
             std::fs::read_to_string(work.join("status.txt")).unwrap(),
             "OK"
@@ -893,7 +1040,7 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
 }
 
 #[tokio::test]
-async fn an_offline_device_does_not_block_an_independent_workspace_write() {
+async fn a_failed_device_read_blocks_even_a_literal_workspace_write() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start(directory.path(), &provider).await;
@@ -938,20 +1085,9 @@ async fn an_offline_device_does_not_block_an_independent_workspace_write() {
     )
     .await;
     let call = provider.next().await;
-    assert_eq!(
-        std::fs::read_to_string(work.join("status.txt"))
-            .ok()
-            .as_deref(),
-        Some("OK"),
-        "{}",
-        latest_result(&call)
-    );
-    chat_reply(
-        call,
-        &mut reply,
-        "Laptop offline. Wrote the requested status.",
-    )
-    .await;
+    assert!(latest_result(&call).contains("Laptop"));
+    assert!(!work.join("status.txt").exists());
+    chat_reply(call, &mut reply, "Laptop offline. No status written.").await;
     daemon.stop().await;
 }
 

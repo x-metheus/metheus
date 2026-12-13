@@ -169,16 +169,6 @@ async fn transfer_is_a_separate_decision_even_when_workspace_permissions_allow_e
     .await;
     tool(
         provider.next().await,
-        0,
-        "write",
-        json!({"path":"copy.txt","content":"guessed"}),
-    )
-    .await;
-    let premature = provider.next().await;
-    assert!(latest_result(&premature).contains("source"));
-    assert!(!dir.path().join("workspace/copy.txt").exists());
-    tool(
-        premature,
         1,
         "desktop_read",
         json!({"device":"this computer","path":"Documents/order.txt"}),

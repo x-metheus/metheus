@@ -57,7 +57,7 @@ fn settings(db: &Connection) -> Result<(i64, Settings)> {
     }
 }
 
-fn revision(db: &Connection) -> rusqlite::Result<i64> {
+pub(crate) fn revision(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row(
         "SELECT coalesce((SELECT revision FROM bot_approval_settings WHERE singleton = 1), 0)",
         [],

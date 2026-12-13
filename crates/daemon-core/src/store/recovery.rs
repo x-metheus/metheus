@@ -66,6 +66,7 @@ pub(super) fn effect_key(
         match scope {
             EffectScope::Desktop { .. } => {
                 fields.remove("device");
+                fields.remove("target");
             }
             EffectScope::Daemon if operation == SHELL => {
                 fields.retain(|field, value| match field.as_str() {

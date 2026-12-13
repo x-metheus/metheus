@@ -1,13 +1,31 @@
 //! File and command dispatch for resolved Execution Targets.
 
 use metheus_daemon_core::credential_attachments::Attachment;
-use metheus_daemon_core::execution_target::Place;
-use metheus_protocol::operation::Operation;
+use metheus_daemon_core::execution_target::{Place, PlaceKind};
+use metheus_protocol::operation::{Operation, OperationKind};
 use rig_core::tool::{ToolContext, ToolExecutionError, ToolOutput};
 use rig_harness::prelude::CallPlace;
 
 use super::desktop_tools::DeviceCall;
 use super::host_tools::{CredentialShell, FileCall, run_shell};
+
+/// Decode the registered Rig entry point at the boundary. Permission checks
+/// and result handling use the same operation on either class of target.
+pub(super) fn operation(name: &str) -> Option<(PlaceKind, OperationKind)> {
+    use metheus_daemon_core::host_tools::{EDIT, READ, SHELL, WRITE};
+    let (place, name) = match super::desktop_tools::native_tool(name) {
+        Some(operation) => (PlaceKind::Device, operation),
+        None => (PlaceKind::Host, name),
+    };
+    let operation = match name {
+        READ => OperationKind::Read,
+        EDIT => OperationKind::Edit,
+        WRITE => OperationKind::Write,
+        SHELL => OperationKind::Shell,
+        _ => return None,
+    };
+    Some((place, operation))
+}
 
 /// Per-call capabilities supplied by the existing Rig handlers.
 pub(super) enum Handler<'a> {

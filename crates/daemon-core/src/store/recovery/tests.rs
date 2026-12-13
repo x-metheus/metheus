@@ -756,7 +756,7 @@ async fn invalid_target_device_edits_cannot_obtain_a_reservation() {
                 let key = effect_key(
                     db,
                     EffectScope::Desktop { device },
-                    "desktop_edit",
+                    "edit",
                     serde_json::json!(args),
                 )?;
                 assert!(guards_for(db, &key)?.is_empty());
@@ -803,6 +803,10 @@ async fn target_device_shell_guards_isolate_device_and_ordered_field_bindings() 
         prepare(device, &fields).await,
         Err(DispatchError::AlreadyRunning)
     ));
+    // A different spelling of the same device must not bypass a running command.
+    assert!(matches!(store.prepare_effect(bot, None, EffectScope::Desktop { device }, "shell".into(),
+        serde_json::json!({"target":"this computer", "command":"update-report", "cwd":"Documents", "timeout_secs":30, "credentials":fields})
+    ).await, Err(DispatchError::AlreadyRunning)));
     let mut reversed = fields.clone();
     reversed.reverse();
     for (target, credentials) in [
@@ -955,7 +959,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
                         target: "Agent Daemon".into(),
                         tool: "shell".into(),
                         operation: "Update report".into(),
-                        arguments: ReviewArguments::DaemonHost(json!({"command":"update-report"})),
+                        arguments: ReviewArguments::WorkspaceShell(shell(None, None)),
                     },
                     check,
                 )

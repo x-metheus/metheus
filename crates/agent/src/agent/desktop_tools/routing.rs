@@ -165,16 +165,6 @@ impl<'a> Selection<'a> {
             .then_some(target)
     }
 
-    pub(super) fn requires_source(&self, destination: Environment) -> bool {
-        self.steps.iter().any(|&(target, clause)| {
-            target != destination
-                && (operation_tool(clause) == Some(Read::NAME)
-                    || chinese_workspace_clause(clause).is_some_and(|(tool, _)| tool == Read::NAME)
-                    || clause.contains("读取")
-                    || clause.contains("查看"))
-        })
-    }
-
     // A workspace step must not make a different computer's file or command
     // eligible. Device identity and the existing workspace policy still apply.
     pub(super) fn allows_scope(

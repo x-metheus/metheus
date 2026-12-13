@@ -33,7 +33,7 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
                         bot,
                         None,
                         EffectScope::Desktop { device },
-                        "desktop_write".into(),
+                        "write".into(),
                         arguments.clone(),
                     )
                     .await
@@ -59,7 +59,9 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
                     Pending {
                         result,
                         approval: approval.clone(),
-                        consent: Some(Consent::Ordinary),
+                        consent: Some(Consent::Ordinary(
+                            crate::approvals::Authorization::Automatic(0),
+                        )),
                         pending_consent: None,
                         effect,
                         reservation: None,
@@ -130,7 +132,7 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
                         bot,
                         None,
                         EffectScope::Desktop { device },
-                        "desktop_write".into(),
+                        "write".into(),
                         arguments
                     )
                     .await,

@@ -33,6 +33,7 @@ async fn refused_shell(
         desktops: &desktops,
         name: "Laptop",
         bot: desktops.store.create_bot("Worker".into()).await.unwrap().id,
+        source: None,
         approval: DesktopApproval::default(),
         owner: None,
         runtime: &tokio::runtime::Handle::current(),
@@ -64,6 +65,7 @@ async fn invalid_edit_is_reported_before_an_offline_device() {
         target: Some(Target {
             name: "Laptop".into(),
             bot: Uuid::new_v4(),
+            source: None,
             device: Uuid::new_v4(),
             session: None,
             approval: DesktopApproval::default(),

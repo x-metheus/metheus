@@ -22,9 +22,10 @@ use uuid::Uuid;
 use crate::activity_problems::{self, Diagnostic};
 use crate::approvals::{self, Event, Status};
 use crate::execution_scope::ExecutionScope;
+use crate::execution_target::PlaceKind;
 use crate::store::{Store, scheduled_tasks::prechecks};
-use crate::tool_names::WORKSPACE_READ;
 use crate::workspace_path;
+use metheus_protocol::operation::OperationKind;
 
 /// A model-free observation or a coded problem with display-safe detail.
 pub type Observation = Result<String, ProblemBody>;
@@ -230,10 +231,16 @@ impl Definition {
     ) -> Observation {
         self.validate()
             .map_err(|message| Failure::new(Problem::PrecheckDefinitionInvalid, message))?;
-        scope
+        if !scope
             .mode
-            .check_precheck(WORKSPACE_READ)
-            .map_err(|message| Failure::new(Problem::PrecheckReadDenied, message))?;
+            .allows_operation(PlaceKind::Host, OperationKind::Read)
+        {
+            return Err(Failure::new(
+                Problem::PrecheckReadDenied,
+                crate::execution_scope::READ_ONLY_REFUSAL,
+            )
+            .into());
+        }
         let workspace = workspace.ok_or(Failure::new(
             Problem::PrecheckWorkspaceUnavailable,
             "No Agent Workspace is configured for Daemon-host reads.",

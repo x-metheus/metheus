@@ -235,7 +235,7 @@ impl HostCall {
             display: None,
             tool: READ.to_owned(),
             operation: format!("{canonical:?}"),
-            arguments: ReviewArguments::DaemonHost(arguments),
+            arguments: ReviewArguments::WorkspaceRead(arguments),
         };
         self.approve(proposal, path.into(), canonical, None).await?;
         Ok(())
@@ -271,7 +271,7 @@ impl HostCall {
         canonical: PathBuf,
         effect: Option<EffectPermit>,
     ) -> Result<Option<Reservation>, ToolExecutionError> {
-        let shell = proposal.tool == SHELL;
+        let shell = matches!(proposal.arguments, ReviewArguments::WorkspaceShell(_));
         let mutating = effect.is_some();
         let (checked_place, checked_path, checked_target) =
             (self.place.clone(), path.clone(), canonical.clone());

@@ -8,16 +8,17 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use metheus_local_tools::{EditArgs, ShellArgs, WriteArgs};
+use metheus_protocol::operation::OperationKind;
 use serde_json::{Map, Value};
 
 pub use self::credential_files::CredentialFiles;
 pub use self::shell::shell;
 pub use crate::activity_problems::SHELL_CREDENTIALS_UNATTENDED as UNATTENDED;
 
-pub const READ: &str = "read";
-pub const EDIT: &str = "edit";
-pub const WRITE: &str = "write";
-pub const SHELL: &str = "shell";
+pub const READ: &str = OperationKind::Read.name();
+pub const EDIT: &str = OperationKind::Edit.name();
+pub const WRITE: &str = OperationKind::Write.name();
+pub const SHELL: &str = OperationKind::Shell.name();
 pub const NAMES: [&str; 4] = [READ, EDIT, WRITE, SHELL];
 
 pub(crate) fn default_shell_directory(cwd: &str) -> bool {
