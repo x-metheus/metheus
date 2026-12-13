@@ -10,6 +10,7 @@ mod mcp;
 mod pairing;
 mod providers;
 mod request;
+mod routes;
 mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,8 @@ use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenSt
 
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
+pub(crate) use routes::Audience;
+use routes::{Local, Routes, Shared};
 
 #[cfg(test)]
 pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
@@ -95,70 +98,115 @@ pub(crate) struct StatusSources {
     pub(crate) updates: Updates,
 }
 
-pub(crate) fn router(
-    store: Store,
-    conversations: ConversationWriter,
-    settings_token: Digest,
-    instance_id: Uuid,
-    recall: Recall,
-    desktops: TargetDevices,
-    status: StatusSources,
-) -> Router {
-    let shutdown = store.shutdown().clone();
-    let pairing = Pairing::new(store.clone(), settings_token, instance_id);
-    let conversations_router = Router::new()
-        .route("/bots", get(list_bots).post(create_bot))
-        .route(
+pub(crate) struct Api {
+    daemon: Daemon,
+    diagnostics: DiagnosticsSource,
+    updates: Updates,
+}
+
+impl Api {
+    pub(crate) fn new(
+        store: Store,
+        conversations: ConversationWriter,
+        settings_token: Digest,
+        instance_id: Uuid,
+        recall: Recall,
+        desktops: TargetDevices,
+        status: StatusSources,
+    ) -> Self {
+        let pairing = Pairing::new(store.clone(), settings_token, instance_id);
+        let daemon = Daemon {
+            store,
+            conversations,
+            recall,
+            desktops,
+            computer: status.computer,
+            pairing,
+            webhook_signer: webhooks::Signer::new(settings_token),
+        };
+        Self {
+            daemon,
+            diagnostics: status.diagnostics,
+            updates: status.updates,
+        }
+    }
+
+    pub(crate) fn router(&self, audience: Audience, managed: Option<shutdown::Managed>) -> Router {
+        use Shared::{Conversation, Settings};
+        let mut routes = Routes::new(audience, &self.daemon);
+        routes.both(Conversation, "/bots", get(list_bots).post(create_bot));
+        routes.both(
+            Conversation,
             "/bots/{bot}",
             get(read_bot).patch(update_bot).delete(delete_bot),
-        )
-        .route("/bots/{bot}/capabilities", get(bot_capabilities))
-        .route("/bots/{bot}/timeline", get(read_timeline))
-        .route("/bots/{bot}/messages", post(send_message))
-        .route("/bots/{bot}/card-responses", post(respond_to_card))
-        .route("/bots/{bot}/card-functions", post(card_functions::reject))
-        .route("/bots/{bot}/card-errors", post(card_errors::report))
-        .route("/bots/{bot}/work/{message}/retry", post(retry_work))
-        .route("/bots/{bot}/approvals/{id}", post(approvals::respond))
-        .route("/bots/{bot}/events", get(events::read))
-        .route("/conversations/events", get(events::sync))
-        .route("/bots/{bot}/attachments/{id}", get(read_attachment))
-        .route("/recall/status", get(recall_status))
-        .merge(scheduled_tasks::routes())
-        .merge(webhooks::setup_routes());
-    let settings_router = providers::routes()
-        .merge(mcp::routes())
-        .merge(vault::routes())
-        .merge(web_search::routes())
-        .route("/settings", get(read_settings).put(write_settings))
-        .route(
+        );
+        routes.both(
+            Conversation,
+            "/bots/{bot}/capabilities",
+            get(bot_capabilities),
+        );
+        routes.both(Conversation, "/bots/{bot}/timeline", get(read_timeline));
+        routes.both(Conversation, "/bots/{bot}/messages", post(send_message));
+        routes.both(
+            Conversation,
+            "/bots/{bot}/card-responses",
+            post(respond_to_card),
+        );
+        routes.both(
+            Conversation,
+            "/bots/{bot}/card-functions",
+            post(card_functions::reject),
+        );
+        routes.both(
+            Conversation,
+            "/bots/{bot}/card-errors",
+            post(card_errors::report),
+        );
+        routes.both(
+            Conversation,
+            "/bots/{bot}/work/{message}/retry",
+            post(retry_work),
+        );
+        routes.both(
+            Conversation,
+            "/bots/{bot}/approvals/{id}",
+            post(approvals::respond),
+        );
+        routes.both(Conversation, "/bots/{bot}/events", get(events::read));
+        routes.both(Conversation, "/conversations/events", get(events::sync));
+        routes.both(
+            Conversation,
+            "/bots/{bot}/attachments/{id}",
+            get(read_attachment),
+        );
+        routes.both(Conversation, "/recall/status", get(recall_status));
+        routes.both(
+            Settings,
+            "/settings",
+            get(read_settings).put(write_settings),
+        );
+        routes.both(
+            Settings,
             "/settings/bot-permissions",
             get(approvals::read).put(approvals::write),
         );
-    let update_routes = pairing.protect(update::routes(status.updates), Access::Update);
-    let router = pairing
-        .protect(conversations_router, Access::Conversation)
-        .merge(pairing.protect(settings_router, Access::Settings))
-        .merge(pairing.protect(vault::recovery_routes(), Access::Operator))
-        .merge(pairing.protect(credential_requests::routes(), Access::Device))
-        .merge(pairing.protect(desktop::routes(), Access::Device))
-        .merge(pairing.protect(computer::routes(), Access::Device))
-        .merge(pairing.protect(diagnostics::routes(status.diagnostics), Access::Device))
-        .merge(mcp::browser_routes())
-        .merge(webhooks::ingress_routes())
-        .merge(pairing.routes());
-    let daemon = Daemon {
-        store,
-        conversations,
-        recall,
-        desktops,
-        computer: status.computer,
-        pairing,
-        webhook_signer: webhooks::Signer::new(settings_token),
-    };
-    // The install claim gates update writes, including while ordinary writes drain.
-    shutdown::with_admission(shutdown, router.with_state(daemon.clone()))
-        .merge(update_routes.with_state(daemon))
+        scheduled_tasks::routes(&mut routes);
+        webhooks::routes(&mut routes);
+        providers::routes(&mut routes);
+        mcp::routes(&mut routes);
+        vault::routes(&mut routes);
+        web_search::routes(&mut routes);
+        credential_requests::routes(&mut routes);
+        desktop::routes(&mut routes);
+        computer::routes(&mut routes);
+        diagnostics::routes(&mut routes, self.diagnostics.clone());
+        pairing::routes(&mut routes);
+        update::routes(&mut routes, self.updates.clone());
+        if let Some(managed) = managed {
+            shutdown::routes(&mut routes, managed);
+        }
+        routes.finish()
+    }
 }
 
 async fn recall_status(State(daemon): State<Daemon>) -> Json<Availability> {

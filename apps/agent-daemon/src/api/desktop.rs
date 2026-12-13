@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Json};
 use futures::StreamExt;
 use metheus_protocol::target_device::{
     AuthorizationResponse, CHANNEL_PATH, Execution, MAX_RESULT_PAYLOAD_BYTES,
@@ -22,18 +22,20 @@ use super::pairing::PairedDevice;
 use super::request::{RequestJson, RequestPath, RequestQuery};
 use crate::desktop_tools::AuthorizeError;
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route(CHANNEL_PATH, get(connect))
-        .route("/api/desktop-tools/{session}", delete(disconnect))
-        .route(
-            "/api/desktop-tools/{session}/{call}/authorize",
-            post(authorize),
-        )
-        .route(
-            "/api/desktop-tools/{session}/{call}",
-            post(result).layer(DefaultBodyLimit::max(MAX_RESULT_PAYLOAD_BYTES)),
-        )
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    use super::Shared::{DesktopRegistration, Device};
+    routes.both(DesktopRegistration, CHANNEL_PATH, get(connect));
+    routes.both(Device, "/api/desktop-tools/{session}", delete(disconnect));
+    routes.both(
+        Device,
+        "/api/desktop-tools/{session}/{call}/authorize",
+        post(authorize),
+    );
+    routes.both(
+        Device,
+        "/api/desktop-tools/{session}/{call}",
+        post(result).layer(DefaultBodyLimit::max(MAX_RESULT_PAYLOAD_BYTES)),
+    );
 }
 
 // The operator's TLS terminator replaces this header with a private shared token.

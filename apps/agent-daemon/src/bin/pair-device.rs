@@ -32,7 +32,14 @@ fn main() -> ExitCode {
 fn pair(name: &str) -> Result<()> {
     let home = DaemonHome::default_home()?;
     let id = home.instance_id()?;
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, home.listen_port()?));
+    let port = match std::env::var_os("METHEUS_LISTEN_PORT") {
+        Some(port) => port
+            .to_str()
+            .and_then(|port| port.parse::<u16>().ok())
+            .context("invalid_listen_port")?,
+        None => home.listen_port()?,
+    };
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     // Keep the socket itself, so no pool, retry or redirect can change the peer.
     let mut socket = TcpStream::connect_timeout(&address, TIMEOUT)?;
     socket.set_read_timeout(Some(TIMEOUT))?;

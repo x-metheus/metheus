@@ -1445,7 +1445,18 @@ pub(super) async fn decide_attachments(
 async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let (daemon, workspace) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let workspace = workspace(directory.path());
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let mut command = settings_command(&db, &provider);
+    command
+        .env("METHEUS_AGENT_MODEL", super::MODEL)
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
+        .env("METHEUS_HOST_TOOLS", "true")
+        .arg("--workspace")
+        .arg(&workspace);
+    let daemon = Daemon::launch(command).await;
     let client = http_client();
     write_pixel(&workspace.join("first.png"));
     fs::write(workspace.join("cities.csv"), "city\n東京\n").unwrap();

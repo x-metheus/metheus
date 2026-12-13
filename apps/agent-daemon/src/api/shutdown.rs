@@ -1,12 +1,13 @@
 use std::num::NonZeroU32;
 
+use super::{Daemon, Local, Routes};
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::{self, Next};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use futures::StreamExt;
 use metheus_daemon_instance::{
     MANAGED_SHUTDOWN_TOKEN_HEADER, ManagedProcess, ManagedSessionIdentity,
@@ -16,24 +17,21 @@ use subtle::ConstantTimeEq;
 
 use metheus_daemon_core::shutdown::Shutdown;
 
-/// Gates API writes and streams for both managed and standalone launches.
-pub(super) fn with_admission(shutdown: Shutdown, router: Router) -> Router {
-    router.layer(middleware::from_fn_with_state(shutdown, requests))
+pub(crate) struct Managed {
+    pub(crate) token: Digest,
+    pub(crate) session: Option<ManagedSessionIdentity>,
 }
 
-/// Provides the internal control routes for a launch with a managed token.
-pub(crate) fn managed_routes(
-    shutdown: Shutdown,
-    token: Digest,
-    session: Option<ManagedSessionIdentity>,
-) -> Router {
-    // These routes are served by the loopback listener and reject forwarding headers.
-    let mut internal = Router::new()
-        .route("/internal/shutdown", post(request_shutdown))
-        .with_state(shutdown);
-    if let Some(identity) = session {
+pub(super) fn routes(routes: &mut Routes<'_>, managed: Managed) {
+    routes.local(
+        Local::Managed(managed.token),
+        "/internal/shutdown",
+        post(request_shutdown),
+    );
+    if let Some(identity) = managed.session {
         let pid = NonZeroU32::new(std::process::id()).expect("the daemon has a nonzero PID");
-        internal = internal.route(
+        routes.local(
+            Local::Managed(managed.token),
             "/internal/managed-session",
             get(move || async move {
                 (
@@ -46,16 +44,20 @@ pub(crate) fn managed_routes(
             }),
         );
     }
-    internal.route_layer(middleware::from_fn_with_state(token, authenticate))
 }
 
-async fn requests(State(shutdown): State<Shutdown>, request: Request, next: Next) -> Response {
-    // Desktop registration and the OAuth callback have side effects despite using GET.
-    let writes = !request.method().is_safe()
-        || matches!(
-            request.uri().path(),
-            "/api/desktop-tools" | "/mcp/oauth/callback"
-        );
+#[derive(Clone, Copy)]
+pub(super) enum Admission {
+    ByMethod,
+    Write,
+}
+
+pub(super) async fn requests(
+    State((shutdown, admission)): State<(Shutdown, Admission)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let writes = matches!(admission, Admission::Write) || !request.method().is_safe();
     let mut response = if writes {
         let Some(_admitted) = shutdown.admit_write() else {
             return super::SHUTTING_DOWN.into_response();
@@ -81,7 +83,7 @@ async fn requests(State(shutdown): State<Shutdown>, request: Request, next: Next
     response
 }
 
-async fn authenticate(
+pub(super) async fn authenticate(
     State(expected): State<Digest>,
     request: Request,
     next: Next,
@@ -106,7 +108,7 @@ fn check_token(expected: &Digest, headers: &HeaderMap) -> Result<(), StatusCode>
     Ok(())
 }
 
-async fn request_shutdown(State(shutdown): State<Shutdown>) -> StatusCode {
-    shutdown.request();
+async fn request_shutdown(State(daemon): State<Daemon>) -> StatusCode {
+    daemon.store.shutdown().request();
     StatusCode::ACCEPTED
 }

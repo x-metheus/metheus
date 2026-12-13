@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
+use super::{Routes, Shared};
+use axum::Json;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{digest::Digest, hmac};
 use serde::Serialize;
@@ -80,15 +81,17 @@ fn scope_message(bot: Uuid, task: Uuid, scope: Uuid) -> [u8; 48] {
     message
 }
 
-pub(super) fn setup_routes() -> Router<Daemon> {
-    Router::new().route("/bots/{bot}/scheduled-tasks/{task}/webhook", get(setup))
-}
-
-pub(super) fn ingress_routes() -> Router<Daemon> {
-    Router::new().route(
+pub(super) fn routes(routes: &mut Routes<'_>) {
+    routes.both(
+        Shared::Conversation,
+        "/bots/{bot}/scheduled-tasks/{task}/webhook",
+        get(setup),
+    );
+    routes.both(
+        Shared::TaskWebhook,
         "/webhooks/{bot}/{task}",
         post(receive).layer(DefaultBodyLimit::max(MAX_PAYLOAD_BYTES)),
-    )
+    );
 }
 
 #[derive(Serialize)]
@@ -215,7 +218,7 @@ mod tests {
     use crate::token_digest;
 
     async fn request(
-        app: &mut Router,
+        app: &mut axum::Router,
         method: Method,
         path: &str,
         token: Option<&str>,
@@ -256,7 +259,7 @@ mod tests {
         let task = create(&store, bot).await;
         let other_task = create(&store, bot).await;
         let (send, mut commands) = crate::conversation_writer::channel();
-        let mut app = super::super::router(
+        let mut app = crate::api::Api::new(
             store.clone(),
             send,
             token_digest(operator),
@@ -281,7 +284,8 @@ mod tests {
                 })
                 .0,
             },
-        );
+        )
+        .router(crate::api::Audience::Local, None);
         let setup_path = format!("/bots/{bot}/scheduled-tasks/{task}/webhook");
         let setup = request(&mut app, Method::GET, &setup_path, None, Body::empty()).await;
         assert_eq!(setup.status(), StatusCode::UNAUTHORIZED);

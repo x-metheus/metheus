@@ -2,6 +2,7 @@ mod api;
 #[cfg(test)]
 mod bindings_tests;
 mod managed_session;
+mod startup;
 mod updates;
 
 use std::env;
@@ -60,10 +61,7 @@ fn main() -> ExitCode {
     };
     diagnostics.install_panic_hook(BUILD_VERSION);
     let log_directory = match &command {
-        Ok(Command::Start {
-            home,
-            file_logs: true,
-        }) => Some(home.log_dir()),
+        Ok(Command::Start { home, options }) if options.file_logs => Some(home.log_dir()),
         _ => None,
     };
     logging::init(log_directory, &diagnostics);
@@ -112,7 +110,7 @@ impl Launch {
 enum Command {
     Start {
         home: LockedDaemonHome,
-        file_logs: bool,
+        options: startup::Options,
     },
     Recall {
         directory: PathBuf,
@@ -150,13 +148,9 @@ fn command(arguments: &[OsString]) -> Result<Command> {
             download,
         });
     }
-    let file_logs = match args.next() {
-        None => false,
-        Some(option) if option == "--file-logs" && args.next().is_none() => true,
-        Some(_) => anyhow::bail!("unknown_or_duplicate_argument"),
-    };
+    let options = startup::Options::parse(args)?;
     let home = DaemonHome::default_home()?.lock()?;
-    Ok(Command::Start { home, file_logs })
+    Ok(Command::Start { home, options })
 }
 
 fn run(
@@ -186,18 +180,24 @@ fn run(
         Command::ExportVaultKey { home, destination } => {
             store::vault::export_native_key(&home, &destination)?;
         }
-        Command::Start { home, .. } => return serve(home, diagnostics, launch),
+        Command::Start { home, options } => return serve(home, options, diagnostics, launch),
     }
     Ok(ExitCode::SUCCESS)
 }
 
 fn serve(
     mut home: LockedDaemonHome,
+    options: startup::Options,
     diagnostics: metheus_logging::Diagnostics,
     launch: &Launch,
 ) -> Result<ExitCode> {
     let started_at = Instant::now();
-    let instance = Instance::initialize(&mut home)?;
+    if let Some(https) = &options.https {
+        tracing::info!(address = %https.address, "Native HTTPS listener requested");
+        anyhow::bail!("https_listener_unavailable");
+    }
+    let config = options.apply(home.read_config()?);
+    let instance = Instance::initialize_with_config(&mut home, config)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
     let connection = schema::open_with_key(&instance.database, &key_source)?;
@@ -270,7 +270,7 @@ fn serve(
         },
         computer.clone(),
     )?;
-    let mut router = api::router(
+    let api = api::Api::new(
         store.clone(),
         conversations.clone(),
         settings_token,
@@ -285,28 +285,32 @@ fn serve(
             },
             updates,
         },
-    )
-    .layer(axum::Extension(mcp.clone()));
-    match env::var(DESKTOP_INGRESS_ENV) {
-        Ok(token) if token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            router = router.layer(axum::Extension(token_digest(&token)));
-        }
-        Err(env::VarError::NotPresent) => {}
-        _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
-    }
+    );
     let shutdown = store.shutdown().clone();
-    let managed_session = if let Some(token) = managed_token {
-        let session =
-            managed_session::ManagedSession::publish(&home, instance.id, &token, address)?;
-        router = router.merge(api::shutdown::managed_routes(
-            shutdown.clone(),
-            token_digest(&token),
-            session.as_ref().map(|session| session.identity),
-        ));
-        session
-    } else {
-        None
+    #[cfg(unix)]
+    listen_for_shutdown(&runtime, shutdown.clone()).context("shutdown_signal_failed")?;
+    let ingress = match env::var(DESKTOP_INGRESS_ENV) {
+        Ok(token) if token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            Some(token_digest(&token))
+        }
+        Err(env::VarError::NotPresent) => None,
+        _ => anyhow::bail!("{DESKTOP_INGRESS_ENV} must contain 64 hexadecimal digits"),
     };
+    let managed_session = managed_token
+        .as_ref()
+        .map(|token| managed_session::ManagedSession::publish(&home, instance.id, token, address))
+        .transpose()?
+        .flatten();
+    let managed = managed_token.map(|token| api::shutdown::Managed {
+        token: token_digest(&token),
+        session: managed_session.as_ref().map(|session| session.identity),
+    });
+    let mut router = api
+        .router(api::Audience::Local, managed)
+        .layer(axum::Extension(mcp.clone()));
+    if let Some(ingress) = ingress {
+        router = router.layer(axum::Extension(ingress));
+    }
     let subscriptions = runtime.spawn(mcp::resources::watch(mcp, agent.submit.clone()));
     let conversation_loop = runtime.spawn(conversation_writer::run(
         store.clone(),
@@ -377,6 +381,24 @@ fn serve(
             })
         }
     }
+}
+
+#[cfg(unix)]
+fn listen_for_shutdown(runtime: &Runtime, shutdown: shutdown::Shutdown) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    // Register synchronously so a signal immediately after LISTENING cannot bypass the drain.
+    let _guard = runtime.enter();
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    runtime.spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => shutdown.request(),
+            _ = interrupt.recv() => shutdown.request(),
+            () = shutdown.wait_for_request() => {}
+        }
+    });
+    Ok(())
 }
 
 fn token_digest(token: &str) -> digest::Digest {

@@ -22,6 +22,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 
 struct Fixture {
     url: String,
+    remote: String,
     operator: String,
     client: Client,
     store: Store,
@@ -50,7 +51,7 @@ impl Fixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let diagnostics = metheus_logging::Diagnostics::new(Some(directory.path()));
-        let app = router(
+        let api = Api::new(
             store.clone(),
             outgoing.clone(),
             token_digest(&instance.token),
@@ -66,6 +67,20 @@ impl Fixture {
                 updates,
             },
         );
+        let remote_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote = format!("http://{}", remote_listener.local_addr().unwrap());
+        let app = api.router(Audience::Local, None);
+        let remote_app = api.router(
+            Audience::Remote,
+            Some(shutdown::Managed {
+                token: token_digest("managed"),
+                session: Some(metheus_daemon_instance::ManagedSessionIdentity {
+                    instance_id: instance.id,
+                    boot_id: Uuid::new_v4(),
+                }),
+            }),
+        );
+        tokio::spawn(async move { axum::serve(remote_listener, remote_app).await.unwrap() });
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let url = format!("http://{address}");
         let client = Client::builder()
@@ -87,6 +102,7 @@ impl Fixture {
             .unwrap();
         let fixture = Self {
             url,
+            remote,
             operator: instance.token.to_string(),
             client,
             store,
@@ -115,7 +131,7 @@ impl Fixture {
             .await
             .unwrap();
         self.client
-            .post(format!("{}/api/pairing/exchange", self.url))
+            .post(format!("{}/api/pairing/exchange", self.remote))
             .json(&json!({"code":code["code"]}))
             .send()
             .await
@@ -137,6 +153,95 @@ impl Fixture {
             ConversationStartup::default(),
         ))
     }
+}
+
+#[tokio::test]
+async fn remote_audience_excludes_administration_and_operator_authority() {
+    const GET: reqwest::Method = reqwest::Method::GET;
+    const POST: reqwest::Method = reqwest::Method::POST;
+    let fixture = Fixture::start().await;
+    let device = fixture.pair("Remote desktop").await;
+    let token = device["token"].as_str().unwrap();
+    let remote = &fixture.remote;
+    for (method, path) in [
+        (POST, "/api/pairing/codes"),
+        (GET, "/api/devices/paired"),
+        (POST, "/api/devices/paired/invalid/revoke"),
+        (POST, "/api/credential-vault/clear-secret-values"),
+        (POST, "/internal/shutdown"),
+        (GET, "/internal/managed-session"),
+        (POST, "/update/install"),
+        (POST, "/update/install/extra"),
+    ] {
+        let response = fixture
+            .client
+            .request(method, format!("{remote}{path}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    for path in ["/bots", "/settings", "/update"] {
+        let get = || fixture.client.get(format!("{remote}{path}"));
+        let denied = get().bearer_auth(&fixture.operator).send().await.unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED, "{path}");
+        let mut paired = get().bearer_auth(token);
+        if path != "/update" {
+            paired = paired.header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
+        }
+        assert_eq!(
+            paired.send().await.unwrap().status(),
+            StatusCode::OK,
+            "{path}"
+        );
+    }
+    let wrong_method = fixture
+        .client
+        .post(format!("{remote}/update"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let head = fixture
+        .client
+        .head(format!("{remote}/update"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn local_revocation_closes_remote_device_streams() {
+    let fixture = Fixture::start().await;
+    let device = fixture.pair("Remote stream").await;
+    let stream = fixture
+        .client
+        .get(format!("{}/bots/{}/events", fixture.remote, fixture.bot))
+        .bearer_auth(device["token"].as_str().unwrap())
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(stream.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let id = device["device"]["id"].as_str().unwrap();
+    let revoked = fixture
+        .client
+        .post(format!("{}/api/devices/paired/{id}/revoke", fixture.url))
+        .bearer_auth(&fixture.operator)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+    stream
+        .bytes()
+        .await
+        .expect("remote event stream closed cleanly");
 }
 
 #[tokio::test]
@@ -165,6 +270,15 @@ async fn standalone_shutdown_rejects_writes_and_closes_an_open_stream() {
 
     fixture.store.shutdown().request();
 
+    for path in ["/api/desktop-tools", "/mcp/oauth/callback"] {
+        let response = fixture
+            .client
+            .get(format!("{}{path}", fixture.remote))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
     let write = fixture
         .client
         .post(format!("{}/bots", fixture.url))

@@ -275,12 +275,10 @@ async fn external_key_errors_preserve_saved_fields_and_leave_other_operations_av
     let key = directory.path().join("external.key");
     let provider = Provider::start().await;
     let mut command = settings_command(&db, &provider);
-    command.env("CREDENTIALS_DIRECTORY", directory.path());
-    std::fs::write(
-        db.with_file_name("config.toml"),
-        "listen_port = 0\nvault_key_file = '$CREDENTIALS_DIRECTORY/external.key'\n",
-    )
-    .unwrap();
+    command
+        .env("CREDENTIALS_DIRECTORY", directory.path())
+        .arg("--vault-key-file")
+        .arg("$CREDENTIALS_DIRECTORY/external.key");
     let original_key = super::VAULT_FIXTURE_KEY;
     std::fs::write(&key, original_key).unwrap();
     #[cfg(unix)]
@@ -334,7 +332,9 @@ async fn external_key_errors_preserve_saved_fields_and_leave_other_operations_av
             std::fs::write(&key, contents).unwrap();
         }
         let mut command = settings_command(&db, &provider);
-        command.env("CREDENTIALS_DIRECTORY", directory.path());
+        command
+            .env("CREDENTIALS_DIRECTORY", directory.path())
+            .env("METHEUS_VAULT_KEY_FILE", &key);
         let daemon = Daemon::launch(command).await;
         let api = VaultApi {
             daemon: &daemon,
@@ -387,6 +387,11 @@ async fn external_key_errors_preserve_saved_fields_and_leave_other_operations_av
         assert_eq!(std::fs::read(&key).ok().as_deref(), contents);
     }
     std::fs::write(&key, original_key).unwrap();
+    std::fs::write(
+        db.with_file_name("config.toml"),
+        "listen_port = 0\nvault_key_file = '$CREDENTIALS_DIRECTORY/external.key'\n",
+    )
+    .unwrap();
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let api = VaultApi {
         daemon: &daemon,

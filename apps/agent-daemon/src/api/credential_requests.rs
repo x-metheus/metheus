@@ -3,7 +3,7 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Json};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -15,11 +15,19 @@ use super::{
 use crate::credential_requests::{CAPTURE_NAME_LIMIT, CaptureError, Event, Resolution};
 use crate::store::vault::normalize_allowed_hosts;
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route("/bots/{bot}/credential-requests", get(pending))
-        .route("/bots/{bot}/credential-requests/{id}", post(resolve))
-        .route("/credential-requests/host-bindings", post(host_bindings))
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    use super::Shared::Device;
+    routes.both(Device, "/bots/{bot}/credential-requests", get(pending));
+    routes.both(
+        Device,
+        "/bots/{bot}/credential-requests/{id}",
+        post(resolve),
+    );
+    routes.both(
+        Device,
+        "/credential-requests/host-bindings",
+        post(host_bindings),
+    );
 }
 
 #[derive(Deserialize)]
