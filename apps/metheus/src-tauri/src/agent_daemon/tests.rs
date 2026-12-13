@@ -956,6 +956,24 @@ async fn assert_managed_shutdown(
 }
 
 #[tokio::test]
+async fn an_http_pairing_link_outside_the_local_endpoint_ignores_local_configuration() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path(), 0);
+    let daemon = launcher(home.path(), home.path());
+    let link = crate::pairing_request(
+        "metheus://pair?service=http%3A%2F%2F127.0.0.2%3A8765&code=fixture-code",
+    )
+    .unwrap();
+    let Err(error) = daemon.exchange_pairing_link(link).await else {
+        panic!("remote HTTP is not enabled");
+    };
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_daemon_address_invalid"
+    );
+}
+
+#[tokio::test]
 async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_code() {
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))

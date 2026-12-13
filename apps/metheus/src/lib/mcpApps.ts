@@ -2,7 +2,7 @@ import { agentDaemon, type McpApp, type McpAppUpdate } from "./agentDaemon.ts";
 import { catalogs, translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
-import { resultOf, waitFor } from "./daemonIpc.ts";
+import { activeConnectionForScope, resultOf, waitFor } from "./daemonIpc.ts";
 import { commands, type ConnectionScope, type PreparedCallback } from "./generated/bindings.ts";
 
 type Connection = Pick<McpAppUpdate, "endpoint" | "authentication"> & { account: string };
@@ -22,7 +22,7 @@ export function mcpAppUpdate({ name, description, endpoint, account, authenticat
 }
 
 export async function authorizeMcpApp(scope: ConnectionScope, app: McpApp, connection: string | undefined, signal: AbortSignal): Promise<DisplayProblem | undefined> {
-  const usesRelay = app.official?.authorizationMode === "loopback" && new URL(scope.expectedOrigin).protocol === "https:";
+  const usesRelay = app.official?.authorizationMode === "loopback" && !(await activeConnectionForScope(scope)).local;
   let listener: PreparedCallback | undefined;
   let attempt: string | undefined;
   let complete = false;

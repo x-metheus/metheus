@@ -69,7 +69,7 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
     fs::write(
         daemon_home(&db).join("config.toml"),
         format!(
-            "listen_port = 0\nworkspace = {configured}\nhost_tools_enabled = true\n{}",
+            "listen_port = 0\nworkspace = {configured}\n{}",
             super::VAULT_FIXTURE_CONFIG,
         ),
     )
@@ -102,6 +102,53 @@ pub(super) async fn set_permissions(daemon: &Daemon, settings: Value) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.json::<Value>().await.unwrap(), settings);
+}
+
+#[tokio::test]
+async fn host_tools_use_the_flag_then_environment_then_config() {
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    for (config, env, flag, expected) in [
+        (false, None, None, "no_match"),
+        (false, Some("true"), None, "loaded"),
+        (true, Some("false"), None, "no_match"),
+        (true, Some("true"), Some("--host-tools=false"), "no_match"),
+        (false, Some("false"), Some("--host-tools=true"), "loaded"),
+        (false, Some("false"), Some("--host-tools"), "loaded"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join(".metheus/metheus.sqlite3");
+        let mut command = Daemon::command(&db, &provider);
+        fs::write(
+            daemon_home(&db).join("config.toml"),
+            format!(
+                "listen_port = 0\nhost_tools_enabled = {config}\n{}",
+                super::VAULT_FIXTURE_CONFIG
+            ),
+        )
+        .unwrap();
+        command
+            .env("METHEUS_AGENT_MODEL", super::MODEL)
+            .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
+            .args(flag);
+        if let Some(value) = env {
+            command.env("METHEUS_HOST_TOOLS", value);
+        }
+        let daemon = Daemon::launch(command).await;
+        let bot = daemon.create(&client).await;
+        let mut stream = send(&daemon, &client, &bot, "Check host shell availability.").await;
+        let call = provider.next().await;
+        let (call, result) = super::scheduled_tasks::discovery::search(
+            &mut provider,
+            call,
+            "shell",
+            json!({"query":"shell", "target":"shell", "source":"builtin"}),
+        )
+        .await;
+        assert_eq!(result["status"], expected, "{config}, {env:?}, {flag:?}");
+        chat_reply(call, &mut stream, "Checked.").await;
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]
