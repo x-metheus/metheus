@@ -209,7 +209,13 @@ sys.exit(37)
     );
     let first = provider.next().await;
     let call = load_native(&mut provider, first, "read").await;
-    host_tools::tool(call, 1, "read", json!({"path":"sample.txt"})).await;
+    host_tools::tool(
+        call,
+        1,
+        "read",
+        json!({"target":"host", "path":"sample.txt"}),
+    )
+    .await;
     let read = provider.next().await;
     assert!(host_tools::latest_result(&read).contains("live workspace"));
     chat_reply(read, &mut stream, "It says live workspace.").await;

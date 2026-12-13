@@ -27,7 +27,7 @@ struct LegacyToolInput {
 #[derive(Deserialize)]
 enum LegacyToolDestination {
     Daemon,
-    Desktop(Uuid),
+    Desktop(serde::de::IgnoredAny),
     Mcp(crate::mcp::Binding),
 }
 
@@ -108,11 +108,6 @@ fn import_guard(
         return Ok(());
     }
     let scope = match input.destination {
-        LegacyToolDestination::Desktop(device)
-            if matches!(name, "desktop_edit" | "desktop_write" | "desktop_shell") =>
-        {
-            EffectScope::Desktop { device }
-        }
         LegacyToolDestination::Daemon if matches!(name, "shell" | "edit" | "write") => {
             EffectScope::Daemon
         }

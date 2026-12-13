@@ -190,12 +190,18 @@ async fn dense_tool_result_is_compacted_without_replaying_a_completed_write() {
         provider.next().await,
         1,
         "write",
-        json!({"path":"note.txt", "content":"saved"}),
+        json!({"target":"host", "path":"note.txt", "content":"saved"}),
     )
     .await;
     let chat = provider.next().await;
     assert!(latest_result(&chat).contains("note.txt"));
-    tool(chat, 2, "read", json!({"path":"dense.txt"})).await;
+    tool(
+        chat,
+        2,
+        "read",
+        json!({"target":"host", "path":"dense.txt"}),
+    )
+    .await;
     let continued = tokio::select! {
         error = stream.expect("error") => panic!("compaction should let this Turn continue: {error}"),
         call = provider.next() => call,

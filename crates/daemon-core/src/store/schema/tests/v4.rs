@@ -95,9 +95,9 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
         ),
         (
             true,
-            json!({"status":"interrupted","name":"desktop_write","retry":{"desktop":true,"outcomeUnknown":true}}),
+            json!({"status":"interrupted","name":"retired_write","retry":{"desktop":true,"outcomeUnknown":true}}),
             tool_input(
-                "desktop_write",
+                "retired_write",
                 json!({"Desktop":device}),
                 json!({"device":"this computer","content": SECRET}),
                 true,
@@ -146,9 +146,9 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
         ),
         (
             true,
-            json!({"status":"interrupted","name":"desktop_write","retry":{"desktop":true,"outcomeUnknown":false}}),
+            json!({"status":"interrupted","name":"retired_write","retry":{"desktop":true,"outcomeUnknown":false}}),
             tool_input(
-                "desktop_write",
+                "retired_write",
                 json!({"Desktop":device}),
                 json!({"content":"before consent"}),
                 true,
@@ -247,7 +247,7 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(count, 4);
+    assert_eq!(count, 3);
     let keys: String = db
         .query_row(
             "SELECT group_concat(effect_key) FROM external_effect_guards",
@@ -257,19 +257,7 @@ async fn migration_recovers_only_narrow_state_and_replays_from_zero() {
         .unwrap();
     assert!(!keys.contains(SECRET));
     assert!(!keys.contains("example.com"));
-    let desktop = recovery::effect_key(
-        &db,
-        EffectScope::Desktop { device },
-        "desktop_write",
-        json!({"device":"alias","content":SECRET}),
-    )
-    .unwrap();
-    let [guard]: [recovery::EffectGuard; 1] = recovery::guards_for(&db, &desktop)
-        .unwrap()
-        .try_into()
-        .unwrap();
-    assert_eq!(guard.id.call, Uuid::from_u128(11));
-    assert_eq!(guard.state, GuardState::OutcomeUnknown);
+    assert!(!keys.contains("retired_write"));
     let shell =
         recovery::effect_key(&db, EffectScope::Daemon, "shell", json!({"command":SECRET})).unwrap();
     let [guard]: [recovery::EffectGuard; 1] = recovery::guards_for(&db, &shell)

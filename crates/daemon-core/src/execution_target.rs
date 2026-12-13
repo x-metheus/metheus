@@ -5,6 +5,11 @@ use uuid::Uuid;
 use crate::desktop_tools::TargetDevices;
 use crate::store::Device;
 
+/// The daemon reserves this target name at pairing and at dispatch.
+pub fn is_host(target: &str) -> bool {
+    target.trim().eq_ignore_ascii_case("host")
+}
+
 /// Class of target for policy decisions before a specific session is selected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlaceKind {
@@ -97,7 +102,7 @@ impl TargetDevices {
         target: &str,
         sender: Option<Uuid>,
     ) -> Result<Place, ResolveError> {
-        if target.trim().eq_ignore_ascii_case("host") {
+        if is_host(target) {
             return Ok(Place::resolve_host());
         }
         let devices = self.paired_devices();
@@ -138,7 +143,7 @@ pub fn resolve_device(
     let mut eligible = devices
         .iter()
         .enumerate()
-        .filter(|(_, device)| device.revoked_at.is_none());
+        .filter(|(_, device)| device.revoked_at.is_none() && !is_host(&device.name));
     if matches!(
         selector.as_str(),
         "this computer" | "this desktop" | "这台电脑"

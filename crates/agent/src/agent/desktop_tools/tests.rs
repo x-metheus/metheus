@@ -62,24 +62,24 @@ async fn invalid_edit_is_reported_before_an_offline_device() {
             sessions: TargetDevices::new(store.clone()),
             store,
         },
-        target: Some(Target {
+        target: Target {
             name: "Laptop".into(),
             bot: Uuid::new_v4(),
             source: None,
             device: Uuid::new_v4(),
             session: None,
             approval: DesktopApproval::default(),
-        }),
-        tool: Edit::NAME,
+        },
+        operation: OperationKind::Edit,
         scope: None,
         owner: None,
         unattended: false,
         runtime: tokio::runtime::Handle::current(),
-        descriptor: HandlerDescriptor::tool("desktop_edit", "Edit", json!({})),
+        descriptor: HandlerDescriptor::tool("edit", "Edit", json!({})),
     };
     let kind = EffectKind::ToolCall {
-        name: "desktop_edit".into(),
-        args: json!({"device":"Laptop", "path":"Documents/file", "edits":[]}).to_string(),
+        name: "edit".into(),
+        args: json!({"target":"Laptop", "path":"Documents/file", "edits":[]}).to_string(),
     };
     let Answered::ToolResult { result } =
         rig_core::serve::serve_inline(&ErasedHandler::new(call), kind)

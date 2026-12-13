@@ -25,9 +25,9 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
             .await,
     );
     #[cfg(unix)]
-    let append = json!({"command":"printf x >> builds.txt"});
+    let append = json!({"target":"host", "command":"printf x >> builds.txt"});
     #[cfg(windows)]
-    let append = json!({"command":"Add-Content -LiteralPath builds.txt -Value x -NoNewline"});
+    let append = json!({"target":"host", "command":"Add-Content -LiteralPath builds.txt -Value x -NoNewline"});
     let call = provider.next().await;
     let call = load_native(&mut provider, call, "shell").await;
     call.tools(&[("write", "shell", append.clone())]).await;

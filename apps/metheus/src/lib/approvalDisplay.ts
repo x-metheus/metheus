@@ -16,6 +16,7 @@ export function approvalTargetLabel(locale: Locale, { target, display, tool }: B
     return `${new Intl.ListFormat(locale).format(sources)} → ${location(locale, display.destination)}`;
   }
   if (typeof target !== "string") {
+    if (target.kind === "device") return location(locale, target);
     return translate(locale, "conversation.approval.daemonHost", { id: target.id });
   }
   if (target === "bot_computer" && tool.startsWith("bot_computer_")) return translate(locale, "conversation.approval.computer");

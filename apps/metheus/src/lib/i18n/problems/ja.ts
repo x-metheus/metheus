@@ -110,7 +110,7 @@ export const jaProblems = problemMessages({
   permission_mode_invalid: "Bot の権限モードを選択してください。",
   permission_rules_invalid: "1 行につき 1 つのルールを入力し、空白行は削除してください。",
   device_name_required: "デバイス名を入力してください。",
-  device_name_invalid: "制御文字を含まないデバイス名を入力してください。",
+  device_name_invalid: "制御文字を含まないデバイス名を入力してください。host は予約名です。",
   device_name_too_long: "デバイス名を {max_bytes} バイト以内に短くしてください。",
   bot_name_required: "Bot の名前を入力してください。",
   // Card Responses (#176)

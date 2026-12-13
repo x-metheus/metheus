@@ -10,7 +10,7 @@ const READ_FILE: &str = r#"set -e; test -f "$METHEUS_CREDENTIAL_FILE_1"; cat "$M
 const READ_FILE: &str = r#"$ErrorActionPreference = 'Stop'; $bytes = [IO.File]::ReadAllBytes($env:METHEUS_CREDENTIAL_FILE_1); [Console]::WriteLine([Text.Encoding]::UTF8.GetString($bytes)); [Console]::Error.WriteLine([Convert]::ToBase64String($bytes)); [Console]::WriteLine('fixture-read')"#;
 
 fn args(command: &str, handle: &str) -> Value {
-    json!({"command":command, "credentials":[{"handle":handle, "field":"token"}]})
+    json!({"target":"host", "command":command, "credentials":[{"handle":handle, "field":"token"}]})
 }
 
 async fn save(daemon: &Daemon, client: &Client) -> Value {

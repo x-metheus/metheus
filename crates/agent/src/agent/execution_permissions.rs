@@ -8,24 +8,18 @@ use uuid::Uuid;
 
 use super::autonomous_tasks::{self, ACTION_OUTPUT_TOKENS, BUDGET_EXHAUSTED};
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
-use super::desktop_tools::Target;
 use super::recovery::Journal;
 use super::staged_reply::CARD_TOOLS;
 use metheus_daemon_core::approvals::Source;
 use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
-use metheus_daemon_core::execution_target::PlaceKind;
+use metheus_daemon_core::execution_target::{PlaceKind, is_host};
 use metheus_daemon_core::logging::agent_wait;
 
 #[derive(Component, Clone, Copy)]
 pub(super) struct RunScope(pub(super) ExecutionScope);
 
-fn allows_tool(mode: PermissionMode, name: &str, target: Option<&Target>) -> bool {
-    if let Some((registered, operation)) = super::execution::operation(name) {
-        let place = if target.is_some() {
-            PlaceKind::Device
-        } else {
-            registered
-        };
+fn allows_tool(mode: PermissionMode, name: &str, place: PlaceKind) -> bool {
+    if let Some(operation) = super::execution::operation(name) {
         return mode.allows_operation(place, operation);
     }
     mode == PermissionMode::Normal
@@ -182,26 +176,18 @@ fn restrict_run_tools(
         // A direct Credential Request still reaches the unattended recovery handler.
         model.request_mut().tools.retain(|tool| {
             let name = tool.name.as_str();
-            name != super::credential_requests::NAME && allows_tool(scope.mode, name, None)
+            name != super::credential_requests::NAME
+                && allows_tool(scope.mode, name, PlaceKind::Host)
         });
     }
 }
 
 fn guard(
-    mut calls: Query<
-        (
-            Entity,
-            &ForAgent,
-            &ToolRequest,
-            Option<&Target>,
-            &mut Decision,
-        ),
-        ReadyToStart,
-    >,
+    mut calls: Query<(Entity, &ForAgent, &ToolRequest, &mut Decision), ReadyToStart>,
     scopes: ExecutionScopes,
     agents: Query<(Entity, &AgentId)>,
 ) {
-    for (call, &ForAgent(agent), tool, target, mut decision) in &mut calls {
+    for (call, &ForAgent(agent), tool, mut decision) in &mut calls {
         let Some(scope) = scopes.for_call(call, agent) else {
             continue;
         };
@@ -210,7 +196,12 @@ fn guard(
         }
         let function = &tool.call.function;
         let name = function.name.as_str();
-        let allowed = allows_tool(scope.mode, name, target);
+        let place = if super::execution::selector(function).is_some_and(is_host) {
+            PlaceKind::Host
+        } else {
+            PlaceKind::Device
+        };
+        let allowed = allows_tool(scope.mode, name, place);
         // Shell adapters refuse attachments for any Run and supply their own recovery guidance.
         if !allowed && !super::desktop_tools::credential_attempt(function) {
             let refusal = match scope.mode {
@@ -321,13 +312,13 @@ mod tests {
         let mut blocked = Vec::new();
         for (agent, name) in [
             (action, "write"),
-            (normal, "desktop_shell"),
+            (normal, "shell"),
             (child, "shell"),
-            (grandchild, "desktop_read"),
+            (grandchild, "read"),
             (grandchild, "mcp_register"),
             (scheduled_subagent, "edit"),
         ] {
-            blocked.push(tool(world, agent, name, json!({})));
+            blocked.push(tool(world, agent, name, json!({"target":"Laptop"})));
         }
         blocked.push(tool(
             world,
@@ -356,13 +347,13 @@ mod tests {
             TASK,
             WAIT,
         ] {
-            allowed.push(tool(world, grandchild, name, json!({})));
+            allowed.push(tool(world, grandchild, name, json!({"target":"host"})));
         }
         allowed.push(tool(world, action, MESSAGE, json!({"agent": "child"})));
         allowed.push(tool(world, root, "write", json!({})));
         allowed.push(tool(world, normal, "write", json!({})));
-        allowed.push(tool(world, normal, "desktop_read", json!({})));
-        allowed.push(tool(world, normal, "shell", json!({})));
+        allowed.push(tool(world, normal, "read", json!({"target":"Laptop"})));
+        allowed.push(tool(world, normal, "shell", json!({"target":"host"})));
         world.run_schedule(AgentPass);
         for call in blocked {
             assert!(
