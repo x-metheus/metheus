@@ -129,12 +129,15 @@ pub(super) fn headless_app(
     store: &Store,
 ) -> App {
     // Provider diagnostics can include raw response bodies. Keep them inside Rig.
-
+    let headless = HeadlessPlugins.build().disable::<LogPlugin>();
+    // The daemon owns Unix signals so AppExit waits for the HTTP and storage drain.
+    #[cfg(unix)]
+    let headless = headless.disable::<rig_harness::host::signals::ExitOnSignalPlugin>();
     let mut app = App::new();
     app.insert_resource(TokioRuntime(runtime))
         .insert_resource(RigHome(Home::at(scratch)))
         .add_plugins((
-            HeadlessPlugins.build().disable::<LogPlugin>(),
+            headless,
             RigHarnessPlugins
                 .build()
                 .disable::<LauncherPlugin>()

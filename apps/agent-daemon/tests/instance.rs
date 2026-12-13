@@ -29,23 +29,18 @@ impl ChildGuard {
     }
 
     #[cfg(unix)]
-    async fn terminate(&mut self) {
+    fn signal(&self, signal: i32) {
         let pid = i32::try_from(self.0.id()).unwrap();
         // SAFETY: The unreaped child still owns this PID.
-        let result = unsafe { libc::kill(pid, libc::SIGTERM) };
-        assert_eq!(result, 0, "sending SIGTERM: {}", io::Error::last_os_error());
-        let status = timeout(DEADLINE, async {
-            loop {
-                if let Some(status) = self.0.try_wait().unwrap() {
-                    return status;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("daemon termination deadline");
-        // Rig reports a signal handled through AppExit as exit code 130.
-        assert_eq!(status.code(), Some(130), "daemon exited with {status}");
+        let result = unsafe { libc::kill(pid, signal) };
+        assert_eq!(result, 0, "sending signal: {}", io::Error::last_os_error());
+    }
+
+    #[cfg(unix)]
+    async fn terminate(&mut self) {
+        self.signal(libc::SIGTERM);
+        let status = wait_for_exit(self, Instant::now() + DEADLINE).await;
+        assert!(status.success(), "daemon exited with {status}");
     }
 }
 
@@ -1038,6 +1033,81 @@ async fn shutdown_requires_a_managed_launch_and_its_unforwarded_boot_token() {
     assert!(managed.0.try_wait().unwrap().is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn signals_drain_requests_checkpoint_wal_and_release_the_home() {
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let profile = tempfile::tempdir().unwrap();
+        let home = configured_home(profile.path());
+        // Keep an idle connection open so SQLite's last-close checkpoint cannot mask a missed drain.
+        let database = rusqlite::Connection::open(home.join("metheus.sqlite3")).unwrap();
+        database.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let (mut child, endpoint) = listening(daemon(profile.path())).await;
+        let journal: String = database
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+        database
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+            .unwrap();
+        let wal = home.join("metheus.sqlite3-wal");
+        assert!(wal.metadata().unwrap().len() > 32);
+        let token = fs::read_to_string(home.join("settings-token")).unwrap();
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(DEADLINE)
+            .build()
+            .unwrap();
+        let mut events = client
+            .get(format!("{endpoint}/conversations/events"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(events.chunk().await.unwrap().is_some());
+        let body = r#"{"name":"Committed during signal shutdown"}"#;
+        let mut write = begin_json_write(&endpoint, "POST /bots", &token, body).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        child.signal(signal);
+        timeout_at(deadline, events.bytes())
+            .await
+            .unwrap()
+            .expect("stream closed cleanly");
+        assert!(child.0.try_wait().unwrap().is_none());
+        write.write_all(body.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        timeout_at(deadline, write.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 201 Created\r\n"),
+            "{response}"
+        );
+        assert!(wait_for_exit(&mut child, deadline).await.success());
+        assert!(
+            !wal.exists() || wal.metadata().unwrap().len() == 0,
+            "uncheckpointed WAL"
+        );
+        drop(database);
+        let (_restarted, endpoint) = listening(daemon(profile.path())).await;
+        let bots: Value = client
+            .get(format!("{endpoint}/bots"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bots[0]["name"], "Committed during signal shutdown");
+    }
+}
+
 #[tokio::test]
 async fn managed_shutdown_closes_streams_and_drains_an_admitted_write() {
     let profile = tempfile::tempdir().unwrap();
@@ -1513,6 +1583,100 @@ async fn rejects_invalid_bootstrap_files_without_replacing_them() {
         }
         fs::remove_file(path).unwrap();
     }
+}
+
+#[tokio::test]
+async fn startup_overrides_are_independent_and_leave_home_configuration_untouched() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let occupied = occupied_daemon_port(&home);
+    let config = format!(
+        "listen_port = {}\nworkspace = 'invalid'\nself_update = true\n",
+        occupied.local_addr().unwrap().port()
+    );
+    fs::write(home.join("config.toml"), &config).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut command = daemon(profile.path());
+    command
+        .env(
+            "METHEUS_LISTEN_PORT",
+            occupied.local_addr().unwrap().port().to_string(),
+        )
+        .env("METHEUS_WORKSPACE", workspace.path())
+        .env("METHEUS_NO_SELF_UPDATE", "false")
+        .args([
+            "--file-logs",
+            "--listen-port",
+            "0",
+            "--no-self-update",
+            "--host-tools",
+        ]);
+    let (_child, endpoint) = listening(command).await;
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap();
+    let install = client
+        .post(format!("{endpoint}/update/install"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(install.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        fs::read_to_string(home.join("config.toml")).unwrap(),
+        config
+    );
+}
+
+#[tokio::test]
+async fn startup_rejects_ambiguous_or_invalid_overrides_before_readiness() {
+    let profile = tempfile::tempdir().unwrap();
+    for (args, reason) in [
+        (
+            &["--no-self-update", "--no-self-update"][..],
+            "unknown_or_duplicate_argument",
+        ),
+        (&["--listen-port", "65536"], "invalid_listen_port"),
+        (&["--workspace", "--host-tools"], "missing_startup_value"),
+        (&["--vault-key-file", "relative"], "invalid_vault_key_file"),
+        (&["--tls-key", "server.key"], "https_listen_required"),
+        (&["--https-listen", "0.0.0.0:8443"], "tls_cert_required"),
+        (
+            &["--https-listen", "invalid", "--tls-cert", "server.pem"],
+            "invalid_https_listen",
+        ),
+    ] {
+        let mut command = daemon(profile.path());
+        command.args(args);
+        failed(command, reason).await;
+    }
+    for (name, reason) in [
+        ("METHEUS_NO_SELF_UPDATE", "invalid_no_self_update"),
+        ("METHEUS_HOST_TOOLS", "invalid_host_tools"),
+        ("METHEUS_LISTEN_PORT", "invalid_listen_port"),
+        ("METHEUS_VAULT_KEY_FILE", "invalid_vault_key_file"),
+    ] {
+        let mut command = daemon(profile.path());
+        command.env(name, "invalid");
+        failed(command, reason).await;
+    }
+    assert!(!profile.path().join(".metheus").exists());
+}
+
+#[tokio::test]
+async fn configured_https_never_falls_back_to_plaintext() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut combined = daemon(profile.path());
+    combined.args(["--https-listen", "0.0.0.0:8443", "--tls-cert", "server.pem"]);
+    failed(combined, "https_listener_unavailable").await;
+    let mut separate = daemon(profile.path());
+    separate
+        .env("METHEUS_HTTPS_LISTEN", "[::]:8443")
+        .env("METHEUS_TLS_CERT", "cert.pem")
+        .env("METHEUS_TLS_KEY", "key.pem");
+    failed(separate, "https_listener_unavailable").await;
 }
 
 #[tokio::test]

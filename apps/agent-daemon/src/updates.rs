@@ -188,6 +188,15 @@ impl Updates {
         (updates, checker)
     }
 
+    pub(crate) fn enabled(&self) -> bool {
+        !matches!(
+            self.status().state,
+            State::Unavailable {
+                reason: Unavailable::Disabled
+            }
+        )
+    }
+
     pub(crate) fn status(&self) -> Status {
         Status {
             version: self.version,

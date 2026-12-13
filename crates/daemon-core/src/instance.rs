@@ -34,7 +34,12 @@ impl fmt::Debug for Instance {
 
 impl Instance {
     pub fn initialize(home: &mut LockedDaemonHome) -> Result<Self> {
-        let config: Config = home.read_config()?;
+        let config = home.read_config()?;
+        Self::initialize_with_config(home, config)
+    }
+
+    /// Resolve the Agent Workspace and initialize identity using effective startup settings.
+    pub fn initialize_with_config(home: &mut LockedDaemonHome, config: Config) -> Result<Self> {
         let workspace = workspace(home.path(), &config.workspace)?;
         let DaemonIdentity { id, token } = home.initialize(generate_token)?;
         let database = prepare_database(home.path()).context("daemon_database_unavailable")?;

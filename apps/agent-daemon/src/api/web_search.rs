@@ -1,16 +1,20 @@
 //! Settings routes for public Web Search providers.
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
-use axum::{Json, Router};
 
 use crate::store::web_search::{Input, Provider, Status, Update};
 
 use super::{ApiError, Daemon, DaemonProblem, request::RequestJson, store_error};
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new().route("/settings/web-search", get(read).put(write))
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    routes.both(
+        super::Shared::Settings,
+        "/settings/web-search",
+        get(read).put(write),
+    );
 }
 
 async fn read(State(daemon): State<Daemon>) -> Result<Json<Status>, ApiError> {

@@ -12,7 +12,7 @@ pub const DESKTOP_INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen_port: u16,
-    pub(crate) workspace: PathBuf,
+    pub workspace: PathBuf,
     pub host_tools_enabled: bool,
     /// Whether a standalone Agent Daemon can prepare and install its own updates.
     pub self_update: bool,

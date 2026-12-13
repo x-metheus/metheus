@@ -1,9 +1,9 @@
 //! Settings routes for custom Responses provider configurations.
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
 use metheus_agent::providers::{MODEL_LIST_LIMIT_MIB, discover, validate_save};
 use serde::Serialize;
 use uuid::Uuid;
@@ -14,12 +14,16 @@ use crate::settings::providers::{DiscoveryInput, Error, Mutation, SaveInput, Sta
 use super::request::{RequestJson, RequestPath, RequestQuery};
 use super::{ApiError, Daemon, DaemonProblem, SWITCH_CONFIRMATION_REQUIRED, store_error};
 
-pub(super) fn routes() -> Router<Daemon> {
-    Router::new()
-        .route("/settings/providers", get(read).post(create))
-        .route("/settings/providers/models", post(models))
-        .route("/settings/providers/{id}", put(edit))
-        .route("/settings/providers/{id}/activate", post(activate))
+pub(super) fn routes(routes: &mut super::Routes<'_>) {
+    use super::Shared::Settings;
+    routes.both(Settings, "/settings/providers", get(read).post(create));
+    routes.both(Settings, "/settings/providers/models", post(models));
+    routes.both(Settings, "/settings/providers/{id}", put(edit));
+    routes.both(
+        Settings,
+        "/settings/providers/{id}/activate",
+        post(activate),
+    );
 }
 
 async fn read(State(daemon): State<Daemon>) -> Result<Json<Status>, ApiError> {

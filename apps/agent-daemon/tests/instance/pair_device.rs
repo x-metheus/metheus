@@ -203,11 +203,19 @@ async fn never_prints_an_operator_token_echoed_by_the_server() {
 async fn printed_code_pairs_the_named_device_with_a_running_agent_daemon() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
-    let (_daemon, endpoint) = listening(daemon(profile.path())).await;
-    // Publish the ephemeral test listener's port for the separate CLI process.
+    let occupied = occupied_daemon_port(&home);
+    let mut launch = daemon(profile.path());
+    launch
+        .env("METHEUS_LISTEN_PORT", "0")
+        .env("METHEUS_NO_SELF_UPDATE", "true");
+    let (_daemon, endpoint) = listening(launch).await;
     let port = endpoint.rsplit_once(':').unwrap().1;
-    fs::write(home.join("config.toml"), format!("listen_port = {port}\n")).unwrap();
-    let output = command(profile.path()).output().await.unwrap();
+    drop(occupied);
+    let output = command(profile.path())
+        .env("METHEUS_LISTEN_PORT", port)
+        .output()
+        .await
+        .unwrap();
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let code = std::str::from_utf8(&output.stdout).unwrap().trim_end();
