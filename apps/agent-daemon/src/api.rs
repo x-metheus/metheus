@@ -64,6 +64,8 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
         .register::<Availability>()
         .register::<BotCapabilities>()
         .register::<computer::BotScreenPreview>()
+        .register::<metheus_daemon_core::bot_computer::ScreenControl>()
+        .register::<metheus_daemon_core::bot_computer::Action>()
         .register::<crate::store::web_search::Status>()
         .register::<providers::Models>()
         .register::<update::InstallVersion>()

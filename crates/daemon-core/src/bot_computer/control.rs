@@ -19,7 +19,13 @@ use super::{BotComputer, ScreenState, State, VERSION};
 use crate::{store::Store, stream_event::StreamEvent};
 
 #[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(
+    rename = "ScreenCommand",
+    tag = "action",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Action {
     Takeover,
     Assist { request: Uuid },
@@ -31,7 +37,13 @@ pub enum Action {
 
 /// Coordinates are native Bot Screen pixels. Wheel deltas are signed steps.
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(
+    rename = "ScreenInputEvent",
+    tag = "kind",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum InputEvent {
     Move {
         x: u16,
@@ -75,7 +87,8 @@ impl InputEvent {
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename = "ScreenControlStatus", rename_all = "snake_case")]
 enum Status {
     Running,
     Stopping,
@@ -86,7 +99,8 @@ enum Status {
 }
 
 #[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename = "ScreenControlFailure", rename_all = "snake_case")]
 enum Failure {
     Storage,
     ExecutorUnavailable,
@@ -96,13 +110,22 @@ enum Failure {
     HandbackUnconfirmed,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ScreenControl {
+    connection: Uuid,
+    revision: Uuid,
+    controller: bool,
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<Failure>,
+}
+
+#[derive(Clone, Copy)]
 struct Snapshot {
     status: Status,
     revision: Uuid,
-    #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<Failure>,
-    #[serde(skip)]
     owner: Option<Uuid>,
 }
 
@@ -207,10 +230,14 @@ impl Connection {
         }
         self.previous = None;
         let state = *events.borrow_and_update();
-        let mut body = json!(state);
-        body["connection"] = json!(self.id);
-        body["controller"] = json!(state.owner == Some(self.id));
-        Some(StreamEvent::json("control", body))
+        let control = ScreenControl {
+            connection: self.id,
+            revision: state.revision,
+            controller: state.owner == Some(self.id),
+            status: state.status,
+            reason: state.reason,
+        };
+        Some(StreamEvent::json("control", control))
     }
 }
 

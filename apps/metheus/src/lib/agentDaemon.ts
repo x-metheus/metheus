@@ -13,7 +13,7 @@ import type {
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
-  ReplyFragment, ReplySegment, ScheduledTasksList, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
+  ReplyFragment, ReplySegment, ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
@@ -24,7 +24,7 @@ export type {
   CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
   ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
-  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
+  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScreenCommand, ScreenControl, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 // Future items still have positions and settlement state for paging and caching.
@@ -234,22 +234,8 @@ function screenFrame(payload: Extract<StreamFrame["payload"], { kind: "event" }>
   return jpeg;
 }
 
-export type ScreenControl = {
-  connection: string;
-  revision: string;
-  controller: boolean;
-  status: "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
-  reason?: "storage" | "executor_unavailable" | "stop_unconfirmed" | "handback_unconfirmed" | "screen_lost" | "screen_limit";
-};
-
-export type ScreenTransition = "takeover" | "reopen" | "handback";
-export type ScreenCommand = ScreenInput | { action: ScreenTransition } | { action: "assist"; request: string };
-export type ScreenInput = { action: "input"; text: string } | { action: "event"; event:
-  | { kind: "move"; x: number; y: number }
-  | { kind: "button"; x: number; y: number; button: number; pressed: boolean }
-  | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
-  | { kind: "key"; code: string; pressed: boolean }
-};
+export type ScreenInput = Extract<ScreenCommand, { action: "input" | "event" }>;
+export type ScreenTransition = Exclude<ScreenCommand, ScreenInput | { action: "assist" }>["action"];
 
 export const agentDaemon = {
   async updateStatus(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonUpdateStatus> {

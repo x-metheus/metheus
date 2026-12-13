@@ -33,7 +33,7 @@ pub use application::{ApplicationAction, ApplicationResult, InputEffect};
 mod control;
 mod viewer;
 pub mod work;
-pub use control::{Action, ControlError, ControlFeed, Controls};
+pub use control::{Action, ControlError, ControlFeed, Controls, ScreenControl};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
