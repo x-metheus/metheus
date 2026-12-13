@@ -52,6 +52,8 @@ mod deletion;
 mod desktop_tools;
 #[path = "conversation/host_tools.rs"]
 mod host_tools;
+#[path = "support/https.rs"]
+mod https;
 #[path = "conversation/mcp.rs"]
 mod mcp;
 #[path = "conversation/mcp_oauth.rs"]
@@ -731,7 +733,11 @@ fn http_client() -> Client {
 }
 
 fn unauthenticated_client() -> Client {
-    http_client_builder()
+    versioned_client(http_client_builder())
+}
+
+fn versioned_client(builder: reqwest::ClientBuilder) -> Client {
+    builder
         .default_headers(
             [(
                 reqwest::header::HeaderName::from_static(PROTOCOL_VERSION_HEADER),

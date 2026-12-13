@@ -6,8 +6,6 @@ use metheus_protocol::target_device::CredentialPayload;
 async fn desktop_credentials_require_fresh_native_consent_on_the_original_session() {
     const SAMPLE: &str = "simulated-desktop-sample";
     const ROTATED: &str = "rotated-desktop-sample";
-    const INGRESS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const HEADER: &str = "x-metheus-desktop-https-ingress";
     const NATIVE: &str = "native-consent-fixture";
     const PROOF: &str = "x-metheus-native-credential";
     let directory = tempfile::tempdir().unwrap();
@@ -15,17 +13,18 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     use crate::{BOOTSTRAP_KEY, MODEL, settings_command};
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let mut launch = settings_command(&db, &provider);
+    let tls = crate::https::Https::new();
+    tls.configure(&mut launch, directory.path());
     launch
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_AGENT_MODEL", MODEL)
-        .env("METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN", INGRESS);
+        .env("METHEUS_AGENT_MODEL", MODEL);
     let daemon = Daemon::launch(launch).await;
     crate::host_tools::set_permissions(
         &daemon,
         json!({"mode":"run_all", "alwaysAsk":[], "allowWithoutAsking":[]}),
     )
     .await;
-    let client = http_client();
+    let client = crate::versioned_client(tls.client().timeout(crate::DEADLINE));
     let digest = ring::digest::digest(&ring::digest::SHA256, NATIVE.as_bytes());
     let owner = pair_exchange(&daemon, &client, "Mac mini", Some(digest.as_ref())).await;
     assert_eq!(owner["nativeCredentialEnrolled"], true);
@@ -65,20 +64,17 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     .await;
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
-    let url = format!("{}/api/desktop-tools", daemon.url);
-    // Simulate the header the TLS proxy sets on its loopback hop. Native tests cover HTTPS.
-    let connect = |trusted: bool, proof: Option<&str>| {
-        let request = client
-            .get(format!("{url}?credentials=true"))
-            .bearer_auth(owner)
-            .header(
-                HEADER,
-                if trusted {
-                    INGRESS
-                } else {
-                    "untrusted-fixture"
-                },
-            );
+    let url = format!("{}/api/desktop-tools", tls.url());
+    let plaintext = format!("{}/api/desktop-tools", daemon.url);
+    let connect = |endpoint: &str, proof: Option<&str>| {
+        let mut request = client
+            .get(format!("{endpoint}?credentials=true"))
+            .bearer_auth(owner);
+        if endpoint == plaintext {
+            request = request
+                .header("forwarded", "proto=https")
+                .header("x-forwarded-proto", "https");
+        }
         match proof {
             Some(proof) => request.header(PROOF, proof),
             None => request,
@@ -103,8 +99,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
                 session.as_str().unwrap(),
                 request["id"].as_str().unwrap()
             ))
-            .bearer_auth(token)
-            .header(HEADER, INGRESS);
+            .bearer_auth(token);
         if let Some(confirmation) = request["confirmation"].as_str() {
             authorization = authorization.header("x-metheus-native-confirmation", confirmation);
         }
@@ -143,8 +138,8 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         assert!(!request.to_string().contains(ROTATED));
     };
 
-    for (index, trusted, proof) in [(1, false, Some(NATIVE)), (5, true, None)] {
-        let response = connect(trusted, proof).await.unwrap();
+    for (index, endpoint, proof) in [(1, &plaintext, Some(NATIVE)), (5, &url, None)] {
+        let response = connect(endpoint, proof).await.unwrap();
         assert_eq!(response.headers()["cache-control"], "no-store");
         let mut local = ReplyStream::new(response);
         local.expect("ready").await;
@@ -160,7 +155,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
         .await;
     }
 
-    let mut desktop = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
+    let mut desktop = ReplyStream::new(connect(&url, Some(NATIVE)).await.unwrap());
     let session = desktop.expect("ready").await["session"].clone();
     let mut reply = ReplyStream::new(send().await.unwrap());
     let call = provider.next().await;
@@ -223,7 +218,7 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     );
 
     // Reconnect after releasing credentials and before reporting any result.
-    let mut replacement = ReplyStream::new(connect(true, Some(NATIVE)).await.unwrap());
+    let mut replacement = ReplyStream::new(connect(&url, Some(NATIVE)).await.unwrap());
     let new_session = replacement.expect("ready").await["session"].clone();
     let call = provider.next().await;
     assert!(latest_result(&call).contains("outcome_unknown"));
@@ -278,12 +273,16 @@ async fn desktop_credentials_require_fresh_native_consent_on_the_original_sessio
     assert!(response.bytes().await.unwrap().is_empty());
     let insecure = client
         .post(format!(
-            "{url}/{}/{}/authorize",
+            "{plaintext}/{}/{}/authorize",
             new_session.as_str().unwrap(),
             fresh["id"].as_str().unwrap()
         ))
         .bearer_auth(owner)
         .header(PROOF, NATIVE)
+        .header(
+            "x-metheus-native-confirmation",
+            fresh["confirmation"].as_str().unwrap(),
+        )
         .header("x-forwarded-proto", "https")
         .send()
         .await

@@ -16,14 +16,12 @@ use super::{
 };
 
 const TOOLS: [&str; 4] = ["read", "edit", "write", "shell"];
-const INGRESS_ENV: &str = "METHEUS_DESKTOP_HTTPS_INGRESS_TOKEN";
 
 fn require_filtered_environment(command: &str) -> String {
     let mut script = String::new();
     for name in metheus_credential_redaction::PROVIDER_CREDENTIAL_ENV
         .into_iter()
         .chain([
-            INGRESS_ENV,
             metheus_daemon_instance::MANAGED_SHUTDOWN_TOKEN_ENV,
             metheus_daemon_instance::MANAGED_SESSION_PATH_ENV,
         ])
@@ -83,7 +81,6 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
         .env("ANTHROPIC_API_KEY", "fixture-anthropic-key")
         .env("BRAVE_API_KEY", "fixture-brave-key")
         .env("TAVILY_API_KEY", "fixture-tavily-key")
-        .env(INGRESS_ENV, "a".repeat(64))
         .env(
             metheus_daemon_instance::MANAGED_SHUTDOWN_TOKEN_ENV,
             "fixture-shutdown-token",

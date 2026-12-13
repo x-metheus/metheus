@@ -3,7 +3,7 @@ use reqwest::{Response, header};
 use super::*;
 
 pub(crate) struct Webhook {
-    pub(super) task: String,
+    pub(crate) task: String,
     path: String,
     token: String,
 }

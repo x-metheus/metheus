@@ -1,6 +1,6 @@
 # Official Agent Daemon container
 
-Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon and an HTTPS frontend. Closing the desktop app leaves the daemon running. A private executor starts an independent Bot Screen with Openbox and a terminal on demand. The viewer runs in the paired desktop app. The image omits the local Recall model.
+Build one Linux image from a trusted Metheus checkout. It runs a standalone Agent Daemon with native HTTPS. Closing the desktop app leaves the daemon running. A private executor starts an independent Bot Screen with Openbox and a terminal on demand. The viewer runs in the paired desktop app. The image omits the local Recall model.
 
 See [release checks and platform evidence](acceptance.md), [measured defaults](screen-capacity.md) and [third-party notices and source retrieval](notices/SOURCES.md). The built image keeps the notices under `/usr/share/doc/metheus`.
 
@@ -51,9 +51,9 @@ start_metheus "$image"
 curl --fail https://daemon.example.net:8443/health
 ```
 
-The previous daemon-only invocation still runs as `metheus` with no executor. To enable Bot Screens, create the third volume and use the startup flags above. PID 1 uses only `SETUID` and `SETGID` at startup to launch the executor as `desktop` and permanently switch itself to `metheus` before starting the daemon and frontend. Keep `no-new-privileges`. Never run with `--privileged`. Docker host operators should specify `docker exec -u desktop -w /home/desktop` and a clean environment for ordinary shell work. In this mode Docker exec defaults to the bootstrap identity. `pair-device` drops to `metheus` automatically.
+The previous daemon-only invocation still runs as `metheus` with no executor. To enable Bot Screens, create the third volume and use the startup flags above. PID 1 uses only `SETUID` and `SETGID` at startup to launch the executor as `desktop` and permanently switch itself to `metheus` before starting the daemon. Keep `no-new-privileges`. Never run with `--privileged`. Docker host operators should specify `docker exec -u desktop -w /home/desktop` and a clean environment for ordinary shell work. In this mode Docker exec defaults to the bootstrap identity. `pair-device` drops to `metheus` automatically.
 
-Use your certificate's DNS name in place of `daemon.example.net`. Check that `service` is `metheus-agent-daemon` and record `instanceId`. Only `8443/tcp` is published. The daemon binds `127.0.0.1:8765` inside the container. The frontend supplies a fresh private HTTPS proof on each boot, replaces client-supplied proofs and streams HTTP responses including SSE. The existing one-time pairing code, per-device bearer token and protocol version checks apply. Health remains public to the private network. Treat every paired desktop as trusted with daemon settings.
+Use your certificate's DNS name in place of `daemon.example.net`. Check that `service` is `metheus-agent-daemon` and record `instanceId`. Only `8443/tcp` is published. The daemon serves HTTPS directly on `0.0.0.0:8443` and local HTTP on `127.0.0.1:8765` inside the container. The remote listener uses the certificate chain and matching unencrypted private key in `/home/daemon/tls/server.pem`. Only an accepted TLS connection can establish HTTPS trust for credential delivery. The existing one-time pairing code, per-device bearer token and protocol version checks apply. Health remains public to the private network. Treat every paired desktop as trusted with daemon settings.
 
 ## Pair and reconnect
 
@@ -73,7 +73,7 @@ In desktop Settings, configure a model provider. Open a Bot, send a message and 
 | --- | --- |
 | `metheus-home` | `/home/daemon/.metheus` contains Daemon Home, including the lock, instance identity, operator token, database, Agent Workspace and `config.toml`. Use a local filesystem with working locks and one writer. |
 | `metheus-vault` | `/home/daemon/.config/metheus` receives `vault.key` on first secret write. Keep this volume and its backups separate from Daemon Home. |
-| `metheus` | The daemon and TLS frontend run as UID 12000. Keep `/home/daemon` private and do not delegate this identity to a desktop process. |
+| `metheus` | The daemon runs as UID 12000. Keep `/home/daemon` private and do not delegate this identity to a desktop process. |
 | `metheus-desktop` | UID 12001 (`desktop`) owns `/home/desktop`. It holds shared working files, user software and settings. This account has no sudo or daemon credentials. Keep this volume separate from the daemon and Vault volumes. |
 
 The image sets `METHEUS_BOT_SCREEN_SOCKET=/home/daemon/bot-computer.sock` for the [private executor protocol](../../crates/daemon-core/src/bot_computer.rs). The declaration only enables probing. The desktop and daemon both support ordinary requests from protocol 10 onwards. Bot Computer requires protocol 11 or newer on both sides. Without a responding executor, current paired clients see `temporarily_unavailable` on `GET /bots/{bot}/capabilities`. Chat remains usable. Keep the socket outside persistent storage and inaccessible to `desktop`.

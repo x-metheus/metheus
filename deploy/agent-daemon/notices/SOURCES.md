@@ -4,7 +4,7 @@ The installed directory is `/usr/share/doc/metheus`. `LICENSE` there covers the 
 
 ## Debian Bookworm
 
-`debian.tsv` lists installed binary package, binary version, source package and source version, in that order. Read `/usr/share/doc/PACKAGE/copyright` for each package, including `chromium`, `chromium-sandbox`, Xvfb, GTK, HAProxy, fonts, Python and their dependencies. Follow shared license references into `/usr/share/common-licenses`. Chromium also exposes bundled component credits at `chrome://credits` in a full Chromium installation.
+`debian.tsv` lists installed binary package, binary version, source package and source version, in that order. Read `/usr/share/doc/PACKAGE/copyright` for each package, including `chromium`, `chromium-sandbox`, Xvfb, GTK, fonts, Python and their dependencies. Follow shared license references into `/usr/share/common-licenses`. Chromium also exposes bundled component credits at `chrome://credits` in a full Chromium installation.
 
 With matching Debian `deb-src` entries enabled on a separate machine, use `apt-get source --download-only 'SOURCE=SOURCE_VERSION'` for each distinct source pair. Retain and verify the signed `.dsc`, upstream tarballs and Debian patches. For superseded versions use `https://snapshot.debian.org/package/SOURCE/` with the exact version, including any epoch. Consult the package copyright file for non-Debian sources. Debian's pool alone does not guarantee continued availability.
 

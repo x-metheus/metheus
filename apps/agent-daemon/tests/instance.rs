@@ -11,6 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout, timeout_at};
 
+#[path = "support/https.rs"]
+mod https;
 #[path = "instance/pair_device.rs"]
 mod pair_device;
 
@@ -1668,15 +1670,194 @@ async fn startup_rejects_ambiguous_or_invalid_overrides_before_readiness() {
 #[tokio::test]
 async fn configured_https_never_falls_back_to_plaintext() {
     let profile = tempfile::tempdir().unwrap();
+    configured_home(profile.path());
     let mut combined = daemon(profile.path());
     combined.args(["--https-listen", "0.0.0.0:8443", "--tls-cert", "server.pem"]);
-    failed(combined, "https_listener_unavailable").await;
+    failed(combined, "tls_cert_read_failed").await;
     let mut separate = daemon(profile.path());
     separate
         .env("METHEUS_HTTPS_LISTEN", "[::]:8443")
         .env("METHEUS_TLS_CERT", "cert.pem")
         .env("METHEUS_TLS_KEY", "key.pem");
-    failed(separate, "https_listener_unavailable").await;
+    failed(separate, "tls_cert_read_failed").await;
+}
+
+#[tokio::test]
+async fn invalid_tls_material_fails_before_readiness() {
+    let profile = tempfile::tempdir().unwrap();
+    configured_home(profile.path());
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let cert = identity.cert.pem();
+    let key = identity.signing_key.serialize_pem();
+    let mismatch = rcgen::KeyPair::generate().unwrap().serialize_pem();
+    let encrypted =
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAQID\n-----END ENCRYPTED PRIVATE KEY-----";
+    let invalid = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----";
+    for (chain, private, reason) in [
+        ("invalid", &key[..], "tls_cert_invalid"),
+        (invalid, &key, "tls_cert_invalid"),
+        (&cert, "", "tls_key_missing"),
+        (&cert, encrypted, "tls_key_encrypted"),
+        (&cert, &mismatch, "tls_key_mismatch"),
+    ] {
+        fs::write(
+            profile.path().join("server.pem"),
+            format!("{chain}\n{private}"),
+        )
+        .unwrap();
+        let mut command = daemon(profile.path());
+        command.args(["--https-listen", "127.0.0.1:0", "--tls-cert", "server.pem"]);
+        failed(command, reason).await;
+    }
+    fs::write(profile.path().join("cert.pem"), cert).unwrap();
+    let mut command = daemon(profile.path());
+    command.args([
+        "--https-listen",
+        "127.0.0.1:0",
+        "--tls-cert",
+        "cert.pem",
+        "--tls-key",
+        "missing.key",
+    ]);
+    failed(command, "tls_key_read_failed").await;
+}
+
+async fn tls_stream(
+    tls: &https::Https,
+    version: &'static tokio_rustls::rustls::SupportedProtocolVersion,
+) -> tokio_rustls::client::TlsStream<TcpStream> {
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
+    let mut roots = RootCertStore::empty();
+    roots.add(tls.identity.cert.der().clone()).unwrap();
+    let mut config = ClientConfig::builder_with_provider(aws_lc_rs::default_provider().into())
+        .with_protocol_versions(&[version])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let socket = TcpStream::connect(tls.address).await.unwrap();
+    tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+        .connect(tls.address.ip().into(), socket)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn tls_handshake_negotiates_only_http1_and_serves_the_same_daemon() {
+    use tokio_rustls::rustls::version;
+    let profile = tempfile::tempdir().unwrap();
+    configured_home(profile.path());
+    let tls = https::Https::new();
+    let mut command = daemon(profile.path());
+    fs::write(profile.path().join("cert.pem"), tls.identity.cert.pem()).unwrap();
+    fs::write(
+        profile.path().join("key.pem"),
+        tls.identity.signing_key.serialize_pem(),
+    )
+    .unwrap();
+    command
+        .env("METHEUS_HTTPS_LISTEN", tls.address.to_string())
+        .env("METHEUS_TLS_CERT", "cert.pem")
+        .env("METHEUS_TLS_KEY", "key.pem");
+    let (_child, local) = listening(command).await;
+    let client = tls.client().timeout(DEADLINE).build().unwrap();
+    let health = |url: String| client.get(format!("{url}/health")).send();
+    let local = health(local)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let remote = health(tls.url())
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(local, remote);
+    assert!(health(format!("http://{}", tls.address)).await.is_err());
+    for version in [&version::TLS12, &version::TLS13] {
+        let stream = tls_stream(&tls, version).await;
+        assert_eq!(stream.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
+    }
+}
+
+#[tokio::test]
+async fn stalled_remote_connections_are_bounded_and_expire() {
+    let profile = tempfile::tempdir().unwrap();
+    configured_home(profile.path());
+    let tls = https::Https::new();
+    let mut command = daemon(profile.path());
+    tls.configure(&mut command, profile.path());
+    let (_child, local) = listening(command).await;
+    let mut partial = tls_stream(&tls, &tokio_rustls::rustls::version::TLS13).await;
+    partial
+        .write_all(b"GET /health HTTP/1.1\r\nHost: ")
+        .await
+        .unwrap();
+    let mut stalled = Vec::new();
+    for _ in 1..128 {
+        stalled.push(TcpStream::connect(tls.address).await.unwrap());
+    }
+    let mut excess = TcpStream::connect(tls.address).await.unwrap();
+    let closed = |result: io::Result<usize>| matches!(result, Ok(0) | Err(_));
+    assert!(closed(
+        timeout(Duration::from_secs(2), excess.read(&mut [0]))
+            .await
+            .expect("connection limit")
+    ));
+    let client = tls.client().timeout(DEADLINE).build().unwrap();
+    client
+        .get(format!("{local}/health"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(closed(
+        timeout(DEADLINE, stalled[0].read(&mut [0]))
+            .await
+            .expect("handshake timeout")
+    ));
+    assert!(closed(
+        timeout(DEADLINE, partial.read(&mut [0]))
+            .await
+            .expect("header timeout")
+    ));
+    client
+        .get(format!("{}/health", tls.url()))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn occupied_https_port_prevents_loopback_readiness() {
+    let profile = tempfile::tempdir().unwrap();
+    configured_home(profile.path());
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    fs::write(profile.path().join("cert.pem"), identity.cert.pem()).unwrap();
+    fs::write(
+        profile.path().join("key.pem"),
+        identity.signing_key.serialize_pem(),
+    )
+    .unwrap();
+    let mut command = daemon(profile.path());
+    command
+        .env(
+            "METHEUS_HTTPS_LISTEN",
+            occupied.local_addr().unwrap().to_string(),
+        )
+        .env("METHEUS_TLS_CERT", "cert.pem")
+        .env("METHEUS_TLS_KEY", "key.pem");
+    failed(command, "https_bind_failed").await;
 }
 
 #[tokio::test]
