@@ -588,7 +588,7 @@ test.each([
   }
 });
 
-test.each(["switch", "lost"])("a queued open is recoverable after a %s response without replaying open", async outcome => {
+test.each(["switch", "lost", "viewer"])("reconcile a queued open without replaying it (%s)", async outcome => {
   const restore = installNativeFixture({ baseUrl });
   const queue = { request: crypto.randomUUID(), revision: crypto.randomUUID() };
   const queued = { botComputer: "available", screen: "queued", queue };
@@ -604,13 +604,15 @@ test.each(["switch", "lost"])("a queued open is recoverable after a %s response 
   try {
     await withPanel([], async (browser, switchPanel) => {
       const panel = browser.document.querySelector("aside")!;
-      const button = (label: string) => [...panel.querySelectorAll("button")].find(b => b.textContent === label);
-      await act(async () => button("Open screen")!.click());
+      const button = (label: string) => [...browser.document.querySelectorAll("button")].find(b => b.textContent === label);
+      await act(async () => button(outcome === "viewer" ? "Watch live" : "Open screen")!.click());
       if (outcome === "switch") {
         await switchPanel("other-bot", scope);
         await act(async () => reply.resolve(Response.json(queued)));
         expect(button("Cancel request")).toBeUndefined();
         await switchPanel(botId, scope);
+      } else if (outcome === "viewer") {
+        await act(async () => reply.reject(new Error("connection lost")));
       } else {
         jest.useFakeTimers();
         try {
@@ -618,7 +620,8 @@ test.each(["switch", "lost"])("a queued open is recoverable after a %s response 
           await act(async () => { jest.advanceTimersByTime(5000); });
         } finally { jest.useRealTimers(); }
       }
-      expect(panel.textContent).toContain("Waiting for a screen");
+      const view = outcome === "viewer" ? browser.document.querySelector('[role="dialog"]') : panel;
+      expect(view?.textContent).toContain("Waiting for a screen");
       expect(button("Cancel request")).toBeDefined();
       await act(async () => button("Cancel request")!.click());
       const calls = fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"));

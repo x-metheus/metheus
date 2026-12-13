@@ -234,6 +234,14 @@ function screenFrame(payload: Extract<StreamFrame["payload"], { kind: "event" }>
   return jpeg;
 }
 
+// SSE is untrusted at runtime. Keep both allowlists exhaustive as the Rust wire types evolve.
+const controlStatuses = {
+  running: true, stopping: true, controlled: true, paused: true, failed_to_stop: true, handing_back: true,
+} satisfies Record<ScreenControl["status"], true>;
+const controlFailures = {
+  storage: true, executor_unavailable: true, screen_lost: true, screen_limit: true, stop_unconfirmed: true, handback_unconfirmed: true,
+} satisfies Record<NonNullable<ScreenControl["reason"]>, true>;
+
 export type ScreenInput = Extract<ScreenCommand, { action: "input" | "event" }>;
 export type ScreenTransition = Exclude<ScreenCommand, ScreenInput | { action: "assist" }>["action"];
 
@@ -295,7 +303,8 @@ export const agentDaemon = {
       if (payload.event === "control" && !payload.id) {
         const state = readEventData<ScreenControl>(payload.data);
         if (typeof state?.controller === "boolean" && typeof state.connection === "string" && typeof state.revision === "string" &&
-          ["running", "stopping", "controlled", "paused", "failed_to_stop", "handing_back"].includes(state.status)) return receive(state);
+          typeof state.status === "string" && Object.hasOwn(controlStatuses, state.status) &&
+          (state.reason === undefined || (typeof state.reason === "string" && Object.hasOwn(controlFailures, state.reason)))) return receive(state);
       }
       receive(screenFrame(payload));
     });
