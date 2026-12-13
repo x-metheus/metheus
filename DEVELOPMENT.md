@@ -54,6 +54,20 @@ All verification tasks live in [mise.toml](mise.toml). Run `mise tasks` to list 
 
 Run `cargo test --workspace --locked` for the full native workspace. In `apps/metheus`, run `bun run typecheck` and `bun test` for the frontend.
 
+## Build directory and caching
+
+Cargo uses its default workspace-local `target/` directory so all intermediate artifacts (`deps/`, `build/`, `incremental/`, `.fingerprint/`) and final binaries live inside each Git worktree.
+
+- **Per-worktree isolation and automatic reclamation:** Keeping `target/` inside each worktree prevents parallel builds across worktrees from colliding and ensures deleting a worktree reclaims its entire Rust build footprint. Do not share a single `target/` across worktrees, and do not point Cargo `build-dir` or `CARGO_TARGET_DIR` outside the worktree (which leaks orphaned caches whenever ephemeral worktrees are removed).
+- **Cross-worktree acceleration:** Use a size-bounded compiler cache such as `sccache` in your personal `~/.cargo/config.toml` (`[build] rustc-wrapper = "sccache"`) instead of an unbounded external Cargo build directory.
+- **Release and CI lanes:** Packaging scripts intentionally override `CARGO_TARGET_DIR` inside `.lane/` (still within the worktree) to isolate release artifacts.
+- **One-time cleanup of legacy external caches:** Earlier commits (`5a06350c`–`7de7eb1f`) stored intermediate build artifacts under `${CARGO_HOME:-$HOME/.cargo}/build/metheus`. Once no active worktrees remain on those older commits, inspect and remove the legacy directory manually:
+
+```sh
+du -sh "${CARGO_HOME:-$HOME/.cargo}/build/metheus"
+rm -rf "${CARGO_HOME:-$HOME/.cargo}/build/metheus"
+```
+
 ## Logs
 
 The desktop App writes `metheus.log` in the platform directory below. A desktop-managed Agent Daemon writes `~/.metheus/logs/agent-daemon.log`.
