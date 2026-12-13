@@ -17,7 +17,7 @@ pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_REPLY_BYTES: usize = 5 * 1024 * 1024;
 const MAX_JPEG_BYTES: usize = 1024 * 1024;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     version: u8,
@@ -102,7 +102,8 @@ impl Operation {
         }
     }
 
-    fn revision(&self) -> Option<Uuid> {
+    /// Revision required at dispatch. Probes and request cancellation are unversioned.
+    pub fn revision(&self) -> Option<Uuid> {
         match *self {
             Self::Probe {} | Self::Cancel { .. } => None,
             Self::Browser { revision, .. }

@@ -60,6 +60,8 @@ impl Executor {
             "TMPDIR",
             "LANG",
             "LC_ALL",
+            "METHEUS_BOT_SCREEN_IDLE_SECONDS",
+            "METHEUS_BOT_SCREEN_LIMIT",
         ] {
             if let Some(value) = env::var_os(key) {
                 command.env(key, value);

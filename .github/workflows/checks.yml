@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'apps/agent-daemon/**'
+      - 'apps/bot-screen-executor/**'
       - 'deploy/agent-daemon/**'
       - 'apps/metheus/**'
       - 'crates/**'
@@ -54,6 +55,13 @@ jobs:
       - run: bun test
         working-directory: apps/metheus
       - run: cargo test --locked -p metheus -p metheus-credential-redaction -p metheus-logging -p metheus-private-fs
+  bot-screen-executor:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v3
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb openbox x11-utils
+      - run: cargo test --locked -p metheus-bot-screen-executor
   agent-daemon:
     runs-on: ubuntu-24.04
     steps:
