@@ -2,7 +2,6 @@
 //! consent for that call only, before its own approval and dispatch.
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_daemon_core::approvals::{TransferLocation, authorize_transfer};
-use metheus_daemon_core::execution_target::PlaceKind;
 use metheus_protocol::operation::OperationKind;
 use rig_core::effect::Answered;
 use rig_harness::prelude::*;
@@ -37,15 +36,19 @@ impl Location {
         }
     }
 
-    fn of(name: &str, target: Option<&Target>) -> Option<Self> {
+    fn of(request: &ToolRequest, target: Option<&Target>) -> Option<Self> {
+        let function = &request.call.function;
+        let name = function.name.as_str();
         if bot_computer::observes(name) {
             return Some(Self::Computer);
         }
         if let Some(target) = target {
             return Some(Self::Desktop(target.device, target.name.clone()));
         }
-        let (place, _) = execution::operation(name)?;
-        (place == PlaceKind::Host).then_some(Self::Workspace)
+        // A refused or unresolved device request never observed the workspace.
+        execution::operation(name)?;
+        metheus_daemon_core::execution_target::is_host(execution::selector(function)?)
+            .then_some(Self::Workspace)
     }
 }
 
@@ -74,13 +77,14 @@ fn observed(
         return;
     };
     let name = request.call.function.name.as_str();
-    let operation = execution::operation(name).map(|(_, operation)| operation);
+    let operation = execution::operation(name);
     if !bot_computer::observes(name)
         && !matches!(operation, Some(OperationKind::Read | OperationKind::Shell))
     {
         return;
     }
-    let (Some(source), Ok(mut sources)) = (Location::of(name, target), turns.get_mut(turn)) else {
+    let (Some(source), Ok(mut sources)) = (Location::of(request, target), turns.get_mut(turn))
+    else {
         return;
     };
     if let Ok(Answered::ToolResult { result }) = &outcome.0
@@ -134,7 +138,7 @@ fn gate(
     for (call, request, &CallOf(turn), &ForAgent(agent), target, mut decision) in &mut calls {
         let function = &request.call.function;
         let name = function.name.as_str();
-        let operation = execution::operation(name).map(|(_, operation)| operation);
+        let operation = execution::operation(name);
         if decision.is_decided()
             || !(bot_computer::sends_data(name)
                 || matches!(
@@ -144,7 +148,7 @@ fn gate(
         {
             continue;
         }
-        let Some(destination) = Location::of(name, target) else {
+        let Some(destination) = Location::of(request, target) else {
             continue;
         };
         let Ok(sources) = turns.get(turn) else {

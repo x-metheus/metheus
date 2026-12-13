@@ -1,30 +1,65 @@
 //! File and command dispatch for resolved Execution Targets.
 
 use metheus_daemon_core::credential_attachments::Attachment;
-use metheus_daemon_core::execution_target::{Place, PlaceKind};
+use metheus_daemon_core::execution_target::{Place, is_host};
 use metheus_protocol::operation::{Operation, OperationKind};
+use rig_core::message::ToolFunction;
 use rig_core::tool::{ToolContext, ToolExecutionError, ToolOutput};
 use rig_harness::prelude::CallPlace;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::desktop_tools::DeviceCall;
 use super::host_tools::{CredentialShell, FileCall, run_shell};
 
 /// Decode the registered Rig entry point at the boundary. Permission checks
 /// and result handling use the same operation on either class of target.
-pub(super) fn operation(name: &str) -> Option<(PlaceKind, OperationKind)> {
+pub(super) fn operation(name: &str) -> Option<OperationKind> {
     use metheus_daemon_core::host_tools::{EDIT, READ, SHELL, WRITE};
-    let (place, name) = match super::desktop_tools::native_tool(name) {
-        Some(operation) => (PlaceKind::Device, operation),
-        None => (PlaceKind::Host, name),
-    };
-    let operation = match name {
+    Some(match name {
         READ => OperationKind::Read,
         EDIT => OperationKind::Edit,
         WRITE => OperationKind::Write,
         SHELL => OperationKind::Shell,
         _ => return None,
-    };
-    Some((place, operation))
+    })
+}
+
+pub(super) fn selector(function: &ToolFunction) -> Option<&str> {
+    function
+        .arguments
+        .get("target")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub(super) fn parameters(mut schema: Value) -> Value {
+    schema["properties"]["target"] = json!({"type":"string", "minLength":1,
+        "description":"host or the name of a paired device. Ask the user if unclear."});
+    schema["required"]
+        .as_array_mut()
+        .expect("operation has required fields")
+        .push(json!("target"));
+    schema
+}
+
+/// The default Rig adapters may execute only an explicit host call. Device
+/// handlers are installed during Prepare, before host authorization.
+#[derive(Deserialize)]
+pub(crate) struct HostArgs<T> {
+    #[serde(rename = "target", deserialize_with = "host_only")]
+    pub(super) place: Place,
+    #[serde(flatten)]
+    pub(super) operation: T,
+}
+
+fn host_only<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Place, D::Error> {
+    if is_host(&String::deserialize(input)?) {
+        Ok(Place::resolve_host())
+    } else {
+        Err(serde::de::Error::custom("Expected the host target"))
+    }
 }
 
 /// Per-call capabilities supplied by the existing Rig handlers.

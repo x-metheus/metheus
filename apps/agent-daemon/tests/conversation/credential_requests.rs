@@ -813,7 +813,6 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
         (second, first)
     };
     let agent = root.started_agent().to_owned();
-    let child = unavailable(&mut provider, child, "desktop_shell").await;
     let child = load_native(&mut provider, child, TOOL).await;
     child.tools(&[("capture", TOOL, login())]).await;
     let pending = request(&mut events, "pending").await;

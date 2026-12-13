@@ -109,7 +109,7 @@ export const enProblems = problemMessages({
   permission_mode_invalid: "Choose a Bot Permission mode.",
   permission_rules_invalid: "Enter one rule per line. Remove any empty rules.",
   device_name_required: "Enter a device name.",
-  device_name_invalid: "Enter a device name without control characters.",
+  device_name_invalid: "Enter a device name without control characters. The name host is reserved.",
   device_name_too_long: "Shorten the device name to {max_bytes} bytes or fewer.",
   bot_name_required: "Enter a Bot name.",
   // Card Responses (#176)

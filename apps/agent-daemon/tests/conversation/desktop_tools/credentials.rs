@@ -111,7 +111,7 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     };
     let command = json!({"command":"printf sample", "cwd":"Documents", "timeout_secs":30});
     let mut args = command.clone();
-    args["device"] = json!("Mac mini");
+    args["target"] = json!("Mac mini");
     args["credentials"] = json!([{"handle":handle, "field":"sample"}]);
     let approve = |session: &Value, request: &Value, token: &str, proof: Option<&str>| {
         let mut authorization = client
@@ -166,7 +166,7 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
         let mut local = ReplyStream::new(response);
         local.expect("ready").await;
         let mut reply = ReplyStream::new(send().await.unwrap());
-        tool(provider.next().await, index, "desktop_shell", args.clone()).await;
+        tool(provider.next().await, index, "shell", args.clone()).await;
         let result = provider.next().await;
         assert!(latest_result(&result).contains("pair the Target Device again over HTTPS"));
         chat_reply(
@@ -184,12 +184,12 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     let session = desktop.expect("ready").await["session"].clone();
     let mut reply = ReplyStream::new(send().await.unwrap());
     let call = provider.next().await;
-    let call = load_native(&mut provider, call, "desktop_shell").await;
+    let call = load_native(&mut provider, call, "shell").await;
     assert!(!latest_result(&call).contains(handle));
     for private in [SAMPLE, ROTATED, NATIVE] {
         assert!(!call.body.to_string().contains(private));
     }
-    tool(call, 2, "desktop_shell", args.clone()).await;
+    tool(call, 2, "shell", args.clone()).await;
     let denied = desktop.expect("request").await;
     assert_proposal(&denied);
     for (token, proof) in [
@@ -225,7 +225,7 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     chat_reply(result, &mut reply, "Denied on the Target Device.").await;
 
     let mut reply = ReplyStream::new(send().await.unwrap());
-    tool(provider.next().await, 3, "desktop_shell", args.clone()).await;
+    tool(provider.next().await, 3, "shell", args.clone()).await;
     let original = desktop.expect("request").await;
     assert_proposal(&original);
     let response = approve(&session, &original, owner, Some(NATIVE))
@@ -249,7 +249,7 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     assert!(latest_result(&call).contains("outcome_unknown"));
     let mut distinct = args.clone();
     distinct["credentials"][0]["handle"] = alternate["handle"].clone();
-    tool(call, 9, "desktop_shell", distinct).await;
+    tool(call, 9, "shell", distinct).await;
     let alternate_request = replacement.expect("request").await;
     assert_eq!(alternate_request["arguments"], command);
     assert_eq!(
@@ -268,10 +268,10 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     assert!(latest_result(&call).contains("denied"));
     let mut equivalent = args.clone();
     equivalent["timeout_secs"] = json!(30.0);
-    tool(call, 4, "desktop_shell", equivalent).await;
+    tool(call, 4, "shell", equivalent).await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("outcome_unknown"));
-    tool(call, 6, "desktop_shell", args.clone()).await;
+    tool(call, 6, "shell", args.clone()).await;
     let stale = replacement.expect("request").await;
     assert_proposal(&stale);
     assert_eq!(stale["outcomeUnknown"], true);
@@ -286,7 +286,7 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     let call = provider.next().await;
     assert!(latest_result(&call).contains("credential changed"));
 
-    tool(call, 7, "desktop_shell", args.clone()).await;
+    tool(call, 7, "shell", args.clone()).await;
     let fresh = replacement.expect("request").await;
     assert_proposal(&fresh);
     assert_eq!(fresh["outcomeUnknown"], true);
@@ -355,7 +355,7 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
     .await;
 
     let mut reply = ReplyStream::new(send().await.unwrap());
-    tool(provider.next().await, 8, "desktop_shell", args).await;
+    tool(provider.next().await, 8, "shell", args).await;
     let pending = replacement.expect("request").await;
     assert_proposal(&pending);
     // Change the fixture key after the request enters the pending state.
@@ -450,13 +450,12 @@ async fn desktop_scheduled_credentials_fail_actionably_without_a_native_request(
             StatusCode::ACCEPTED
         );
         let call = provider.next().await;
-        let call = unavailable(&mut provider, call, "desktop_shell").await;
         tool(
             call,
             1,
-            "desktop_shell",
+            "shell",
             json!({
-                "device":"Mac mini", "cwd":"Documents", "command":"printf sample",
+                "target":"Mac mini", "cwd":"Documents", "command":"printf sample",
                 "credentials":[{"handle":"unused-fixture", "field":"sample"}]
             }),
         )

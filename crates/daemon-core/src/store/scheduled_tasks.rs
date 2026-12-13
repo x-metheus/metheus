@@ -587,6 +587,10 @@ impl Store {
     pub fn prepare_scheduled_action_retry(&self, bot: Uuid, run: Uuid) -> Result<Vec<String>> {
         let db = self.db.checkout()?;
         let owner = ReceiptOwner::ScheduledRun(run);
+        anyhow::ensure!(
+            recovery::can_resume(&db.connection, bot, owner)?,
+            "Cannot retry a retired operation"
+        );
         let receipts = recovery::effect_receipts(&db.connection, bot, owner)?;
         recovery::require_completed_effect_confirmation(&db.connection, bot, owner)?;
         Ok(recovery::completed_effect_labels(receipts))
@@ -1354,9 +1358,11 @@ fn rerun(
     model: Option<ModelAdmissionSnapshot>,
     after_handback: bool,
 ) -> Result<Option<Run>> {
-    if attempt.rerun {
+    if attempt.rerun
+        || !recovery::can_resume(tx, plan.bot, ReceiptOwner::ScheduledRun(interrupted))?
+    {
         return Ok(None);
-    };
+    }
     if (after_handback || attempt.recheck.is_some()) && !plan.trigger_authorized(tx)? {
         return Ok(None);
     }

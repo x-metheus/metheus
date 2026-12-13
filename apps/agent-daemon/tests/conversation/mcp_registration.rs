@@ -177,7 +177,7 @@ async fn mcp_registration_from_document_cannot_bypass_chat_confirmation() {
         provider.next().await,
         1,
         "read",
-        json!({"path":"registration.txt"}),
+        json!({"target":"host", "path":"registration.txt"}),
     )
     .await;
     let result = provider.next().await;

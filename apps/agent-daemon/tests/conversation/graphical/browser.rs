@@ -117,7 +117,7 @@ async fn browser_text_requires_transfer_consent_before_a_host_write() {
         call,
         1,
         "write",
-        json!({"path":"notice.txt", "content":"Private notice"}),
+        json!({"target":"host", "path":"notice.txt", "content":"Private notice"}),
     )
     .await;
     let event = tokio::select! {
@@ -155,7 +155,13 @@ async fn a_workspace_read_does_not_authorize_a_browser_form_transfer() {
     let first = provider.next().await;
     let fill = "bot_computer_browser_fill";
     let call = load_native(&mut provider, first, fill).await;
-    tool(call, 0, "read", json!({"path":"private.txt"})).await;
+    tool(
+        call,
+        0,
+        "read",
+        json!({"target":"host", "path":"private.txt"}),
+    )
+    .await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("workspace only"));
     tool(call,1,fill,json!({"page":Uuid::new_v4(),"element":Uuid::new_v4(),"url":URL,"account":"demo","identity_path":"/identity","text":"workspace only"})).await;
@@ -455,7 +461,7 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
         if index == 2 {
             let definition = crate::scheduled_tasks::tool_definition(&call, name).unwrap();
             let guidance = definition["description"].as_str().unwrap();
-            assert!(guidance.contains("host_tools") && guidance.contains("attach_images"));
+            assert!(guidance.contains("target host") && guidance.contains("attach_images"));
         }
         tool(call, index, name, args).await;
         tokio::select! {

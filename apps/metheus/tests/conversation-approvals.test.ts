@@ -155,6 +155,11 @@ test.each([
       target: { kind: "daemon_host", id: "host" }, operation: "legacy English description", reason: "User rule",
       display: { kind: "workspace_attach", paths: ["projects/Target Device/note.txt", "chart.png"] },
     };
+    for (const tool of ["read", "edit", "write", "shell"]) {
+      const onDevice = render({ id: "device", bot: "bot", botName: "Proofreader", tool, status,
+        target: { kind: "device", name: "Laptop → Bot Computer" }, operation: "draft.txt", reason: "User rule" });
+      for (const text of [device, "Laptop → Bot Computer", tool]) expect(onDevice).toContain(text);
+    }
     const file = render(approval);
     for (const text of [workspace, "projects/Target Device/note.txt", "chart.png", approval.tool]) expect(file).toContain(text);
     expect(file).not.toContain(approval.operation);

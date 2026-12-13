@@ -64,7 +64,7 @@ fn started(
     let Some(bot) = owning_bot(agent, &agents) else {
         return;
     };
-    let operation = super::execution::operation(name).map(|(_, operation)| operation);
+    let operation = super::execution::operation(name);
     let destination = if target.is_some() {
         DestinationKind::Desktop
     } else if name == super::http_request::REQUEST {
