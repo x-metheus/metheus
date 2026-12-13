@@ -2,6 +2,8 @@ use super::*;
 use metheus_bot_screen_protocol::browser::{Action, Document, Effect, Inspection, Output, Page};
 use std::{net::TcpListener, path::Path, thread};
 
+mod interactive;
+
 fn executor(root: &Path) -> Executor {
     fs::create_dir_all(root.join("work")).unwrap();
     let executor = Executor::launch(
@@ -41,19 +43,67 @@ fn open(executor: &mut Executor, bot: Uuid, revision: Uuid, url: &str) -> Page {
 }
 
 fn site() -> String {
+    fixture(None)
+}
+
+fn fixture(held: Option<std::sync::mpsc::Sender<std::net::TcpStream>>) -> String {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/fixture", server.local_addr().unwrap());
     thread::spawn(move || {
         for stream in server.incoming().flatten() {
+            let held = held.clone();
             thread::spawn(move || {
                 let mut client = BufReader::new(stream);
                 let mut request = String::new();
                 while client.read_line(&mut request).unwrap_or(0) > 0
                     && !request.ends_with("\r\n\r\n")
                 {}
+                if request.starts_with("GET /slow ")
+                    && let Some(held) = held
+                {
+                    let mut stream = client.into_inner();
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=slow.csv\r\nContent-Type: text/csv\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n{}", "x".repeat(16384)).unwrap();
+                    held.send(stream).unwrap();
+                    return;
+                }
+                if request.starts_with("GET /file ") || request.starts_with("GET /large ") {
+                    let body = if request.starts_with("GET /large ") {
+                        "x".repeat(1048577)
+                    } else {
+                        "a,b\n1,2\n".into()
+                    };
+                    let _ = write!(
+                        client.get_mut(),
+                        "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"..bad name.csv\"\r\nContent-Type: text/csv\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    return;
+                }
+                if request.starts_with("GET /rotate ") {
+                    let _ = write!(
+                        client.get_mut(),
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: rotation=1; HttpOnly\r\nConnection: close\r\n\r\nRotated"
+                    );
+                    return;
+                }
                 let authenticated = request.contains("Cookie: login=alice");
                 let (kind, body) = if request.starts_with("GET /identity ") {
                     ("text/plain", if authenticated { "alice" } else { "guest" })
+                } else if request.starts_with("GET /actions ") {
+                    (
+                        "text/html",
+                        r#"<meta name=current-user content=alice>
+                        <input aria-label=Name><button onclick="document.querySelector('p').textContent=document.querySelector('input').value">Save</button><p>Ready</p>
+                        <input type=file onchange="this.files[0].text().then(t => document.querySelector('p').textContent=this.files[0].name+' '+t)">
+                        <button onclick="document.querySelector('p').textContent=confirm('Continue?')?'Accepted':'Dismissed'">Ask</button>
+                        <a style='display:block;height:100vh' href='/file'>CSV</a><a href='/large'>Large</a><a href='/slow'>Slow</a>
+                        <button onclick="document.querySelector('[type=file]').click()">Pick file</button>"#,
+                    )
+                } else if request.starts_with("GET /tabs ") {
+                    (
+                        "text/html",
+                        "<title>Tabs ready</title><a style='display:block;height:100vh' href='/popup' target='_blank'>New tab</a>",
+                    )
                 } else if request.starts_with("GET /login ") || authenticated {
                     (
                         "text/html",

@@ -51,7 +51,9 @@ impl Browser {
         else {
             return Ok(stale);
         };
+        tab.selection = None;
         let id = tab.attach(&mut self.cdp, target)?.to_owned();
+        self.cdp.automate(&id)?;
         let session = Some(id.as_str());
         let tree = self.cdp.call(session, "Page.getFrameTree", json!({}))?;
         let frame = &tree["frameTree"]["frame"];
@@ -100,12 +102,23 @@ impl Browser {
                 effect: Effect::Human,
             });
         if let Some((binding, endpoint, before)) = probe
-            && matches!(output, Output::Read { .. })
+            && let Output::Read { elements, .. } = &output
         {
             if before != cookie_stamp(&mut self.cdp, session, &[url, endpoint.as_str()])? {
                 return Ok(changed);
             }
             tab.identity = Some(binding);
+            identity["handles"] = Value::Null;
+            identity["probe"] = Value::Bool(true);
+            tab.selection = Some(super::actions::Selection {
+                elements: elements.iter().map(|e| e.element).collect(),
+                world: world["executionContextId"].clone(),
+                loader: field(frame, "loaderId")?.into(),
+                frame: field(frame, "id")?.into(),
+                url: url.clone(),
+                cookies: before,
+                identity,
+            });
         }
         Ok(output)
     }

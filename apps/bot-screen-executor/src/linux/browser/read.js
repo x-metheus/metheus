@@ -1,7 +1,7 @@
 // Run only in Chromium's isolated world. Anonymous text must come from a
 // fresh credential-free response, never from the possibly signed-in DOM.
 async function read(url, identity) {
-    self.metheusSelection = null;
+    if (!identity?.probe) self.metheusSelection = null;
     const human = {effect: 'human'};
     const challenge = (root, text) => root.querySelector('input[type=password],input[autocomplete=one-time-code],iframe[src*=captcha i]') ||
         /captcha|verify you are human|人机验证|验证码/i.test(text) ||
@@ -52,6 +52,7 @@ async function read(url, identity) {
         if (identity) {
             if (!await identify()) return {effect:'identity_changed'};
             if (blocked()) return human;
+            if (identity.probe) return true;
             const text = document.body.innerText.slice(0,8000).toWellFormed();
             const nodes = Array.from(document.querySelectorAll('input,textarea,button,a[href],select'))
                 .filter(n => !n.matches(':disabled') && n.type !== 'hidden' && !n.closest('[inert],[aria-disabled=true]') &&
@@ -60,9 +61,11 @@ async function read(url, identity) {
                 element:identity.handles[i], kind:(n.type || n.localName).slice(0,16).toWellFormed(),
                 label:(n.getAttribute('aria-label') || n.labels?.[0]?.innerText || n.innerText || n.placeholder || n.name || n.id || '').slice(0,120).toWellFormed()
             }));
+            const selection = new Map(nodes.map((n,i) => [identity.handles[i], {node:n, html:n.outerHTML, href:n.href}]));
             if (!await identify()) return {effect:'identity_changed'};
             if (blocked()) return human;
-            self.metheusSelection = new Map(nodes.map((n,i) => [identity.handles[i], {node:n, html:n.outerHTML}]));
+            self.metheusSelection = {selection, blocked, available:n => n.isConnected && !n.matches(':disabled') &&
+                !n.closest('[inert],[aria-disabled=true]') && n.checkVisibility({visibilityProperty:true, opacityProperty:true})};
             return {text, elements};
         }
         const resource = new URL(url);

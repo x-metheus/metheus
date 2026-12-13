@@ -92,7 +92,7 @@ fn client(executor: &Executor, previous: &[i32]) -> (RustConnection, u32) {
     panic!("Openbox did not focus the test window");
 }
 
-fn stop(executor: &mut Executor, bot: Uuid, revision: Uuid) -> Uuid {
+pub(super) fn stop(executor: &mut Executor, bot: Uuid, revision: Uuid) -> Uuid {
     let next_revision = Uuid::new_v4();
     assert!(
         matches!(executor.call(bot, Operation::Stop {revision, next_revision}), State::Stopped {
@@ -102,7 +102,7 @@ fn stop(executor: &mut Executor, bot: Uuid, revision: Uuid) -> Uuid {
     next_revision
 }
 
-fn input(executor: &mut Executor, bot: Uuid, revision: Uuid, event: InputEvent) {
+pub(super) fn input(executor: &mut Executor, bot: Uuid, revision: Uuid, event: InputEvent) {
     assert!(matches!(
         executor.call(
             bot,
