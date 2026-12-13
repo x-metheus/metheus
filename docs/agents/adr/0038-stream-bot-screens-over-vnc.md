@@ -6,7 +6,7 @@ Accepted. Builds on [ADR 0034](0034-pause-bot-computer-automation-during-takeove
 
 ## Decision
 
-Full JPEG frames over SSE gave about four frames a second and slow, jerky **Takeover**. Each **Bot Screen** instead runs its own TigerVNC Xvnc as its X server, listening only on a private Unix socket. The **Agent Daemon** relays the standard RFB stream to paired devices over their existing connection, and the desktop app renders it with a bundled noVNC. RFB input is limited to key, pointer and clipboard messages, so the daemon can enforce ADR 0034 while relaying. It forwards a client's input only after the **Bot** confirms it has stopped, and only for the current **Takeover**. Single screenshots remain for the model's screenshot tool and the drawer thumbnail.
+Full JPEG frames over SSE gave about four frames a second and slow, jerky **Takeover**. Each **Bot Screen** instead runs its own TigerVNC Xvnc as its X server, listening only on a private Unix socket. The **Agent Daemon** relays the standard RFB stream to paired devices over their existing connection, and the desktop app renders it with a bundled noVNC. RFB replaces both the JPEG stream and XTEST input injection. Its client input is limited to key, pointer and clipboard messages, so the daemon can enforce ADR 0034 while relaying. The daemon forwards input only from the current **Takeover** holder, and only after it has established that the **Bot**'s automation has stopped. Single screenshots remain for the model's screenshot tool and the drawer thumbnail.
 
 ## Considered Options
 

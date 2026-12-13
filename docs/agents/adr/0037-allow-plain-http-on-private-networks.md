@@ -2,11 +2,11 @@
 
 ## Status
 
-Accepted. Amends [ADR 0022](0022-credential-vault-boundaries.md).
+Accepted. Amends the remote HTTPS requirement in [ADR 0017](0017-rig-agent-daemon.md) and [ADR 0022](0022-credential-vault-boundaries.md).
 
 ## Decision
 
-Requiring a trusted certificate kept people from reaching a daemon in a container on the same computer or elsewhere on their LAN. The **Agent Daemon** therefore has one remote listener with optional TLS: HTTPS when a certificate is configured, plain HTTP otherwise. It serves the same paired-device routes either way. Administrative routes remain on the loopback listener. Without TLS, the daemon accepts a connection only when both its peer and local addresses are private: loopback, RFC 1918, `100.64.0.0/10`, link-local or IPv6 unique local. The desktop app accepts `http://` for private IP addresses and for host names, and requires `https://` for public IP addresses. One shared function classifies the addresses for both sides. T3 Code and Orca filter plain connections the same way.
+Requiring a trusted certificate kept people from reaching a daemon in a container on the same computer or elsewhere on their LAN. The **Agent Daemon** therefore has one remote listener with optional TLS: HTTPS when a certificate is configured, plain HTTP otherwise. It serves the same paired-device routes either way. Administrative routes remain on the loopback listener. Without TLS, the daemon accepts a connection only when both its peer and local addresses are private: loopback, RFC 1918, `100.64.0.0/10` (used by Tailscale), link-local or IPv6 unique local. The desktop app accepts `http://` for private IP addresses and for host names, and requires `https://` for public IP addresses. One shared function classifies the addresses for both sides. T3 Code and Orca filter plain connections the same way.
 
 ## Considered Options
 

@@ -81,7 +81,7 @@ The directory on the **Agent Daemon** host that serves as the shared root for fi
 
 **Bot Computer**
 
-A Linux environment that belongs to its **Bots** and hosts their **Agent Daemon**, whether in the container image or directly on a Linux host. **Bots** share its installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own **Bot Screen** and browser sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.
+A Linux environment that belongs to its **Bots** and hosts their **Agent Daemon**. **Bots** share its installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own **Bot Screen** and browser sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.
 
 **Bot Screen**
 
@@ -187,7 +187,7 @@ A device paired with the **Agent Daemon** that the user names in a **Conversatio
 
 **Execution Target**
 
-The machine on which a **Bot** carries out a file or command operation: the **Agent Daemon** host or a **Target Device**. Every operation names its **Execution Target**.
+The machine on which a **Bot** carries out a file or command operation: the **Agent Daemon** host or a **Target Device**.
 _Avoid_: route, destination, location
 
 **MCP App Store**
