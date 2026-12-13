@@ -1,0 +1,244 @@
+//! The supervisor owns the only transport. Dropping a caller cancels its request,
+//! never the connection or another Bot's work.
+use std::{collections::HashMap, env, io, path::Path, process::Stdio, time::Duration};
+
+use metheus_bot_screen_protocol::{MAX_REPLY_BYTES, Operation, Reply, Request, State};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::timeout,
+};
+use uuid::Uuid;
+
+const CAPACITY: usize = 128;
+const CLOSED: io::ErrorKind = io::ErrorKind::BrokenPipe;
+
+pub struct Executor {
+    pub(super) client: Client,
+    task: Option<JoinHandle<()>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Client {
+    send: mpsc::Sender<Dispatch>,
+    stop: watch::Sender<()>,
+    started: tokio::time::Instant,
+}
+
+struct Pending {
+    request: Request,
+    replies: mpsc::Sender<io::Result<State>>,
+}
+
+enum Dispatch {
+    Start(Pending),
+    Drop(Uuid),
+}
+
+impl Executor {
+    /// Start inside the daemon runtime. A configured but missing executable is
+    /// still a configured capability, and must report temporarily unavailable.
+    pub fn start(binary: &Path, home: &Path, workspace: &Path) -> Self {
+        let (send, receive) = mpsc::channel(CAPACITY);
+        let (stop, mut stopped) = watch::channel(());
+        let client = Client {
+            send,
+            stop,
+            started: tokio::time::Instant::now(),
+        };
+        let mut command = Command::new(binary);
+        command.kill_on_drop(true).env_clear().stderr(Stdio::null());
+        for key in [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command
+            .env("METHEUS_DAEMON_HOME", home)
+            .env("METHEUS_AGENT_WORKSPACE", workspace);
+        let task = match spawn(command) {
+            Ok((mut child, reader, writer)) => Some(tokio::spawn(async move {
+                // Drop both halves before waiting. EOF asks the executor to clean
+                // up its process groups even on a protocol or transport failure.
+                tokio::select! {
+                    _ = stopped.changed() => (),
+                    _ = child.wait() => return,
+                    _ = dispatch(reader, writer, receive) => (),
+                }
+                if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                    let _ = child.kill().await;
+                }
+            })),
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "Bot Screen executor unavailable");
+                None
+            }
+        };
+        Self { client, task }
+    }
+
+    pub async fn shutdown(mut self) {
+        self.client.stop.send_replace(());
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for Executor {
+    fn drop(&mut self) {
+        self.client.stop.send_replace(());
+    }
+}
+
+#[cfg(unix)]
+fn spawn(
+    mut command: Command,
+) -> io::Result<(Child, impl AsyncRead + Unpin, impl AsyncWrite + Unpin)> {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let (parent, child) = UnixStream::pair()?;
+    parent.set_nonblocking(true)?;
+    let (reader, writer) = tokio::net::UnixStream::from_std(parent)?.into_split();
+    // std creates close-on-exec endpoints. Only the child's stdio duplicates
+    // survive exec. No pathname, listener or process-wide inheritable fd.
+    let child = OwnedFd::from(child);
+    let process = command.stdin(child.try_clone()?).stdout(child).spawn()?;
+    Ok((process, reader, writer))
+}
+
+#[cfg(not(unix))]
+fn spawn(
+    mut command: Command,
+) -> io::Result<(Child, impl AsyncRead + Unpin, impl AsyncWrite + Unpin)> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let reader = child.stdout.take().ok_or(CLOSED)?;
+    let writer = child.stdin.take().ok_or(CLOSED)?;
+    Ok((child, reader, writer))
+}
+
+async fn dispatch(
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    mut receive: mpsc::Receiver<Dispatch>,
+) -> io::Result<()> {
+    let mut reader = BufReader::new(reader);
+    let mut pending = HashMap::<Uuid, Pending>::new();
+    let mut line = Vec::new();
+    loop {
+        // read_until is cancellation safe. Charge bytes already received against
+        // the same record even when an outgoing command interrupts the read.
+        let mut limited = (&mut reader).take((MAX_REPLY_BYTES - line.len()) as u64);
+        tokio::select! {
+            bytes = limited.read_until(b'\n', &mut line) => {
+                if bytes? == 0 { return Err(CLOSED.into()); }
+                let size = line.len();
+                let reply = Reply::decode(&line)?;
+                line.clear();
+                let Some(call) = pending.get(&reply.id) else { continue }; // cancelled
+                if size > call.request.operation.reply_limit() || !reply.matches(&call.request) {
+                    let _ = call.replies.try_send(Err(io::ErrorKind::InvalidData.into()));
+                    pending.remove(&reply.id);
+                    continue;
+                }
+                let retained = matches!(call.request.operation,Operation::Retain {..}) && matches!(reply.state,State::Available {..});
+                let _ = call.replies.try_send(Ok(reply.state));
+                if !retained {pending.remove(&reply.id);}
+            }
+            command = receive.recv() => {
+                let line = match command.ok_or(CLOSED)? {
+                    Dispatch::Start(call) => {
+                        if pending.len() >= CAPACITY { continue; }
+                        let Ok(line) = call.request.encode() else {continue};
+                        pending.insert(call.request.id,call);
+                        line
+                    }
+                    Dispatch::Drop(id) => {
+                        let Some(call) = pending.remove(&id) else {continue};
+                        let operation = match call.request.operation {
+                            Operation::Retain {revision,lease,..} => Operation::Release {revision,lease},
+                            _ => Operation::Cancel {target:id},
+                        };
+                        Request::new(call.request.bot,operation).encode()?
+                    }
+                };
+                timeout(Duration::from_secs(2),writer.write_all(&line)).await??;
+            }
+        }
+    }
+}
+
+pub(super) struct Call {
+    client: Client,
+    id: Uuid,
+    replies: mpsc::Receiver<io::Result<State>>,
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        // A lost cancellation could leave an action or lease live indefinitely.
+        if self.client.send.try_send(Dispatch::Drop(self.id)).is_err() {
+            self.client.stop.send_replace(());
+        }
+    }
+}
+
+impl Call {
+    pub(super) async fn lost(&mut self) {
+        let _ = self.replies.recv().await;
+    }
+}
+
+impl Client {
+    pub(super) async fn call(&self, bot: Uuid, operation: Operation) -> io::Result<(State, Call)> {
+        let seconds = match operation {
+            Operation::Browser { .. } => 20,
+            Operation::Screenshot { .. } => 10,
+            Operation::Open { .. } => 6,
+            Operation::Thumbnail { .. }
+            | Operation::Frame { .. }
+            | Operation::ControlFrame { .. }
+            | Operation::Retain { .. } => 2,
+            _ => 1,
+        };
+        let probe = matches!(operation, Operation::Probe {});
+        let request = Request::new(bot, operation);
+        let id = request.id;
+        let (send, replies) = mpsc::channel(2);
+        self.send
+            .try_send(Dispatch::Start(Pending {
+                request,
+                replies: send,
+            }))
+            .map_err(|_| CLOSED)?;
+        let mut call = Call {
+            client: self.clone(),
+            id,
+            replies,
+        };
+        // Allow the child to initialize once, including when recovering a pause
+        // immediately at startup. Never extend later probes of a stalled peer.
+        let mut budget = Duration::from_secs(seconds);
+        if probe {
+            budget = budget.max(Duration::from_secs(6).saturating_sub(self.started.elapsed()));
+        }
+        let state = timeout(budget, call.replies.recv())
+            .await?
+            .ok_or(CLOSED)??;
+        Ok((state, call))
+    }
+}

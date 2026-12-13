@@ -1,44 +1,22 @@
-//! Optional Bot Screen capability. The daemon supplies an absolute Unix socket
-//! in a daemon-owned directory inaccessible to desktop processes.
-//! Except for socket-bound viewers and help requests, each connection exchanges one
-//! newline-delimited JSON request and reply. Both carry
-//! `version: 1` and the daemon-selected `bot` UUID. `op: "probe"` must never start or
-//! observe a desktop. Reply with `status: "paused"`, `"temporarily_unavailable"` or
-//! `"available"`. Available replies must include a `revision` UUID unique to the
-//! executor lifetime, screen owner and control session. Rotate it on any change.
-//!
-//! A graphical probe also reports `screen`: idle, active or lost. `open` and
-//! `thumbnail` require the probed revision. Only `open` may allocate a screen for
-//! a viewer. At capacity return `busy` with the requested revision.
-//! An active `thumbnail` reply carries `jpeg` (base64, 320x200, <=45 KiB).
-//!
-//! `op: "windows"` includes the discovered `revision`. Only return `windows` (an array
-//! of titles) while the requested Bot owns the screen and the revision still matches.
-//! Never pass daemon credentials,
-//! daemon file handles or display selectors to this API.
-
-//! For `stop` and `resume`, compare `revision` at dispatch, fence old requests
-//! including queued input, and install `next_revision`. Probe a paused screen with
-//! `status:paused` and its revision. A `stopped` reply must attest that input and
-//! observation are idle, cleanup (including child automation and held keys) is
-//! complete, and screen ownership and focus are verified. `input` carries text or
-//! a bounded keyboard/pointer event. Return `delivered` with the same revision.
-//! `control_frame` returns a full JPEG only for the stopped revision. Ordinary
-//! `frame` and `thumbnail` stay unavailable throughout the pause.
-//! On resume drain human input before replying `available` with the new revision.
+//! Optional Bot Screen capability. The inherited executor channel carries only
+//! Bot-scoped v1 operations. The daemon owns durable pause and approval state.
 
 pub mod approval;
 pub mod browser;
 mod control;
+mod executor;
 mod viewer;
 pub use control::{Action, ControlError, ControlFeed, ScreenControl};
+pub use executor::Executor;
+pub use metheus_bot_screen_protocol::ScreenState;
 
 use crate::{
     approvals::{Authorization, Check},
     read_retry::{ReadRetry, transient_io},
     store::Store,
 };
-use serde::{Deserialize, Serialize};
+use metheus_bot_screen_protocol::{Observation, Operation, State};
+use serde::Serialize;
 use std::{io, sync::Arc};
 use uuid::Uuid;
 
@@ -58,137 +36,47 @@ pub enum BotComputerStatus {
     Available,
 }
 
-/// Lifecycle of one Bot Screen reported by the graphical executor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename_all = "snake_case")]
-pub enum ScreenState {
-    Idle,
-    Active,
-    Lost,
-}
-
-#[derive(Deserialize)]
-struct Observation {
-    jpeg: Option<String>,
-    screen: Option<ScreenState>,
-    windows: Option<Vec<String>>,
-    #[serde(default)]
-    screenshots: bool,
-    #[serde(default)]
-    browser_actions: bool,
-    web: Option<browser::Output>,
-    screenshot: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Reply {
-    version: u32,
-    bot: Uuid,
-    #[serde(flatten)]
-    state: State,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum State {
-    Busy {
-        revision: Uuid,
-    },
-    TemporarilyUnavailable {
-        screen: Option<ScreenState>,
-    },
-    Paused {
-        revision: Option<Uuid>,
-        screen: Option<ScreenState>,
-    },
-    Stopped {
-        revision: Uuid,
-        input_idle: bool,
-        observation_idle: bool,
-        cleanup_complete: bool,
-        target_verified: bool,
-    },
-    Delivered {
-        revision: Uuid,
-    },
-    ControlFrame {
-        revision: Uuid,
-        jpeg: String,
-    },
-    Available {
-        revision: Uuid,
-        #[serde(flatten)]
-        observation: Observation,
-    },
-}
-
-const VERSION: u32 = 1;
-
 impl BotComputer {
     pub fn is_configured(&self) -> bool {
         self.controls.is_some()
     }
 
-    /// Check readiness without allocating or observing a desktop. The revision identifies
-    /// the current executor, screen ownership and control session for this Bot.
+    /// Check readiness without allocating or observing a desktop.
     pub async fn probe(&self, bot: Uuid) -> Result<Uuid, BotComputerStatus> {
         self.screen_state(bot).await.map(|(revision, _)| revision)
     }
 
-    /// Earlier executors may be available without reporting a graphical session.
     pub async fn screen_state(
         &self,
         bot: Uuid,
     ) -> Result<(Uuid, Option<ScreenState>), BotComputerStatus> {
-        let request = serde_json::json!({"version": VERSION, "op":"probe", "bot":bot});
-        self.request(bot, request)
+        self.request(bot, Operation::Probe {})
             .await
             .map(|(revision, observation)| (revision, observation.screen))
     }
 
     /// Explicitly start or reuse this Bot's desktop, including recovery after loss.
     pub async fn open_screen(&self, bot: Uuid) -> Result<ScreenState, BotComputerStatus> {
-        self.screen_request(bot, "open")
-            .await?
-            .screen
-            .filter(|state| *state == ScreenState::Active)
-            .ok_or(BotComputerStatus::TemporarilyUnavailable)
+        let (revision, screen) = self.screen_state(bot).await?;
+        screen.ok_or(BotComputerStatus::Unsupported)?;
+        self.request(bot, Operation::Open { revision }).await?;
+        Ok(ScreenState::Active)
     }
 
     /// Read one bounded frame. A preview must never create or recover a screen.
     pub async fn thumbnail(&self, bot: Uuid) -> Result<String, BotComputerStatus> {
-        let unavailable = BotComputerStatus::TemporarilyUnavailable;
-        let observation = self.screen_request(bot, "thumbnail").await?;
-        let jpeg = observation
-            .jpeg
-            .filter(|jpeg| {
-                observation.screen == Some(ScreenState::Active) && jpeg.len() <= 60 * 1024
-            })
-            .ok_or(unavailable)?;
-        if jpeg_dimensions(&jpeg) != Some((320, 200)) {
-            return Err(unavailable);
-        }
-        Ok(jpeg)
-    }
-
-    async fn screen_request(&self, bot: Uuid, op: &str) -> Result<Observation, BotComputerStatus> {
         let (revision, screen) = self.screen_state(bot).await?;
-        let screen = screen.ok_or(BotComputerStatus::Unsupported)?;
-        if op == "thumbnail" && screen != ScreenState::Active {
+        if screen.ok_or(BotComputerStatus::Unsupported)? != ScreenState::Active {
             return Err(BotComputerStatus::TemporarilyUnavailable);
         }
-        let request =
-            serde_json::json!({"version":VERSION, "op":op, "bot":bot, "revision":revision});
-        let (current, observation) = self.request(bot, request).await?;
-        if current != revision {
-            return Err(BotComputerStatus::TemporarilyUnavailable);
-        }
-        Ok(observation)
+        self.request(bot, Operation::Thumbnail { revision })
+            .await?
+            .1
+            .jpeg
+            .filter(|jpeg| jpeg_dimensions(jpeg) == Some((320, 200)))
+            .ok_or(BotComputerStatus::TemporarilyUnavailable)
     }
 
-    /// The executor must atomically check the supplied revision before observing the
-    /// screen. A response for another Bot or session must never reach the model.
     pub async fn windows(
         &self,
         bot: Uuid,
@@ -209,7 +97,7 @@ impl BotComputer {
     async fn request(
         &self,
         bot: Uuid,
-        request: serde_json::Value,
+        request: Operation,
     ) -> Result<(Uuid, Observation), BotComputerStatus> {
         if !self.is_configured() {
             return Err(BotComputerStatus::Unsupported);
@@ -218,14 +106,11 @@ impl BotComputer {
             .automation_revision(bot)
             .ok_or(BotComputerStatus::Paused)?;
         let reply = self
-            .while_running(bot, control, self.try_exchange(bot, &request))
+            .while_running(bot, control, self.exchange(bot, request))
             .await
-            .ok_or(BotComputerStatus::Paused)?
-            .map_err(|_| BotComputerStatus::TemporarilyUnavailable)?;
+            .ok_or(BotComputerStatus::Paused)?;
         match reply {
-            Some(State::Busy { revision }) if request["revision"] == revision.to_string() => {
-                Err(BotComputerStatus::Busy)
-            }
+            Some(State::Busy { .. }) => Err(BotComputerStatus::Busy),
             Some(State::Paused { .. }) => Err(BotComputerStatus::Paused),
             Some(State::Available {
                 revision,
@@ -235,22 +120,17 @@ impl BotComputer {
         }
     }
 
-    async fn exchange(&self, bot: Uuid, request: serde_json::Value) -> Option<State> {
-        self.try_exchange(bot, &request).await.ok().flatten()
+    async fn exchange(&self, bot: Uuid, request: Operation) -> Option<State> {
+        self.try_exchange(bot, request).await.ok()
     }
 
-    async fn try_exchange(
-        &self,
-        bot: Uuid,
-        request: &serde_json::Value,
-    ) -> io::Result<Option<State>> {
-        let Some(socket) = self.endpoint() else {
-            return Ok(None);
-        };
-        let reply = exchange(socket, request).await?;
-        Ok(reply
-            .filter(|reply| reply.version == VERSION && reply.bot == bot)
-            .map(|reply| reply.state))
+    async fn try_exchange(&self, bot: Uuid, request: Operation) -> io::Result<State> {
+        let controls = self.controls.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        controls
+            .client
+            .call(bot, request)
+            .await
+            .map(|(state, _)| state)
     }
 }
 
@@ -281,12 +161,14 @@ impl<'a> ToolSession<'a> {
 
     pub async fn screenshot(&self) -> Option<String> {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        let request = serde_json::json!({"version":VERSION, "op":"screenshot", "bot":self.bot, "revision":self.revision});
-        let (current, observation) = self.request(request).await.ok()?;
-        if current != self.revision || observation.screen != Some(ScreenState::Active) {
-            return None;
-        }
-        let png = observation.screenshot?;
+        let png = self
+            .request(Operation::Screenshot {
+                revision: self.revision,
+            })
+            .await
+            .ok()?
+            .1
+            .screenshot?;
         let bytes = STANDARD.decode(&png).ok()?;
         let (width, height) =
             image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png)
@@ -296,22 +178,36 @@ impl<'a> ToolSession<'a> {
     }
 
     pub async fn windows(&self) -> Result<Vec<String>, BotComputerStatus> {
-        let request = serde_json::json!({"version":VERSION, "op":"windows", "bot":self.bot, "revision":self.revision});
-        let (current, observation) = self.request(request).await?;
-        observation
-            .windows
-            .filter(|_| current == self.revision)
-            .ok_or(BotComputerStatus::TemporarilyUnavailable)
+        self.request(Operation::Windows {
+            revision: self.revision,
+        })
+        .await?
+        .1
+        .windows
+        .ok_or(BotComputerStatus::TemporarilyUnavailable)
     }
 
-    async fn request(
-        &self,
-        request: serde_json::Value,
-    ) -> Result<(Uuid, Observation), BotComputerStatus> {
-        let op = request["op"].as_str().unwrap_or_default();
-        if self.approval.is_none()
-            || !matches!(op, "windows" | "screenshot" | "web_read" | "web_pages")
-        {
+    async fn request(&self, request: Operation) -> Result<(Uuid, Observation), BotComputerStatus> {
+        use browser::Action;
+        let graphical = matches!(
+            request,
+            Operation::Windows { .. } | Operation::Screenshot { .. }
+        );
+        let browser_read = matches!(
+            request,
+            Operation::Browser {
+                action: Action::WebRead(_),
+                ..
+            }
+        );
+        let pages = matches!(
+            request,
+            Operation::Browser {
+                action: Action::WebPages {},
+                ..
+            }
+        );
+        if self.approval.is_none() || !(graphical || browser_read || pages) {
             return self.computer.request(self.bot, request).await;
         }
         let control = self
@@ -320,22 +216,18 @@ impl<'a> ToolSession<'a> {
             .ok_or(BotComputerStatus::Paused)?;
         // A graphical read can itself create a desktop. Only retry an already
         // active screen, checking it before the first request and every retry.
-        let graphical = matches!(op, "windows" | "screenshot");
         let eligible = || async {
-            let probe = serde_json::json!({"version":VERSION,"op":"probe","bot":self.bot});
-            let (revision, state) = self.computer.request(self.bot, probe).await?;
+            let (revision, state) = self.computer.request(self.bot, Operation::Probe {}).await?;
             if revision != self.revision
-                || (op == "screenshot" && !state.screenshots)
-                || (matches!(op, "web_read" | "web_pages") && !state.browser_actions)
-                || (op == "web_read" && state.screen != Some(ScreenState::Active))
+                || (matches!(request, Operation::Screenshot { .. }) && !state.screenshots)
+                || ((browser_read || pages) && !state.browser_actions)
+                || (browser_read && state.screen != Some(ScreenState::Active))
             {
                 return Err(BotComputerStatus::TemporarilyUnavailable);
             }
             Ok(!graphical || state.screen == Some(ScreenState::Active))
         };
         let retryable = !graphical || eligible().await?;
-        // Keep the approved request intact. In particular a repeated web_read
-        // must revalidate its original page, URL and account in the executor.
         let mut retries = ReadRetry::default();
         let unavailable = BotComputerStatus::TemporarilyUnavailable;
         loop {
@@ -344,19 +236,18 @@ impl<'a> ToolSession<'a> {
                 .while_running(
                     self.bot,
                     control,
-                    self.computer.try_exchange(self.bot, &request),
+                    self.computer.try_exchange(self.bot, request.clone()),
                 )
                 .await
                 .ok_or(BotComputerStatus::Paused)?;
             match result {
-                Ok(Some(State::Available {
+                Ok(State::Available {
                     revision,
                     observation,
-                })) => return Ok((revision, observation)),
-                Ok(Some(State::Paused { .. })) => return Err(BotComputerStatus::Paused),
-                Ok(Some(State::Busy { revision })) if revision == self.revision => {
-                    return Err(BotComputerStatus::Busy);
-                }
+                }) => return Ok((revision, observation)),
+                Ok(State::Paused { .. }) => return Err(BotComputerStatus::Paused),
+                Ok(State::Busy { .. }) => return Err(BotComputerStatus::Busy),
+                Ok(State::Interrupted { .. }) if retryable => {}
                 Err(error)
                     if retryable
                         && (transient_io(&error)
@@ -376,49 +267,4 @@ fn jpeg_dimensions(jpeg: &str) -> Option<(u32, u32)> {
     image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
         .into_dimensions()
         .ok()
-}
-
-#[cfg(unix)]
-async fn exchange(
-    socket: &std::path::Path,
-    request: &serde_json::Value,
-) -> io::Result<Option<Reply>> {
-    use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixStream;
-
-    // Bound the entire exchange, including connect and partial or unterminated responses.
-    // Desktop startup has its own five-second deadline. Keep short observations bounded.
-    let (seconds, limit) = match request["op"].as_str() {
-        Some("screenshot") => (10, 5 * 1024 * 1024),
-        Some("open") => (6, 64 * 1024),
-        Some(
-            "web_open" | "web_pages" | "web_read" | "web_fill" | "web_upload" | "web_click"
-            | "web_download",
-        ) => (20, 1024 * 1024),
-        Some("thumbnail") => (2, 64 * 1024),
-        Some("control_frame") => (2, 1_400_000),
-        _ => (1, 64 * 1024),
-    };
-    tokio::time::timeout(Duration::from_secs(seconds), async {
-        let mut stream = UnixStream::connect(socket).await?;
-        stream.write_all(format!("{request}\n").as_bytes()).await?;
-        let mut bytes = Vec::new();
-        BufReader::new(stream.take(limit))
-            .read_until(b'\n', &mut bytes)
-            .await?;
-        if bytes.is_empty() {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        Ok(bytes
-            .strip_suffix(b"\n")
-            .and_then(|line| serde_json::from_slice(line).ok()))
-    })
-    .await
-    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
-}
-
-#[cfg(not(unix))]
-async fn exchange(_: &std::path::Path, _: &serde_json::Value) -> io::Result<Option<Reply>> {
-    Ok(None)
 }

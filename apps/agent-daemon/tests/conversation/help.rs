@@ -112,7 +112,7 @@ async fn text_only_verification_needs_an_explicit_stop_grant_and_handback() {
         .env("METHEUS_AGENT_MODEL", "gpt-4-0125-preview")
         .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
         .env(
-            "METHEUS_BOT_SCREEN_SOCKET",
+            "METHEUS_BOT_SCREEN_EXECUTOR",
             dir.path().join("executor.sock"),
         );
     let daemon = Daemon::launch(command).await;

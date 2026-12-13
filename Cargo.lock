@@ -4144,6 +4144,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "metheus-bot-screen-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "specta",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "metheus-credential-redaction"
 version = "0.1.0"
 dependencies = [
@@ -4170,6 +4182,7 @@ dependencies = [
  "image",
  "keyring",
  "libc",
+ "metheus-bot-screen-protocol",
  "metheus-daemon-instance",
  "metheus-egress",
  "metheus-local-tools",

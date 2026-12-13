@@ -64,7 +64,7 @@ async fn linux_counted_handback() {
     use crate::host_tools::latest_result;
     let dir = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(
-        std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap(),
+        std::env::var_os("METHEUS_TEST_BROWSER_EXECUTOR").unwrap(),
         dir.path().join("executor.sock"),
     )
     .unwrap();

@@ -17,7 +17,7 @@ run = "cargo test --locked -p metheus-daemon-core --all-features && cargo test -
 
 [tasks.test-daemon-fast]
 description = "Run Agent Daemon unit and integration tests without the local Recall ML engine"
-run = "cargo test --locked -p metheus-agent -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
+run = "cargo test --locked -p metheus-bot-screen-protocol -p metheus-agent -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
 
 [tasks.test-daemon-default]
 description = "Run the default-feature Agent Daemon suites used in CI"
@@ -53,8 +53,8 @@ run_windows = "python tools/repo-invariants/check.py"
 [tasks.check-daemon-clippy]
 description = "Lint Agent Daemon targets with all and minimal features"
 run = [
-  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings",
-  "cargo clippy --locked -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings",
+  "cargo clippy --locked -p metheus-bot-screen-protocol -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core -p metheus-daemon-instance -p metheus-logging --all-targets --all-features -- -D warnings",
+  "cargo clippy --locked -p metheus-bot-screen-protocol -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings",
 ]
 
 [tasks.check-rust]

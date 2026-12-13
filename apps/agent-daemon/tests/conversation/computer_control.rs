@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
+    net::TcpStream,
     sync::mpsc,
     time::timeout,
 };
@@ -23,7 +23,7 @@ mod scheduled_control;
 mod screenshot;
 
 type Screens = Arc<Mutex<HashMap<String, Value>>>;
-struct Request(Value, UnixStream, Screens);
+struct Request(Value, TcpStream, Screens);
 
 impl Request {
     async fn reply(mut self, fields: Value) {
@@ -81,7 +81,7 @@ impl Request {
 struct Executor {
     screens: Screens,
     incoming: mpsc::Receiver<Request>,
-    help_leases: mpsc::Receiver<UnixStream>,
+    help_leases: mpsc::Receiver<TcpStream>,
     submissions: Arc<Mutex<Vec<Value>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -94,7 +94,7 @@ impl Drop for Executor {
 
 impl Executor {
     fn start(path: &Path) -> Self {
-        let listener = UnixListener::bind(path).unwrap();
+        let listener = crate::screen_executor::scripted(path);
         let (tx, incoming) = mpsc::channel(32);
         let (leases, help_leases) = mpsc::channel(8);
         let registry = Screens::default();
@@ -135,8 +135,10 @@ impl Executor {
                     leases.send(socket).await.unwrap();
                 } else if request.0["op"] == "probe" {
                     let mut capabilities = current;
-                    capabilities["screenshots"] = json!(true);
-                    capabilities["browser_actions"] = json!(true);
+                    if capabilities["status"] == "available" {
+                        capabilities["screenshots"] = json!(true);
+                        capabilities["browser_actions"] = json!(true);
+                    }
                     request.reply(capabilities).await;
                 } else {
                     assert_eq!(request.0["revision"], current["revision"]);
@@ -176,7 +178,7 @@ fn command(dir: &Path, provider: &Provider) -> std::process::Command {
     command
         .env("METHEUS_AGENT_MODEL", MODEL)
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_SCREEN_SOCKET", dir.join("executor.sock"));
+        .env("METHEUS_BOT_SCREEN_EXECUTOR", dir.join("executor.sock"));
     command
 }
 

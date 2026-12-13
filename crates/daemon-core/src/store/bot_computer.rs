@@ -161,7 +161,7 @@ impl Store {
         action: &Action,
     ) -> Result<Option<EffectPermit>, DispatchError> {
         let operation = match action {
-            Action::WebPages | Action::WebRead(_) => return Ok(None),
+            Action::WebPages {} | Action::WebRead(_) => return Ok(None),
             Action::WebOpen { .. } => browser::OPEN,
             Action::WebClick { .. } => browser::CLICK,
             Action::WebDownload { .. } => browser::DOWNLOAD,

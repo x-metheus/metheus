@@ -211,9 +211,16 @@ fn serve(
     let address = listener.local_addr().context("http_address_failed")?;
     let store =
         Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
-    let screen_socket = env::var_os("METHEUS_BOT_SCREEN_SOCKET").map(PathBuf::from);
+    let executor = env::var_os("METHEUS_BOT_SCREEN_EXECUTOR").map(|path| {
+        let _runtime = runtime.enter();
+        metheus_daemon_core::bot_computer::Executor::start(
+            &PathBuf::from(path),
+            home.path(),
+            &instance.workspace,
+        )
+    });
     let computer = metheus_daemon_core::bot_computer::BotComputer::new(
-        screen_socket,
+        executor.as_ref(),
         &store,
         runtime.handle(),
     );
@@ -348,6 +355,9 @@ fn serve(
     ));
     println!("LISTENING http://{address}");
     let exit = (agent.run)();
+    if let Some(executor) = executor {
+        runtime.block_on(executor.shutdown());
+    }
     drain.abort();
     http_abort.abort();
     subscriptions.abort();

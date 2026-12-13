@@ -267,7 +267,7 @@ async fn browser_download_returns_the_path_and_guides_the_bot_to_workspace_tools
 #[tokio::test]
 #[ignore = "run test_browser_actions.py FIXTURE --conversation against the offline fixture"]
 async fn linux_browser_download() {
-    let socket = std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap();
+    let socket = std::env::var_os("METHEUS_TEST_BROWSER_EXECUTOR").unwrap();
     access(Path::new(&socket), None).await;
     download(Path::new(&socket), None).await;
     scheduled::unattended(Path::new(&socket), None).await;
@@ -276,7 +276,7 @@ async fn linux_browser_download() {
 #[tokio::test]
 #[ignore = "run test_browser_actions.py FIXTURE --conversation against the offline fixture"]
 async fn linux_browser_verification() {
-    let socket = std::env::var_os("METHEUS_TEST_BROWSER_SOCKET").unwrap();
+    let socket = std::env::var_os("METHEUS_TEST_BROWSER_EXECUTOR").unwrap();
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let daemon = text_browser(&directory, &provider, Path::new(&socket)).await;
@@ -331,7 +331,7 @@ async fn text_browser(directory: &tempfile::TempDir, provider: &Provider, socket
     command
         .env("METHEUS_AGENT_MODEL", "gpt-4-0125-preview")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_SCREEN_SOCKET", socket);
+        .env("METHEUS_BOT_SCREEN_EXECUTOR", socket);
     Daemon::launch(command).await
 }
 

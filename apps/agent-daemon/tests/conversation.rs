@@ -70,6 +70,8 @@ mod recovery;
 mod request_problems;
 #[path = "conversation/scheduled_tasks.rs"]
 mod scheduled_tasks;
+#[path = "conversation/screen_executor.rs"]
+mod screen_executor;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
 #[path = "conversation/subagent_reports.rs"]
@@ -128,7 +130,7 @@ impl Daemon {
             .env("HOME", profile)
             .env("USERPROFILE", profile)
             .env("CREDENTIALS_DIRECTORY", profile)
-            .env_remove("METHEUS_BOT_SCREEN_SOCKET")
+            .env_remove("METHEUS_BOT_SCREEN_EXECUTOR")
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
             .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")

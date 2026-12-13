@@ -959,7 +959,7 @@ async fn reopening_without_an_executor_preserves_the_bot_and_holds_runs_until_ha
     daemon.stop().await;
 
     let mut offline = command(dir.path(), &provider);
-    offline.env_remove("METHEUS_BOT_SCREEN_SOCKET");
+    offline.env_remove("METHEUS_BOT_SCREEN_EXECUTOR");
     let daemon = Daemon::launch(offline).await;
     assert_eq!(capability(&daemon, id).await, "unsupported");
     assert_eq!(daemon.read(&client, id).await["bot"], bot);

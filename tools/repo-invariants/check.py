@@ -21,6 +21,7 @@ SPECTA_CRATES = {
 }
 DAEMON_INSTANCE_FORBIDDEN = {"rusqlite", "dirs", "same-file", "windows-sys"}
 LEAF_CRATES = {
+    "metheus-bot-screen-protocol",
     "metheus-credential-redaction",
     "metheus-egress",
     "metheus-private-fs",
@@ -156,6 +157,24 @@ class RepoInvariants(unittest.TestCase):
                 if re.search(r'"collect"', rhs):
                     violations.append(f"{rel}:{lineno} {crate} must not enable the 'collect' feature")
         self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_daemon_builds_are_headless(self):
+        # Resolve each build independently. Workspace metadata also unifies features
+        # enabled by the desktop and includes dependencies of test targets.
+        graphical = re.compile(
+            r"(?:x11.*|xlib|xcb|xkbcommon.*|xkeysym|xtest|wayland.*|smithay.*|"
+            r"gtk\d*|gdk\d*|winit|tao|tauri|wry|webkit.*|chromiumoxide.*|"
+            r"metheus-(?:bot-screen|graphical-executor|bot-screen-executor))(?:-sys)?$"
+        )
+        for package in ("metheus-agent-daemon", "metheus-daemon-core"):
+            with self.subTest(package=package):
+                tree = subprocess.check_output(
+                    ["cargo", "tree", "--locked", "-p", package, "--target", "all",
+                     "--edges", "normal,build", "--prefix", "none", "--format", "{p}"],
+                    cwd=ROOT, text=True,
+                )
+                crates = {line.split()[0] for line in tree.splitlines() if line.strip()}
+                self.assertEqual(sorted(filter(graphical.fullmatch, crates)), [])
 
     def test_shared_crate_dependency_boundaries(self):
         metadata = cargo_metadata()

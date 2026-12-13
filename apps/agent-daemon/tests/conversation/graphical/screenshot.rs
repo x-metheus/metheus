@@ -12,12 +12,11 @@ async fn text_only_models_can_list_windows_but_cannot_request_pixels_or_native_i
     let mut provider = Provider::start().await;
     let executor = Executor::start(&socket);
     executor.reply.lock().unwrap()["screenshots"] = json!(true);
-    executor.reply.lock().unwrap()["application"] = json!(true);
     let mut command = Daemon::command(&db, &provider);
     command
         .env("METHEUS_AGENT_MODEL", "gpt-4-0125-preview")
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-        .env("METHEUS_BOT_SCREEN_SOCKET", socket);
+        .env("METHEUS_BOT_SCREEN_EXECUTOR", socket);
     let daemon = Daemon::launch(command).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
