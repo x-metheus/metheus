@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Mutex;
 
 use chrono::Utc;
-use metheus_protocol::target_device::Operation;
+use metheus_protocol::operation::Operation;
 use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
 use tokio::runtime::Handle;

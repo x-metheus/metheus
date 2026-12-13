@@ -5,7 +5,8 @@ mod transfer;
 
 use super::bot_computer::{Computer, is_computer_tool};
 use bevy_ecs::system::SystemParam;
-use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution, Operation};
+use metheus_protocol::operation::Operation;
+use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution};
 use rig_basics::subagents::{MESSAGE, TASK};
 use rig_core::completion::prompt::Section;
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor, family};
@@ -38,6 +39,7 @@ use metheus_daemon_core::desktop_tools::{
     DesktopApproval, Destination, DispatchFailure, TargetDevices,
 };
 use metheus_daemon_core::ephemeral_credentials::CredentialScope;
+use metheus_daemon_core::execution_target::{device_alias, resolve_device};
 use metheus_daemon_core::host_tools::NAMES;
 use metheus_daemon_core::store::recovery::ReceiptOwner;
 use metheus_daemon_core::store::recovery::dispatch::DispatchError;
@@ -410,51 +412,6 @@ impl DeviceAccess<'_, '_> {
         selected
             .any(|name| resolve_device(&devices, name, sender).is_ok_and(|i| online(&devices[i])))
     }
-}
-
-fn device_alias(name: &str, alias: &str) -> bool {
-    name.strip_prefix(alias)
-        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-}
-
-fn resolve_device(devices: &[Device], selector: &str, sender: Uuid) -> Result<usize, &'static str> {
-    let selector = selector.trim().to_lowercase();
-    let mut eligible = devices
-        .iter()
-        .enumerate()
-        .filter(|(_, device)| device.revoked_at.is_none());
-    if matches!(
-        selector.as_str(),
-        "this computer" | "this desktop" | "这台电脑"
-    ) {
-        return eligible
-            .find_map(|(index, device)| (device.id == sender).then_some(index))
-            .ok_or("The sending desktop was revoked.");
-    }
-    if selector.is_empty() {
-        return Err("Ask in Chat which paired desktop to use.");
-    }
-    const AMBIGUOUS: &str =
-        "That device name is ambiguous. Ask in Chat which paired desktop to use.";
-    let mut exact = None;
-    let mut alias = None;
-    let mut ambiguous_alias = false;
-    for (index, device) in eligible {
-        let name = device.name.to_lowercase();
-        if name == selector {
-            if exact.replace(index).is_some() {
-                return Err(AMBIGUOUS);
-            }
-        } else if device_alias(&name, &selector) {
-            ambiguous_alias |= alias.replace(index).is_some();
-        }
-    }
-    if exact.is_none() && ambiguous_alias {
-        return Err(AMBIGUOUS);
-    }
-    exact
-        .or(alias)
-        .ok_or("That paired desktop is unknown or revoked. Ask in Chat which device to use.")
 }
 
 fn chinese_desktop_scopes<'a>(
@@ -1143,8 +1100,8 @@ fn route(
                 };
                 let index = match resolve_device(&devices, selector, *sender) {
                     Ok(index) => index,
-                    Err(message) => {
-                        call.insert(Outcome::refused(message));
+                    Err(error) => {
+                        call.insert(Outcome::refused(error.to_string()));
                         continue;
                     }
                 };
