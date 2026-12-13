@@ -163,7 +163,7 @@ fn startup_removes_only_dead_pid_x_locks_and_stale_sockets() {
 fn shutdown_interrupts_an_unready_server() {
     use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
-    let server = bin.path().join("Xvfb");
+    let server = bin.path().join("Xtigervnc");
     fs::write(&server, "#!/bin/sh\nexec sleep 30\n").unwrap();
     fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
     let mut executor = Executor::launch(
@@ -300,6 +300,87 @@ fn probe_is_stable_and_does_not_start_a_desktop() {
     assert_eq!(executor.probe(bot, ScreenState::Idle), revision);
     assert_ne!(executor.probe(Uuid::new_v4(), ScreenState::Idle), revision);
     assert!(executor.children().is_empty());
+}
+
+#[test]
+fn each_screen_serves_rfb_only_on_its_own_private_socket_until_close() {
+    use std::{
+        io::Read,
+        os::unix::fs::{FileTypeExt, MetadataExt},
+        path::Path,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = Executor::launch(
+        Command::new(env!("CARGO_BIN_EXE_metheus-bot-screen-executor")).env("TMPDIR", root.path()),
+    );
+    let open_socket = |previous: Option<&Path>| {
+        let socket = fs::read_dir(root.path())
+            .unwrap()
+            .map(|dir| dir.unwrap().path())
+            .filter(|dir| dir.is_dir())
+            .flat_map(|dir| fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.metadata().unwrap().file_type().is_socket() && Some(path.as_path()) != previous
+            })
+            .expect("screen has a dedicated RFB socket");
+        for (path, mode) in [(socket.parent().unwrap(), 0o700), (socket.as_path(), 0o600)] {
+            let metadata = path.metadata().unwrap();
+            assert_eq!(metadata.uid(), nix::unistd::geteuid().as_raw());
+            assert_eq!(metadata.mode() & 0o777, mode);
+        }
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut greeting = [0; 12];
+        stream.read_exact(&mut greeting).unwrap();
+        assert_eq!(&greeting, b"RFB 003.008\n");
+        socket
+    };
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let first = open_socket(None);
+    executor.open(Uuid::new_v4());
+    let second = open_socket(Some(&first));
+
+    assert_no_tcp_listeners(&executor);
+    executor.observe(bot, Operation::Close { revision });
+    assert!(!first.exists());
+    assert!(UnixStream::connect(&second).is_ok());
+    drop(executor);
+    assert!(!second.exists());
+}
+
+// Match TCP listeners by inode so other services in the same network namespace are ignored.
+fn assert_no_tcp_listeners(executor: &Executor) {
+    use std::{io::ErrorKind, path::Path};
+
+    let mut listeners = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if !Path::new(table).exists() {
+            continue;
+        }
+        for line in fs::read_to_string(table).unwrap().lines().skip(1) {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if fields[3] == "0A" {
+                listeners.push(format!("socket:[{}]", fields[9]));
+            }
+        }
+    }
+    for pid in executor.children() {
+        for fd in fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
+            let target = match fd.unwrap().path().read_link() {
+                Err(err) if err.kind() == ErrorKind::NotFound => continue, // already closed
+                result => result.unwrap(),
+            };
+            assert!(
+                !listeners.iter().any(|socket| target == Path::new(socket)),
+                "desktop process {pid} listens on TCP"
+            );
+        }
+    }
 }
 
 #[test]

@@ -25,7 +25,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-// KeyboardEvent.code identifies a physical key. Xvfb uses evdev keycodes
+// KeyboardEvent.code identifies a physical key. Xtigervnc uses evdev keycodes
 // (Linux input code + 8), independent of the active layout and modifiers.
 fn keycode(code: &str) -> Option<u8> {
     match code.as_bytes() {

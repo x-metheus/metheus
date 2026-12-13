@@ -66,7 +66,7 @@ impl Display {
             )?
             .reply()?;
         if image.depth != 24 || image.data.len() != WIDTH as usize * HEIGHT as usize * 4 {
-            return Err("unexpected Xvfb pixel layout".into());
+            return Err("unexpected X server pixel layout".into());
         }
         let mut pixels = image.data;
         if setup.image_byte_order == ImageOrder::MSB_FIRST {

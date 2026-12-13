@@ -12,7 +12,7 @@ install -d -m 700 "$HOME/tls"
 chmod 400 "$HOME/tls/server.pem"
 ```
 
-For a remote Linux host, build from the repository root with the pinned Rust toolchain. On Debian Bookworm, install `xvfb openbox xdotool chromium chromium-sandbox fonts-dejavu-core fonts-liberation fonts-wqy-zenhei` and allow unprivileged user namespaces for Bot Screens. Install `mise`, `uv` and project Python on the service account’s `PATH` as needed.
+For a remote Linux host, build from the repository root with the pinned Rust toolchain. On Debian Bookworm, install `tigervnc-standalone-server openbox xdotool chromium chromium-sandbox fonts-dejavu-core fonts-liberation fonts-wqy-zenhei` and allow unprivileged user namespaces for Bot Screens. Install `mise`, `uv` and project Python on the service account’s `PATH` as needed.
 
 ```sh
 cargo build --locked --release --no-default-features --bins \
@@ -52,7 +52,7 @@ Docker reads [browser-seccomp.json](browser-seccomp.json) on the host. It extend
 
 1. First start creates Daemon Home (`~/.metheus`) and its Workspace. Check `curl -fsS https://daemon.example.net:8443/health` for `metheus-agent-daemon` and record `instanceId`. Keep the default administrative listener `127.0.0.1:8765` private.
 2. As the same user, run `pair-device "My desktop"` or `docker exec metheus pair-device "My desktop"`. The Rust CLI checks daemon identity on loopback. Enter the HTTPS URL and one-time code in the desktop, then configure a provider in Settings and send a message. The desktop keeps its token for reconnects.
-3. Open a Bot Screen to start its Xvfb/Openbox desktop and sandboxed Chromium. Each Bot keeps sign-ins under `~/.metheus/chromium/<bot-id>/` outside the Workspace. Downloads go to `Downloads/<bot-id>/` inside the Workspace (`~/.metheus/workspace` by default). Both directories must be writable. Takeover pauses Bot computer activity until explicit Handback, including across disconnects.
+3. Open a Bot Screen to start its TigerVNC (`Xtigervnc`) desktop with Openbox and sandboxed Chromium. Each screen listens for VNC connections only on a private Unix socket owned by the daemon user. Closing the screen removes the socket. Leave VNC ports closed. Each Bot keeps sign-ins under `~/.metheus/chromium/<bot-id>/` outside the Workspace. Downloads go to `Downloads/<bot-id>/` inside the Workspace (`~/.metheus/workspace` by default). Both directories must be writable. Takeover pauses Bot computer activity until explicit Handback, including across disconnects.
 
 For startup failures check `docker logs metheus` or service logs, PEM ownership and hostname, and port conflicts. For a missing browser, check the policy, user namespaces, seccomp profile and shared memory. If the executor exits, chat and pairing remain available. Restart the daemon to restore screens.
 

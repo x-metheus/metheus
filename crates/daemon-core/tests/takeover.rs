@@ -33,7 +33,7 @@ async fn status(
 }
 
 #[tokio::test]
-#[ignore = "requires the Linux graphical CI job's executor binary, Xvfb and Openbox"]
+#[ignore = "requires the Linux graphical CI job's executor binary, Xtigervnc and Openbox"]
 async fn disconnect_and_executor_restart_preserve_pause_without_restoring_a_grant() {
     let dir = tempfile::tempdir().unwrap();
     let db = tempfile::NamedTempFile::new_in(dir.path()).unwrap();

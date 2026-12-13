@@ -214,7 +214,7 @@ fn input_and_drain_stay_on_the_owning_bot_screen() {
 fn cancel_and_stop_interrupt_only_the_matching_bots_in_flight_observation() {
     use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
-    let server = bin.path().join("Xvfb");
+    let server = bin.path().join("Xtigervnc");
     fs::write(&server, "#!/bin/sh\nexec sleep 30\n").unwrap();
     fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
     let mut executor = Executor::launch(
