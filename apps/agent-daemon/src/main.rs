@@ -193,7 +193,7 @@ fn serve(
 ) -> Result<ExitCode> {
     let started_at = Instant::now();
     if let Some(https) = &options.https {
-        tracing::error!(address = %https.address, "Native HTTPS is unavailable in this build");
+        tracing::info!(address = %https.address, "Native HTTPS listener requested");
         anyhow::bail!("https_listener_unavailable");
     }
     let config = options.apply(home.read_config()?);
