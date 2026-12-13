@@ -14,9 +14,8 @@ use metheus_local_tools::{
     self as tools, Access, AccessPoint, FileTools, Newlines, ReadContent, Seen, Shell, ShellExit,
     Target, TextExcerpt,
 };
-use metheus_protocol::target_device::{
-    CompletedOutput, ContentItem, Execution, Operation, ShellArgs,
-};
+use metheus_protocol::operation::{Operation, ShellArgs};
+use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution};
 
 use super::credentials::{CredentialFiles, Payload, FILE_ENV_PREFIX};
 

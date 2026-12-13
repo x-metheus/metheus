@@ -22,29 +22,23 @@ trap 'exit 143' TERM
 trap cleanup EXIT
 
 docker image inspect "$image" | jq -e '.[0].Config | .User == "metheus" and .Entrypoint == ["tini", "--", "metheus-agent-daemon"]' >/dev/null
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-    -addext subjectAltName=IP:127.0.0.1 -keyout "$scratch/key" -out "$scratch/cert" 2>/dev/null
-cat "$scratch/cert" "$scratch/key" > "$scratch/server.pem"
-# The temporary directory and the destination TLS directory are both private.
-chmod 444 "$scratch/server.pem"
-docker create --name "$name" --label metheus.ephemeral=true --hostname metheus-smoke -p 127.0.0.1::8443 \
+docker create --name "$name" --label metheus.ephemeral=true --hostname metheus-smoke -p 127.0.0.1::8766 \
     --shm-size=1g --cap-drop ALL --security-opt no-new-privileges \
     --security-opt seccomp=browser-seccomp.json \
     -v /opt/desktop/python -e OPENAI_BASE_URL=http://127.0.0.1:5800/v1 "$image" >/dev/null
-docker cp "$scratch/server.pem" "$name:/home/daemon/tls/server.pem"
 # Watch the interpreter itself from before startup through shutdown, including
 # short-lived invocations that a process snapshot would miss. Docker seeds
 # this anonymous volume with the image's unmodified project Python on start.
 docker run --rm --label metheus.ephemeral=true --volumes-from "$name" --entrypoint true "$image"
 docker run -d --name "$name-monitor" --label metheus.ephemeral=true --network none --user 12000 --cap-drop ALL \
     --volumes-from "$name:ro" "$busybox" sh -ec '
-        set -- /opt/desktop/python/cpython-*/bin/python3.13
-        test -x "$1" && exec inotifyd - "$1:r"' >/dev/null
+        interpreter=/opt/desktop/python/bin/python3.13
+        test -x "$interpreter" && exec inotifyd - "$interpreter:r"' >/dev/null
 docker exec "$name-monitor" sh -ec 'grep -q ^inotify /proc/1/fdinfo/*'
 docker start "$name" >/dev/null
-origin="https://$(docker port "$name" 8443/tcp)"
+origin="http://$(docker port "$name" 8766/tcp)"
 touch "$scratch/headers"
-client=(curl -fsS --max-time 45 --cacert "$scratch/cert" -H 'Content-Type: application/json' -H "@$scratch/headers")
+client=(curl -fsS --max-time 45 --noproxy '*' -H 'Content-Type: application/json' -H "@$scratch/headers")
 request() {
     local path=$1
     shift
@@ -60,11 +54,19 @@ pair() {
 }
 pair Desktop
 request /update | jq -e '.state.reason == "self_update_disabled"' >/dev/null
+# Docker may reassign the ephemeral host port. Reuse the original device token.
+docker restart -t 15 "$name" >/dev/null
+origin="http://$(docker port "$name" 8766/tcp)"
+request /bots --retry 8 --retry-delay 1 --retry-all-errors >/dev/null
 
 docker exec -i "$name" sh -es <<'SH'
 test "$(id -u)" = 12000
 test "$(readlink /proc/1/exe)" = /usr/bin/tini
 test -z "$(find /usr/local -name '*.py')"
+# Every Python command on PATH must resolve to the monitored executable.
+for bin in python python3 python3.13; do
+    test "$(readlink -f "$(command -v "$bin")")" = /opt/desktop/python/bin/python3.13
+done
 for bin in metheus-agent-daemon pair-device metheus-bot-screen-executor; do
     test "$(head -c 4 /usr/local/bin/$bin)" = "$(printf '\177ELF')"
 done
@@ -79,7 +81,7 @@ done
 SH
 }
 check_processes
-echo 'Verified non-root Rust runtime and paired over native HTTPS'
+echo 'Verified non-root Rust runtime, private HTTP pairing and reconnect after restart'
 
 # The provider fixture shares only the network namespace. It cannot read the
 # daemon's files. Only the explicit user workload below invokes Python.
@@ -104,7 +106,8 @@ chat() {
 [[ -z $(docker logs "$name-monitor") ]]
 chat 'Run a shell command in the Agent Workspace to check mise, uv and Python' 'tools finished'
 project_use=$(docker logs "$name-monitor")
-[[ -n $project_use ]]
+# The single explicit python3 command should account for exactly one open.
+[[ -n $project_use && $project_use != *$'\n'* ]]
 echo 'Verified host_tools shell with mise, uv and project Python'
 
 screen=/bots/$bot/computer

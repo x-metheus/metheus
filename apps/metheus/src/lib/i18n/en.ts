@@ -191,7 +191,7 @@ export const en = {
   "connection.startAndPairPending": "Starting and pairing the local Agent Daemon…",
   "connection.localTab": "Local",
   "connection.remoteTab": "Remote",
-  "connection.httpsAddress": "Agent Daemon HTTPS address",
+  "connection.daemonAddress": "Agent Daemon address (HTTPS or private network HTTP)",
   "connection.pairLinkHint": "If your Agent Daemon gave you a {scheme} link, you can open it to pair directly.",
   "connection.checkingLinks": "Checking for a pairing link…",
   "connection.pairingFromLink": "Pairing from link…",

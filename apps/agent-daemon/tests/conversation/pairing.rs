@@ -62,15 +62,30 @@ for line in sys.stdin.buffer:
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
     for screen in Screen::ALL {
-        paired_client_contract(None, screen).await;
+        paired_client_contract(Transport::Local, screen).await;
     }
 }
 
 #[tokio::test]
 async fn standalone_https_paired_client_contract() {
     for screen in Screen::ALL {
-        paired_client_contract(Some(Https::new()), screen).await;
+        paired_client_contract(Transport::Https(&Https::new()), screen).await;
     }
+}
+
+#[tokio::test]
+async fn private_http_pairs_and_reconnects_after_restart_without_admin_routes() {
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    paired_client_contract(Transport::Http(address), Screen::Absent).await;
+}
+
+enum Transport<'a> {
+    Local,
+    Http(std::net::SocketAddr),
+    Https(&'a Https),
 }
 
 async fn assert_remote_restrictions(
@@ -172,24 +187,36 @@ async fn webhook_and_cancellation(
         .expect("deleting the Bot cancels the in-flight Run");
 }
 
-async fn paired_client_contract(tls: Option<Https>, screen: Screen) {
+async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
         .join("conversation/.metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
-    let oauth = OAuthFixture::for_transport(&db, tls.as_ref()).await;
+    let tls = match transport {
+        Transport::Https(tls) => Some(tls),
+        _ => None,
+    };
+    let oauth = OAuthFixture::for_transport(&db, tls).await;
     let builder = || {
-        tls.as_ref().map_or_else(super::http_client_builder, |tls| {
+        tls.map_or_else(super::http_client_builder, |tls| {
             tls.client().timeout(super::DEADLINE)
         })
     };
-    let endpoint = |daemon: &Daemon| tls.as_ref().map_or_else(|| daemon.url.clone(), Https::url);
+    let endpoint = |daemon: &Daemon| match &transport {
+        Transport::Local => daemon.url.clone(),
+        Transport::Http(address) => format!("http://{address}"),
+        Transport::Https(tls) => tls.url(),
+    };
     let start = || {
         let mut command = settings_command(&db, &provider);
         screen.configure(directory.path(), &mut command);
-        if let Some(tls) = &tls {
-            tls.configure(&mut command, directory.path());
+        match &transport {
+            Transport::Local => (),
+            Transport::Http(address) => {
+                command.arg("--remote-listen").arg(address.to_string());
+            }
+            Transport::Https(tls) => tls.configure(&mut command, directory.path()),
         }
         command
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
@@ -399,10 +426,13 @@ async fn paired_client_contract(tls: Option<Https>, screen: Screen) {
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    if tls.is_some() {
+    if !matches!(transport, Transport::Local) {
         assert_remote_restrictions(&client, &origin, id, token).await;
     }
-    oauth.check_callback(&daemon, &origin, &client, token).await;
+    let callback_origin = if tls.is_some() { &origin } else { &daemon.url };
+    oauth
+        .check_callback(&daemon, callback_origin, &client, token)
+        .await;
     daemon.stop().await;
 
     let daemon = Daemon::launch(start()).await;

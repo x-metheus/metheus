@@ -4,9 +4,11 @@ use std::net::{IpAddr, Ipv4Addr};
 
 mod dns;
 mod http;
+mod private;
 
 pub use dns::{AddressSelection, PublicDns, PublicDnsError, public_name};
 pub use http::{ReadBoundedError, read_bounded_into};
+pub use private::{private_ip, private_or_loopback_ip};
 
 /// Returns whether `ip` is a globally routable public address, rejecting private, special-purpose,
 /// cloud metadata, and private DNS64-embedded destinations.

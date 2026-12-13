@@ -45,7 +45,7 @@ flowchart LR
   models["Model providers"]
   tools["MCP tools · Web Search"]
 
-  desktop <-- "pairing · HTTPS" --> daemon
+  desktop <-- "pairing · private HTTP or HTTPS" --> daemon
   daemon --> models
   daemon --> tools
 ```
@@ -64,7 +64,7 @@ The desktop can start a daemon on the same computer, or connect to one running e
 3. **Add a model.** Open Settings and configure a model provider.
 4. **Create a Bot.** Give it a name and a job, and start talking.
 
-To reach a daemon on another machine, configure [native HTTPS](apps/agent-daemon/README.md) on a private network. The [official Linux container](deploy/agent-daemon/README.md) serves HTTPS on port 8443 and supports persistent pairing across image replacements.
+The [official Linux container](deploy/agent-daemon/README.md) serves HTTP on port 8766 by default. Publish it on loopback for a desktop on the same computer or on a trusted private interface for LAN access. Pairings persist across image replacements when you keep the same storage. Plain HTTP exposes device tokens and traffic to anyone who can observe the network. Configure [HTTPS](apps/agent-daemon/README.md) for encryption, public IP addresses or Vault credential delivery to a Target Device shell.
 
 ## Contributing
 

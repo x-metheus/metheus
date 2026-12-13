@@ -31,10 +31,14 @@ function updaterConfig() {
 
 console.log(JSON.stringify({
   ...(windowsPreview ? {} : updaterConfig()),
+  build: { beforeBuildCommand: "bun run build:frontend && bun ../../tools/release/notices.ts" },
   bundle: {
     createUpdaterArtifacts: signed,
     externalBin: ["binaries/metheus-agent-daemon"],
-    resources: { "binaries/recall-model/": "recall-model/" },
+    resources: {
+      "binaries/recall-model/": "recall-model/",
+      "binaries/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+    },
     ...(mode && {
       shortDescription: thumbprint ? "Metheus Windows signed build" : "Metheus Windows unsigned preview",
       // Authenticode is independent of the updater signature.

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlink
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { verifyNotices } from "./verify-notices";
 
 const nativeScript = path.join(import.meta.dirname, "windows-app/native.ps1");
 const archive = process.env.METHEUS_SMOKE_AGENT_ARCHIVE;
@@ -246,6 +247,8 @@ try {
   mkdirSync(unpacked);
   command(["tar", "-xzf", archive, "-C", unpacked]);
   const binary = path.join(unpacked, `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`);
+  verifyNotices(command([binary, "--notices"]));
+  pass("Standalone archive exposes generated third-party notices");
   standalone = Bun.spawn([binary], { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "inherit", env: {
     ...process.env, HOME: home, USERPROFILE: home,
     METHEUS_AGENT_RECALL_MODEL_DIR: undefined, METHEUS_AGENT_RECALL_BUNDLE_DIR: undefined,

@@ -1,7 +1,9 @@
+use metheus_protocol::operation::{
+    EditArgs, Operation, ReadArgs, Replacement, ShellArgs, WriteArgs,
+};
 use metheus_protocol::target_device::{
     Approval, AuthorizationResponse, Call, Cancel, CompletedOutput, ContentItem, CredentialDetail,
-    CredentialPayload, EditArgs, Execution, MAX_RESULT_PAYLOAD_BYTES, Operation, Platform,
-    Presence, ReadArgs, Ready, Replacement, Request, ShellArgs, WriteArgs,
+    CredentialPayload, Execution, MAX_RESULT_PAYLOAD_BYTES, Platform, Presence, Ready, Request,
 };
 use metheus_protocol::{Problem, ProblemBody};
 use serde_json::{Value, json};

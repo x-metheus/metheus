@@ -1,6 +1,7 @@
-//! Native TLS for the optional remote listener.
+//! Paired-device listener with native TLS or private-network HTTP.
 
 use std::fs;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +17,9 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
+use metheus_daemon_core::network::private_ip;
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
     sync::watch,
     task::JoinSet,
@@ -34,7 +37,7 @@ use tokio_rustls::rustls::{
 };
 use zeroize::Zeroizing;
 
-use crate::startup::Https;
+use crate::startup::{Remote, Tls};
 
 const MAX_CONNECTIONS: usize = 128;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,20 +49,24 @@ pub(crate) struct TrustedHttps(());
 
 pub(crate) struct Listener {
     socket: TcpListener,
-    acceptor: TlsAcceptor,
+    acceptor: Option<TlsAcceptor>,
 }
 
 impl Listener {
-    pub(crate) async fn bind(options: Https) -> Result<Self> {
-        let mut config = server_config(&options)?;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    pub(crate) async fn bind(options: Remote) -> Result<Self> {
+        let acceptor = options
+            .tls
+            .as_ref()
+            .map(server_config)
+            .transpose()?
+            .map(|mut config| {
+                config.alpn_protocols = vec![b"http/1.1".to_vec()];
+                TlsAcceptor::from(Arc::new(config))
+            });
         let socket = TcpListener::bind(options.address)
             .await
-            .context("https_bind_failed")?;
-        Ok(Self {
-            socket,
-            acceptor: TlsAcceptor::from(Arc::new(config)),
-        })
+            .context("remote_bind_failed")?;
+        Ok(Self { socket, acceptor })
     }
 
     pub(crate) async fn serve(self, router: Router, mut shutdown: watch::Receiver<()>) {
@@ -71,13 +78,17 @@ impl Listener {
                 _ = connections.join_next(), if !connections.is_empty() => (),
                 result = self.socket.accept() => match result {
                     Ok(_) if connections.len() >= MAX_CONNECTIONS => continue,
-                    Ok((stream, _)) => {
-                        connections.spawn(serve_connection(
-                            stream, self.acceptor.clone(), router.clone(), shutdown.clone(),
-                        ));
+                    Ok((stream, peer)) => {
+                        if let Some(acceptor) = &self.acceptor {
+                            connections.spawn(serve_tls(
+                                stream, acceptor.clone(), router.clone(), shutdown.clone(),
+                            ));
+                        } else if stream.local_addr().is_ok_and(|local| allow_plain(peer.ip(), local.ip())) {
+                            connections.spawn(serve_http(stream, None, router.clone(), shutdown.clone()));
+                        }
                     }
                     Err(error) => {
-                        tracing::warn!(?error, "HTTPS accept failed");
+                        tracing::warn!(?error, "Remote accept failed");
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 }
@@ -88,7 +99,21 @@ impl Listener {
     }
 }
 
-async fn serve_connection(
+// Use the connected socket's addresses even when listening on a wildcard interface.
+fn allow_plain(peer: IpAddr, local: IpAddr) -> bool {
+    private_ip(peer) && private_ip(local)
+}
+
+#[test]
+fn plain_http_requires_private_addresses_at_both_ends() {
+    let private = "192.168.1.2".parse().unwrap();
+    let public = "8.8.8.8".parse().unwrap();
+    assert!(allow_plain(private, "::ffff:100.64.1.1".parse().unwrap()));
+    assert!(!allow_plain(public, private));
+    assert!(!allow_plain(private, public));
+}
+
+async fn serve_tls(
     stream: TcpStream,
     acceptor: TlsAcceptor,
     router: Router,
@@ -101,9 +126,20 @@ async fn serve_connection(
             _ => return,
         }
     };
+    serve_http(stream, Some(TrustedHttps(())), router, shutdown).await;
+}
+
+async fn serve_http(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    https: Option<TrustedHttps>,
+    router: Router,
+    mut shutdown: watch::Receiver<()>,
+) {
     let router = TowerToHyperService::new(router);
     let service = service_fn(move |mut request: Request<Incoming>| {
-        request.extensions_mut().insert(TrustedHttps(()));
+        if let Some(https) = https {
+            request.extensions_mut().insert(https);
+        }
         router.call(request)
     });
     // Limit each request's headers, leaving the response lifetime to the SSE handler.
@@ -121,7 +157,7 @@ async fn serve_connection(
     }
 }
 
-fn server_config(options: &Https) -> Result<ServerConfig> {
+fn server_config(options: &Tls) -> Result<ServerConfig> {
     let cert = Zeroizing::new(fs::read(&options.cert).context("tls_cert_read_failed")?);
     let key = options
         .key
