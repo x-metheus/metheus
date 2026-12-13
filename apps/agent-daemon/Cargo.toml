@@ -1,5 +1,6 @@
 [package]
 name = "metheus-agent-daemon"
+default-run = "metheus-agent-daemon"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
@@ -15,6 +16,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64.workspace = true
 flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
+httparse = "1"
 metheus-agent.workspace = true
 metheus-daemon-core.workspace = true
 metheus-daemon-instance.workspace = true
