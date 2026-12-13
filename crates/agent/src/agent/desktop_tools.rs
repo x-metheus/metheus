@@ -34,12 +34,13 @@ use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
 use super::reply_files::NAME as ATTACH_FILES;
 use super::tool_errors::{dispatch_error, protection_error, reference_error};
+use metheus_daemon_core::approvals::{self, ReviewArguments, Source};
 use metheus_daemon_core::credential_attachments::MAX_ATTACHMENTS;
 use metheus_daemon_core::desktop_tools::credentials::{
     AttachmentRequest, CredentialFailure, Proposal, UNAVAILABLE,
 };
 use metheus_daemon_core::desktop_tools::{
-    DesktopApproval, Destination, DispatchFailure, TargetDevices,
+    Consent, DesktopApproval, Destination, DispatchFailure, TargetDevices,
 };
 use metheus_daemon_core::ephemeral_credentials::CredentialScope;
 use metheus_daemon_core::execution_target::{DeviceSession, Place, device_alias, resolve_device};
@@ -83,7 +84,7 @@ fn has_attachments(value: &Value) -> bool {
     value.as_array().is_none_or(|entries| !entries.is_empty())
 }
 
-const SCHEDULED_SHELL: &str = "Scheduled Tasks cannot run commands on a paired desktop.";
+pub(super) const SCHEDULED_SHELL: &str = "Scheduled Tasks cannot run commands on a paired desktop.";
 
 fn scheduled_shell_error(credentials: bool) -> ToolExecutionError {
     if !credentials {
@@ -107,27 +108,21 @@ fn credential_schema() -> Value {
     })
 }
 
-pub(crate) fn credential_attempt(function: &ToolFunction) -> bool {
-    function.name.as_str() == DESKTOP_SHELL
-        && function
-            .arguments
-            .get(CREDENTIALS)
-            .is_some_and(has_attachments)
-}
-
-pub(crate) fn scheduled_credential_failure<'a>(
-    name: &str,
-    result: &'a ToolResult,
-) -> Option<&'a str> {
-    let refusal = result.refusal()?;
-    (name == DESKTOP_SHELL && refusal.code() == Some(UNATTENDED_CODE)).then(|| refusal.message())
+pub(super) fn credential_attempt(function: &ToolFunction) -> bool {
+    matches!(
+        execution::operation(function.name.as_str()),
+        Some((_, metheus_protocol::operation::OperationKind::Shell))
+    ) && function
+        .arguments
+        .get(CREDENTIALS)
+        .is_some_and(has_attachments)
 }
 
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     native_tool(name).is_some()
 }
 
-fn native_tool(name: &str) -> Option<&'static str> {
+pub(super) fn native_tool(name: &str) -> Option<&'static str> {
     DESKTOP_TOOLS
         .iter()
         .find_map(|&(desktop, native)| (desktop == name).then_some(native))
@@ -138,14 +133,12 @@ pub(super) struct DesktopSource(pub(super) Uuid);
 
 #[derive(Component, Clone)]
 pub(super) struct RoutingInput {
-    original: std::sync::Arc<str>,
     normalized: std::sync::Arc<str>,
 }
 
 impl RoutingInput {
     pub(super) fn new(text: &str) -> Self {
         Self {
-            original: text.into(),
             normalized: text.to_lowercase().into(),
         }
     }
@@ -173,6 +166,7 @@ impl RoutingInput {
 #[derive(Clone, Debug, Component)]
 pub(super) struct Target {
     bot: Uuid,
+    source: Option<Source>,
     device: Uuid,
     session: Option<DeviceSession>,
     pub(super) approval: DesktopApproval,
@@ -1035,7 +1029,7 @@ fn route(
         let devices = desktops.store.desktop_device_snapshot();
         let scope = scopes.for_call(entity, agent);
         // Keep refusal ahead of routing and argument checks, including offline devices.
-        if name == DESKTOP_SHELL && scope.is_some() {
+        if desktop_tool == Some(Shell::NAME) && scope.is_some() {
             call.insert(if credential_attempt(function) {
                 Outcome::from(ToolResult::failed(scheduled_shell_error(true)))
             } else {
@@ -1127,14 +1121,15 @@ fn route(
                     continue;
                 }
                 let device = &devices[index];
-                let Some(&UserMessageOrigin(origin)) = origin else {
+                let Some(origin) = origin else {
                     call.insert(Outcome::refused(
                         "A paired user message is required for a desktop operation.",
                     ));
                     continue;
                 };
                 Target {
-                    bot: origin.bot,
+                    bot: origin.0.bot,
+                    source: scopes.approval_source(entity, agent, origin.0.bot, Some(origin)),
                     device: device.id,
                     session: desktops.sessions.resolve_session(device).ok(),
                     approval: DesktopApproval::default(),
@@ -1250,6 +1245,7 @@ impl Serve for DesktopCall {
             desktops: &self.desktops,
             name: &target.name,
             bot: target.bot,
+            source: target.source,
             approval: target.approval.clone(),
             owner: self.owner,
             runtime: &self.runtime,
@@ -1277,6 +1273,7 @@ pub(super) struct DeviceCall<'a> {
     desktops: &'a Desktops,
     name: &'a str,
     bot: Uuid,
+    source: Option<Source>,
     approval: DesktopApproval,
     owner: Option<ReceiptOwner>,
     runtime: &'a tokio::runtime::Handle,
@@ -1349,9 +1346,48 @@ impl DeviceCall<'_> {
             session: Some(session.session()),
             approval: self.approval,
         };
+        let source = self.source;
+        let target = name.to_owned();
+        let store = self.desktops.store.clone();
         let task = self.runtime.spawn(async move {
+            let consent = if let Some(credentials) = credentials {
+                Consent::Credentials(credentials)
+            } else {
+                let operation = match &request {
+                    Operation::Read(args) => format!("{:?}", args.path),
+                    Operation::Edit(args) => format!("{:?}", args.path),
+                    Operation::Write(args) => format!("{:?}", args.path),
+                    Operation::Shell(args) => format!(
+                        "{:?}\n{}",
+                        args.cwd.as_deref().unwrap_or_default(),
+                        args.command
+                    ),
+                };
+                let proposal = approvals::Proposal {
+                    bot: destination.bot,
+                    source,
+                    target: target.into(),
+                    display: None,
+                    tool: request.kind().name().into(),
+                    operation,
+                    arguments: ReviewArguments::Device(request.clone()),
+                };
+                let check =
+                    approvals::Check::paired_devices(destination.bot, vec![destination.device]);
+                match super::approvals::authorize_attempt(&store, proposal, check).await {
+                    Ok(Some(authorization)) => Consent::Ordinary(authorization),
+                    Ok(None) => {
+                        return Ok(Execution::Refused {
+                            message: "The operation was denied or its approval expired.".into(),
+                        });
+                    }
+                    Err(error) => {
+                        return Err(DispatchFailure::Guard(DispatchError::storage(error)));
+                    }
+                }
+            };
             desktops
-                .execute(&destination, request, credentials, effect)
+                .execute(&destination, request, consent, effect)
                 .await
         });
         let _abort = AbortOnDrop(task.abort_handle());

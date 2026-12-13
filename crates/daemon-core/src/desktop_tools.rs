@@ -110,8 +110,10 @@ impl Pending {
     }
 }
 
-enum Consent {
-    Ordinary,
+/// An ordinary operation needs Bot approval. Credential delivery instead uses
+/// the mandatory native challenge bound to the requested fields and command.
+pub enum Consent {
+    Ordinary(crate::approvals::Authorization),
     Credentials(Proposal),
 }
 
@@ -235,8 +237,12 @@ impl TargetDevices {
             let consent = pending.consent.take().ok_or(AuthorizeError::Unavailable)?;
             (consent, pending.effect.take())
         };
+        let revision = match &consent {
+            Consent::Ordinary(approval) => Some(approval.revision()),
+            Consent::Credentials(_) => None,
+        };
         let delivery = match consent {
-            Consent::Ordinary => None,
+            Consent::Ordinary(_) => None,
             Consent::Credentials(proposal) => match proposal.deliver(&self.store.vault()).await {
                 Ok(delivery) => Some(delivery),
                 Err(credentials::CredentialFailure::Protection(error)) => {
@@ -277,6 +283,11 @@ impl TargetDevices {
             )?;
                 if !active {
                     return Ok(Err(DispatchFailure::Interrupted));
+                }
+                if let Some(revision) = revision
+                    && crate::store::approval_revision(&tx)? != revision
+                {
+                    return Ok(Err(DispatchFailure::Guard(DispatchError::Stale)));
                 }
                 if let Some(checks) = checks
                     && (!ephemeral_handles_current(
@@ -371,12 +382,13 @@ impl TargetDevices {
         &self,
         target: &Destination,
         operation: Operation,
-        credentials: Option<Proposal>,
+        consent: Consent,
         effect: Option<EffectPermit>,
     ) -> Result<Execution, DispatchFailure> {
         let session = target.session.ok_or(DispatchFailure::Offline)?;
         let id = Uuid::new_v4();
         let (result, receive) = oneshot::channel();
+        let needs_consent;
         {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
             let Some(connected) = sessions
@@ -385,7 +397,7 @@ impl TargetDevices {
             else {
                 return Err(DispatchFailure::Offline);
             };
-            if credentials.is_some() && !connected.credential_delivery {
+            if matches!(consent, Consent::Credentials(_)) && !connected.credential_delivery {
                 return Err(DispatchFailure::NativeConsentRequired);
             }
             let mut request = Call::new(id, operation);
@@ -396,12 +408,10 @@ impl TargetDevices {
             if let Some(confirmation) = confirmation {
                 request.approval = Approval::OutcomeUnknown { confirmation };
             }
-            let consent = if let Some(proposal) = credentials {
+            if let Consent::Credentials(proposal) = &consent {
                 request.credential_detail = Some(proposal.detail.clone());
-                Consent::Credentials(proposal)
-            } else {
-                Consent::Ordinary
-            };
+            }
+            needs_consent = request.requires_native_approval();
             if connected.pending.len() >= 16
                 || connected
                     .events
@@ -419,7 +429,11 @@ impl TargetDevices {
                     effect,
                     reservation: None,
                     confirmation,
-                    pending_consent: self.store.begin_desktop_consent(target.bot),
+                    pending_consent: if needs_consent {
+                        self.store.begin_desktop_consent(target.bot)
+                    } else {
+                        None
+                    },
                 },
             );
         }
@@ -429,20 +443,22 @@ impl TargetDevices {
             session,
             id,
         };
-        let notification = self
-            .store
-            .record_desktop_approval_notification(target.bot, || {
-                let sessions = self.sessions.lock().expect("desktop registry poisoned");
-                sessions
-                    .get(&target.device)
-                    .filter(|peer| peer.id == session)
-                    .and_then(|peer| peer.pending.get(&id))
-                    .is_some_and(|pending| {
-                        !pending.result.is_closed() && pending.approval.is_pending()
-                    })
-            });
-        if let Err(error) = notification {
-            tracing::warn!(%error, "Could not record desktop approval notification");
+        if needs_consent {
+            let notification = self
+                .store
+                .record_desktop_approval_notification(target.bot, || {
+                    let sessions = self.sessions.lock().expect("desktop registry poisoned");
+                    sessions
+                        .get(&target.device)
+                        .filter(|peer| peer.id == session)
+                        .and_then(|peer| peer.pending.get(&id))
+                        .is_some_and(|pending| {
+                            !pending.result.is_closed() && pending.approval.is_pending()
+                        })
+                });
+            if let Err(error) = notification {
+                tracing::warn!(%error, "Could not record desktop approval notification");
+            }
         }
         let DesktopResult {
             execution,

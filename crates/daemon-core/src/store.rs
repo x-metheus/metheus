@@ -1,4 +1,5 @@
 mod approvals;
+pub(crate) use approvals::revision as approval_revision;
 pub mod autonomous_tasks;
 mod bot_computer;
 mod card_history;

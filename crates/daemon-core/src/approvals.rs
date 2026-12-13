@@ -14,9 +14,10 @@ use uuid::Uuid;
 
 use crate::activity_problems;
 use crate::cards::CardResponse;
+use crate::execution_target::PlaceKind;
 use crate::store::Store;
 use crate::store::work::UserMessageSource;
-use crate::tool_names::WORKSPACE_READ;
+use metheus_protocol::operation::Operation;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -301,7 +302,22 @@ pub enum ReviewArguments {
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
-    DaemonHost(Value),
+    WorkspaceRead(Value),
+    Device(Operation),
+}
+
+impl ReviewArguments {
+    /// The place whose file or command permissions apply to this review.
+    pub fn execution_place(&self) -> Option<PlaceKind> {
+        match self {
+            Self::WorkspaceRead(_)
+            | Self::WorkspaceEdit(_)
+            | Self::WorkspaceWrite(_)
+            | Self::WorkspaceShell(_) => Some(PlaceKind::Host),
+            Self::Device(_) => Some(PlaceKind::Device),
+            _ => None,
+        }
+    }
 }
 
 /// Database checks inspect committed state. Filesystem checks run before locking it.
@@ -326,6 +342,26 @@ impl Check {
     /// Current while the Bot that requested the operation still exists.
     pub fn bot_exists(bot: Uuid) -> Self {
         Self::database(move |db| Ok(crate::store::bot_exists(db, bot)?))
+    }
+
+    /// Recheck every pairing involved in the operation or transfer at approval time.
+    pub fn paired_devices(bot: Uuid, devices: Vec<Uuid>) -> Self {
+        Self::database(move |db| {
+            if !crate::store::bot_exists(db, bot)? {
+                return Ok(false);
+            }
+            for device in &devices {
+                let paired: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                    [device.as_bytes()],
+                    |row| row.get(0),
+                )?;
+                if !paired {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
     }
 
     pub fn with_filesystem(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
@@ -364,14 +400,7 @@ enum ReviewDecision {
 }
 
 pub fn bypasses_review(settings: &Settings, proposal: &Proposal) -> bool {
-    settings.mode == Mode::RunAll
-        && matches!(
-            &proposal.arguments,
-            ReviewArguments::DaemonHost(_)
-                | ReviewArguments::WorkspaceEdit(_)
-                | ReviewArguments::WorkspaceWrite(_)
-                | ReviewArguments::WorkspaceShell(_)
-        )
+    settings.mode == Mode::RunAll && proposal.arguments.execution_place().is_some()
 }
 
 /// The reviewer reports matches. The daemon decides whether they authorize this operation.
@@ -405,8 +434,9 @@ impl Review<'_> {
         }
         let Some(mut matches) = self.matches.filter(|report| {
             self.request.is_some()
-                && report.request_authorization.is_some()
-                    == matches!(proposal.arguments, ReviewArguments::Mcp { .. })
+                && (proposal.arguments.execution_place().is_some()
+                    || report.request_authorization.is_some()
+                        == matches!(proposal.arguments, ReviewArguments::Mcp { .. }))
                 && (!self.settings.always_ask.is_empty()
                     || matches!(report.always_ask, RuleMatch::NoMatch))
                 && (!self.settings.allow_without_asking.is_empty()
@@ -434,7 +464,7 @@ fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
     let verified_read = match &proposal.arguments {
         ReviewArguments::PublicWeb(_) => true,
         ReviewArguments::BotComputer(review) => review.verified_read(),
-        ReviewArguments::DaemonHost(_) => proposal.tool == WORKSPACE_READ,
+        ReviewArguments::WorkspaceRead(_) | ReviewArguments::Device(Operation::Read(_)) => true,
         _ => false,
     };
     match matches {
@@ -553,22 +583,7 @@ pub async fn authorize_transfer(
     destination: TransferLocation,
 ) -> Result<bool> {
     let (revision, _, bot_name, _, _) = store.approval_context(bot, None).await?;
-    let check = Check::database(move |db| {
-        if !crate::store::bot_exists(db, bot)? {
-            return Ok(false);
-        }
-        for device in &devices {
-            let paired: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
-                [device.as_bytes()],
-                |row| row.get(0),
-            )?;
-            if !paired {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    });
+    let check = Check::paired_devices(bot, devices);
     let event = Event {
         id: Uuid::new_v4(),
         bot,
@@ -734,7 +749,12 @@ mod tests {
             tool: "write".into(),
             operation: "report.txt".into(),
             display: None,
-            arguments: ReviewArguments::DaemonHost(json!({"content":"private review text"})),
+            arguments: ReviewArguments::Device(Operation::Write(
+                metheus_protocol::operation::WriteArgs {
+                    path: "note.txt".into(),
+                    content: "private review text".into(),
+                },
+            )),
         };
         let matches = Matches {
             always_ask: RuleMatch::NoMatch,

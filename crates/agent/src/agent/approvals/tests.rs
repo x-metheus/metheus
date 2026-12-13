@@ -10,7 +10,7 @@ use metheus_daemon_core::approvals::{
 use metheus_daemon_core::store::Store;
 
 #[tokio::test]
-async fn run_all_bypasses_unavailable_review_for_daemon_host_only() {
+async fn run_all_bypasses_unavailable_review_for_file_operations_but_not_web_search() {
     let database = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(database.path()).unwrap();
     let bot = store
@@ -27,9 +27,9 @@ async fn run_all_bypasses_unavailable_review_for_daemon_host_only() {
         bot,
         source: None,
         target: approvals::Target::daemon_host(Uuid::new_v4()),
-        tool: "write".into(),
+        tool: "read".into(),
         operation: "notes.txt".into(),
-        arguments: ReviewArguments::DaemonHost(json!({"path": "notes.txt"})),
+        arguments: ReviewArguments::WorkspaceRead(json!({"path": "notes.txt"})),
     };
     let authorization = tokio::time::timeout(
         Duration::from_secs(5),

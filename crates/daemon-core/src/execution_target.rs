@@ -5,6 +5,13 @@ use uuid::Uuid;
 use crate::desktop_tools::TargetDevices;
 use crate::store::Device;
 
+/// Class of target for policy decisions before a specific session is selected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlaceKind {
+    Host,
+    Device,
+}
+
 /// A place obtained by resolving an explicit Execution Target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Place {

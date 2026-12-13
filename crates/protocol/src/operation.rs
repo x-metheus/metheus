@@ -23,6 +23,43 @@ pub enum Operation {
     Shell(ShellArgs),
 }
 
+/// The operation without its arguments, for permissions and discovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OperationKind {
+    /// Read a file.
+    Read,
+    /// Change parts of a file.
+    Edit,
+    /// Write a file.
+    Write,
+    /// Run a command.
+    Shell,
+}
+
+impl OperationKind {
+    /// Stable name shared by every execution target.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Write => "write",
+            Self::Shell => "shell",
+        }
+    }
+}
+
+impl Operation {
+    /// Identify the operation independently of the selected machine.
+    pub const fn kind(&self) -> OperationKind {
+        match self {
+            Self::Read(_) => OperationKind::Read,
+            Self::Edit(_) => OperationKind::Edit,
+            Self::Write(_) => OperationKind::Write,
+            Self::Shell(_) => OperationKind::Shell,
+        }
+    }
+}
+
 /// Arguments for reading text or an image from a file.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

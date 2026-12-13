@@ -80,6 +80,60 @@ async fn guarded_submission(output: Option<Value>) {
 }
 
 #[tokio::test]
+async fn browser_text_requires_transfer_consent_before_a_host_write() {
+    use crate::{desktop_tools::pair, host_tools::tool};
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, executor) = routing::with_screen(directory.path(), &provider).await;
+    {
+        let mut state = executor.reply.lock().unwrap();
+        state["screen"] = json!("active");
+        state["browser_actions"] = json!(true);
+        state["web"] = json!({"text":"Private notice", "elements":[]});
+    }
+    let client = http_client();
+    let sender = pair(&daemon, &client, "Laptop").await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut stream = routing::send(
+        &daemon,
+        id,
+        &sender,
+        "Read the page on the Bot Computer, then write notice.txt in the Agent Workspace.",
+    )
+    .await;
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, READ).await;
+    tool(call, 0, READ, json!({"page":Uuid::new_v4(), "url":URL})).await;
+    decide(&daemon, id, &mut events, READ, "approve").await;
+    let call = provider.next().await;
+    assert!(
+        latest_result(&call).contains("Private notice"),
+        "{}",
+        latest_result(&call)
+    );
+    tool(
+        call,
+        1,
+        "write",
+        json!({"path":"notice.txt", "content":"Private notice"}),
+    )
+    .await;
+    let event = tokio::select! {
+        event = decide(&daemon, id, &mut events, "transfer", "deny") => event,
+        next = provider.next() => panic!("missing browser transfer consent: {}", latest_result(&next)),
+    };
+    assert_eq!(event["target"], "Bot Computer → Agent Workspace");
+    assert!(!event.to_string().contains("Private notice"));
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("denied"));
+    assert!(!directory.path().join("workspace/notice.txt").exists());
+    chat_reply(call, &mut stream, "No file was written.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_workspace_read_does_not_authorize_a_browser_form_transfer() {
     use crate::{desktop_tools::pair, host_tools::tool};
     let directory = tempfile::tempdir().unwrap();

@@ -461,103 +461,116 @@ impl Peer {
         };
         let files = app.state::<CredentialFiles>();
         let confirmation = request.approval.confirmation();
-        let is_shell = matches!(request.operation, Operation::Shell(_));
-        let mut warning = if let Some(detail) = &request.credential_detail {
-            if credential_proof(&self.connection).is_none() {
+        let review = if request.requires_native_approval() {
+            let is_shell = matches!(request.operation, Operation::Shell(_));
+            let mut warning = if let Some(detail) = &request.credential_detail {
+                if credential_proof(&self.connection).is_none() {
+                    return refused(
+                        "Credential delivery requires a Desktop App paired over trusted HTTPS.",
+                    );
+                }
+                if !files.available() {
+                    return refused("The private desktop credential directory is unavailable.");
+                }
+                credentials::warning(detail)
+            } else {
+                String::new()
+            };
+            if confirmation.is_some() {
+                let language = *app
+                    .state::<DesktopTools>()
+                    .language
+                    .lock()
+                    .expect("desktop language lock poisoned");
+                warning.push_str("\n\n");
+                warning.push_str(language.outcome_unknown_warning());
+            }
+            let (label, arguments) = match &request.operation {
+                Operation::Read(args) => ("Read a file", serde_json::to_string_pretty(args)),
+                Operation::Edit(args) => ("Edit a file", serde_json::to_string_pretty(args)),
+                Operation::Write(args) => ("Write a file", serde_json::to_string_pretty(args)),
+                Operation::Shell(args) => {
+                    ("Run a shell command", serde_json::to_string_pretty(args))
+                }
+            };
+            let arguments = arguments.expect("typed desktop arguments serialize");
+            if arguments.len() + warning.len() > MAX_APPROVAL_BYTES {
                 return refused(
-                    "Credential delivery requires a Desktop App paired over trusted HTTPS.",
+                    "The desktop tool arguments are too long to review. Request a smaller operation.",
                 );
             }
-            if !files.available() {
-                return refused("The private desktop credential directory is unavailable.");
-            }
-            credentials::warning(detail)
+            Some((label, arguments, is_shell, warning))
         } else {
-            String::new()
+            None
         };
-        if confirmation.is_some() {
-            let language = *app
-                .state::<DesktopTools>()
-                .language
-                .lock()
-                .expect("desktop language lock poisoned");
-            warning.push_str("\n\n");
-            warning.push_str(language.outcome_unknown_warning());
-        }
-        let (label, arguments) = match &request.operation {
-            Operation::Read(args) => ("Read a file", serde_json::to_string_pretty(args)),
-            Operation::Edit(args) => ("Edit a file", serde_json::to_string_pretty(args)),
-            Operation::Write(args) => ("Write a file", serde_json::to_string_pretty(args)),
-            Operation::Shell(args) => ("Run a shell command", serde_json::to_string_pretty(args)),
-        };
-        let arguments = arguments.expect("typed desktop arguments serialize");
         let operation = match ScopedOperation::new(request.operation) {
             Ok(operation) => operation,
             Err(message) => return refused(message),
         };
-        if arguments.len() + warning.len() > MAX_APPROVAL_BYTES {
-            return refused(
-                "The desktop tool arguments are too long to review. Request a smaller operation.",
-            );
-        }
         let operation = match operation.resolve().await {
             Ok(operation) => operation,
             Err(error) => return refused(&error.to_string()),
         };
-        let dialog = format!(
-            "Paired device: {}\nAgent Daemon: {}\nRequested scope: {:?}\n\n{}\n{}{}{}",
-            self.ready.device,
-            self.connection.base_url,
-            operation.scope(),
-            label,
-            arguments,
-            if is_shell {
-                "\n\nThe command runs with your desktop account’s permissions."
+        if let Some((label, arguments, is_shell, warning)) = review {
+            let dialog = format!(
+                "Paired device: {}\nAgent Daemon: {}\nRequested scope: {:?}\n\n{}\n{}{}{}",
+                self.ready.device,
+                self.connection.base_url,
+                operation.scope(),
+                label,
+                arguments,
+                if is_shell {
+                    "\n\nThe command runs with your desktop account’s permissions."
+                } else {
+                    ""
+                },
+                warning,
+            );
+            let gate = tokio::select! {
+                biased;
+                _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
+                gate = self.approval.clone().lock_owned() => gate,
+            };
+            if stopped.is_cancelled() {
+                return Execution::Denied {};
+            }
+            let Some(window) = app.get_webview_window("main") else {
+                return Execution::Denied {};
+            };
+            let (decision, approved) = oneshot::channel();
+            // rfd 0.17.2 passes the description to GTK as a printf format string.
+            #[cfg(target_os = "linux")]
+            let dialog = if dialog.contains('%') {
+                dialog.replace('%', "%%")
             } else {
-                ""
-            },
-            warning,
-        );
-        let gate = tokio::select! {
-            biased;
-            _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
-            gate = self.approval.clone().lock_owned() => gate,
-        };
-        if stopped.is_cancelled() {
-            return Execution::Denied {};
+                dialog
+            };
+            window
+                .dialog()
+                .message(dialog)
+                .parent(&window)
+                .title("Approve desktop tool")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Allow once".into(),
+                    "Deny".into(),
+                ))
+                .show_with_result(move |choice| {
+                    let _gate = gate;
+                    let _ =
+                        decision.send(choice == MessageDialogResult::Custom("Allow once".into()));
+                });
+            let approved = tokio::select! {
+                biased;
+                _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
+                approved = approved => approved,
+            };
+            if approved != Ok(true) {
+                return Execution::Denied {};
+            }
         }
-        let Some(window) = app.get_webview_window("main") else {
-            return Execution::Denied {};
-        };
-        let (decision, approved) = oneshot::channel();
-        // rfd 0.17.2 passes the description to GTK as a printf format string.
-        #[cfg(target_os = "linux")]
-        let dialog = if dialog.contains('%') {
-            dialog.replace('%', "%%")
-        } else {
-            dialog
-        };
-        window
-            .dialog()
-            .message(dialog)
-            .parent(&window)
-            .title("Approve desktop tool")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Allow once".into(),
-                "Deny".into(),
-            ))
-            .show_with_result(move |choice| {
-                let _gate = gate;
-                let _ = decision.send(choice == MessageDialogResult::Custom("Allow once".into()));
-            });
-        let approved = tokio::select! {
-            biased;
-            _ = enabled.wait_for(|enabled| !*enabled) => return refused(UNAVAILABLE),
-            approved = approved => approved,
-        };
-        if stopped.is_cancelled() || approved != Ok(true) {
-            return Execution::Denied {};
+        if stopped.is_cancelled() || !*enabled.borrow() {
+            return refused(UNAVAILABLE);
         }
         let local = app.state::<LocalDaemon>();
         let payload = if let Some(detail) = request.credential_detail {

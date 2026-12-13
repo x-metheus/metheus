@@ -222,7 +222,7 @@ impl Store {
         operation: &Operation,
         credentials: &[Attachment],
     ) -> Result<Option<EffectPermit>, DispatchError> {
-        let (name, arguments) = match operation {
+        let arguments = match operation {
             Operation::Read(_) => return Ok(None),
             Operation::Edit(args) => {
                 // Validate text exactly as the native executor will, without applying
@@ -241,22 +241,22 @@ impl Store {
                 }
                 .validate_replacements()
                 .map_err(|_| DispatchError::InvalidArguments)?;
-                ("desktop_edit", serde_json::json!(args))
+                serde_json::json!(args)
             }
-            Operation::Write(args) => ("desktop_write", serde_json::json!(args)),
+            Operation::Write(args) => serde_json::json!(args),
             Operation::Shell(args) => {
                 let mut arguments = serde_json::json!(args);
                 if !credentials.is_empty() {
                     arguments["credentials"] = serde_json::json!(credentials);
                 }
-                ("desktop_shell", arguments)
+                arguments
             }
         };
         self.prepare_effect(
             bot,
             owner,
             EffectScope::Desktop { device },
-            name.into(),
+            operation.kind().name().into(),
             arguments,
         )
         .await

@@ -1,19 +1,18 @@
-//! A successful observation can inform a later command, edit or write. Hold
-//! the destination call before its own approval and dispatch. A grant belongs
-//! only to that call, never the turn or a subsequent attempt.
+//! Each turn records actual observations. A change of destination needs
+//! consent for that call only, before its own approval and dispatch.
 use bevy_tasks::AsyncComputeTaskPool;
 use metheus_daemon_core::approvals::{TransferLocation, authorize_transfer};
+use metheus_daemon_core::execution_target::PlaceKind;
+use metheus_protocol::operation::OperationKind;
 use rig_core::effect::Answered;
-use rig_core::tool::Tool;
 use rig_harness::prelude::*;
-use rig_harness::rig_tools::{Edit, Read, Shell, Write};
 use uuid::Uuid;
 
-use super::{
-    AbortOnDrop, Desktops, Environment, Selection, Target, UserMessageOrigin, native_tool,
-};
-use crate::agent::bot_computer;
+use super::{AbortOnDrop, Desktops, Target};
+use crate::agent::{bot_computer, execution};
 
+// A browser or screen observation can contain signed-in data. Moving it to
+// the host workspace (including a shell command) still crosses a boundary.
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
     Computer,
@@ -22,14 +21,6 @@ enum Location {
 }
 
 impl Location {
-    fn environment(&self) -> Environment {
-        match self {
-            Self::Computer => Environment::Computer,
-            Self::Workspace => Environment::Workspace,
-            Self::Desktop(..) => Environment::Desktop,
-        }
-    }
-
     fn display(&self) -> TransferLocation {
         match self {
             Self::Computer => TransferLocation::Computer,
@@ -47,16 +38,14 @@ impl Location {
     }
 
     fn of(name: &str, target: Option<&Target>) -> Option<Self> {
-        if super::is_computer_tool(name) {
-            Some(Self::Computer)
-        } else if native_tool(name).is_some() {
-            let target = target?;
-            Some(Self::Desktop(target.device, target.name.clone()))
-        } else if super::NAMES.contains(&name) {
-            Some(Self::Workspace)
-        } else {
-            None
+        if bot_computer::observes(name) {
+            return Some(Self::Computer);
         }
+        if let Some(target) = target {
+            return Some(Self::Desktop(target.device, target.name.clone()));
+        }
+        let (place, _) = execution::operation(name)?;
+        (place == PlaceKind::Host).then_some(Self::Workspace)
     }
 }
 
@@ -64,7 +53,6 @@ impl Location {
 struct Sources {
     observed: Vec<Location>,
     failed: Vec<Location>,
-    desktop_command_observed: bool,
 }
 
 #[derive(Component)]
@@ -82,26 +70,34 @@ fn observed(
     calls: Query<(&Outcome, &ToolRequest, &CallOf, Option<&Target>)>,
     mut turns: Query<&mut Sources>,
 ) {
-    let Ok((Outcome(Ok(Answered::ToolResult { result })), request, &CallOf(turn), target)) =
-        calls.get(added.entity)
-    else {
+    let Ok((outcome, request, &CallOf(turn), target)) = calls.get(added.entity) else {
         return;
     };
     let name = request.call.function.name.as_str();
-    if (bot_computer::observes(name)
-        || matches!(native_tool(name).unwrap_or(name), Read::NAME | Shell::NAME))
-        && let Some(source) = Location::of(name, target)
-        && let Ok(mut sources) = turns.get_mut(turn)
+    let operation = execution::operation(name).map(|(_, operation)| operation);
+    if !bot_computer::observes(name)
+        && !matches!(operation, Some(OperationKind::Read | OperationKind::Shell))
     {
-        if result.is_success() {
-            sources.desktop_command_observed |= native_tool(name) == Some(Shell::NAME);
-            sources.failed.retain(|entry| entry != &source);
-            if !sources.observed.contains(&source) {
-                sources.observed.push(source);
-            }
-        } else if !sources.failed.contains(&source) {
-            sources.failed.push(source);
+        return;
+    }
+    let (Some(source), Ok(mut sources)) = (Location::of(name, target), turns.get_mut(turn)) else {
+        return;
+    };
+    if let Ok(Answered::ToolResult { result }) = &outcome.0
+        && result.is_success()
+        && (operation != Some(OperationKind::Shell)
+            || result
+                .output()
+                .as_text()
+                .and_then(|text| rig_harness::rig_tools::split_status(text).1)
+                .is_none_or(|status| status == "[exit code 0]"))
+    {
+        sources.failed.retain(|entry| entry != &source);
+        if !sources.observed.contains(&source) {
+            sources.observed.push(source);
         }
+    } else if !sources.failed.contains(&source) {
+        sources.failed.push(source);
     }
 }
 
@@ -120,140 +116,9 @@ type Sinks<'w, 's> = Query<
         &'static ForAgent,
         Option<&'static Target>,
         &'static mut Decision,
-        Option<&'static super::RoutingInput>,
     ),
-    (
-        ReadyToStart,
-        Without<Approved>,
-        Or<(With<UserMessageOrigin>, With<super::RoutingInput>)>,
-    ),
+    (ReadyToStart, Without<Approved>),
 >;
-
-// A failed read has no payload. Only accept a literal explicitly assigned to
-// this workspace path, never arbitrary text mentioned elsewhere in the turn.
-fn independent_workspace_write(
-    input: &super::RoutingInput,
-    function: &rig_core::message::ToolFunction,
-    devices: &[super::Device],
-) -> bool {
-    let (Some(content), Some(path)) = (
-        function.arguments.get("content").and_then(|v| v.as_str()),
-        function.arguments.get("path").and_then(|v| v.as_str()),
-    ) else {
-        return false;
-    };
-    super::chinese_clauses(&input.original)
-        .flat_map(|part| super::operations(part, devices))
-        .any(|step| {
-            let step = step.trim();
-            let step = step.strip_prefix("then ").unwrap_or(step);
-            let lower = step.to_lowercase();
-            if !super::names_workspace(&lower) || super::names_desktop(&lower, devices) {
-                return false;
-            }
-            let Some((verb, arguments)) = step.split_once(' ') else {
-                return false;
-            };
-            verb.eq_ignore_ascii_case("write")
-                && [content, &format!("\"{content}\""), &format!("“{content}”")]
-                    .iter()
-                    .any(|literal| {
-                        arguments
-                            .strip_prefix(*literal)
-                            .and_then(|tail| tail.strip_prefix(" to "))
-                            .and_then(|tail| tail.strip_prefix(path))
-                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
-                    })
-        })
-}
-
-// On an ordinary daemon a separately specified workspace step can be
-// independent of a desktop observation. Match the whole instruction, including
-// the destination and every data-bearing argument, never a quoted substring.
-fn literal_workspace_step(
-    input: &super::RoutingInput,
-    function: &rig_core::message::ToolFunction,
-    devices: &[super::Device],
-) -> bool {
-    let field = |name: &str| {
-        function
-            .arguments
-            .get(name)
-            .and_then(|value| value.as_str())
-    };
-    let (verb, value, suffix) = match function.name.as_str() {
-        Write::NAME => {
-            let (Some(content), Some(path)) = (field("content"), field("path")) else {
-                return false;
-            };
-            ("write", content, format!(" to {path}"))
-        }
-        Shell::NAME if function.arguments.keys().all(|key| key == "command") => {
-            let Some(command) = field("command") else {
-                return false;
-            };
-            ("run", command, String::new())
-        }
-        _ => return false,
-    };
-    super::chinese_clauses(&input.original)
-        .flat_map(|part| super::operations(part, devices))
-        .any(|step| {
-            let step = step.trim();
-            let step = step.strip_prefix("then ").unwrap_or(step);
-            if let Some((action, args)) = super::chinese_workspace_clause(step) {
-                if action != function.name.as_str()
-                    || super::chinese_desktop_selectors(step, devices)
-                        .next()
-                        .is_some()
-                    || super::names_desktop(&step.to_lowercase(), devices)
-                {
-                    return false;
-                }
-                return [
-                    value,
-                    &format!("\"{value}\""),
-                    &format!("“{value}”"),
-                    &format!("`{value}`"),
-                ]
-                .into_iter()
-                .any(|literal| {
-                    let Some(rest) = args.strip_prefix(literal) else {
-                        return false;
-                    };
-                    match action {
-                        Shell::NAME => rest.is_empty(),
-                        Write::NAME => rest
-                            .trim_start()
-                            .strip_prefix('到')
-                            .is_some_and(|path| Some(path.trim_start()) == field("path")),
-                        _ => false,
-                    }
-                });
-            }
-            let Some((action, args)) = step.split_once(' ') else {
-                return false;
-            };
-            if !action.eq_ignore_ascii_case(verb)
-                || super::names_desktop(&step.to_lowercase(), devices)
-            {
-                return false;
-            }
-            [value, &format!("\"{value}\""), &format!("`{value}`")]
-                .iter()
-                .any(|literal| {
-                    args.strip_prefix(*literal)
-                        .and_then(|rest| rest.strip_prefix(&suffix))
-                        .is_some_and(|rest| {
-                            matches!(
-                                rest.trim_end_matches('.').to_ascii_lowercase().as_str(),
-                                " in the agent workspace"
-                                    | " in the agent workspace regardless of the read result"
-                            )
-                        })
-                })
-        })
-}
 
 fn gate(
     mut calls: Sinks,
@@ -263,18 +128,19 @@ fn gate(
         Option<&SpawnedBy>,
     )>,
     desktops: Res<Desktops>,
-    computer: Option<Res<super::Computer>>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    for (call, request, &CallOf(turn), &ForAgent(agent), target, mut decision, input) in &mut calls
-    {
+    for (call, request, &CallOf(turn), &ForAgent(agent), target, mut decision) in &mut calls {
         let function = &request.call.function;
         let name = function.name.as_str();
-        let operation = native_tool(name).unwrap_or(name);
+        let operation = execution::operation(name).map(|(_, operation)| operation);
         if decision.is_decided()
             || !(bot_computer::sends_data(name)
-                || matches!(operation, Write::NAME | Edit::NAME | Shell::NAME))
+                || matches!(
+                    operation,
+                    Some(OperationKind::Write | OperationKind::Edit | OperationKind::Shell)
+                ))
         {
             continue;
         }
@@ -284,21 +150,9 @@ fn gate(
         let Ok(sources) = turns.get(turn) else {
             continue;
         };
-        // Failed sources stay fenced even if a prior observation succeeded.
+        // A failed observation supersedes any earlier success at the same
+        // source. Only a successful observation there can clear the failure.
         if let Some(failed) = sources.failed.iter().find(|source| **source != destination) {
-            if destination == Location::Workspace
-                && operation == Write::NAME
-                && sources.observed.iter().all(|source| *source == destination)
-                && input.is_some_and(|input| {
-                    independent_workspace_write(
-                        input,
-                        function,
-                        &desktops.store.desktop_device_snapshot(),
-                    )
-                })
-            {
-                continue;
-            }
             decision.decide(Decider::plugin("transfer"), Outcome::refused(format!(
                 "Cannot transfer from {} after a failed operation. Verify the source before continuing.", failed.label()
             )));
@@ -310,26 +164,6 @@ fn gate(
             .filter(|source| **source != destination)
             .collect();
         if from.is_empty() {
-            // In particular, a restarted turn cannot supply the previous turn's
-            // data by guessing, or reuse its previous approval.
-            if let Some(input) = input.filter(|input| input.routes_computer(computer.as_deref()))
-                && Selection::new(&input.normalized, &desktops.store.desktop_device_snapshot())
-                    .requires_source(destination.environment())
-            {
-                decision.decide(Decider::plugin("transfer"), Outcome::refused(
-                    "Verify the requested source before transferring data to another environment."
-                ));
-            }
-            continue;
-        }
-        if computer.is_none()
-            && !sources.desktop_command_observed
-            && destination == Location::Workspace
-            && matches!(from.as_slice(), [Location::Desktop(..)])
-            && input.is_some_and(|input| {
-                literal_workspace_step(input, function, &desktops.store.desktop_device_snapshot())
-            })
-        {
             continue;
         }
         let devices = from
@@ -346,18 +180,19 @@ fn gate(
         let destination = destination.label();
         let labels = from.iter().map(|source| source.label()).collect::<Vec<_>>();
         let route = format!("{} → {destination}", labels.join(", "));
-        let path = if operation == Shell::NAME {
+        let path = if operation == Some(OperationKind::Shell) {
             "cwd"
         } else {
             "path"
         };
+        let label = operation.map(OperationKind::name).unwrap_or(name);
         let description = match function
             .arguments
             .get(path)
             .and_then(|value| value.as_str())
         {
-            Some(path) => format!("{name} {path}"),
-            None => name.to_owned(),
+            Some(path) => format!("{label} {path}"),
+            None => label.to_owned(),
         };
         // Show the destination origin without disclosing the form value or URL query.
         let description = if bot_computer::sends_data(name)
@@ -368,7 +203,6 @@ fn gate(
         } else {
             description
         };
-        // Scheduled Actions have a saved route but no interactive message.
         let Some(bot) = crate::agent::conversation::owning_bot(agent, &agents) else {
             decision.decide(
                 Decider::plugin("transfer"),

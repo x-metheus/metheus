@@ -97,6 +97,12 @@ pub struct Call {
 }
 
 impl Call {
+    /// Ordinary operations have already passed the daemon's Bot Approval Rules.
+    /// Secret delivery and repeats with an unknown outcome still need a local decision.
+    pub const fn requires_native_approval(&self) -> bool {
+        self.credential_detail.is_some() || self.approval.confirmation().is_some()
+    }
+
     /// Creates an ordinary call without credential attachments.
     #[must_use]
     pub const fn new(id: Uuid, operation: Operation) -> Self {
@@ -126,7 +132,7 @@ impl<'de> Deserialize<'de> for Call {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(try_from = "Object<WireRequest>")]
 pub enum Request {
-    /// A decoded call ready for local validation and approval.
+    /// A decoded call ready for local validation and any required native approval.
     Call(Call),
     /// A call that the desktop should refuse before seeking approval.
     Refused {
@@ -247,7 +253,7 @@ impl OperationName {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(into = "ApprovalFields")]
 pub enum Approval {
-    /// Local approval for an ordinary tool call.
+    /// No repeat challenge. A credential attachment still requires native approval.
     #[default]
     Ordinary,
     /// Explicit confirmation to repeat a call whose outcome is unknown.

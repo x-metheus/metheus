@@ -294,11 +294,16 @@ fn shell_call_preserves_native_consent_metadata_and_confirmation_challenge() {
             timeout_secs: Some(10),
         }),
     );
+    assert!(!call.requires_native_approval());
+    call.approval = Approval::OutcomeUnknown { confirmation };
+    assert!(call.requires_native_approval());
+    call.approval = Approval::Ordinary;
     call.credential_detail = Some(CredentialDetail {
         credential_labels: vec!["First credential".into(), "Second credential".into()],
         field_names: vec!["token".into(), "username".into()],
         plaintext_command_access: true,
     });
+    assert!(call.requires_native_approval());
     call.approval = Approval::OutcomeUnknown { confirmation };
     assert_call_round_trip(
         call,
