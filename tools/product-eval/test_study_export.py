@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import evidence
 import plan
@@ -57,6 +58,16 @@ class StudyExport(unittest.TestCase):
         ])
         for text in (b"private", b"Conversation", b"memory", b".invalid", b"synthetic-", b"roles.main"):
             self.assertNotIn(text, payload)
+
+    def test_historical_report_is_readable_but_not_admitted_as_current_for_disclosure(self):
+        profile = json.loads((Path(__file__).parent / "fixtures/study.json").read_bytes())
+        manifest = plan.prepare(profile, group="memory")
+        study_report.save_inputs(self.run, manifest, *observations(manifest), synthetic=True)
+        with patch.object(plan.catalog, "inventory", return_value=[]):
+            report = study_report.read(self.run)
+            self.assertTrue(report["drift"])
+            self.assertEqual(report["full"]["A"]["passes"], 27)
+            self.assertIsNone(study_report.preview_export(self.run, measured_on=DATE))
 
     def test_explicit_review_creates_exactly_the_bytes_shown_once_outside_the_run(self):
         study_report.save_inputs(self.run, *report_fixtures.population(gap=False))

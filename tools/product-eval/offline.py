@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-import tempfile
+from recovery import offline_home
 import threading
 from types import SimpleNamespace
 
@@ -69,7 +69,7 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
         if stops and not stops[-1]:
             raise RuntimeError("previous Daemon still running")
         # A notebook restart stays inside this single active lease and admission scope.
-        if stops and options and not restart:
+        if stops and hasattr(provider, "process_factory") and not restart:
             raise RuntimeError("controlled study cannot restart a used Home")
         stops.append(False)
         with api.daemon(cfg, provider.workload, provider, home, observe=observe,
@@ -83,13 +83,10 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
 
     try:
         with servers as provider:
-            options = {}
-            if hasattr(provider, "process_factory"):
-                options["process_factory"] = provider.process_factory
-                directory = nullcontext(provider.home)
-            else:
-                directory = tempfile.TemporaryDirectory(prefix="metheus-core-")
-            with directory as tmp:
+            directory = (nullcontext((provider.home, provider.process_factory))
+                         if hasattr(provider, "process_factory") else offline_home())
+            with directory as (tmp, process_factory):
+                options = {"process_factory": process_factory}
                 home = Path(tmp).resolve()
                 yield start, switch
     finally:

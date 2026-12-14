@@ -1,11 +1,13 @@
 """Ownership of the controlled peer's disposable private directory beside the study ledger."""
 
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from uuid import uuid4
 
@@ -71,13 +73,88 @@ def inspect_home(parent, row, *, reclaim=False):
         return "unknown"
 
 
+def child_command(command):
+    if sys.platform != "linux":
+        return command
+    return [sys.executable, "-I", "-B", "-S", __file__, str(os.getpid()), *command]
+
+
+@contextmanager
+def offline_home():
+    """The supervisor owns one Home across restarts. Its stdin is the runner's lease."""
+    with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-u", __file__, "offline"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, start_new_session=True) as owner:
+        home = Path(json.loads(owner.stdout.readline()))
+
+        @contextmanager
+        def start(command, env, observe):
+            print(json.dumps([command, env]), file=owner.stdin, flush=True)
+            try:
+                yield owner  # The fixture reads exactly one readiness line from stdout.
+            finally:
+                print("stop", file=owner.stdin, flush=True)
+                if owner.stdout.readline() != "stopped\n":
+                    raise RuntimeError("offline Daemon cleanup failed")
+                observe("daemon_stopped", True)
+
+        try:
+            yield home, start
+        finally:
+            owner.stdin.close()
+            if owner.wait(timeout=10):
+                raise RuntimeError("offline Home cleanup failed")
+
+
+@contextmanager
+def _owned_home():
+    parent = Path(tempfile.gettempdir()).resolve()
+    row, lease = claim(parent, "offline")
+    try:
+        yield str(parent / row["home"])
+    finally:
+        lease.close()
+        if inspect_home(parent, row, reclaim=True) != "reclaimed":
+            raise RuntimeError("could not verify ownership of offline Home")
+
+
+def _supervise():
+    # Only this process ever owns the directory and child handle. EOF also arrives
+    # on abrupt runner death, including during startup or between serial starts.
+    with _owned_home() as home:
+        print(json.dumps(home), flush=True)
+        for request in sys.stdin:
+            command, env = json.loads(request)
+            with subprocess.Popen(child_command(command), env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, text=True) as child:
+                def announce():
+                    try:
+                        print(child.stdout.readline().strip(), flush=True)
+                    except BrokenPipeError:
+                        pass  # The runner already exited.
+
+                reader = threading.Thread(target=announce)
+                reader.start()
+                try:
+                    if not sys.stdin.readline():
+                        return
+                finally:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
+                    reader.join()
+            print("stopped", flush=True)
+
+
 @contextmanager
 def daemon_process(ledger, row, lease, command, env, observe):
     """Limit the controlled child to the lifetime of this worker and its authorization."""
     if sys.platform != "linux":
         raise RuntimeError("controlled Daemon requires Linux parent-death signaling")
     with ledger.dispatch():
-        child = subprocess.Popen([sys.executable, "-I", "-B", __file__, str(os.getpid()), *command],
+        child = subprocess.Popen(child_command(command),
                                  env=env, stdout=subprocess.PIPE, text=True, pass_fds=(lease.fileno(),))
     finished = threading.Event()
 
@@ -119,6 +196,8 @@ def daemon_process(ledger, row, lease, command, env, observe):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "offline":
+        sys.exit(_supervise())
     # Run after fork in a fresh interpreter, never in a multithreaded preexec_fn.
     # Check the parent again after prctl to close the fork-to-prctl race.
     import ctypes

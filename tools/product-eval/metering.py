@@ -180,15 +180,14 @@ class Meter:
                 self.received_ids.append(hold["attempt_id"])
             arrival = None
             if self.observe_peer:
-                role = {"observer": "observation", "reflector": "reflection"}.get(kind, self.role)
-                arrival = dict(attempt_id=hold["attempt_id"], trial_id=self.trial_id, role=role,
+                arrival = dict(attempt_id=hold["attempt_id"], trial_id=self.trial_id, role=hold["role"],
                                input_bytes=len(data), output_bytes=None)
                 self.observe_peer(arrival)
             if self.observe_wire:
                 self.observe_wire(json.loads(data))
             observation = None
             if self.observe_memory:
-                observation = self.observe_memory(json.loads(data), request, kind, hold["attempt_id"])
+                observation = self.observe_memory(json.loads(data), request, kind, hold["attempt_id"], hold["role"])
             try:
                 _reply(handler, data, request, kind, respond, self.fault, done, hold["attempt_id"], arrival)
             except Exception:

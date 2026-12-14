@@ -18,11 +18,12 @@ import re
 from urllib.parse import urlsplit
 
 import catalog
+import cases_conversation
 import contrasts
 import usage
 from evidence import digest, private_output
 from usage_fixtures import examples
-from workload import file_digest
+from workload import HERE, MEMORY, file_digest
 
 
 RESOURCES = ("requests", "tokens", "input_tokens", "output_tokens")
@@ -293,6 +294,27 @@ def _trials(profile, cases):
     return trials
 
 
+def _executor_gaps(row):
+    if "memory_policy" in row:
+        import study_memory
+        return study_memory.unavailable(row)
+    if contrasts.supported(row):
+        contrasts.request(row)
+        return []
+    if row["case_id"] not in cases_conversation.CASES:
+        return ["no controlled executor"]
+    if row["language"] != cases_conversation.language(row["case_id"]):
+        return ["missing reviewed language variant"]
+    return []
+
+
+def runner_inputs():
+    """Freeze the local runner, including optional entry points and shared fixtures."""
+    paths = [path for path in HERE.glob("*.py") if not path.name.startswith("test_")]
+    paths.extend([MEMORY / "evaluate.py", MEMORY / "workloads.json", *HERE.glob("fixtures/*.json")])
+    return {path.relative_to(HERE.parent).as_posix(): file_digest(path) for path in sorted(paths)}
+
+
 def prepare(profile, *, level=None, group=None, cases=None, root=catalog.ROOT):
     """Expand the effective profile in catalog order, pinning only public case metadata."""
     if not isinstance(profile, dict) or "level" not in profile:
@@ -334,6 +356,12 @@ def prepare(profile, *, level=None, group=None, cases=None, root=catalog.ROOT):
     if not selected or len(selected) != len(profile["cases"]):
         raise ValueError("empty selection, duplicate or unknown Core case")
     trials = _trials(profile, selected)
+    # The controlled product route accepts only tool-free profiles. Component
+    # and hypothetical tool studies retain their own planned capabilities.
+    if profile["scope"] == "product" and profile["needs"]["tools"] == "none" and not is_grading(profile):
+        for row in trials:
+            if not row["unavailable"]:
+                row["unavailable"] = _executor_gaps(row)
     coverage = {
         "excluded_cases": excluded, "excluded_trials": len(excluded) * len(trials) // len(selected),
         "planned_trials": len(trials), "unavailable_trials": sum(bool(t["unavailable"]) for t in trials),
@@ -341,11 +369,53 @@ def prepare(profile, *, level=None, group=None, cases=None, root=catalog.ROOT):
     }
     estimate, unknowns = _estimate(profile, len(trials) // len(profile["arms"]))
     manifest = {"version": 1, "run_id": profile["run_id"], "profile": profile, "interpretation": interpretation,
-                "estimate": estimate, "unknowns": unknowns,
+                "estimate": estimate, "unknowns": unknowns, "runner_inputs": runner_inputs(),
                 "cases": selected, "coverage": coverage, "planned": trials}
     if contrasts.FACTORS.keys() & set(profile["differences"]):
         manifest["unmeasured"] = contrasts.unmeasured(profile)
     return manifest
+
+
+def frozen_digest(manifest, *, expected_sha256=None):
+    """Check saved identities and pair keys without consulting today's catalog or prices."""
+    actual = digest(manifest)
+    if expected_sha256 is not None and actual != expected_sha256:
+        raise ValueError("saved study digest mismatch")
+    profile, cases = manifest["profile"], manifest["cases"]
+    if (manifest["version"] != 1 or manifest["run_id"] != profile["run_id"]
+            or set(profile["cases"]) != cases.keys() or len(cases) != len(profile["cases"])):
+        raise ValueError("invalid frozen study identity")
+    # JSON object order is immaterial. The frozen row sequence owns case order.
+    ordered = dict.fromkeys(row["case_id"] for row in manifest["planned"])
+    if ordered.keys() != cases.keys():
+        raise ValueError("missing or unexpected frozen case")
+    expected = _trials(profile, {key: cases[key] for key in ordered})
+    for row, saved in zip(expected, manifest["planned"], strict=True):
+        # Availability and variant contents are captured at preview time.
+        for key in ("unavailable", "request_sha256", "requested_inventory"):
+            if key in row:
+                row[key] = saved[key]
+        if row != saved:
+            raise ValueError("trial differs from frozen inputs")
+    return actual
+
+
+def drift(manifest):
+    """Report current differences without using them to readmit a saved study."""
+    reasons = []
+    if "runner_inputs" not in manifest:
+        reasons.append("Historical study predates runner source pins.")
+    try:
+        current = prepare(manifest["profile"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return reasons + ["Historical study cannot be reproduced with current catalog or runner inputs."]
+    if manifest.get("runner_inputs", current["runner_inputs"]) != current["runner_inputs"]:
+        reasons.append("Historical runner inputs differ from current sources.")
+    if manifest["cases"] != current["cases"]:
+        reasons.append("Historical case pins differ from the current catalog.")
+    elif manifest["planned"] != current["planned"] or manifest["estimate"] != current["estimate"]:
+        reasons.append("Historical trial availability, variants or price estimates have changed.")
+    return reasons
 
 
 def validate(manifest, *, expected_sha256=None, root=catalog.ROOT):

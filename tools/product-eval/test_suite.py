@@ -61,6 +61,12 @@ class OfflineSuite(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Core obligation"):
             suite.validate_history("HEAD", root=root)
 
+    def test_stale_executable_is_refused_before_creating_evidence(self):
+        result = self.invoke("--daemon", sys.executable, "--daemon-sha256", "0" * 64)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Cargo artifact", result.stderr)
+        self.assertFalse(self.out.exists())
+
     def test_explicit_selection_never_silently_drops_requested_cases(self):
         for args in (("--case", "absent"), ("--group", "unknown"),
                      ("--case", "conversation.feeling", "--case", "conversation.feeling")):
@@ -75,6 +81,32 @@ class OfflineSuite(unittest.TestCase):
         self.assertEqual(report["delegation"], {})
         self.assertEqual(report["impact"], {"group": "conversation"})
         self.assertEqual(report["excluded"]["memory.updated-fact"], "outside requested scope")
+
+    @unittest.skipUnless(suite.runner.default_daemon().is_file(), "requires the offline Daemon")
+    def test_language_selection_runs_original_requests_outside_current_core(self):
+        name = "memory.reply-language.temporary-override"
+        result = self.invoke("--case", name, "--daemon", suite.runner.default_daemon().resolve())
+        report = json.loads(result.stdout)
+        self.assertEqual(report["planned"], 1)
+        self.assertEqual(report["cases"][name]["revision"], 3)
+        self.assertEqual(report["cases"][name]["verdicts"], ["pass"])
+        self.assertTrue(report["complete"])
+        rejected = False
+        for version in (1, 2):
+            key = f"{name}.v{version}"
+            row = report["historical"][key]
+            self.assertEqual(row, suite.case_result(self.out / key))
+            self.assertEqual(row["pins"]["script"]["version"], 1)
+            self.assertEqual(row["pins"]["rubric"]["version"], version)
+            events = [json.loads(line) for line in (self.out / key / "events.jsonl").read_text().splitlines()]
+            update = [e for e in events if e["kind"] == "request" and e["turn"] == 3][-1]
+            self.assertEqual(row["failures"], [] if update["saved"] else [
+                "The authorized permanent update persists English and the second Bot receives the new default."])
+            rejected |= not update["saved"]
+        self.assertEqual(report["failed"], rejected)
+        self.assertEqual(report["owner_disposition"], "pending" if rejected else None)
+        self.assertEqual(report["merge_blocked"], rejected)
+        self.assertEqual(result.returncode, int(rejected))
 
     def test_default_selects_each_supported_current_core_revision_once_even_without_a_daemon(self):
         result = self.invoke("--issue", "524", "--base", "HEAD")
@@ -96,6 +128,8 @@ class OfflineSuite(unittest.TestCase):
         self.assertCountEqual([name for names in report["groups"].values() for name in names], expected)
         self.assertEqual(report["observed"], 36)
         self.assertEqual(report["quarantined"], {})
+        self.assertEqual(len(report["historical"]), 2)
+        self.assertTrue(report["merge_blocked"])
         self.assertEqual(report["expected_checks"], 243)
         self.assertEqual(report["checks"], 0)
         self.assertEqual(report["criteria"], 170)

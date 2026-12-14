@@ -84,6 +84,15 @@ def read_run(directory):
     return manifest, report["trials"], report["assessments"], events
 
 
+def classify_unavailable(summary, unavailable):
+    """Keep known exclusions separate from lost rows without enlarging coverage."""
+    if unavailable.keys() - set(summary["missing"]):
+        raise ValueError("unavailable trial outside missing rows")
+    summary["unavailable"] = unavailable
+    for key in ("missing", "missing_assessments"):
+        summary[key] = [trial_id for trial_id in summary[key] if trial_id not in unavailable]
+
+
 def reconcile(manifest, trials, assessments):
     """Reconcile actual trial and assessment IDs against the pinned plan."""
     planned = [row["trial_id"] for row in manifest["planned"]]

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import accounting
 import budget
@@ -39,6 +40,17 @@ class StudyBudget(unittest.TestCase):
     def reserve(self, ledger, name, amount, role="main", **options):
         bounds = dict(input_tokens=4, output_tokens=2, seconds=1, turns=1, tool_calls=0)
         ledger.reserve(name, options.pop("trial_id", self.trial), role, spend_nanos=amount, **(bounds | options))
+
+    def test_grader_ticket_cannot_dispatch_after_source_drift_but_recovery_can_close_it(self):
+        ledger = self.start()
+        self.reserve(ledger, "grade", 1, "grader")
+        with patch.object(plan, "file_digest", return_value="0" * 64):
+            with self.assertRaises(budget.Refused):
+                with ledger.dispatch("grade"):
+                    self.fail("stale runner dispatched")
+            state = budget.Ledger.recover_saved(self.path, self.manifest)
+            self.assertNotIn("received_ns", state["attempts"][0])
+            self.assertEqual(state["stop"]["reason"], "recovery")
 
     def test_reconcile_one_study_snapshot_even_when_receipts_arrive_late(self):
         ledger = self.start()

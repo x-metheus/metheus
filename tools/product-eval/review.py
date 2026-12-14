@@ -47,7 +47,7 @@ def prepare(out, *, example=None, runs=()):
         if not compatible(candidates):
             raise ValueError("expected distinct trials with equivalent context")
         bot = packets[0].script["initial_bot"]
-        language = "zh" if packets[0].pins["id"] == "conversation.feeling" else "en"
+        language = cases_conversation.language(packets[0].pins["id"])
     else:
         raise ValueError("choose an example or one or two saved Conversation runs")
     if len(candidates) == 2 and secrets.randbelow(2):

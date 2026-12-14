@@ -97,13 +97,12 @@ def endpoint(context, metadata, requests, record):
     meter.workload = dict(model=next(iter(metadata)), advertised_model_metadata=metadata)
     api = memory_fixture()
 
-    def observe(wire, request, kind, attempt_id):
+    def observe(wire, request, kind, attempt_id, role):
         messages = request["messages"]
         transcript = [api.text(m.get("content")) for m in messages]
         system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
         sections = re.findall(r"<observational_memory(?:\s[^>]*)?>.*?</observational_memory>", system, re.S)
         index = api.active_user(messages)
-        role = {"main": "main", "observer": "observation", "reflector": "reflection"}[kind]
         settings, _ = context.ledger.route(meter.trial_id, role)
         record("process", "recipient", attempt_id=attempt_id, role=role, recipient=settings["recipient"],
                model=wire["model"], output_tokens=wire["max_output_tokens"], temperature=wire.get("temperature"))

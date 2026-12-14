@@ -105,8 +105,9 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(report["study"]["total_nanos"], None if not attempts or summary["unresolved_nanos"] else settled)
         self.assertEqual(report["requests"].keys(), attempts.keys())
         missing = {row["trial_id"] for row in summary["rows"] if row["status"] in ("unavailable", "undispatched")}
-        self.assertCountEqual(summary["missing"], missing)
-        self.assertCountEqual(summary["missing_assessments"], missing)
+        undispatched = missing - summary["unavailable"].keys()
+        self.assertCountEqual(summary["missing"], undispatched)
+        self.assertCountEqual(summary["missing_assessments"], undispatched)
         self.assertEqual(set(report["samples"]), set(planned))
         for key, sample in report["samples"].items():
             self.assertEqual(sample["trial"] is None, key in missing)
@@ -133,7 +134,16 @@ class Acceptance(unittest.TestCase):
         profile["arms"].append(other)
         profile.update(level="L3", mode="controlled", languages=["en", "zh"], repeats=3,
                        counterexample="A second Conversation", differences=["roles.main.output_tokens"])
-        run, summary, report = self.activate("core", plan.prepare(profile)["profile"])
+        preview = plan.prepare(profile)
+        self.assertEqual(preview["coverage"]["unavailable_trials"], 414)
+        run, summary, report = self.activate("core", preview["profile"])
+        self.assertEqual(len(summary["unavailable"]), 414)
+        self.assertEqual(summary["missing"], [])
+        output = self.root / "core-cli"
+        cli = subprocess.run([sys.executable, "-B", study_report.__file__, "--run", run, "--out", output],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(cli.returncode, 2, cli.stderr)
+        self.assertEqual(json.loads((output / "report.json").read_bytes())["full"], report["full"])
         self.assertFalse(summary["complete"])
         self.assertEqual((summary["planned"], summary["observed"]), (432, 18))
         self.assertEqual(len(report["manifest"]["cases"]), 36)
@@ -144,7 +154,8 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(result["verdict"], "pass")
             else:
                 self.assertEqual(result["status"], "unavailable")
-                self.assertTrue(result["reasons"])
+                self.assertEqual(result["reasons"], row["unavailable"])
+                self.assertEqual(report["full"][row["arm"]]["excluded"][row["trial_id"]], ", ".join(result["reasons"]))
         link, = report["comparisons"]
         self.assertEqual((link["both_pass"], len(link["omitted"])), (9, 207))
         self.assertEqual(len(summary["received"]), 18)
@@ -178,7 +189,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(user + report["full"]["A"]["cost"]["total_nanos"], summary["settled_nanos"])
         profile = contrasts.example_profile(study.example_profile(), "tool_visibility")
         _, summary, _ = self.activate("tools", profile)
-        self.assertEqual(len(summary["missing"]), 6)
+        self.assertEqual(len(summary["unavailable"]), 6)
         self.assertTrue(all(r["status"] == "unavailable" and r["reasons"] for r in summary["rows"]))
         self.assertFalse(summary["received"])
 

@@ -194,6 +194,21 @@ def run(study, daemon, out):
     return summary
 
 
+@contextlib.contextmanager
+def isolated_environment():
+    """Inspect discovers user settings and ancestor .env files on import."""
+    previous = dict(os.environ)
+    try:
+        with tempfile.TemporaryDirectory() as home, contextlib.chdir(home):
+            os.environ.clear()
+            os.environ.update(HOME=home, PATH=os.defpath)
+            Path(home, ".env").touch()
+            yield
+    finally:
+        os.environ.clear()
+        os.environ.update(previous)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -208,13 +223,8 @@ def main():
         study = plan.load_plan(args.plan, expected_sha256=args.sha256)
         daemon = args.daemon.resolve(strict=True)
         out = args.out.resolve()
-        # The optional framework discovers user settings and ancestor .env files on import.
-        with tempfile.TemporaryDirectory() as home:
-            os.environ.clear()
-            os.environ.update(HOME=home, PATH=os.defpath)
-            Path(home, ".env").touch()
-            with contextlib.chdir(home):
-                summary = run(study, daemon, out)
+        with isolated_environment():
+            summary = run(study, daemon, out)
     else:
         summary = replay(args.out)
     print(json.dumps(summary))

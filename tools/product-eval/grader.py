@@ -32,7 +32,7 @@ def _check_synthetic(session):
             if pins["id"] not in cases_conversation.CASES:
                 raise budget.Refused("unsupported Conversation")
             packet = catalog.load_case(pins["id"], pins["revision"])
-            language = "zh" if pins["id"] == "conversation.feeling" else "en"
+            language = cases_conversation.language(pins["id"])
             bot = packet.script["initial_bot"]
             user, reply = candidate["events"]
             valid &= (pins == packet.pins and type(user["seq"]) is type(reply["seq"]) is int

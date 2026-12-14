@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from evidence import capture, check_output, digest, read_run, reconcile, save
+from recovery import offline_home
 
 HERE = Path(__file__).resolve().parent
 MEMORY = HERE.parent / "memory-eval"
@@ -126,7 +127,7 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
     else:
         run_id, plan = study["run_id"], row
     inputs = {path.name: file_digest(path) for path in (evaluate.FIXTURES, MEMORY / "evaluate.py",
-                                                         HERE / "evidence.py", HERE / "workload.py")}
+                                                         HERE / "evidence.py", HERE / "workload.py", HERE / "recovery.py")}
     inputs["daemon"] = file_digest(cfg.daemon)
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "inputs": inputs, "settings": workload,
                 "wire_limit": wire_limit, "origin": datetime.now(timezone.utc).isoformat()}
@@ -141,7 +142,8 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
             append(observation(kind, data))
 
         try:
-            result = evaluate.run_workload(cfg, workload, fixtures["scenario"], 1, observe=observe)
+            result = evaluate.run_workload(cfg, workload, fixtures["scenario"], 1, observe=observe,
+                                           home_factory=offline_home)
         except Exception as exc:
             # Exception text may include a path, a credential or the raw request.
             error = type(exc).__name__

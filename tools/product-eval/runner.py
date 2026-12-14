@@ -87,11 +87,14 @@ def summarize(manifest, trials, assessments):
                   if any(row.get(key) != value for key, value in planned.get(row["trial_id"], {}).items())]
     if mismatches:
         summary.update(complete=False, plan_mismatch=mismatches)
+    if "purpose" in manifest:
+        summary["purpose"] = manifest["purpose"]
     if manifest.get("timed"):
         import timing
         excluded = set(summary["duplicates"] + summary["wrong_run"] + mismatches)
         matched = [t for t in trials if t["trial_id"] in planned and t["trial_id"] not in excluded]
-        summary["timing"] = timing.summarize(matched, assessments, planned=len(planned))
+        summary["timing"] = timing.summarize(matched, assessments, planned=len(planned),
+                                             scheduled_runs=manifest.get("scheduled_runs"))
     return {"version": 1, "case_id": manifest["pins"]["id"], "revision": manifest["pins"]["revision"],
             **summary, "unmeasured": manifest["unmeasured"],
             "statuses": [trial["status"] for trial in trials],
@@ -100,9 +103,9 @@ def summarize(manifest, trials, assessments):
 
 def input_digests(module, daemon_digest):
     """Bind dispatch and verification to exactly the same executable and source files."""
-    files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "workload.py", "evidence.py")]
+    files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "recovery.py", "workload.py", "evidence.py")]
     files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
-    if getattr(module, "TIMED", False):
+    if getattr(module, "TIMED", False) or hasattr(module, "SCHEDULED_RUNS"):
         files.append(HERE / "timing.py")
     if hasattr(module, "CAPABILITIES"):
         files.append(HERE / "confined.py")
@@ -123,17 +126,24 @@ def run(case_id, revision, daemon, out, *, study_row=None):
         run_id, plan = study_row.run_id, study_row.planned
         if plan["case_id"] != case_id or study_row.pins != packet.pins:
             raise ValueError("study row and case pins must agree")
-    timed = getattr(module, "TIMED", False)
+    scheduled_runs = getattr(module, "SCHEDULED_RUNS", {}).get(case_id)
+    timed = getattr(module, "TIMED", False) or scheduled_runs
     inputs = input_digests(module, file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None)
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "pins": packet.pins, "inputs": inputs,
                 "origin": datetime.now(timezone.utc).isoformat(), "unmeasured": module.UNMEASURED}
+    if purpose := getattr(module, "ILLUSTRATIVE", {}).get((case_id, packet.pins["revision"])):
+        manifest["purpose"] = purpose
     if study_row is not None:
         if inputs["daemon"] != study_row.daemon_sha256:
             raise ValueError("study Daemon changed after approval")
+        if any(study_row.inputs.get(name) != sha for name, sha in inputs.items() if name != "daemon"):
+            raise ValueError("study executor changed after approval")
         manifest["study_sha256"] = study_row.study_sha256
         inputs.update(study_row.inputs)
     if timed:
         manifest["timed"] = True
+        if scheduled_runs:
+            manifest["scheduled_runs"] = scheduled_runs
     trial = {**plan, "run_id": run_id, "manifest_sha256": digest(manifest), "task_state": "unresolved",
              "status": "completed", "error": None, "stop": None, "counts": {}, "cleanup": "unknown"}
     with capture(out, manifest) as (events, append):
@@ -170,7 +180,7 @@ def run(case_id, revision, daemon, out, *, study_row=None):
     trial["events_sha256"] = digest(events)
     if timed:
         import timing
-        trial["timing"] = timing.measure(events)
+        trial["timing"] = timing.measure(events, scheduled_runs=scheduled_runs)
     score = adjudicate(packet, trial, module.checks(packet, trial, events))
     summary = summarize(manifest, [trial], [score])
     save(out / "report.json", {"version": 1, "manifest_sha256": digest(manifest), "trials": [trial],
@@ -189,7 +199,7 @@ def replay(out):
     summary = summarize(manifest, trials, saved)
     if "timing" in summary:
         import timing
-        if any(t.get("timing") != timing.measure(events) for t in trials):
+        if any(t.get("timing") != timing.measure(events, scheduled_runs=manifest.get("scheduled_runs")) for t in trials):
             raise ValueError("timing does not match the saved observations")
     if [e["seq"] for e in events] != list(range(1, len(events) + 1)):
         raise ValueError("invalid observation sequence")

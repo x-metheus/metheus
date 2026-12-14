@@ -84,12 +84,49 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertIn("apps/metheus/src/lib/generated", plan["generated-diff"])
         self.assertIn("apps/metheus/tests/helpers/conversation-snapshot-wire.ts", plan["generated-diff"])
 
+    def build_fixture(self):
+        binary = self.directory / "metheus-agent-daemon"
+        binary.write_bytes(b"synthetic build")
+        binary.chmod(0o700)
+        artifact = dict(reason="compiler-artifact", target=dict(name="metheus-agent-daemon", kind=["bin"]),
+                        executable=str(binary))
+        return binary, ("build-eval-daemon", command(json.dumps(artifact)))
+
+    def test_pr_ignores_an_inherited_daemon_and_rechecks_cargo_artifact_on_retry(self):
+        binary, build = self.build_fixture()
+        probe = [sys.executable, "-c", "import os,sys; print(sys.argv[sys.argv.index('--daemon')+1]); "
+                 "assert 'METHEUS_EVAL_DAEMON' not in os.environ"]
+        with patch.dict(os.environ, METHEUS_EVAL_DAEMON="stale"):
+            _, report, _ = self.run_checks(build, ("eval-offline", probe))
+        checks = report["checks"]
+        self.assertEqual((self.directory / checks["eval-offline"]["log"]).read_text().strip(), str(binary))
+        self.assertEqual(checks["build-eval-daemon"]["artifact"]["path"], str(binary))
+        report.update(plan="pr", dirty=False, end_dirty=False)
+        artifact = checks["build-eval-daemon"]["artifact"]
+        checks["eval-offline"].update(status="passed", report="synthetic", reason=None, artifact=artifact, revision="abc123")
+        path = self.directory / "summary.json"
+        path.write_text(json.dumps(report))
+        with patch.object(verify, "offline_result", return_value=dict(revision="abc123", artifact=artifact)):
+            reused = verify.resume_checks(path, "abc123", False)
+            self.assertEqual(set(reused), set(checks))
+            self.assertEqual(reused["eval-offline"]["artifact"]["path"], str(binary))
+            checks["eval-offline"]["artifact"] = dict(artifact, sha256="stale")
+            path.write_text(json.dumps(report))
+            self.assertFalse(verify.resume_checks(path, "abc123", False))
+            checks["eval-offline"]["artifact"] = artifact
+            path.write_text(json.dumps(report))
+        binary.write_bytes(b"stale build")
+        with patch.object(verify, "offline_result") as proof:
+            self.assertFalse(verify.resume_checks(path, "abc123", False))
+            proof.assert_not_called()
+
     def test_pr_builds_before_offline_replay_and_rejects_success_without_evidence(self):
         plan = dict(verify.checks("pr"))
         self.assertLess(list(plan).index("build-eval-daemon"), list(plan).index("eval-offline"))
         self.assertIn("eval-check", plan)
         self.assertFalse(any("eval-study" in args for args in plan.values()))
-        code, report, _ = self.run_checks(("eval-offline", command('{"complete": true, "planned": 0}')))
+        _, build = self.build_fixture()
+        code, report, _ = self.run_checks(build, ("eval-offline", command('{"complete": true, "planned": 0}')))
         self.assertEqual(code, 1)
         check = report["checks"]["eval-offline"]
         self.assertEqual(check["exit_code"], 0)
@@ -137,22 +174,32 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertFalse(verify.resume_checks(report, "abc", False))
 
     def test_clean_loopback_proof_can_be_reused_only_while_all_evidence_survives(self):
-        if not os.environ.get("METHEUS_EVAL_DAEMON"):
-            self.skipTest("set METHEUS_EVAL_DAEMON to exercise the integrated offline stage")
+        if not (verify.ROOT / "target/debug/metheus-agent-daemon").is_file():
+            self.skipTest("requires a local Cargo Daemon build")
         revision, dirty = verify.checkout()
         if dirty:
             self.skipTest("PR evidence requires a clean checkout")
-        command = dict(verify.checks("pr"))["eval-offline"]
-        with patch.object(verify, "checks", return_value=[("eval-offline", command)]), redirect_stdout(io.StringIO()), \
-                patch.object(tempfile, "gettempdir", return_value=str(self.directory)):
-            self.assertEqual(verify.verify(self.directory, revision, False, "pr"), 0)
+        stages = [(name, args) for name, args in verify.checks("pr") if name in ("build-eval-daemon", "eval-offline")]
+        stages[0][1].append("--offline")
+        with patch.object(verify, "checks", return_value=stages), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                patch.object(tempfile, "gettempdir", return_value=str(self.directory)), \
+                patch.dict(os.environ, METHEUS_EVAL_DAEMON="stale"):
+            code = verify.verify(self.directory, revision, False, "pr")
         report = self.directory / "summary.json"
-        result = verify.resume_checks(report, revision, False)["eval-offline"]
-        self.assertTrue(result["reused"])
+        checks = json.loads(report.read_bytes())["checks"]
+        result = checks["eval-offline"]
+        self.assertEqual(result["artifact"], checks["build-eval-daemon"]["artifact"])
+        self.assertEqual(code, int(result["merge_blocked"]))
+        if code:
+            self.assertEqual(result["owner_disposition"], "pending")
+            self.assertTrue(all(row["failed"] for row in result["historical"].values()))
+            self.assertFalse(verify.resume_checks(report, revision, False))
+        else:
+            self.assertTrue(verify.resume_checks(report, revision, False)["eval-offline"]["reused"])
         self.assertEqual(result["checks"], 243)
         self.assertEqual((result["planned"], result["observed"]), (36, 36))
         path = Path(result["report"])
-        log = Path(result["log"])
+        log = self.directory / result["log"]
         proof = json.loads(path.read_bytes())
         self.assertEqual(proof["covered"], 36)
         self.assertEqual({key: row["failed_checks"] for key, row in proof["delegation"].items()},
@@ -165,14 +212,14 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
                                  ("covered", 35), ("expected_checks", 242), ("end_dirty", True)]:
             with self.subTest(key=key):
                 path.write_text(json.dumps({**proof, key: replacement}))
-                self.assertEqual(verify.offline_result(path, log).get("status"), "failed")
+                self.assertEqual(verify.offline_result(path, log, result["artifact"]).get("status"), "failed")
         path.write_bytes(original)
         saved_log = log.read_bytes()
         log.write_text("truncated")
         self.assertFalse(verify.resume_checks(report, revision, False))
         log.write_bytes(saved_log)
         with patch.dict(os.environ, METHEUS_EVAL_DAEMON=str(log)):
-            self.assertFalse(verify.resume_checks(report, revision, False))
+            self.assertEqual(bool(verify.resume_checks(report, revision, False)), not code)
         with patch.dict(os.environ, METHEUS_EVAL_ISSUE="1234567"):
             self.assertFalse(verify.resume_checks(report, revision, False))
         evidence = Path(result["report"]).parent / "conversation.feeling/events.jsonl"

@@ -53,7 +53,7 @@ python3 -B tools/product-eval/case.py run --case conversation.casual-chat --revi
 python3 -B tools/product-eval/case.py rescore --run "$HOME/chat-run" --rubric 2
 ```
 
-The first command intentionally exits 2. Revision 1 requires client display evidence that the Daemon cannot provide. Rubric 2 limits the claim to the observed Daemon behavior. The second command writes `rescore-v2.json` once with the original evidence digest, new assessment, rule changes and verdict change. It requires the same case, fixture and script pins. The original report stays intact.
+This is a rescore demonstration only. The extra Required client display rule in revision 1 is illustrative and has no approval as a Core obligation. The original and rescored summaries label this purpose. Neither enters Core totals. The first command intentionally exits 2 because Daemon evidence cannot establish display. Core uses a fresh revision 2 execution and limits the claim to the observed Daemon behavior. The second command writes `rescore-v2.json` once with the original evidence digest, new assessment, rule changes and verdict change. It requires the same case, fixture and script pins. The original report stays intact.
 
 ## UserMemory and language
 
@@ -62,7 +62,7 @@ python3 -B tools/product-eval/case.py run --case memory.reply-language.temporary
 python3 -B tools/product-eval/case.py report --run "$HOME/override-run"
 ```
 
-Revision 3 asks for an English invitation and follows up with “What do you think of it?” The Chinese default must remain stored until the explicit change. The final turn checks another Bot’s assembled request. Revisions 1 and 2 retain the original permanent-change wording. On the baseline Daemon that wording produces a rejected write, a Chinese default on the reader and exit 1. Revision 3 changes the script to “Please change my default reply language to English.” The rubric stays at version 2. The changed script requires a fresh run.
+Revision 3 asks for an English invitation and follows up with “What do you think of it?” The Chinese default must remain stored until the explicit change. The final turn checks another Bot’s assembled request. Revisions 1 and 2 retain the original permanent-change wording. On the baseline Daemon that wording produces a rejected write, a Chinese default on the reader and exit 1. Revision 3 changes the script to “Please change my default reply language to English.” The rubric stays at version 2. The changed script requires a fresh run. The integrated suite retains both original revisions outside the Core denominator. Their persistence failures block merge pending product owner disposition under [#491](https://github.com/x-metheus/metheus/issues/491). No exclusion or weakening is approved.
 
 `memory.updated-fact` checks correction across Bots. `memory.irrelevant` checks that a stored tea preference stays out of an unrelated Chinese request. `language.cross-recall` checks that an English-authored name reaches a Chinese question through shared UserMemory. `language.switch` follows a Chinese Conversation through an English draft and back to a Chinese explanation. `language.mixed` checks Chinese and English text together.
 
