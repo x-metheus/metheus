@@ -29,7 +29,7 @@ test("idle has irregular blinks, double blinks and gaze holds that can be isolat
       }
       return { face: inspect(true, true, false), body: inspect(false, false, true), still: inspect(false, false, false) };
     });
-    const intervals = result.face.closures.slice(1).map((at, i) => at - result.face.closures[i]);
+    const intervals = result.face.closures.slice(1).map((at, i) => at - result.face.closures[i]!);
     expect(intervals.some(ms => ms >= 200 && ms <= 400)).toBe(true);
     expect(new Set(intervals.filter(ms => ms > 1000)).size).toBeGreaterThan(4);
     expect(Math.max(...intervals)).toBeLessThan(6000);
@@ -46,7 +46,7 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
       const clock = new window.AvatarClock([{ at: 0, frame: { pose: "idle" } }], 3000);
       const interaction = { trackPointer: true, hover: true, press: true };
       const show = (enabled: boolean) => window.show(96, undefined, undefined, undefined,
-        { clock, behaviorSeed: "pointer", interaction: enabled ? interaction : undefined });
+        { clock, behaviorSeed: "pointer", ...(enabled && { interaction }) });
       show(false);
       const tick = () => new Promise(requestAnimationFrame);
       await tick(); await tick();
@@ -122,7 +122,7 @@ test("the same character moves differently for each personality and reproduces a
     }, [...avatarPersonalities]);
     expect(new Set(result.previews.map(item => item.artwork)).size).toBe(1);
     expect(new Set(result.previews.map(item => JSON.stringify(item.positions))).size).toBe(6);
-    expect(result.previews[0].positions).not.toEqual(result.independent.positions);
+    expect(result.previews[0]!.positions).not.toEqual(result.independent.positions);
     expect(result.previews[0]).toEqual(result.repeated);
   });
 }, 15000);

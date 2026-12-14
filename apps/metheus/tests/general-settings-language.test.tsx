@@ -24,6 +24,7 @@ import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
 import { daemonQueries } from "../src/lib/daemonQueries.ts";
+import { avatarColors } from "./helpers/bot-avatar.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { waitForText } from "./helpers/waitForText.ts";
@@ -358,7 +359,9 @@ test("Conversation translates attachment, Activity Status, and card controls whi
 
     await chooseLanguage(browser, "日本語");
     expect(document.querySelector('button[aria-label="draft.txt を表示"]') !== null).toBe(true);
-    expect(document.querySelector('[data-slot="marker"][role="status"]')?.textContent).toContain("処理中…");
+    const status = document.querySelector('[data-slot="marker"][role="status"]')!;
+    expect(status.textContent).toBe("処理中…");
+    avatarColors(status.querySelector('[data-slot="marker-icon"]')!, 16);
     expect(document.querySelector('form[aria-label="Bot の質問"]')?.textContent).toContain("Any notes?（任意）");
     expect(document.body.textContent).toContain("Looks good to me.");
     expect(document.querySelector('[aria-label="Schedule proofing"] button')?.textContent).toBe("Confirm proofing");
@@ -822,8 +825,8 @@ test("the Credential Vault formats the last-used date in the Display Language", 
   }, <CredentialVault scope={scope} />);
 });
 
-test("the workspace reflects the shared Scheduled Tasks panel state", async () => {
-  const { setTasksOpen } = await import("../src/lib/appUiStore.ts");
+test("the workspace keeps the same Bot Avatar in the sidebar, header and Scheduled Tasks drawer across themes", async () => {
+  const { setAppearanceMode, setTasksOpen } = await import("../src/lib/appUiStore.ts");
   const bot = { id: "planner", name: "Planner", duties: null };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
@@ -837,11 +840,27 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
     await start(["en"]);
     const toggle = await waitForSettingsElement(browser, 'button[aria-label="Bot Screen and Scheduled Tasks"]');
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => setAppearanceMode("light"));
+    const header = toggle.closest("header")!;
+    const colors = avatarColors(header, 32);
+    const selected = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
+    expect(avatarColors(selected, 24)).toEqual(colors);
     await act(async () => setTasksOpen(true));
-    await waitForSettingsElement(browser, "#scheduled-tasks");
+    const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
+    expect(avatarColors(drawer, 48)).toEqual(colors);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => setAppearanceMode("dark"));
+    expect(browser.document.documentElement.style.colorScheme).toBe("dark");
+    expect(avatarColors(header, 32)).toEqual(colors);
+    expect(avatarColors(drawer, 48)).toEqual(colors);
+    const sidebar = browser.document.querySelector<BrowserButton>('button[aria-label="Toggle Sidebar"]')!;
+    await act(async () => sidebar.click());
+    expect(avatarColors(selected, 16)).toEqual(colors);
     await act(async () => (toggle as BrowserElement).click());
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+    await start(["en"]);
+    const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
+    expect(avatarColors(restored, 24)).toEqual(colors);
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 

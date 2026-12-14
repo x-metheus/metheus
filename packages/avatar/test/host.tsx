@@ -10,7 +10,7 @@ Object.assign(window, {
     options?: Partial<AvatarProps>) {
     root ??= createRoot(document.body);
     flushSync(() => root!.render(<Avatar definition={pixelbot} identity={resolveIdentity(pixelbot, choices)}
-      size={size} detail={detail} frame={frame} label="Preview" {...options} />));
+      size={size} detail={detail ?? "auto"} {...(frame && { frame })} label="Preview" {...options} />));
   },
   hide() {
     root?.unmount();
