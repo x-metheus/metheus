@@ -42,6 +42,27 @@ test("Sprouts keeps the same legible face across palettes, sizes and reduced-mot
   });
 });
 
+test("the leaves respond to each sustained speaking beat and freeze with the body", async () => {
+  const definition = catalog.get("sprouts")!;
+  await withOfflineHost(async page => {
+    const result = await page.evaluate(options => {
+      const clock = new window.AvatarClock([{ at: 0, frame: { pose: "replying" } }], 3000);
+      return (["full", "face-only"] as const).map(mode => {
+        window.show(100, undefined, undefined, undefined, { ...options, clock, mode, behaviorSeed: "preview" });
+        const matrix = (id: string) => document.querySelector<SVGGElement>(`[data-part="${id}"]`)!.getCTM()!;
+        const angles = [];
+        for (let t = 500; t < 2500; t += 40) {
+          clock.seek(t);
+          angles.push(matrix("stem").inverse().multiply(matrix("leaves")).b);
+        }
+        return Math.max(...angles) - Math.min(...angles);
+      });
+    }, { definition, identity: resolveIdentity(definition) });
+    expect(result[0]!).toBeGreaterThan(0.01);
+    expect(result[1]!).toBeLessThan(0.001);
+  });
+});
+
 test("the tallest Sprouts flowers clear the canvas through the shared completion and landing", async () => {
   const definition = catalog.get("sprouts")!;
   const identity = resolveIdentity(definition, { variants: { pot: "footed", flowers: "daisies" } });

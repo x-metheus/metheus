@@ -81,7 +81,7 @@ export function Guides({ clock, value, mode }: { clock: AvatarClock; value: Insp
       unsubscribe?.();
       for (const [, node] of hidden) node.removeAttribute("visibility");
     };
-  }, [clock, value, parts, mode, identity, controls.size]);
+  }, [clock, value, parts, mode, identity, controls.size, controls.behavior, controls.behaviorSeed]);
 
   const unit = canvas / controls.size;
   const clipped = marks.some(mark => mark.box.some(p => p.x < 0 || p.y < 0 || p.x > canvas || p.y > canvas));

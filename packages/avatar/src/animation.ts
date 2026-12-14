@@ -15,6 +15,7 @@ const leap = [
   [680, 4, 0, -0.18, -0.2], [815, -2, 0, 0.07, 0], [970, 0, 0, 0, 0],
 ] as const;
 type Gesture = typeof done | typeof leap;
+type Movement = (pose: Pose, at: number) => Pose;
 
 function smooth(t: number) {
   return t * t * (3 - 2 * t);
@@ -51,7 +52,7 @@ export class Animation {
   private readonly secondary: ReturnType<typeof secondaryMotion>;
 
   constructor(private readonly definition: AvatarDefinition, private personality: Personality,
-    private frame: AvatarFrame, at = 0) {
+    private frame: AvatarFrame, private readonly move: Movement, at = 0) {
     this.steps = definition.motion?.turnAtSize ? leap : done;
     const initial = target(definition, frame);
     this.trajectory = () => ({ ...initial });
@@ -135,12 +136,12 @@ export class Animation {
   private body(at: number) {
     const pose = this.trajectory(at);
     gesture(pose, at - this.action, this.steps);
-    return pose;
+    return this.move(pose, at);
   }
 }
 
 /** Rebuild only on rewinds or edits. Forward seeks advance the same springs as playback. */
-export function replay(definition: AvatarDefinition, personality: Personality, clock: AvatarClock) {
+export function replay(definition: AvatarDefinition, personality: Personality, clock: AvatarClock, move: Movement) {
   let events: readonly AvatarEvent[] | undefined;
   let animation: Animation;
   let emotion = clock.emotion;
@@ -149,7 +150,7 @@ export function replay(definition: AvatarDefinition, personality: Personality, c
     if (clock.events !== events || clock.time < last || emotion !== clock.emotion) {
       events = clock.events;
       emotion = clock.emotion;
-      animation = new Animation(definition, personality, clock.present(events[0]!.frame));
+      animation = new Animation(definition, personality, clock.present(events[0]!.frame), move);
       index = 1;
     }
     last = clock.time;
