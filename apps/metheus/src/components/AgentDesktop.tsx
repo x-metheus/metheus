@@ -462,7 +462,8 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
 }) {
   const { locale } = useDisplayLanguage();
   const { isMobile, setOpenMobile, state } = useSidebar();
-  const avatarSize = isMobile || state === "expanded" ? 24 : 16;
+  // 52px fills ~80% of a 64px row, the avatar-led proportion of chat-list sidebars; the icon rail keeps 16px.
+  const avatarSize = isMobile || state === "expanded" ? 52 : 16;
   const newBot = translate(locale, "conversation.nav.newBot");
   const title = translate(locale, "conversation.nav.title");
   function navigate(action: () => void) {
@@ -493,10 +494,12 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
               const request = credentialRequests.get(bot.id);
               const label = request ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
               return <SidebarMenuItem key={bot.id}>
-                <SidebarMenuButton className="py-1" render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
+                <SidebarMenuButton className="h-16 gap-3 pl-2.5 text-[15px]" render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
                   aria-label={label} title={request ? label : undefined} tooltip={label}
                   onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
-                  {request ? <CircleAlertIcon /> : <BotAvatar botId={bot.id} avatar={bot.avatar} size={avatarSize}
+                  {request
+                    ? <span className="flex shrink-0 items-center justify-center" style={{ width: avatarSize, height: avatarSize }}><CircleAlertIcon /></span>
+                    : <BotAvatar botId={bot.id} avatar={bot.avatar} size={avatarSize}
                     frame={bot.id === selected ? avatarFrame : undefined} />}<span>{bot.name}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>;
