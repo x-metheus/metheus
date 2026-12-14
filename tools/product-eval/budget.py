@@ -85,12 +85,20 @@ class Ledger:
             self._started_ns, = db.execute("SELECT started_ns FROM study").fetchone()
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, metered_admission=False):
         with closing(sqlite3.connect(self._uri, uri=True, timeout=0.3)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT manifest_sha256 FROM study").fetchone() != (self._sha,):
                 raise Refused("study plan mismatch")
-            yield db
+            try:
+                yield db
+            except Exhausted:
+                if metered_admission:
+                    # The rejected reservation made no insertion. Commit the stop
+                    # before a competing endpoint can admit a smaller request.
+                    self._cancel(db, "exhausted")
+                    db.commit()
+                raise
 
     def _snapshot(self, db):
         attempts = [json.loads(row[0]) for row in db.execute("SELECT record FROM attempts ORDER BY rowid")]
@@ -117,11 +125,14 @@ class Ledger:
         if reason not in {"operator", "timeout", "exhausted", "recovery", "daemon_exit", "evidence", "cleanup", "disconnect"}:
             raise ValueError("unknown study stop reason")
         with self._transaction() as db:
-            if not self._stop(db):
-                attempts = self._snapshot(db)["attempts"]
-                stop = {"reason": reason, "at_ns": self._clock_ns(),
-                        "pending": [a["attempt_id"] for a in attempts if a["status"] in _HELD]}
-                db.execute("INSERT INTO stop VALUES (?)", (json.dumps(stop),))
+            self._cancel(db, reason)
+
+    def _cancel(self, db, reason):
+        if not self._stop(db):
+            attempts = self._snapshot(db)["attempts"]
+            stop = {"reason": reason, "at_ns": self._clock_ns(),
+                    "pending": [a["attempt_id"] for a in attempts if a["status"] in _HELD]}
+            db.execute("INSERT INTO stop VALUES (?)", (json.dumps(stop),))
 
     def active(self, trial_id):
         """Watch the wall-clock caps even if the Daemon is idle between requests."""
@@ -229,7 +240,7 @@ class Ledger:
             raise Refused("unavailable trial, unplanned role or unknown price")
         if output_tokens > self._arms[arm][role]["output_tokens"]:
             raise Refused("role output_tokens limit")
-        with self._transaction() as db:
+        with self._transaction(metered_admission=request_sha256 is not None) as db:
             state = self._snapshot(db)
             self._check_active(db)
             if any(a.get("exceeded_bounds") for a in state["attempts"]):
@@ -310,6 +321,8 @@ class Ledger:
         if not isinstance(unsent_proof, str) or not unsent_proof.strip():
             raise ValueError("missing evidence reference")
         with self._attempt(attempt_id) as record:
+            if "received_ns" in record:
+                raise ValueError("controlled peer already received this attempt")
             if record["status"] not in _HELD and record.get("unsent_proof") != unsent_proof:
                 raise ValueError("conflicting disposition")
             record.update(status="released", unsent_proof=unsent_proof)

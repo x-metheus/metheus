@@ -205,6 +205,8 @@ with meter.serve(crash, print) as provider:
         self.assertEqual(hold["evidence"], "missing")
         self.assertTrue(hold["received_ns"])
         self.assertEqual(state["unresolved_nanos"], hold["spend_nanos"])
+        with self.assertRaises(ValueError):
+            reopened.release(hold["attempt_id"], unsent_proof="contradicts peer receipt")
         resource, = state["sessions"]
         self.assertEqual(resource["cleanup"], "reclaimed")
         self.assertEqual(resource["effects"], "unknown")

@@ -10,7 +10,7 @@ import threading
 import time
 from uuid import uuid4
 
-from budget import Exhausted, Refused
+from budget import Refused
 from evidence import digest
 from offline import serving
 import recovery
@@ -176,14 +176,10 @@ class Meter:
             self._route(role)
             inputs, outputs = _tokens(data), request["max_completion_tokens"]
             attempt = uuid4().hex
-            try:
-                hold = self.ledger.reserve(attempt, self.trial_id, role, spend_nanos=_charge(inputs, outputs),
-                                           input_tokens=inputs, output_tokens=outputs, seconds=self.seconds,
-                                           turns=int(role == "main"), tool_calls=int(role == "tool") + bool(request["tools"]),
-                                           request_sha256=digest(json.loads(data)))
-            except Exhausted:
-                self.ledger.cancel("exhausted")
-                raise
+            hold = self.ledger.reserve(attempt, self.trial_id, role, spend_nanos=_charge(inputs, outputs),
+                                       input_tokens=inputs, output_tokens=outputs, seconds=self.seconds,
+                                       turns=int(role == "main"), tool_calls=int(role == "tool") + bool(request["tools"]),
+                                       request_sha256=digest(json.loads(data)))
             phase = "continuation" if request["messages"][-1]["role"] == "tool" else "request"
             self._dispatch(handler, server.server_port, data, hold, record, phase)
 
@@ -220,17 +216,11 @@ class Meter:
                      dispatch_ns=None, first_frame_ns=None, returned_model=None)
         deadline = hold["deadline_ns"]
         done = threading.Event()
-        timer = None
+        timer = watcher = None
         canceled = threading.Event()
 
         def interrupt(sock):
-            while True:
-                left = (deadline - time.monotonic_ns()) / 1_000_000_000
-                if left <= 0:
-                    _abort(sock)
-                    return
-                if done.wait(min(left, 0.025)):
-                    return
+            while not done.wait(0.025):
                 if not self.ledger.active(self.trial_id):
                     canceled.set()
                     _abort(sock)
@@ -243,8 +233,10 @@ class Meter:
             client.connect()
             # A socket timeout alone restarts on every read. Interrupt even a
             # busy stream at the absolute deadline committed by reserve().
-            timer = threading.Thread(target=interrupt, args=(client.sock,), daemon=True)
+            timer = threading.Timer(_remaining(deadline), _abort, (client.sock,))
             timer.start()
+            watcher = threading.Thread(target=interrupt, args=(client.sock,), daemon=True)
+            watcher.start()
             with self._lock:
                 self._tickets[ticket] = hold, done
             with self.ledger.dispatch():
@@ -291,7 +283,10 @@ class Meter:
         finally:
             done.set()
             if timer:
+                timer.cancel()
                 timer.join(timeout=0.25)
+            if watcher:
+                watcher.join(timeout=0.5)
             client.close()
             with self._lock:
                 self._tickets.pop(ticket, None)

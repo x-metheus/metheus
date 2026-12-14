@@ -97,6 +97,23 @@ Only the synthetic OpenAI Responses route in `fixtures/study.json` is supported.
 
 The peer counts one synthetic token per four request or serialized reply bytes, rounding each up. It charges 1,000 and 4,000 USD nanos per input and output token respectively. Reserve the whole request and maximum output before dispatch. The peer rejects longer replies. Each main request consumes a turn. A tool-bearing request reserves one possible local discovery call, and only a single `tool_search` for memory is scripted. A separate simulated tool route also consumes a tool call. Repeated identical JSON requests in the same role and trial count as retries, and outstanding requests cannot be replayed. The `attempt` process event links the ledger ID, trial, role, phase, retry, monotonic times and `usage.py` receipt. Set `fault` to `missing_usage`, `drop` or `stall` for unresolved-charge fixtures. The synthetic tariff and measurements establish no live Provider claims.
 
+### Stop and inspect a controlled study
+
+[Issue #513](https://github.com/x-metheus/metheus/issues/513) implements the [cleanup contract](../../docs/specs/product-behavior-evaluations.md#authorization-and-cleanup) for the synthetic peer. The study dispatcher must authorize a new plan before creating its private ledger. `Meter.serve` registers each session there. Pass the same ledger path and frozen manifest to every role and to the operator.
+
+```python
+operator = budget.Ledger(path, manifest)
+operator.cancel()                 # Also handled on KeyboardInterrupt inside a session.
+state = operator.snapshot()       # Read progress without starting anything.
+state = operator.recover()        # Also use after an interrupted process.
+```
+
+`cancel()` closes the whole study. `stop` records the first reason, monotonic timestamp and outstanding IDs. `recover()` permanently closes dispatch too. It conservatively moves pending attempts to unresolved, keeps settled bills and reports missing event writes. Inspect `attempts` for peer acceptance (`received_ns`), evidence and disposition. An absent timestamp cannot establish that a request was unsent. Reconcile a late bill with `settle` or cite verified non-dispatch with `release`. Neither operation renews authorization. Preserve `events.jsonl` alongside the ledger. `evidence.read_run` returns the flushed prefix of an interrupted trial without awarding a verdict. The dispatcher must surface stopped or incomplete rows and keep all remaining planned rows undispatched. Never retry or restart an interrupted trial automatically.
+
+Each entry in `sessions` names a directory relative to the private ledger. Recovery checks its identity and exclusive lease before removal. Repeat recovery after `busy` workers finish. Preserve `unknown` entries for manual reconciliation. Closing a listener alone cannot verify cleanup. The controlled Linux Daemon inherits the lease and a parent-death signal. The scripted peer, its single-use credentials, and all test account data, schedules and writes are local to the disposable process and Home. An interrupted session can still have unknown effects even after reclamation. No independent schedulers, containers, real accounts or external effects are supported. The ordinary offline fixture keeps its own restart behavior.
+
+Debug retention is off by default. Explicit `Meter(..., debug_until=<future Unix second>)` retains only peer IDs, fault name and timings inside the private ledger. Snapshot and recovery remove expired diagnostics on access. There is no background janitor. Retention never preserves credentials, the Home or running work.
+
 ## Register an independent group
 
 1. Use the existing Core IDs. For each new ID add `catalog/<id>/revisions.json` and four versioned files following [the Conversation example](catalog/conversation.feeling/revisions.json). Hash exact file bytes with SHA-256. Legacy pins in `catalog/manifest.json` still load first. A null `user_memory` means no seed. `conditional_replies` may be empty. Script schema 2 adds `provider_replies` for simple text fixtures. Keep complex branches in reviewed Python.
