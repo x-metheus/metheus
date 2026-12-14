@@ -210,6 +210,15 @@ const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?co
 const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
+// The same additive protocol covers creation, profile edits and workspace sync.
+export function supportsBotAvatars(scope: ConnectionScope) {
+  return daemonSupportsProtocol(scope, 14);
+}
+
+function requireAvatarSupport(scope: ConnectionScope, avatar: AgentBot["avatar"]) {
+  if (avatar && !supportsBotAvatars(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+}
+
 export function supportsBotCapabilities(scope: ConnectionScope) {
   return daemonSupportsProtocol(scope, 11);
 }
@@ -302,7 +311,10 @@ export const agentDaemon = {
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
-  create: (name: string, scope: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
+  async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"]) {
+    requireAvatarSupport(scope, avatar);
+    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar }) }, scope);
+  },
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
     const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
     if (snapshot.work?.some(workNeedsProvider)) reportProviderUnconfigured(scope);

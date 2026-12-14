@@ -1,3 +1,4 @@
+import type { AvatarFrame } from "@metheus/avatar";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { maxAttachments, type DraftAttachment } from "./agentAttachments.ts";
 import {
@@ -26,6 +27,7 @@ import {
   type WireTimelineItem,
   type WireTimelinePage,
 } from "./agentDaemon.ts";
+import { ConversationActivity } from "./conversationActivity.ts";
 import { cardSelector, forgetCardSubmission, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
@@ -433,6 +435,21 @@ export function selectOrderedMessages(feed: ConversationFeed): AgentMessage[] {
   return [...feed.messages.values()].sort((a, b) => a.id - b.id);
 }
 
+function blockingDecision({ card, outcome, decisions }: ConversationCard) {
+  return card.kind === "question" ? outcome === "pending" && card.blocking :
+    decisions && [...decisions.values()].some(group => group.blocking && group.available);
+}
+
+function selectUserInput(feed: ConversationFeed, timeline = selectConversationTimeline(feed), pending = selectConversationTimeline(feed, "pending")) {
+  const waitingForUser = feed.nativeDesktopConsentPending ||
+    [...feed.computerHelp.values()].some(help => help.status === "pending" || help.status === "waiting_for_handback") ||
+    [...feed.approvals.values()].some(approval => approval.status === "pending") ||
+    [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id));
+  // Cards can require an answer without hiding the existing Activity Status.
+  const needsAnswer = (part: ConversationTimelinePart) => part.kind === "message" && part.cards?.some(blockingDecision);
+  return { waitingForUser, attention: waitingForUser || timeline.some(needsAnswer) || pending.some(needsAnswer) };
+}
+
 export function selectConversationTimeline(feed: ConversationFeed, area: "page" | "pending" = "page"): ConversationTimelinePart[] {
   if (!feed.placements.size) return [];
   const entries: { placement: ItemPlacement; part: ConversationTimelinePart }[] = [];
@@ -450,9 +467,7 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
     const work = feed.work.get(message.id);
     const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
     const cards = message.cards?.map(card => selectCard(card, message.id));
-    const visibleCards = area === "page" ? cards : cards?.filter(({ card, outcome, decisions }) =>
-      card.kind === "question" ? outcome === "pending" && card.blocking :
-        decisions && [...decisions.values()].some(group => group.blocking && group.available));
+    const visibleCards = area === "page" ? cards : cards?.filter(blockingDecision);
     add(message.id, visibleCards?.length ? { kind: "message", message, cards: visibleCards } : { kind: "message", message },
       pendingWork || Boolean(visibleCards?.length));
   }
@@ -554,14 +569,19 @@ export function useConversationSession(
     cache?: CachedConversationTimeline | undefined;
     target?: { messageId: string } | undefined;
     reconnectDelayMs?: number;
+    providerMissing?: boolean;
   } & ({ transport: ConversationTransport; scope?: ConnectionScope } | { transport?: undefined; scope: ConnectionScope }),
 ) {
   const { onMissing, onScheduledTasksChanged, onBotChanged, cache, target, reconnectDelayMs } = options;
-  const [connection, setConnection] = useState<ConversationConnection>("connecting");
   const [reloadCount, setReloadCount] = useState(0);
   const [connectionProblem, setConnectionProblem] = useState<DisplayProblem>();
   const { transport, scope } = options;
-  const activeTransport = useMemo(() => transport ?? createDaemonConversationTransport(scope), [scope, transport]);
+  const source = useMemo(() => ({ botId, feed, scope, transport: transport ?? createDaemonConversationTransport(scope) }),
+    [botId, feed, scope, transport]);
+  const activeTransport = source.transport;
+  const [stream, setStream] = useState<"connecting" | "offline" | { source: typeof source; activity: ConversationActivity }>("connecting");
+  const activity = typeof stream === "object" && stream.source === source ? stream.activity : undefined;
+  const connection: ConversationConnection = typeof stream === "string" ? stream : activity ? "connected" : "connecting";
 
   const subscribe = useCallback((listener: () => void) => {
     feed.listeners.add(listener);
@@ -575,6 +595,7 @@ export function useConversationSession(
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    setStream("connecting");
     if (scope) feed.drafts = { scope, botId };
 
     void followWithReconnect(async () => {
@@ -590,25 +611,36 @@ export function useConversationSession(
       void cache.saveLive(latest, item);
       if (BigInt(item.position) > BigInt(latest)) latest = item.position;
     });
+    let following = true;
+    let live: ConversationActivity | undefined;
     await activeTransport.follow(
       botId,
       result.cursor,
       signal,
       () => {
-        if (signal.aborted) return;
+        if (signal.aborted || !following) return;
+        live = new ConversationActivity(feed, work => !!getWorkNoticeProblem(work));
         setConnectionProblem(undefined);
-        setConnection("connected");
+        setStream({ source, activity: live });
         onScheduledTasksChanged?.(botId);
       },
       frame => {
-        if (signal.aborted) return;
+        if (signal.aborted || !following) return;
         if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
         if (applyConversationFrame(feed, frame, recordItem)) {
+          // Check requests at completion, before a later delivery in the same render can close them.
+          const completed = live?.observe(frame);
+          if (completed && live?.pose(selectUserInput(feed).attention) === "idle") {
+            live.cue = { kind: "done", id: completed };
+          }
           if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot);
           notify();
         }
       },
-    );
+    ).finally(() => {
+      following = false;
+      if (!signal.aborted) setStream("offline");
+    });
     }, signal, {
       ...(reconnectDelayMs !== undefined && { delayMs: reconnectDelayMs }),
       onError: error => {
@@ -618,16 +650,16 @@ export function useConversationSession(
         }
         setConnectionProblem(problemFromError(error));
       },
-      onOffline: () => setConnection("offline"),
+      onOffline: () => setStream("offline"),
     });
     return () => {
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
-  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount, scope]);
+  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount, scope, source]);
 
   const reloadConversation = useCallback(() => {
-    setConnection("connecting");
+    setStream("connecting");
     setReloadCount(count => count + 1);
   }, [feed]);
 
@@ -722,7 +754,18 @@ export function useConversationSession(
     await submitCardResponse(feed, input, request => submit(botId, request), onAccepted);
   }, [activeTransport, botId, connection, feed]);
 
+  const { waitingForUser, attention } = selectUserInput(feed, timeline, pending);
+  const pose = activity?.pose(attention, options.providerMissing) ?? "unknown";
+  const cue = activity?.cue;
+  const avatar = useMemo<AvatarFrame>(() => pose === "idle" && cue ? { pose, cue } : { pose }, [pose, cue]);
+  // The engine owns the gesture duration. A later mount must only see the sustained pose.
+  useEffect(() => {
+    if (!activity || !cue || activity.cue !== cue) return;
+    activity.cue = undefined;
+    notify();
+  }, [activity, cue, notify]);
   return {
+    avatar,
     bot: feed.bot,
     timeline,
     targetAnchor,
@@ -732,10 +775,7 @@ export function useConversationSession(
     provisional: new Map([...feed.provisional].map(([key, reply]) => [key, reply.text])),
     activityStatus: feed.activityStatus,
     pending,
-    waitingForUser: feed.nativeDesktopConsentPending ||
-      [...feed.computerHelp.values()].some(help => help.status === "pending" || help.status === "waiting_for_handback") ||
-      [...feed.approvals.values()].some(approval => approval.status === "pending") ||
-      [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id)),
+    waitingForUser,
     connection,
     connectionProblem,
     submitting: feed.submitting,
