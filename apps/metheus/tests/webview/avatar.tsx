@@ -40,7 +40,7 @@ Object.assign(window, {
         {offscreen && <div style={{ height: 700 }} />}
         {rows.slice(0, count).map((avatar, i) =>
           <div key={avatar.seed} style={{ height: count === 1 ? 32 : 64, display: "flex", alignItems: "center" }}>
-            <BotAvatar botId={avatar.seed} avatar={avatar} size={count === 1 ? 32 : 52}
+            <BotAvatar botId={avatar.seed} avatar={avatar} size={count === 1 ? 32 : 52} interactive
               frame={i < live ? { pose: "replying" } : undefined} />
           </div>)}
       </div>,

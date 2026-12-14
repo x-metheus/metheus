@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { avatarPersonalities, type AvatarPersonality } from "../src";
+import { avatarPersonalities, resolveIdentity, type AvatarPersonality } from "../src";
+import { clay } from "../src/styles/clay";
 import { withOfflineHost } from "./offline";
 
 test("idle has irregular blinks, double blinks and gaze holds that can be isolated from breathing", async () => {
@@ -58,6 +59,8 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
         });
         observer.observe(svg);
       });
+      // The engine's observer may run after this test's observer in the same delivery cycle.
+      await tick();
       const target: EventTarget = svg;
       const listeners = new Set<string>();
       const add = target.addEventListener.bind(target), remove = target.removeEventListener.bind(target);
@@ -111,6 +114,74 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
       await new Promise(requestAnimationFrame);
       return before === svg.innerHTML;
     })).toBe(true);
+  });
+}, 15000);
+
+test("without a live frame, pointer reactions restore the original artwork and never start playback", async () => {
+  await withOfflineHost(async page => {
+    await page.evaluate(() => {
+      const interaction = { trackPointer: true, hover: true, press: true };
+      window.show(48, undefined, undefined, undefined, { interaction });
+      const request = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => {
+        document.body.dataset.requested = "true";
+        return request(callback);
+      };
+    });
+    const avatar = page.getByRole("img", { name: "Preview" });
+    const before = await avatar.innerHTML();
+    await avatar.hover({ position: { x: 6, y: 24 } });
+    const left = await avatar.innerHTML();
+    expect(left).not.toBe(before);
+    await avatar.hover({ position: { x: 42, y: 24 } });
+    const right = await avatar.innerHTML();
+    expect(right).not.toBe(left);
+    await page.mouse.down();
+    expect(await avatar.innerHTML()).not.toBe(right);
+    await page.mouse.up();
+    expect(await avatar.innerHTML()).toBe(right);
+    await page.mouse.move(100, 100);
+    expect(await avatar.innerHTML()).toBe(before);
+    expect(await page.evaluate(() => document.body.dataset.requested)).toBeUndefined();
+  });
+}, 15000);
+
+test("press-only avatars leave the original eyes unchanged while hovering", async () => {
+  await withOfflineHost(async page => {
+    await page.evaluate(options => window.show(48, undefined, undefined, undefined, options),
+      { definition: clay, identity: resolveIdentity(clay), interaction: { press: true } });
+    const avatar = page.getByRole("img", { name: "Preview" });
+    const before = await avatar.innerHTML();
+    await avatar.hover();
+    expect(await avatar.innerHTML()).toBe(before);
+    await page.mouse.down();
+    expect(await avatar.innerHTML()).not.toBe(before);
+    await page.mouse.up();
+    expect(await avatar.innerHTML()).toBe(before);
+  });
+}, 15000);
+
+test("selecting a still avatar preserves the stationary pointer through connection and idle", async () => {
+  await withOfflineHost(async page => {
+    await page.clock.install();
+    const show = (pose?: "unknown" | "idle") => page.evaluate(pose => {
+      window.show(48, pose && { pose }, undefined, undefined, {
+        interaction: { trackPointer: true, hover: true, press: true },
+        mode: pose === "unknown" ? "static" : "full",
+        behavior: { blink: false, gaze: false, breathing: false },
+      });
+    }, pose);
+    await show();
+    const avatar = page.getByRole("img", { name: "Preview" });
+    const eye = page.locator('[data-part="left-eye"]');
+    await avatar.click({ position: { x: 44, y: 24 } });
+    await show("unknown");
+    await show("idle");
+    await page.clock.runFor(1200);
+    const looking = await eye.boundingBox();
+    await page.mouse.move(120, 120);
+    await page.clock.runFor(100);
+    expect(looking!.x).toBeGreaterThan((await eye.boundingBox())!.x + 0.5);
   });
 }, 15000);
 
