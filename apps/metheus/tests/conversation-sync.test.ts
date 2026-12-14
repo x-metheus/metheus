@@ -2705,12 +2705,39 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(chart?.textContent).toContain("WedMissing");
       expect(chart?.textContent).toContain("Thu8 min");
       const original = chart?.textContent;
+      const readout = () => container.querySelector("figure [data-chart-readout]");
+      const pointAt = async (clientX: number, type = "pointermove") => {
+        const plot = container.querySelector("figure svg")!;
+        plot.getBoundingClientRect = () => new window.DOMRect(70, 20, 300, 80);
+        await act(async () => { plot.dispatchEvent(new window.PointerEvent(type, { bubbles: true, clientX, clientY: 60 })); });
+      };
+      // Wed is missing, exactly halfway between Tue and Thu.
+      await pointAt(270);
+      expect(readout()?.textContent).toContain("Tue");
+      expect(readout()?.textContent).toContain("12 min");
+      expect(readout()?.getAttribute("aria-hidden")).toBe("true");
+      expect(chart?.querySelector("svg [stroke-dasharray] line")?.getAttribute("x1")).toMatch(/^33\.33/);
+      await pointAt(271);
+      expect(readout()?.textContent).toContain("Thu");
+      await pointAt(271, "pointerout");
+      expect(readout()).toBeNull();
+      await pointAt(70);
+      expect(readout()?.textContent).toContain("0 min");
       const revised = structuredClone(displayCard);
+      revised.revision = 2;
       revised.messages.push({ version: "1.0", updateDataModel: { surfaceId, path: "/times/2/value", value: 4 } });
       reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
       expect((await render())?.textContent).toContain("Wed4 min");
+      expect(readout()).toBeNull();
       reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
       expect((await render())?.querySelector("figure")?.textContent).toBe(original);
+      await pointAt(170);
+      expect(readout()?.textContent).toContain("Tue");
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [{ kind: "withdrawn", id: surfaceId,
+        revision: 3, reason: "Superseded", messages: [{ version: "1.0", deleteSurface: { surfaceId } }] }] }]));
+      await render();
+      expect(readout()).toBeNull();
+      expect(container.textContent).toContain("Superseded");
       expect(submitted).toHaveLength(0);
       return;
     }
