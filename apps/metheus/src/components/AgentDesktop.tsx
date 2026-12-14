@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
   consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget,
@@ -40,6 +41,7 @@ import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { MetheusLogo } from "./MetheusLogo.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
 import { ProviderSetupAction, ProviderSetupAlert } from "./ProviderSetupAction.tsx";
@@ -343,7 +345,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <SidebarProvider className="relative h-full min-h-0 overflow-hidden">
-    <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} baseUrl={baseUrl}
+    <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
@@ -427,38 +429,33 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   </SidebarProvider>;
 }
 
-function AgentBotNav({ bots, selected, select, create, createDisabled, settingsButton, settingsOpen, showSettings, baseUrl, credentialRequests }: {
+function AgentBotNav({ bots, selected, select, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests }: {
   bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
   credentialRequests: ReadonlyMap<string, CredentialRequest>;
-  settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void; baseUrl: string;
+  settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const { setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const newBot = translate(locale, "conversation.nav.newBot");
   const title = translate(locale, "conversation.nav.title");
   function navigate(action: () => void) {
     setOpenMobile(false);
     action();
   }
-  const host = new URL(baseUrl).host;
   return <Sidebar collapsible="icon" className="absolute h-full" mobileTitle={translate(locale, "conversation.nav.sidebar")}
     mobileDescription={translate(locale, "conversation.nav.sidebarDescription")}>
     <SidebarHeader>
-      <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:p-0">
-        <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground">
-          <BotIcon className="size-4" aria-hidden="true" />
-        </div>
-        <div className="min-w-0 group-data-[collapsible=icon]:hidden">
-          <p className="truncate text-sm font-semibold">Metheus</p>
-          <p className="truncate text-xs text-muted-foreground" title={host}>{host}</p>
-        </div>
+      <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:p-0">
+        <MetheusLogo className="size-8" />
+        <p className="min-w-0 flex-1 truncate text-sm font-semibold group-data-[collapsible=icon]:hidden">Metheus</p>
+        <Tooltip>
+          <TooltipTrigger render={<Button variant="outline" size="icon" aria-label={newBot} disabled={createDisabled}
+            onClick={() => navigate(create)} />}>
+            <PlusIcon />
+          </TooltipTrigger>
+          <TooltipContent side="right" hidden={isMobile}>{newBot}</TooltipContent>
+        </Tooltip>
       </div>
-      <SidebarMenu>
-        <SidebarMenuItem><SidebarMenuButton tooltip={newBot} aria-label={newBot}
-          onClick={() => navigate(create)} render={<Button variant="outline" className="justify-start" disabled={createDisabled} />}>
-          <PlusIcon /><span>{newBot}</span>
-        </SidebarMenuButton></SidebarMenuItem>
-      </SidebarMenu>
     </SidebarHeader>
     <SidebarContent>
       <SidebarGroup>

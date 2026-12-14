@@ -151,7 +151,7 @@ self.onmessage = async ({ data: mode }) => {
     const workspace = await waitForWorkspace("1");
     const { connectionState } = await import("../../src/lib/pairing.ts");
     postMessage({ exchangeStarted, decisionsBeforeExchange, decisions, progress, workspace,
-      pairedHost: root.textContent?.includes(new URL(candidate).host),
+      pairedHost: connectionState().paired && new URL(connectionState().serviceUrl).host === new URL(candidate).host,
       pairingProblem: connectionState().problem,
     });
     return;
