@@ -225,6 +225,24 @@ fn select_target(
             continue;
         };
         let selector = execution::selector(function).unwrap_or_default();
+        let attaches_credentials = credential_attempt(function);
+        // A Scheduled Task must be allowed to use the device operation before
+        // looking up a pairing, regardless of whether that name exists.
+        if let Some(scope) = scope
+            && !selector.is_empty()
+            && !is_host(selector)
+            && !scope.mode.allows_operation(PlaceKind::Device, operation)
+        {
+            let refusal = if operation == OperationKind::Shell {
+                Outcome::from(ToolResult::failed(scheduled_shell_error(
+                    attaches_credentials,
+                )))
+            } else {
+                Outcome::refused(READ_ONLY_REFUSAL)
+            };
+            call.insert(refusal);
+            continue;
+        }
         // Re-admission after consent must keep the original session, even if it disconnected.
         let target = match target {
             Some(target) if target.place.matches(selector) => target.clone(),
@@ -245,7 +263,6 @@ fn select_target(
                 }
             },
         };
-        let attaches_credentials = credential_attempt(function);
         let Some(bot) = super::conversation::owning_bot(agent, &agents) else {
             call.insert(Outcome::refused(
                 "This operation requires a Bot Conversation.",
@@ -270,18 +287,6 @@ fn select_target(
                 }
             }
             Place::Device(_) => {
-                if scope.is_some() && operation == OperationKind::Shell {
-                    call.insert(Outcome::from(ToolResult::failed(scheduled_shell_error(
-                        attaches_credentials,
-                    ))));
-                    continue;
-                }
-                if scope
-                    .is_some_and(|scope| !scope.mode.allows_operation(PlaceKind::Device, operation))
-                {
-                    call.insert(Outcome::refused(READ_ONLY_REFUSAL));
-                    continue;
-                }
                 if scope.is_none()
                     && !(origin.is_some_and(|origin| origin.0.bot == bot)
                         && source.is_some_and(|sender| {
