@@ -1,6 +1,7 @@
 """Run one pinned offline Core case and assess only its saved observations."""
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -64,8 +65,14 @@ def executor(packet):
 
 
 def summarize(manifest, trials, assessments):
+    summary = reconcile(manifest, trials, assessments)
+    planned = {row["trial_id"]: row for row in manifest["planned"]}
+    mismatches = [row["trial_id"] for row in trials
+                  if any(row.get(key) != value for key, value in planned.get(row["trial_id"], {}).items())]
+    if mismatches:
+        summary.update(complete=False, plan_mismatch=mismatches)
     return {"version": 1, "case_id": manifest["pins"]["id"], "revision": manifest["pins"]["revision"],
-            **reconcile(manifest, trials, assessments), "unmeasured": manifest["unmeasured"],
+            **summary, "unmeasured": manifest["unmeasured"],
             "statuses": [trial["status"] for trial in trials],
             "verdicts": [score["verdict"] for score in assessments]}
 
@@ -73,14 +80,14 @@ def summarize(manifest, trials, assessments):
 def run(case_id, revision, daemon, out):
     packet = catalog.load_case(case_id, revision)
     module = executor(packet)
-    daemon = daemon.resolve(strict=True)
+    daemon = daemon.resolve()
     run_id = uuid4().hex
     plan = {"trial_id": run_id + "-1", "case_id": case_id, "arm": "offline",
             "pair_key": f"{case_id}/{packet.pins['revision']}", "goal": packet.case["stop"]}
     files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "workload.py", "evidence.py")]
     files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
     inputs = {str(path.relative_to(HERE.parent)): file_digest(path) for path in files}
-    inputs["daemon"] = file_digest(daemon)
+    inputs["daemon"] = file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "pins": packet.pins, "inputs": inputs,
                 "origin": datetime.now(timezone.utc).isoformat(), "unmeasured": module.UNMEASURED}
     trial = {**plan, "run_id": run_id, "manifest_sha256": digest(manifest), "task_state": "unresolved",
@@ -90,6 +97,10 @@ def run(case_id, revision, daemon, out):
             return append({**fields, "channel": channel, "kind": kind})
 
         try:
+            if inputs["daemon"] is None:
+                record("process", "unavailable", capability="daemon")
+                record("cleanup", "no_dispatch", verified=True)
+                raise Unavailable
             module.execute(packet, daemon, record, trial)
         except Unavailable as error:
             trial.update(status="unavailable", error=type(error).__name__)
@@ -138,7 +149,7 @@ def rescore(out, rubric):
     """Write an exclusive assessment of the same trial under a compatible rubric."""
     check_output(out)
     summary, original, manifest, trials, saved, events = _replay(out)
-    if (len(trials) != 1 or len(saved) != 1 or summary.get("assessment_mismatch")
+    if (len(trials) != 1 or len(saved) != 1 or summary.get("assessment_mismatch") or summary.get("plan_mismatch")
             or any(summary[key] for key in ("missing", "unexpected", "duplicates", "wrong_run"))):
         raise ValueError("expected one intact original assessment")
     pins = original.pins

@@ -41,6 +41,13 @@ class CoreCatalog(unittest.TestCase):
         self.assertEqual(summary["counts"]["inventory"], 36)
         self.assertEqual(summary["counts"]["defined"], len(defined))
         self.assertEqual(summary["counts"]["evidenced"], 0)
+        registered = catalog.executors()
+        for name, revision in registered:
+            self.assertEqual(catalog.load_case(name, revision).pins["revision"], revision)
+        latest = {(row["id"], row["revision"]) for row in json.loads(listing.stdout)}
+        self.assertEqual(summary["counts"]["executable"], len(latest.intersection(registered)))
+        self.assertTrue({("conversation.casual-chat", 2), ("conversation.feeling", 1),
+                         ("conversation.expert-advice", 1)} <= registered.keys())
         self.assertCountEqual(summary["pins"], [catalog.load_case(name).pins for name in defined])
         earlier = invoke("validate", "--case", WORKED, "--revision", "1")
         self.assertEqual(earlier.returncode, 0, earlier.stderr)
@@ -57,6 +64,23 @@ class CoreCatalog(unittest.TestCase):
         self.assertIn("digest", rejected.stderr)
         self.assertNotIn("private synthetic value", rejected.stderr)
         self.assertNotIn("Traceback", rejected.stderr)
+
+    def test_per_case_history_must_belong_to_the_inventory_row_and_match_the_script(self):
+        folder = self.root / "conversation.feeling"
+        path = folder / "revisions.json"
+        original = path.read_bytes()
+        for key, value in [("id", "conversation.casual-chat"), ("revision", 2), ("schema", 2)]:
+            data = json.loads(original)
+            target = data if key == "schema" else data["revisions"][0]
+            target[key] = value
+            path.write_text(json.dumps(data))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                catalog.validate(root=self.root)
+        path.write_bytes(original)
+        script = folder / "script-v1.json"
+        script.write_bytes(script.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            catalog.validate(root=self.root)
 
     def test_repinning_does_not_make_invalid_content_a_worked_case(self):
         for kind, field, value in [

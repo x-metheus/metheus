@@ -55,14 +55,15 @@ def digest(value):
 def read_run(directory):
     """Read a single-trial bundle without executing any product or scorer code."""
     manifest = json.loads((directory / "manifest.json").read_bytes())
-    if manifest["version"] != 1:
+    if type(manifest["version"]) is not int or manifest["version"] != 1:
         raise ValueError("unsupported manifest version")
     report_path = directory / "report.json"
     if not report_path.exists():
         # Interrupted between pinning the plan and finalizing the report.
         return manifest, [], [], []
     report = json.loads(report_path.read_bytes())
-    if report["version"] != 1 or report["manifest_sha256"] != digest(manifest):
+    if (type(report["version"]) is not int or report["version"] != 1
+            or report["manifest_sha256"] != digest(manifest)):
         raise ValueError("unsupported report or manifest mismatch")
     events = [json.loads(line) for line in (directory / "events.jsonl").read_bytes().splitlines()]
     for trial in report["trials"]:
@@ -74,7 +75,8 @@ def read_run(directory):
 def reconcile(manifest, trials, assessments):
     """Reconcile actual trial and assessment IDs against the pinned plan."""
     planned = [row["trial_id"] for row in manifest["planned"]]
-    if manifest["version"] != 1 or not planned or len(set(planned)) != len(planned):
+    if (type(manifest["version"]) is not int or manifest["version"] != 1
+            or not planned or len(set(planned)) != len(planned)):
         raise ValueError("expected a version 1 manifest with distinct planned trials")
     observed = Counter(row["trial_id"] for row in trials)
     judged = Counter(row["trial_id"] for row in assessments)

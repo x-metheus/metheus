@@ -30,7 +30,8 @@ def main():
         summary = runner.rescore(args.run, args.rubric)
     print(json.dumps(summary))
     print(f"{summary['case_id']} v{summary['revision']} | {summary['observed']}/{summary['planned']} observed | "
-          f"{', '.join(summary['verdicts'])} | {'complete' if summary['complete'] else 'incomplete'} | "
+          f"{', '.join(summary['statuses']) or 'missing'} | {', '.join(summary['verdicts']) or 'unassessed'} | "
+          f"{'complete' if summary['complete'] else 'incomplete'} | "
           f"{summary['failed_checks']} failed checks", file=sys.stderr)
     if "diff" in summary:
         diff = summary["diff"]
