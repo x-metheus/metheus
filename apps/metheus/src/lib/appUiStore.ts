@@ -21,6 +21,7 @@ type AppUiState = {
   settings: SettingsState;
   aboutOpen: boolean;
   appearanceMode: ColorMode;
+  animateBotAvatars: boolean;
   automaticUpdateChecks: boolean;
   dismissedUpdateVersion: string | null;
   dismissedDaemonUpdateVersions: Readonly<Record<string, string | undefined>>;
@@ -35,6 +36,7 @@ type AppUiState = {
 };
 
 const appearanceKey = "metheus.appearance";
+const animateBotAvatarsKey = "metheus.animateBotAvatars";
 const automaticUpdateChecksKey = "metheus.automaticUpdateChecks";
 const dismissedUpdateVersionKey = "metheus.dismissedUpdateVersion";
 const dismissedDaemonUpdateKey = (origin: string) => `metheus.dismissedDaemonUpdateVersion:${origin}`;
@@ -42,7 +44,8 @@ const dismissedCombinedUpdateKey = (origin: string) => `metheus.dismissedCombine
 const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
 const closedSettings: SettingsState = { open: false, section: "general" };
 const appUiStore = createStore<AppUiState>({
-  settings: closedSettings, aboutOpen: false, appearanceMode: "system", automaticUpdateChecks: true, dismissedUpdateVersion: null,
+  settings: closedSettings, aboutOpen: false, appearanceMode: "system", animateBotAvatars: true,
+  automaticUpdateChecks: true, dismissedUpdateVersion: null,
   dismissedDaemonUpdateVersions: {}, dismissedCombinedUpdates: {}, selectedBots: {}, providerStepSkipped: false,
   onboardingConnectionTab: "local", notificationTargets: [], tasksOpen: false, botAction: undefined,
 });
@@ -108,7 +111,14 @@ export function isColorMode(value: unknown): value is ColorMode {
 export function restoreAppearancePreference() {
   const saved = readPreference(appearanceKey);
   const appearanceMode = isColorMode(saved) ? saved : "system";
-  appUiStore.setState(state => state.appearanceMode === appearanceMode ? state : { ...state, appearanceMode });
+  const animateBotAvatars = readPreference(animateBotAvatarsKey) !== "false";
+  appUiStore.setState(state => state.appearanceMode === appearanceMode && state.animateBotAvatars === animateBotAvatars
+    ? state : { ...state, appearanceMode, animateBotAvatars });
+}
+
+export function setAnimateBotAvatars(animateBotAvatars: boolean) {
+  writePreference(animateBotAvatarsKey, String(animateBotAvatars));
+  appUiStore.setState(state => ({ ...state, animateBotAvatars }));
 }
 
 export function setAppearanceMode(appearanceMode: ColorMode) {

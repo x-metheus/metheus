@@ -1361,6 +1361,7 @@ fn conversation_stream_resumes_and_waits_for_the_webview_before_delivering_each_
     let server = fixture.serve_request("GET /bots/abc/events HTTP/1.1", move |request| {
         assert_eq!(request.headers["accept"], "text/event-stream");
         assert_eq!(request.headers["last-event-id"], "41");
+        assert_eq!(request.headers["x-metheus-catch-up"], "1");
         let before = ": keepalive\r\n\r\nid: 42\r\nevent: item\r\ndata: {\r\ndata: \"text\": \"caf";
         let after = "\"}\r\n\r\nevent: fragment\r\ndata: {}\r\n\r\n";
         write!(request.wire, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{before}", before.len() + 1).expect("write SSE headers and first chunk");

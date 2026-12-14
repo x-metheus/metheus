@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { AvatarFrame } from "@metheus/avatar";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -25,6 +26,7 @@ import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { AnsweredQuestions, BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
@@ -36,7 +38,7 @@ export { BotQuestionCard } from "./BotQuestionCard.tsx";
 
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
+export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached }: {
   bot: AgentBot;
   scope: ConnectionScope;
   feed: ConversationFeed;
@@ -44,12 +46,16 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   unconfiguredSettings?: AgentSettings | undefined;
   onMissing: (botId: string, problem?: DisplayProblem) => void;
   onScheduledTasksChanged: (botId: string) => void;
-  onBotChanged?: (bot: AgentBot) => void;
+  onBotChanged?: (bot: AgentBot, source: "snapshot" | "event") => void;
+  onAvatar?: (frame: AvatarFrame) => void;
   target: { messageId: string } | undefined;
   onTargetReached?: (target: { messageId: string }) => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const session = useConversationSession(bot.id, feed, { cache, scope, onMissing, onScheduledTasksChanged, onBotChanged, target });
+  const session = useConversationSession(bot.id, feed, {
+    cache, scope, onMissing, onScheduledTasksChanged, onBotChanged, target, providerMissing: unconfiguredSettings !== undefined,
+  });
+  useLayoutEffect(() => onAvatar?.(session.avatar), [onAvatar, session.avatar]);
   const picker = useRef<HTMLInputElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const composerId = useId();
@@ -62,7 +68,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && unconfiguredSettings === undefined && !workNeedsProvider(work)));
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
-  const { name, duties } = session.bot ?? bot;
+  const { name, duties } = onBotChanged ? bot : session.bot ?? bot;
   const { pending, waitingForUser, targetAnchor, turnError } = session;
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
@@ -163,7 +169,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               {[...provisional].map(([turnId, text]) => text &&
                 <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
               {showActivity && <Marker role="status">
-                <MarkerIcon><BotIcon /></MarkerIcon>
+                <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
                 <MarkerContent className="shimmer motion-reduce:shimmer-none">
                   {session.activityStatus?.text ?? translate(locale, "conversation.activityStatus.working")}
                 </MarkerContent>
