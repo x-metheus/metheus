@@ -2729,6 +2729,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
       expect((await render())?.textContent).toContain("Wed4 min");
       expect(readout()).toBeNull();
+      // Filling the gap crossfades the two runs from the actual A2UI surfaces.
+      expect(container.querySelectorAll("figure svg circle")).toHaveLength(7);
       reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
       expect((await render())?.querySelector("figure")?.textContent).toBe(original);
       await pointAt(170);
