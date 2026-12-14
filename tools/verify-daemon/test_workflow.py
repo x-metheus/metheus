@@ -11,6 +11,27 @@ import unittest
 
 class WorkflowTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "checks runs on Ubuntu")
+    def test_daemon_checks_private_namespaces_before_testing(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/checks.yml").read_text()
+        daemon = workflow.split("\n  agent-daemon:\n")[1].split("\n  windows-check:")[0]
+        setup = daemon.split("apt-get install -y bubblewrap", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("/usr/bin/bwrap --unshare-all", setup)
+        self.assertIn("/usr/bin/bwrap flags=(unconfined)", setup)
+        self.assertNotIn("sysctl", setup)
+        # Exercise both the ordinary host and a runner where user namespace setup fails.
+        for attempts, expected in ((0, 0), (1, 0), (2, 1)):
+            with self.subTest(blocked_attempts=attempts):
+                script = textwrap.dedent(setup).replace("/usr/bin/bwrap --", "fake_bwrap --")
+                stubs = '''
+                    fake_bwrap() { (( ++calls > blocked )); }
+                    sudo() { [[ $1 == apparmor_parser ]] && grep -q 'userns,'; echo profile; }
+                '''
+                result = subprocess.run(["bash", "-eu", "-c", stubs + script], capture_output=True, text=True,
+                                        env=dict(os.environ, calls="0", blocked=str(attempts)))
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(result.stdout.strip(), "profile" if attempts else "")
+
+    @unittest.skipUnless(os.name == "posix", "checks runs on Ubuntu")
     def test_case_and_product_changes_select_tooling_and_scripted_daemon(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/checks.yml").read_text()
         paths = workflow.split("    paths:\n", 1)[1].split("  workflow_dispatch:", 1)[0]

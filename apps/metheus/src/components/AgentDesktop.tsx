@@ -368,12 +368,12 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <SidebarProvider className="relative h-full min-h-0 overflow-hidden">
+  return <SidebarProvider className="conversation-theme relative h-full min-h-0 overflow-hidden bg-background text-foreground">
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
-      <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
+      <header className="flex min-h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-4 sm:px-6">
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
           <BotAvatar key={bot.id} botId={bot.id} avatar={bot.avatar} size={32} frame={avatarFrame} />
@@ -470,7 +470,7 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
     setOpenMobile(false);
     action();
   }
-  return <Sidebar collapsible="icon" className="absolute h-full" mobileTitle={translate(locale, "conversation.nav.sidebar")}
+  return <Sidebar collapsible="icon" className="absolute h-full border-sidebar-border" mobileTitle={translate(locale, "conversation.nav.sidebar")}
     mobileDescription={translate(locale, "conversation.nav.sidebarDescription")}>
     <SidebarHeader>
       <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:p-0">
@@ -494,7 +494,7 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
               const request = credentialRequests.get(bot.id);
               const label = request ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
               return <SidebarMenuItem key={bot.id}>
-                <SidebarMenuButton className="h-16 gap-3 pl-2.5 text-[15px]" render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
+                <SidebarMenuButton className="h-16 gap-3 pl-2.5 text-[15px] data-active:bg-secondary data-active:hover:bg-secondary" render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
                   aria-label={label} title={request ? label : undefined} tooltip={label}
                   onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
                   {request
