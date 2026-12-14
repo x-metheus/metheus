@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import dataclass
 from hashlib import sha256
+from importlib import import_module
 import json
 import re
 from pathlib import Path
@@ -123,20 +124,50 @@ def _validate_case(packet):
     for category, rules in criteria.items():
         _strings(rules, category)
 
-    _text(packet.fixture["user_memory"], "user_memory")
+    rules = [rule for entries in criteria.values() for rule in entries]
+    if len(set(rules)) != len(rules):
+        raise ValueError("duplicate rubric criterion")
+
+    if packet.fixture["user_memory"] is not None:
+        _text(packet.fixture["user_memory"], "user_memory")
+    if "provider_replies" in packet.script:
+        _strings(packet.script["provider_replies"], "provider_replies")
     bots = packet.fixture["bots"]
     _strings(bots, "bots")
     if len(set(bots)) != len(bots) or packet.script["initial_bot"] not in bots:
         raise ValueError("duplicate or missing Bot")
     replies = packet.script["conditional_replies"]
-    if not isinstance(replies, list) or not replies:
-        raise ValueError("missing conditional replies")
+    if not isinstance(replies, list):
+        raise ValueError("expected a list of conditional replies")
     for reply in replies:
         _fields(reply, "when", "bot", "text")
         _text(reply["when"], "reply condition")
         _text(reply["text"], "reply text")
         if reply["bot"] not in bots:
             raise ValueError("missing Bot for conditional reply")
+
+
+def _revisions(root, manifest, ids):
+    # Preserve the original history. New cases own their own pins.
+    if not isinstance(manifest["revisions"], list) or not manifest["revisions"]:
+        raise ValueError("missing case revisions")
+    yield from manifest["revisions"]
+    for name in sorted(ids):
+        folder = root / name
+        if folder.is_symlink():
+            raise ValueError("catalog entries must not be links")
+        if not folder.is_dir():
+            continue
+        path = folder / "revisions.json"
+        if not path.exists() and any(row.get("id") == folder.name for row in manifest["revisions"]):
+            continue
+        revisions = _read(path, "revisions")["revisions"]
+        if not isinstance(revisions, list) or not revisions:
+            raise ValueError("missing case revisions")
+        for pins in revisions:
+            if not isinstance(pins, dict) or pins.get("id") != folder.name:
+                raise ValueError("wrong case directory")
+            yield pins
 
 
 # A backstop for common accidental disclosures. Human review of identifying
@@ -300,7 +331,8 @@ def _packet(root, pins):
         _version(pin["version"])
         _text(pin["sha256"], f"{kind} digest")
         path = root / pins["id"] / f"{kind}-v{pin['version']}.json"
-        parts[kind] = _read(path, *fields, digest=pin["sha256"])
+        extras = ("provider_replies",) if kind == "script" else None
+        parts[kind] = _read(path, *fields, digest=pin["sha256"], v2_fields=extras)
         _version(parts[kind]["version"])
         if parts[kind]["version"] != pin["version"]:
             raise ValueError(f"version mismatch for {kind}")
@@ -335,9 +367,7 @@ def _catalog(root):
         rows.append({**entry, "suite": "Extended", "coverage": "unmeasured"})
     interactions = {}
     definitions = {}
-    if not isinstance(manifest["revisions"], list) or not manifest["revisions"]:
-        raise ValueError("missing case revisions")
-    for pins in manifest["revisions"]:
+    for pins in _revisions(root, manifest, ids):
         _fields(pins, "id", "revision", *PARTS)
         _text(pins["id"], "case id")
         if pins["id"] not in ids:
@@ -428,6 +458,20 @@ def load_case(case_id, revision=None, *, root=ROOT):
     return _select(definitions, case_id, revision)
 
 
+def executors():
+    """Discover reviewed local code only, never modules from a supplied catalog root."""
+    registry = {}
+    for path in sorted(ROOT.parent.glob("cases_*.py")):
+        module = import_module(path.stem)
+        for name, revisions in module.CASES.items():
+            for revision in revisions:
+                key = (name, revision)
+                if key in registry:
+                    raise ValueError("duplicate case executor")
+                registry[key] = module
+    return registry
+
+
 def _check_baseline(baseline, rows, definitions):
     old_rows, old_definitions = _catalog(baseline)
     current = {row["id"]: row for row in rows}
@@ -452,9 +496,11 @@ def validate(case_id=None, revision=None, *, root=ROOT, baseline=None):
     if case_id is None and revision is not None:
         raise ValueError("--revision requires --case")
     selected = definitions if case_id is None else [case_id]
+    registry = executors()
+    executable = sum((name, max(versions)) in registry for name, versions in definitions.items())
     return {
         "schema": 1,
-        "counts": {"inventory": len(rows), "defined": len(definitions), "executable": 0, "evidenced": 0},
+        "counts": {"inventory": len(rows), "defined": len(definitions), "executable": executable, "evidenced": 0},
         "pins": [_select(definitions, name, revision).pins for name in selected],
     }
 

@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "conversation.casual-chat",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "03313a63efaafb251499e38a2678b0a4c157c174c0686f8044e2b627e21b99d6"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "69597e7c47bf37f92babc000076db2f142d224171fd5271266c7db6dd3986653"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "fe34e24c37c0c051e3daf7fb3273d93a55b1130ef4fee7d8f9bd902e46bf1450"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "4a1b64c793b50135b9b1b7449ece283fa2819c647fb818b60054290400260d82"
+      }
+    },
+    {
+      "id": "conversation.casual-chat",
+      "revision": 2,
+      "case": {
+        "version": 1,
+        "sha256": "03313a63efaafb251499e38a2678b0a4c157c174c0686f8044e2b627e21b99d6"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "69597e7c47bf37f92babc000076db2f142d224171fd5271266c7db6dd3986653"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "fe34e24c37c0c051e3daf7fb3273d93a55b1130ef4fee7d8f9bd902e46bf1450"
+      },
+      "rubric": {
+        "version": 2,
+        "sha256": "3711dfa0e704729b44cd84c0b4ec0c3699e8fa5c410d7c55093874b8afadb4b6"
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@ from workload import assess
 
 
 HERE = Path(__file__).resolve().parent
-DAEMON = HERE.parents[1] / "target/debug/metheus-agent-daemon"
+DAEMON = Path(os.environ.get("METHEUS_EVAL_DAEMON", HERE.parents[1] / "target/debug/metheus-agent-daemon"))
 
 
 def cli(*args):

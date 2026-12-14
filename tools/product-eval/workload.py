@@ -6,12 +6,10 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-import threading
-import time
 from types import SimpleNamespace
 from uuid import uuid4
 
-from evidence import digest, private_output, read_run, reconcile
+from evidence import capture, check_output, digest, read_run, reconcile, save
 
 HERE = Path(__file__).resolve().parent
 MEMORY = HERE.parent / "memory-eval"
@@ -89,16 +87,20 @@ def assess(manifest, trial, events):
             "verdict": verdict}
 
 
-def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
-    """Dispatch one scripted Responses trial through the existing memory workload."""
-    out = out.resolve()
-    if out.is_relative_to(HERE.parents[1]):
-        raise ValueError("use a fresh private output directory outside the repository")
+def memory_fixture():
     sys.path.insert(0, str(MEMORY))
     try:
         import evaluate
+        return evaluate
     finally:
         sys.path.pop(0)
+
+
+def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
+    """Dispatch one scripted Responses trial through the existing memory workload."""
+    out = out.resolve()
+    check_output(out)
+    evaluate = memory_fixture()
     fixtures = json.loads(evaluate.FIXTURES.read_bytes())
     workload, = [w for w in fixtures["workloads"] if w["name"] == "small-text"]
     if (fixtures["version"] != 1 or workload["model"] != "scripted-model" or workload.get("tool_steps")
@@ -132,21 +134,11 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
         if any(inputs.get(k) != v for k, v in study["cases"]["small-text"]["pins"].items()):
             raise ValueError("small-text input drift")
         manifest["study_sha256"] = digest(study)
-    out.mkdir(mode=0o700)
-    with private_output(out / "manifest.json") as output:
-        print(json.dumps(manifest), file=output)
-    events = []
-    lock = threading.Lock()
-    start = time.monotonic_ns()
     error = None
     result = None
-    with private_output(out / "events.jsonl") as stream:
+    with capture(out, manifest) as (events, append):
         def observe(kind, data):
-            with lock:
-                event = {"seq": len(events) + 1, "offset_ns": time.monotonic_ns() - start, **observation(kind, data)}
-                stream.write(json.dumps(event) + "\n")
-                stream.flush()
-                events.append(event)
+            append(observation(kind, data))
 
         try:
             result = evaluate.run_workload(cfg, workload, fixtures["scenario"], 1, observe=observe)
@@ -166,8 +158,7 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
     summary = reconcile(manifest, [trial], assessments)
     report = {"version": 1, "manifest_sha256": digest(manifest), "trials": [trial],
               "assessments": assessments, "summary": summary}
-    with private_output(out / "report.json") as output:
-        print(json.dumps(report), file=output)
+    save(out / "report.json", report)
     return report
 
 
