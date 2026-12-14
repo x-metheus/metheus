@@ -13,7 +13,7 @@ The **Activity Status** describes what the **Bot** is doing right now, and the *
 
 Tools that can keep the user waiting also accept an optional `purpose`. The **Bot** writes this short phrase as part of the call itself, in the **Conversation**'s language, and the status shows it while the call runs. Clients localize the derived kinds, and the **Bot Avatar** takes its pose from the same kind.
 
-The status changes only when a step starts. A wrong phrase lasts no longer than the call it belongs to, and the status can never describe one thing while the **Bot** does another. **Interim Replies** remain the place for substantive progress.
+The status follows step starts and remains until the next applicable start or terminal settlement. Parallel calls use one representative status. Outstanding delegated work can keep the most recent status while the root waits. A `purpose` is checked asynchronously and is applied only while its call is still the current step, so a superseded phrase never replaces a newer status. **Interim Replies** remain the place for substantive progress.
 
 ## Considered Options
 
@@ -24,6 +24,6 @@ The status changes only when a step starts. A wrong phrase lasts no longer than 
 ## Consequences
 
 - `set_status`, its prompt guidance and its Tool Discovery entry are removed. Interim-text echo suppression compares against `purpose` instead.
-- The status protocol gains a kind and an optional app name. Protocol-15 desktops ignore them: they show the `purpose` text when one is present and the generic fallback otherwise.
-- A `purpose` is model-written text. It is scrubbed for secrets and length-limited exactly as `set_status` phrases were.
+- The status protocol gains a kind and an optional app name. Only `PROTOCOL_VERSION` rises. A kind-only snapshot status travels in a separate optional field, so the existing status keeps its required text. Protocol-15 desktops ignore the new fields: they show the `purpose` text when one is present and the generic fallback otherwise.
+- A `purpose` is model-written text. It is scrubbed and length-limited as `set_status` phrases were, and discarded if it is blank, fully redacted or exposes a tool identifier. It is never passed to the operation it describes.
 - **Scheduled Task** turns still never touch the interactive status, and clients still hide it while user input is pending.

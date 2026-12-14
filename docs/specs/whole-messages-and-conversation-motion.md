@@ -2,7 +2,7 @@
 
 [Metheus glossary](../../GLOSSARY.md#language) · [ADR 0040](../agents/adr/0040-send-bot-messages-whole.md) · [ADR 0041](../agents/adr/0041-derive-activity-status-from-bot-steps.md) · [ADR 0028](../agents/adr/0028-exclude-tool-activity-from-conversation-timeline.md) · [ADR 0032](../agents/adr/0032-native-questions-and-a2ui-bot-cards.md) · [ADR 0029](../agents/adr/0029-minimum-protocol-version.md)
 
-Revised after an independent review by codex/gpt-6.3-astra.
+Revised after two independent reviews by codex/gpt-6.3-astra.
 
 ## Problem Statement
 
@@ -71,59 +71,86 @@ Motion in the desktop is inconsistent elsewhere too. Only icons and the **Bot Av
 | 2. Desktop drops provisional reply text | — |
 | 3. Motion setting and tokens | — |
 | 4. Derived Activity Status and avatar poses | 1, 2 |
-| 5. Live entrance and Activity Status handoff | 2, 3, 4 |
+| 5. Live entrance and Activity Status handoff | 3, 4 |
 | 6. Bot Card revision motion | 3 |
 | 7. Chart draw-in and hover readout | 5, 6 |
 
-Tickets 1 and 2 are independent because both protocol-15 combinations interoperate (below). Ticket 4 follows them because it edits the same turn, interim-reply and pose code. Ticket 6 owns the card revision contract; ticket 5 owns the live-arrival decision; ticket 7 consumes both.
+Tickets 1 and 2 are independent because both protocol-15 combinations interoperate (below). Ticket 4 follows them because it edits the same turn, interim-reply and pose code; ticket 5 inherits ticket 2 through it. Ticket 6 owns the card revision contract; ticket 5 owns the live-arrival decision; ticket 7 consumes both.
 
 ### Whole messages (ADR 0040)
 
 - **Wrapper.** Wrap the handler once in `model_connection()` (agent crate, providers module), which builds every built-in Chat Completions, Anthropic Messages and custom Responses connection. The wrapper rewrites `EffectKind::Completion { stream: true }` to `stream: false` and passes `check()`, `descriptor()` and every other effect through. Verified in Rig 0.47.1: the ECS Start stage always asks for a stream, `ModelAdapter` selects a unary HTTP request from the effect's flag, and a unary `Reply::Outcome` is accepted under a streaming dispatch, with the terminal `Done` carrying the original complete response. This covers **Bot** turns, **Subagents** (they inherit the parent connection), **Scheduled Task** **Runs**, approval reviews, autonomous task planning and **Observational Memory** calls.
 - **Rig still emits `StreamDelta`.** Rig synthesizes stream events from the completed response and feeds them through ECS. Metheus stops consuming them: delete `stream_deltas`, the reply turn's `streamed` flag, `StreamedModelCall`, `mark_streamed_model_calls`, `give_up_after_streaming` and their system registrations and settlement queries. Synthesized events are never published to clients.
 - **Retries.** Each completion attempt is one non-streaming request. Keep the existing `RetryPolicy` (two automatic retries) and cancellation behavior. Keep the existing 30-second deadlines on approval reviews and task planning. Add no new request timeout and no streaming fallback.
-- **Failure classification.** Remove `StreamProgress` and stop producing `TurnFailure::StreamTruncated` in both interactive and **Scheduled Task** classification. Retryable transport and provider failures map to provider-unavailable after the retry budget is exhausted. Keep `Problem::TurnStreamTruncated`, its recovery reader, desktop problem mapping and translations so stored notices still render.
+- **Failure classification.** Preserve existing HTTP-status and refusal precedence, including authentication and rate-limit notices. Remove `StreamProgress` and output-progress-dependent classification, and stop producing `TurnFailure::StreamTruncated` in both interactive and **Scheduled Task** classification. Exhausted retryable transport and provider-unavailable failures use the existing provider-unavailable notice and Retry. Keep `Problem::TurnStreamTruncated`, its recovery reader, desktop problem mapping and translations so stored notices still render.
 - **Interim Replies.** Keep the accepted-step persistence barrier, receipt identity `(turnId, replyEntryId)`, admission-scoped subscribers, `LiveSources` registration, status-echo suppression (ticket 4 switches it from `set_status` to `purpose`), the sibling-tool failure barrier and the empty-final-after-interim behavior. Remove only the fragment-discard calls on steering and on suppressed interim text, and the live segment bookkeeping. Keep `ReplySink`, which committed records still use. Keep the committed-event metadata protocol-15 desktops read.
 - **Completion semantics.** Preserve Rig's existing handling of reasoning and provider-native replay, structured tool calls, usage, refusals and stop reasons, and the existing public reply projection. A complete response that ends at a token limit keeps today's caller-specific behavior. An interrupted HTTP response never publishes partial text or executes partial tool arguments.
 - **Regression check (hypothesis).** Rig applies Anthropic's `ToolChoiceNeedsTools` rewrite only in streaming mode, and the exhausted Bot Card repair path retains a search tool. Cover that repair case on the Anthropic wire before adding any provider-specific workaround.
 
 ### Protocol compatibility (ADR 0029)
 
-- **What must survive:** persisted messages, **Interim Replies**, approvals and failure notices, including `TurnStreamTruncated`; reconnect cursors; the timeline cache (it never held provisional text, so no IndexedDB migration or invalidation).
-- **Which versions interoperate**, with no version constant changed:
+- **What must survive:** persisted messages, **Interim Replies**, approvals and failure notices, including `TurnStreamTruncated`; reconnect cursors. Tickets 1 and 2 leave protocol constants and the timeline-cache format unchanged; provisional reply text was never cached. Ticket 4 raises only `PROTOCOL_VERSION` for the additive status contract, and the existing versioned cache namespace follows that bump normally. No IndexedDB schema migration or bespoke cache invalidation is required.
+- **Which versions interoperate** (tickets 1 and 2 change no version constant):
   - *New daemon, protocol-15 desktop.* The daemon stops sending `fragment`, `fragment_snapshot` and `fragment_discarded`, removes their initial replay on subscribe, and serializes `provisional: []` in every **Conversation Snapshot**. The old desktop maps that list unconditionally, so it must stay present.
   - *New desktop, protocol-15 daemon.* The desktop removes its typed fragment branches. Unnumbered legacy fragment frames fall through the SSE reader with no visual effect. Numbered `item`, `committed`, `settled` and `error` frames keep advancing the cursor with their existing behavior. The reply appears when it commits.
 - **What can be removed later:** the `provisional` field, `ReplyFragment`, `ReplySegment`, the three event names and their generated bindings, when a later release raises both minimum versions. Until then, keep the DTOs, the binding registrations and the nonempty generated snapshot fixture.
 
 ### Derived Activity Status (ADR 0041)
 
-- **When it changes.** Only interactive root turns publish, as today; **Scheduled Task** turns never do. The status changes only when a step starts:
-  - when the turn's model call starts, it becomes *thinking*;
-  - when a tool call starts, it becomes that tool's kind, with the call's `purpose` if one was given.
+- **Who publishes.** Only the interactive root that currently owns the activity publishes. A **Subagent**'s own model and tool calls never replace its status. **Scheduled Task** execution and unrelated background work cannot update or clear it. Keep the existing ownership and settlement rules in the daemon-core activity store:
+  - outstanding delegated work keeps the current status while the root waits;
+  - a related report turn inherits ownership and shows *thinking* when its model call starts;
+  - a new unrelated interactive turn supersedes the old owner;
+  - the status clears when the owned work is finished or otherwise terminal.
+- **When it changes.** The status follows step starts. It remains until the next applicable start or terminal settlement; tool completion does not change it.
+- **Hooks.**
+  - *Thinking.* Keep `conversation::on_model_request` responsible for model-step identity and work admission. Publish *thinking* from `Add<Started>` on the active root `TurnCall` carrying `ModelRequest`, after admission. Exclude side calls, superseded calls, Subagent agents and Scheduled Task execution scopes. Automatic retries and steering replacements follow the same rule.
+  - *Tool starts.* Observe them in the existing `tool_observability` observer through `Add<Started>` with `ToolRequest`, `CallOf`, `ForAgent` and `InReply`. Run status selection before its MCP logging early return. Require the calling agent to be the interactive root that owns the live `ReplyTurn`; `owning_bot` stays for logging only.
+  - *Parallel calls.* Among sibling calls from one accepted assistant entry, select the lowest `InReply.index` among mapped calls that actually start, resolving simultaneous starts together. A later-starting sibling replaces the winner only if its index is lower. Calls refused before starting are ignored, and tool completion never selects another sibling.
+  - Preserve the existing Interim Reply persistence barrier before any tool-start publication.
+- **Publication ordering.** Publish the derived kind when the winning call starts. Resolve and scrub the optional `purpose` and app name without blocking tool dispatch or the ECS thread. Apply that asynchronous result only while its originating turn and winning call are still current. Reuse the current model effect, reply identity and call identity to reject superseded results: a later step start, a steering replacement, turn settlement or an ownership handoff invalidates earlier pending results. No timer, status history or durable state is needed. A scrub or app-name lookup failure leaves the derived kind visible, never publishes unverified text and never fails the underlying tool. Duplicate suppression compares the complete displayed status (kind, app and text).
+- **Kinds and mapping.** One table in the agent crate, using the existing tool-name constants and predicates. Host and paired-device operations share names.
 
-  It keeps that value until the next start; tool completion does not change it. In a step with parallel tool calls, the first call in the step's order that maps to a kind wins. Steps of a **Subagent** do not change the root's status; the root shows its `task` call. Identical consecutive values are not re-sent. Clients keep hiding the status while user input is pending, and it clears when the turn ends, as today.
-- **Hook.** Model-call starts are detected at the turn's model call, and tool-call starts in the existing tool-start observer (`tool_observability`). The observer reads the raw call arguments, so tools do not publish status themselves.
-- **Kinds and mapping.** One table in the agent crate maps tool names to kinds:
+  | Kind | Tool identifiers | Accepts `purpose` | Running pose |
+  |---|---|---|---|
+  | `thinking` | root model request | — | `thinking` |
+  | `searching` | `web_search` | yes | `searching` |
+  | `reading` | `web_fetch`, `read`, `recall` | `web_fetch` only | `reading` |
+  | `writing` | `edit`, `write`, `attach_images` | no | `writing` |
+  | `running_command` | `shell` | yes | `executing` |
+  | `using_computer` | `bot_computer::is_computer_tool(name)`, including window, screenshot, browser tools and `bot_computer_request_help` | yes | `executing` |
+  | `using_app` | `mcp_call` | yes | `working` |
+  | `contacting_service` | `http_request` | yes | `working` |
+  | `delegating` | `task`, `message`, `wait` | `task` only | `working` |
 
-  | Kind | Tools | Avatar pose |
-  |---|---|---|
-  | `thinking` | model request in progress | `thinking` |
-  | `searching` | web search | `searching` |
-  | `reading` | web fetch, host/device file read, **Recall** | `reading` |
-  | `writing` | host/device file edit and write, reply files | `writing` |
-  | `running_command` | host/device shell | `executing` |
-  | `using_computer` | **Bot Computer** and browser tools | `executing` |
-  | `using_app` (+ app name) | `mcp_call`, named by the MCP app's user-facing name | `working` |
-  | `contacting_service` | authenticated HTTP request | `working` |
-  | `delegating` | **Subagent** `task`, `message`, `wait` | `working` |
-
-  Tools not in the table do not change the status. These include Tool Discovery, work control, duties, scheduled-task management, memory management, vault listing, Bot Questions, Bot Cards and Credential Requests.
-- **`purpose`.** An optional string parameter on web search, web fetch, authenticated HTTP request, `mcp_call`, host/device shell, **Bot Computer** and browser tools, and **Subagent** `task`. Its description tells the model: one short phrase in the **Conversation**'s language saying what this call is for, shown to the user while it runs, with no tool names or secrets. The value is scrubbed with the existing Activity Status scrubber (vault and credential-scope values, single line, 80 Unicode scalars). A blank or fully redacted value falls back to the derived kind. Tools ignore it when executing, and it never reaches an MCP server or remote request.
-- **Removals.** Remove `set_status`, its prompt section and its Tool Discovery entry and aliases. Interim-text echo suppression now drops mixed-step text that equals a `purpose` in the same step.
-- **Protocol (additive, raise `PROTOCOL_VERSION` only).** `ActivityStatus` and `ActivityStatusUpdate` (live frames and the snapshot) gain `kind` and an optional `app`. `text` carries only a `purpose`. A clear has no `kind` and no `text`.
-  - A protocol-15 desktop treats a kind-only update as a clear and shows its generic "Working…" while work runs. That is acceptable degradation.
-  - A new desktop facing a protocol-15 daemon shows `text` or the fallback, as today.
-- **Desktop.** Localize each kind in all four catalogs (`using_app` interpolates the app name). Show `text` when present, otherwise the localized kind, otherwise the existing fallback. `conversationActivity.pose()` maps the kind to the avatar pose above while work is running. Other pose rules are unchanged.
+  All other tools leave the status unchanged, including `mcp_list`, `mcp_register`, Tool Discovery, work control, duties, scheduled-task and memory management, vault listing, Bot Questions, Bot Cards and Credential Requests. Pending Computer Help still hides the status through the desktop's waiting predicate.
+- **`purpose` arguments.** `purpose` is optional top-level tool-call metadata on the tools marked above. Its description tells the model to write one short phrase in the **Conversation**'s language saying what the call is for, which is shown to the user while it runs, with no tool names or secrets.
+  - Keep the registered Rig definition, the provider-facing schema and argument validation consistent.
+  - Extend `task` through Rig's plugin parameter mechanism (rig-basics flattened `extra`). Its `description` and the Subagent brief stay unchanged. Do not modify the dependency or register a second `task`.
+  - Accept the field in every applicable strict decoder, including the signed-in browser inspection path that re-decodes read arguments. Remove or ignore it when constructing execution arguments.
+  - Keep it out of shell operation DTOs, HTTP destinations, headers, query parameters and bodies, browser operations, approval arguments, receipt identity and MCP execution arguments.
+  - For `mcp_call`, keep the top-level `purpose` separate from the server-defined nested `arguments` map, and preserve a server-defined argument named `purpose` inside that map.
+  - Provider-native replay of the model's original tool call is preserved. The non-forwarding guarantee covers the invoked operation and its downstream service.
+- **Display safety.**
+  - Normalize and scrub `purpose` with the existing Activity Status scrubber (vault and credential-scope values) before applying its 80-Unicode-scalar limit.
+  - Discard a phrase that is blank, contains only redaction markers and whitespace, or exposes a registered tool identifier or the selected MCP tool identifier. Match whole identifiers only, so prose such as "read" or "write" is not rejected. A discarded phrase falls back to the derived kind.
+  - Never expose raw arguments as a fallback.
+  - Resolve `using_app` from the local MCP registry's official app name or configured custom app name, with the same secret and single-line protections. If no safe name is available, use a localized unnamed-app phrase. Never show an app ID, connection ID, account, endpoint or tool name.
+- **Removals.**
+  - Remove `set_status`, its prompt section, and its Tool Discovery entry and aliases.
+  - In `conversation::interim_text`, suppress mixed-step assistant text only when its trimmed value equals a trimmed, nonblank, top-level `purpose` supplied to a purpose-capable tool in that step. Compare all siblings, including those that did not win status selection, and ignore nested operation arguments.
+  - Remove the old single-`set_status` special case. Preserve the shared projection used by memory compaction.
+- **Tool Discovery.** Register purpose-bearing schemas before Tool Discovery captures definitions and before context budgeting. Keep the existing serialized-definition and deferred-load accounting, and preserve frozen historical inventory and byte baselines. Update current discovery, alias and Scheduled Task expectations for the removed tool, and re-run the existing provider-wire cost measurements for all supported APIs.
+- **Protocol.** Raise `PROTOCOL_VERSION` once and keep both minimum versions at 15. Keep `ActivityStatus.text` a required string. Add optional `kind` and `app` to `ActivityStatus` and `ActivityStatusUpdate`.
+  - *Snapshot.* A status with a purpose uses `activityStatus` with its text and kind. A kind-only status uses `activityStatus: null` and an additive optional `activityStep` with `turnId`, `kind` and optional `app`. The two are mutually exclusive projections of the same in-memory status. With no active status, neither is present.
+  - *Live updates* always include `turnId` and `text`. A kind-only update has `text: null` and a kind. A turn-addressed clear has `text: null` and no kind. Initial SSE replay sends the current update, or `null` when there is no status.
+  - *New reader.* It recognizes a kind before interpreting null text as a clear, and ignores clears addressed to a different turn. A missing or unknown kind falls back to the text or the localized generic status.
+  - *Protocol-15 desktop.* It ignores the additive fields. A kind-only live update clears its matching phrase, and a kind-only snapshot restores no custom phrase, so it shows its existing generic fallback while interactive work is visible.
+  - *New desktop, protocol-15 daemon.* Text-only updates and snapshots are accepted unchanged.
+- **Desktop.**
+  - Localize each kind in all four catalogs; `using_app` interpolates the app name, with an unnamed-app variant. Show `text` when present, otherwise the localized kind, otherwise the existing fallback.
+  - Keep the existing `waitingForUser` predicate for hiding the status: pending approvals, native desktop consent, Credential Requests and Computer Help Requests hide it. A blocking Bot Question or Bot Card can require avatar attention without hiding the status.
+  - In `conversationActivity.pose()`, apply the kind-to-pose mapping only in the existing running branch, after attention, and keep the queued, waiting, blocked, unknown and idle precedence.
 
 ### Motion foundation
 
@@ -143,19 +170,23 @@ Tickets 1 and 2 are independent because both protocol-15 combinations interopera
 - **User messages.** The desktop does not show a message optimistically today; it appears when the daemon's first live `item` arrives. That arrival is its entrance. Send and Retry behavior is unchanged.
 - **Geometry.** Keep each registered scroller item at its final layout size from the first frame and animate its inner content with opacity and transform only. Preserve `content-visibility:auto`, the prepend anchor and following-bottom mode through entry, status removal and late content measurement (images, cards). An item that arrives while the user is scrolled away does not move the viewport and does not replay its entrance later.
 - **Reply contents.** A reply's text, **Bot Questions** and **Bot Cards** enter as one group, with a short stagger in order.
-- **Activity Status.** It stays visible while interactive work continues, including after an **Interim Reply** and except while user input is pending (ADR 0028). Phrase changes crossfade in place. On terminal completion, when the final reply and the end of work arrive in the same update, the status exit and the reply entrance start together; when they arrive separately, the status stays until work ends, so there is never an empty waiting gap. Background replies do not end it.
-- **Avatar.** Remove the `replying` pose derived from provisional text. Keep the existing `done` eligibility rules, including suppression on replay, failure, cancellation and attention. The avatar package is unchanged.
+- **Activity Status.**
+  - Visibility derives from existing interactive work and `waitingForUser` state. It stays visible after an **Interim Reply** while work continues, and phrase or kind changes crossfade in place.
+  - A status clear removes the phrase and kind, leaving the generic fallback while work still qualifies. A `committed` or `settled` frame alone does not end the indicator. A reply renders from its accepted timeline `item`.
+  - When the reply's first live item and the last eligible work completion are applied before the same render, coordinate the reply's entrance with the status exit. If they render separately, the reply enters immediately and the indicator stays until qualifying work ends.
+  - End the indicator normally for an empty final response, an update-only response, a failure or a cancellation. Do not wait for an additional message or add a handoff timeout. Background replies do not end it.
+- **Avatar.** Remove the `replying` pose derived from provisional text. Keep the existing `ConversationActivity.observe` completion eligibility and the idle/attention check. Never infer `done` from a status clear, a kind change, a background reply or an animation completing. The avatar package is unchanged.
 
 ### Bot Card motion
 
 - **No protocol or catalog change.** Motion is client-only. Nothing is added to the A2UI catalogs, `show_card` or card storage. The model cannot request or influence motion (ADR 0032).
-- **Revision contract (owned by ticket 5).** `BotCard` builds a new A2UI processor and surface per revision, and the A2UI renderer can unmount descendants, so component-local state cannot carry over. Hold the previously committed values at the stable card boundary above the A2UI surface, keyed by card identity, component ID and, for repeated records, the record key. Compare committed values only, never draft edits or unrelated rerenders. Components without a compatible previous value render the current value immediately; first mount never animates. Preserve table sort, filter, page and focus across a revision. Withdrawal clears renderer and draft state as today.
+- **Revision contract (owned by ticket 6).** `BotCard` builds a new A2UI processor and surface per revision, and the A2UI renderer can unmount descendants, so component-local state cannot carry over. Hold the previously committed values at the stable card boundary above the A2UI surface, keyed by card identity, component ID and, for repeated records, the record key. Compare committed values only, never draft edits or unrelated rerenders. Components without a compatible previous value render the current value immediately; first mount never animates. Preserve table sort, filter, page and focus across a revision where the corresponding controls and fields still exist. Withdrawal clears renderer and draft state as today.
 - **Values.** Tween only finite numbers with a compatible previous value (and, for Progress, the same range). Strings, missing values and changed ranges render immediately. Highlight changed displayed values in Metric, Progress and keyed table cells. Assistive technology always reads the new value immediately.
 - **Tables.** Keyed rows on the visible page animate their layout on local sort, filter and revision updates; added rows fade in and removed rows fade out. Unkeyed rows re-render directly. Row actions stay bound to the same record. Controls that are removed or withdrawn become unavailable immediately, including during their exit.
 - **State changes.** Submitting, settled, withdrawn, removed-field and draft-conflict changes use layout transitions on the card, without focus loss for a control that remains.
 - **Chart.**
-  - *Draw-in* only on live first arrival, using ticket 4's rule. History mounts, remounts and revision updates never redraw.
-  - *Updates* match by the ordered label sequence with the same null positions; matching points move to their new positions, and anything else crossfades (Full, Reduced) or swaps (Off). Gaps stay unconnected across null values.
+  - *Draw-in* only on live first arrival, using ticket 5's rule. History mounts, remounts and revision updates never redraw.
+  - *Updates* match by ordered labels and null positions. In Full, compatible points move to their new positions and incompatible series crossfade. In Reduced, updates may crossfade but points never move. In Off, they swap directly. Gaps stay unconnected across null values at every level.
   - *Hover readout*: nearest non-null point by horizontal distance in the rendered plot bounds, ties resolved to the earlier point; crosshair plus label and formatted value with unit; hidden on pointer leave, revision change and withdrawal; `aria-hidden`. The focusable value list remains the accessible source at every motion level. A single point is centered. An all-null series has no plot and no readout.
 - **Levels.** Reduced permits only opacity highlights and fades; Off skips all effects.
 
@@ -176,6 +207,8 @@ The daemon integration fake provider in the agent-daemon `conversation` test har
 
 Tests that waited on `fragment` as a synchronization point switch to the captured outstanding request. Areas to rework: overlap and steering, reconnect and pairing, deletion and cancellation, Interim Replies and Activity Status, failed settlement, recovery and retry, staged card rollback, delegated work, crate-level retry tests (retire injected-delta retry suppression; keep ordinary retry coverage), independent memory snapshots, and direct fragment expectations across attachments, Bot Questions, graphical routing, scheduled tasks, Tool Discovery and live work control. The Computer Help transport's own `stream` flag, MCP SSE, daemon event SSE and memory transcript fragmentation are unrelated and stay.
 
+Ticket 1 owns conversion of the fake provider and existing streaming fixtures. Ticket 2 owns the desktop's legacy fragment compatibility coverage. Ticket 4 owns the status protocol bindings, current status fixtures and replacement of `set_status`-based scenarios, including the fast-sibling durability barrier, failed Interim Reply persistence and staged-question cases. Keep the nonempty legacy provisional fixture (agent-daemon bindings tests).
+
 Also update the deployment smoke provider, the release smoke provider and the memory-evaluation Chat Completions fixture to serve non-streaming JSON, preserving delayed-response scenarios. Historical evaluation baselines stay unchanged.
 
 ### Integrated scenarios
@@ -183,7 +216,12 @@ Also update the deployment smoke provider, the release smoke provider and the me
 - **Whole messages:** a text-and-tool turn commits its **Interim Reply** and final reply whole, with Bot Questions/Cards on the final reply; steering mid-step shows nothing for the replaced step; an exhausted retryable failure shows provider-unavailable with Retry and keeps earlier receipts; empty `provisional` in snapshots asserted through daemon-core and daemon integration tests; the Anthropic tool-disabled card repair case.
 - **Compatibility:** the new desktop with the existing nonempty generated snapshot fixture and raw legacy fragment frames shows no partial text and keeps avatar, error and replay behavior; protocol-15 DTO and binding coverage retained; historical `TurnStreamTruncated` decodes and renders through protocol, daemon-core work and desktop problem tests.
 - **Motion:** live-arrival eligibility across snapshot, earlier page, pending promotion, reconnect and Bot switch; setting migration and the stricter-of rule; Bot Card revision continuity (tween, highlight, preserved table state and focus) extending the existing Bot Card cases in the desktop conversation sync tests; chart matching and nearest-point selection.
-- **Activity Status:** a turn that thinks, searches with a `purpose`, calls an MCP app without one and delegates to a **Subagent** shows each status in order, with matching avatar poses. A secret in `purpose` is redacted. A **Scheduled Task** turn never changes it. A protocol-15 desktop fixture shows the fallback for kind-only updates.
+- **Activity Status.**
+  - *Status sequence.* Exercise model start, a purpose-bearing search, an MCP call with and without a resolved app name, delegation, an outstanding Subagent report and final settlement. Verify the status and running pose at each applicable step.
+  - *Selection and ordering.* Cover parallel calls with unmapped and refused siblings, duplicate suppression, steering, stale-turn clears, Scheduled Task exclusion and Subagent isolation. Hold a purpose scrub or app-name lookup until after the next model call starts, then release it: the older result cannot replace the newer status. Repeat across settlement and steering.
+  - *Purpose handling.* Verify redaction, the fully redacted fallback, scrub failure, same-step echo suppression and unchanged execution arguments, including a server-defined nested `purpose` and a signed-in browser read followed by an operation.
+  - *Compatibility.* Exercise snapshot restore and initial SSE replay in both protocol directions, including a previous phrase followed by a kind-only update.
+  - *Unchanged behavior.* Preserve existing waiting, attention, cancellation and `done` behavior. Verify separate and batched delivery of the final reply and work completion, including an empty final after an Interim Reply.
 - **Real WebView, pre-merge:** in `mise run dev` at Full, Reduced and Off, record a multi-step turn with an Interim Reply, a Bot Question and an updated Bot Card; a tall reply; a late-measuring attachment or card; an earlier-page prepend; an arrival while scrolled up; SVG draw-in; table row movement; and changing motion level while effects run. Final rendering must be correct when a WebView lacks an optional animation feature.
 - Re-run #385 (accessibility and narrow layouts) and #390 (live reply evaluation, including time to usable output) against the revision after this spec lands. Both stay open as release checks for spec #367.
 
