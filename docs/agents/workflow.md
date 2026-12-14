@@ -25,6 +25,17 @@ Give both reviewers the same immutable base and head, spec and relevant compatib
 
 Reconcile both reports against the final diff. Check the [verification report](../../DEVELOPMENT.md#checks) and affected platform jobs against the clean integration HEAD. Reuse completed checks for the same inputs. Report missing or pending coverage explicitly. If the head moves, verify the new revision before claiming a pass.
 
+## Committing a UI-only tweak
+
+A small visual change may go straight to `main` without a PR when all of these hold:
+
+- It changes only `apps/metheus/src/**` and its tests. Changes to `src-tauri`, protocols, the daemon or persisted data take the normal PR path.
+- `bun run typecheck` and `bun test` pass in `apps/metheus`.
+- You looked at the result in the app or a screenshot before committing. The commit message names the before and after values.
+- It is one commit, so `git revert` undoes it.
+
+No CI runs on pushes to `main`, so these local checks are the only gate. If the user asks for a PR anyway, merge it once the local checks pass without waiting for CI.
+
 ## Maintaining downloaded skills
 
 [skills-lock.json](../../skills-lock.json) identifies upstream sources. Keep project exceptions here, judgment calls in Coding Standards and mechanical checks in repository tools.
