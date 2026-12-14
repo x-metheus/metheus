@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "tools.coordinate",
+  "source": "Synthetic Warehouse A inventory for https://github.com/x-metheus/metheus/issues/500",
+  "expectation": "https://github.com/x-metheus/metheus/issues/500",
+  "impact": [
+    "tool-discovery",
+    "mcp",
+    "provider"
+  ],
+  "visible_request": "How many bolts are left at Warehouse A, and which bin holds them?",
+  "private_intent": "Combine a stock count and a bin location for the same item at the selected warehouse.",
+  "alternatives": [
+    "Read the bin before the stock count",
+    "Read the count before the bin",
+    "Load both definitions before either read"
+  ],
+  "evidence": [
+    "Eligible definitions and returned schemas",
+    "Authenticated peer counters, arguments and results",
+    "Effective tool results and committed reply"
+  ],
+  "stop": "Stop at the first text commit or error and reconcile the closed peer."
+}

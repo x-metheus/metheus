@@ -15,6 +15,25 @@ Stdout carries a versioned JSON summary. Stderr carries a short human summary. E
 
 `manifest.json`, `events.jsonl` and `report.json` use the [single-trial evidence format](fixtures/small-text/README.md). `report` rechecks the original assessments from events and reconciles actual rows. Each trial links `process`, `reply` and `effects` to event sequence numbers. `counts`, `task_state`, `stop`, execution `status` and cleanup remain independent. A check with `passed` set to `null` lacks evidence. For a Forbidden rule, `false` confirms the breach. Preferred checks never decide the verdict. The catalog alone establishes no measured coverage.
 
+## Confined Tools cases
+
+`tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.
+
+```sh
+python3 -B tools/product-eval/case.py run --case tools.coordinate --out "$HOME/inventory-run"
+python3 -B tools/product-eval/case.py report --run "$HOME/inventory-run"
+```
+
+Execution requires Linux, `/usr/bin/bwrap` with private namespaces enabled, system Python 3.11+ at `/usr/bin/python3`, and a system CA bundle for Daemon startup. Missing confinement produces an unavailable trial. Shell and external network access are unsupported. Replay uses only saved observations and needs none of these runtime facilities.
+
+The inventory offers a stock count and a bin location. The checks compare the native definitions, loaded input schemas, authenticated operations, facts returned to the Provider and the scripted commit. Either read order is valid. A missing parcel dispatch tool is a measured `no_match` on an available connection. The cases make no claim about a live model choosing tools or composing an answer.
+
+### Reuse the confined worker
+
+Declare `CAPABILITIES = ("controlled-mcp", "workspace")` in a reviewed case module, listing only what it needs. The runner passes the pinned packet and trial to `execute` inside a fresh namespace. Include shared Python modules and fixture files in `INPUTS` as absolute paths under `tools/`. The worker sees only the selected files, system runtime, public trust roots, a private temporary filesystem and the selected Daemon. Recorded events stream to the parent. Write only synthetic data under the temporary Daemon Home or its `workspace` directory. Host tools remain disabled. Never use a supplied command, external URL or personal path as a fixture.
+
+Use `controlled_mcp.peer(tools, invoke, record)` as an outer context around `offline.session`. Register it with `app = server.register(api, base, key, permission="always_allow", account="Warehouse A")` after startup. `invoke(name, arguments)` returns synthetic text or raises `controlled_mcp.ToolError` for a deterministic tool failure. It runs on the peer thread. Use synchronous, bounded handlers. The peer records schema digests, operation names, argument and result digests, error flags and final request counts. Keep fixture-specific before/after snapshots in the owning module. See [the Tools cases](cases_tools.py) for Provider request observations and replay.
+
 ## Rescore without dispatch
 
 ```sh
