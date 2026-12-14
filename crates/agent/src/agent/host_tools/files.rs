@@ -1,15 +1,17 @@
+use crate::agent::execution::{self, Args, parameters};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::agent::host_approval::HostCall;
 use metheus_local_tools::{
     Access, AccessPoint, Error, FileTools, ImageMime, MAX_TEXT_BYTES, MAX_TEXT_FILE_BYTES,
-    Newlines, Operation, ReadContent, ReadResult, Replacement, Seen, Target,
+    Newlines, Operation, ReadContent, ReadResult, Replacement, Target,
 };
+use metheus_protocol::operation;
 use rig_core::completion::ToolAnnotations;
 use rig_core::message::{ImageMediaType, ToolResultContent};
-use rig_core::serve::{ErasedHandler, adapters::ToolAdapter};
 use rig_core::tool::{
     ContentHash, FileRead, FilesRead, KeptEnd, LinesShown, OutputCut, Scope, Tool, ToolContext,
     ToolExecutionError, ToolOutput, Touches, args_schema, content_hash,
@@ -19,79 +21,30 @@ use rig_harness::rig_tools::fs::io_error;
 use rig_harness::rig_tools::workspace::Stat;
 use rig_harness::rig_tools::{EditArgs, ReadArgs, WriteArgs};
 use serde_json::Value;
-use tokio::runtime::Handle;
 
 use super::resolve;
 use crate::agent::host_approval::read_workspace::{self, FileGrant};
 use metheus_daemon_core::host_tools::{EDIT, READ, WRITE};
 
-#[derive(Clone)]
-pub(in crate::agent) struct FileCall {
-    runtime: Handle,
-    place: Option<CallPlace>,
-    seen: Seen,
-    grant: FileGrant,
+fn scope(place: Option<&CallPlace>, path: &str) -> Scope {
+    Scope::Paths(vec![place.map_or_else(
+        || path.into(),
+        |place| place.workspace.resolve(Some(&place.base), path),
+    )])
 }
 
-impl FileCall {
-    pub(super) fn registration(runtime: Handle) -> Self {
-        Self {
-            runtime,
-            place: None,
-            seen: Seen::default(),
-            grant: FileGrant::default(),
-        }
-    }
-
-    pub(in crate::agent) fn handler(
-        runtime: Handle,
-        place: CallPlace,
-        seen: &Seen,
-        grant: FileGrant,
-        name: &str,
-    ) -> ErasedHandler {
-        let seen = if place.overlaid {
-            seen.fork()
-        } else {
-            seen.clone()
-        };
-        let call = Self {
-            runtime,
-            place: Some(place),
-            seen,
-            grant,
-        };
-        match name {
-            READ => ErasedHandler::new(ToolAdapter::new(Read(call))),
-            EDIT => ErasedHandler::new(ToolAdapter::new(Edit(call))),
-            WRITE => ErasedHandler::new(ToolAdapter::new(Write(call))),
-            _ => unreachable!("only file tool names can bind a file call"),
-        }
-    }
-
-    fn place(&self) -> Result<&CallPlace, ToolExecutionError> {
-        self.place.as_ref().ok_or_else(|| {
-            ToolExecutionError::refused("Daemon-host file tools require an Agent Workspace.")
-        })
-    }
-
-    fn scope(&self, path: &str) -> Scope {
-        self.place.as_ref().map_or_else(
-            || Scope::Paths(vec![path.into()]),
-            |place| Scope::Paths(vec![place.workspace.resolve(Some(&place.base), path)]),
-        )
-    }
-
-    async fn run<T: Send + 'static>(
+impl HostCall<'_> {
+    async fn with_files<T: Send + 'static>(
         &self,
         path: PathBuf,
         operation: Operation,
         work: impl FnOnce(FileTools<'_>) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
-        let place = self.place().map_err(access_error)?.clone();
+        let place = self.place.clone();
         let seen = self.seen.clone();
         let grant = self.grant.clone();
-        self.runtime
+        self.call
+            .runtime
             .spawn_blocking(move || {
                 let canonical = resolve(&place, &path).map_err(access_error)?;
                 let mut access = FileAccess {
@@ -225,38 +178,34 @@ fn tool_error(path: &str, error: Error) -> ToolExecutionError {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Read(pub(super) FileCall);
-#[derive(Clone)]
-pub(super) struct Edit(pub(super) FileCall);
-#[derive(Clone)]
-pub(super) struct Write(pub(super) FileCall);
-
 macro_rules! per_call {
-    ($($tool:ty),+ $(,)?) => {$(
+    ($($tool:ident),+ $(,)?) => {$(
+        #[derive(Clone, Default)]
+        pub(super) struct $tool(Option<CallPlace>);
+
         impl PerCallTool for $tool {
-            fn at(&self, place: CallPlace) -> Self {
-                Self(FileCall { place: Some(place), ..FileCall::registration(self.0.runtime.clone()) })
-            }
+            fn at(&self, place: CallPlace) -> Self { Self(Some(place)) }
         }
     )+};
 }
 per_call!(Read, Edit, Write);
 
+// Keep Rig's published schemas (including field docs and edit limits) while
+// decoding directly into the operation arguments shared with Target Devices.
 impl Tool for Read {
     const NAME: &'static str = READ;
-    type Args = ReadArgs;
+    type Args = Args<operation::ReadArgs>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
-        "Read a text file or a PNG, JPEG, GIF, or WebP image in the Agent Workspace. Use \
+        "Read a text file or a PNG, JPEG, GIF, or WebP image on the selected target. Use \
          `offset` (from 1) and `limit` for a range. Prefer `read` over `cat`, `head`, or `sed`."
             .into()
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<ReadArgs>()
+        parameters(args_schema::<ReadArgs>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -265,24 +214,46 @@ impl Tool for Read {
             .with_open_world(false)
     }
 
-    fn footprint(&self, args: &ReadArgs) -> Touches {
-        Touches::Reads(self.0.scope(&args.path))
+    fn footprint(&self, args: &Self::Args) -> Touches {
+        Touches::Reads(scope(self.0.as_ref(), &args.operation.path))
     }
 
     async fn call(
         &self,
         context: &mut ToolContext,
-        args: ReadArgs,
+        args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let place = self.0.place()?;
+        execution::run(
+            context,
+            self.0.as_ref(),
+            &args.target,
+            operation::Operation::Read(args.operation),
+            Vec::new(),
+        )
+        .await
+    }
+}
+
+impl HostCall<'_> {
+    pub(in crate::agent) async fn read(
+        &self,
+        context: &mut ToolContext,
+        args: operation::ReadArgs,
+    ) -> Result<ToolOutput, ToolExecutionError> {
+        let place = self.place;
         let path = PathBuf::from(&args.path);
-        let result = read_workspace::read(&self.0.grant, place, &path, || {
+        let lines = |n| {
+            usize::try_from(n).map_err(|_| ToolExecutionError::invalid_args("Invalid line number."))
+        };
+        let offset = args.offset.map(lines).transpose()?;
+        let limit = args.limit.map(lines).transpose()?;
+        let result = read_workspace::read(&self.grant, place, &path, || {
             let requested = path.clone();
-            self.0.run(path.clone(), Operation::Read, move |files| {
+            self.with_files(path.clone(), Operation::Read, move |files| {
                 files.read(metheus_local_tools::ReadArgs {
                     path: requested,
-                    offset: args.offset,
-                    limit: args.limit,
+                    offset,
+                    limit,
                 })
             })
         })
@@ -364,8 +335,8 @@ fn publish_read(
 
 impl Tool for Edit {
     const NAME: &'static str = EDIT;
-    type Args = EditArgs;
-    type Output = String;
+    type Args = Args<operation::EditArgs>;
+    type Output = ToolOutput;
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
@@ -376,7 +347,7 @@ impl Tool for Edit {
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<EditArgs>()
+        parameters(args_schema::<EditArgs>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -386,14 +357,30 @@ impl Tool for Edit {
             .with_open_world(false)
     }
 
-    fn footprint(&self, args: &EditArgs) -> Touches {
-        Touches::Writes(self.0.scope(&args.path))
+    fn footprint(&self, args: &Self::Args) -> Touches {
+        Touches::Writes(scope(self.0.as_ref(), &args.operation.path))
     }
 
     async fn call(
         &self,
         context: &mut ToolContext,
-        args: EditArgs,
+        args: Self::Args,
+    ) -> Result<ToolOutput, ToolExecutionError> {
+        execution::run(
+            context,
+            self.0.as_ref(),
+            &args.target,
+            operation::Operation::Edit(args.operation),
+            Vec::new(),
+        )
+        .await
+    }
+}
+
+impl HostCall<'_> {
+    pub(in crate::agent) async fn edit(
+        &self,
+        args: operation::EditArgs,
     ) -> Result<String, ToolExecutionError> {
         let edit = metheus_local_tools::EditArgs {
             path: PathBuf::from(&args.path),
@@ -407,10 +394,9 @@ impl Tool for Edit {
                 })
                 .collect(),
         };
-        crate::agent::host_approval::run_edit(context, edit, |edit| async move {
+        crate::agent::host_approval::run_edit(self, edit, |edit| async move {
             let result = self
-                .0
-                .run(edit.path.clone(), Operation::Edit, move |files| {
+                .with_files(edit.path.clone(), Operation::Edit, move |files| {
                     files.edit(edit)
                 })
                 .await
@@ -426,8 +412,8 @@ impl Tool for Edit {
 
 impl Tool for Write {
     const NAME: &'static str = WRITE;
-    type Args = WriteArgs;
-    type Output = String;
+    type Args = Args<operation::WriteArgs>;
+    type Output = ToolOutput;
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
@@ -437,7 +423,7 @@ impl Tool for Write {
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<WriteArgs>()
+        parameters(args_schema::<WriteArgs>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -447,26 +433,41 @@ impl Tool for Write {
             .with_open_world(false)
     }
 
-    fn footprint(&self, args: &WriteArgs) -> Touches {
-        Touches::Writes(self.0.scope(&args.path))
+    fn footprint(&self, args: &Self::Args) -> Touches {
+        Touches::Writes(scope(self.0.as_ref(), &args.operation.path))
     }
 
     async fn call(
         &self,
         context: &mut ToolContext,
-        args: WriteArgs,
+        args: Self::Args,
+    ) -> Result<ToolOutput, ToolExecutionError> {
+        execution::run(
+            context,
+            self.0.as_ref(),
+            &args.target,
+            operation::Operation::Write(args.operation),
+            Vec::new(),
+        )
+        .await
+    }
+}
+
+impl HostCall<'_> {
+    pub(in crate::agent) async fn write(
+        &self,
+        args: operation::WriteArgs,
     ) -> Result<String, ToolExecutionError> {
         let write = metheus_local_tools::WriteArgs {
             path: PathBuf::from(&args.path),
             content: args.content,
         };
-        crate::agent::host_approval::run_write(context, write, |write| async move {
-            self.0
-                .run(write.path.clone(), Operation::Write, move |files| {
-                    files.write(write)
-                })
-                .await
-                .map_err(|error| tool_error(&args.path, error))?;
+        crate::agent::host_approval::run_write(self, write, |write| async move {
+            self.with_files(write.path.clone(), Operation::Write, move |files| {
+                files.write(write)
+            })
+            .await
+            .map_err(|error| tool_error(&args.path, error))?;
             Ok(format!("Wrote {}.", args.path))
         })
         .await

@@ -35,6 +35,10 @@ impl Store {
         now: u64,
         expires_at: u64,
     ) -> Result<()> {
+        anyhow::ensure!(
+            !crate::execution_target::is_host(&name),
+            "The device name host is reserved"
+        );
         self.run(move |db| {
             let tx = db.connection.transaction()?;
             tx.execute(
@@ -64,6 +68,10 @@ impl Store {
                 "DELETE FROM device_pairing_codes WHERE digest = ?1 AND expires_at > ?2 RETURNING name",
                 params![code.as_ref(), now], |row| row.get::<_, String>(0),
             ).optional()? else { return Ok(None) };
+            if crate::execution_target::is_host(&name) {
+                tx.commit()?;
+                return Ok(None);
+            }
             let id = Uuid::new_v4();
             tx.execute(
                 "INSERT INTO paired_devices (id, name, digest, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -191,6 +199,25 @@ mod tests {
     use super::*;
     use ring::digest::{SHA256, digest};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_pairing_code_issued_before_host_was_reserved_cannot_create_a_device() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let code = digest(&SHA256, b"pair");
+        store.with_connection(move |db| {
+            db.execute("INSERT INTO device_pairing_codes (digest, name, expires_at) VALUES (?1, 'Host', 10)", [code.as_ref()])?;
+            Ok(())
+        }).await.unwrap();
+        assert!(
+            store
+                .exchange_pairing_code(code, digest(&SHA256, b"device"), None, 2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.paired_devices().await.unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn desktop_devices_survive_restart_and_revocation_without_waiting_for_sqlite() {

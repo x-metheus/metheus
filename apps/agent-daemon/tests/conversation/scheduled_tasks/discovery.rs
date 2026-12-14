@@ -33,6 +33,115 @@ pub(crate) async fn web_choices(
 }
 
 #[tokio::test]
+async fn scheduled_device_files_use_the_saved_request_and_keep_transfer_consent() {
+    use crate::{
+        desktop_tools::pair,
+        host_tools::{approval, latest_result, review, tool},
+        tool_discovery_search::load_native,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = crate::host_tools::start_automatic(dir.path(), &provider, MODEL).await;
+    let token = pair(&daemon, &client, "Laptop").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut desktop = ReplyStream::new(client.get(&url).bearer_auth(&token).send().await.unwrap());
+    let session = desktop.expect("ready").await["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let text = "On each webhook, read Documents/build.txt on Laptop and update the report there.";
+    for mode in ["read_only", "normal"] {
+        let (mut stream, call, saved) = chat_tool(&daemon, &client, id, &mut provider, text,
+            json!({"action":"create", "name":format!("Build {mode}"), "instructions":text, "evidence":text,
+                "trigger":{"kind":"webhook"}, "permissionMode":mode})).await;
+        chat_reply(call, &mut stream, "Build webhook saved.").await;
+        let webhook = webhooks::Webhook::from_plan(&daemon, &client, id, &saved["plan"]).await;
+        let mut events = daemon.events(&client, id, stream.cursor.unwrap()).await;
+        webhook.accept(&daemon, &client, &json!({"build":1})).await;
+        let first = provider.next().await;
+        let mut run = load_native(&mut provider, first, "read").await;
+        let directory = run.body["messages"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            directory.contains(r#""name":"Laptop""#),
+            mode == "normal",
+            "{directory}"
+        );
+        if mode == "read_only" {
+            tool(
+                run,
+                1,
+                "read",
+                json!({"target":"Laptop","path":"Documents/build.txt"}),
+            )
+            .await;
+            run = provider.next().await;
+            assert!(latest_result(&run).contains("read-only"));
+        } else {
+            assert!(directory.contains(r#""sending_device":false"#));
+            for (index, (name, args)) in [
+                ("read", json!({"target":"Laptop","path":"Documents/build.txt"})),
+                ("edit", json!({"target":"Laptop","path":"Documents/build.txt","edits":[{"old_text":"old","new_text":"new"}]})),
+                ("write", json!({"target":"Laptop","path":"Documents/report.txt","content":"new"})),
+            ].into_iter().enumerate() {
+                if name != "read" { run = load_native(&mut provider, run, name).await; }
+                tool(run, index, name, args).await;
+                let input = review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#).await;
+                assert_eq!(input["request"], text);
+                let request = desktop.expect("request").await;
+                assert_eq!(request["name"], name);
+                let path = format!("{url}/{session}/{}", request["id"].as_str().unwrap());
+                assert_eq!(client.post(format!("{path}/authorize")).bearer_auth(&token).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+                assert_eq!(client.post(path).bearer_auth(&token).json(&json!({"status":"completed","output":[{"type":"text","text":"old"}]})).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+                run = provider.next().await;
+                assert!(latest_result(&run).contains("Executed on Laptop"));
+            }
+            tool(
+                run,
+                4,
+                "write",
+                json!({"target":"host","path":"copy.txt","content":"old"}),
+            )
+            .await;
+            loop {
+                let pending = approval(&mut events).await;
+                if pending["status"] != "pending" {
+                    continue;
+                }
+                assert_eq!(pending["display"]["kind"], "transfer");
+                assert_eq!(
+                    client
+                        .post(format!(
+                            "{}/bots/{id}/approvals/{}",
+                            daemon.url,
+                            pending["id"].as_str().unwrap()
+                        ))
+                        .bearer_auth(SETTINGS_TOKEN)
+                        .json(&json!({"decision":"deny"}))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::ACCEPTED
+                );
+                break;
+            }
+            run = provider.next().await;
+        }
+        reply(run, "Checked the build.").await;
+        assert_eq!(
+            scheduled_result(&mut events).await["text"],
+            "Checked the build."
+        );
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn tool_discovery_history_is_local_to_each_scheduled_run() {
     let dir = tempfile::tempdir().unwrap();
     let client = http_client();
@@ -95,7 +204,6 @@ async fn tool_discovery_browses_eligible_summaries_then_loads_once() {
             json!({"query":TOOL,"target":"web_fetch"}),
             "no_match",
         ),
-        ("device", json!({"query":"desktop_read"}), "no_match"),
         ("unconfigured", json!({"query":"mcp_list"}), "no_match"),
         (
             "unknown",

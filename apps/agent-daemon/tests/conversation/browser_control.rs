@@ -129,16 +129,12 @@ async fn linux_counted_handback() {
         assert_eq!(control.change("takeover").await, StatusCode::ACCEPTED);
         control.expect("stopping").await;
         control.expect("controlled").await;
-        if outcome == "accepted" {
-            // The person completes the step before the Bot ever clicks.
-            for pressed in [true, false] {
-                let response = client.post(&control.url).bearer_auth(&token).json(&json!({
-                    "connection":control.state["connection"],"revision":control.state["revision"],
-                    "action":"event","event":{"kind":"button","button":1,"x":640,"y":400,"pressed":pressed}
-                })).send().await.unwrap();
-                assert_eq!(response.status(), StatusCode::NO_CONTENT);
-            }
-        }
+        // The person completes the step before the Bot ever clicks.
+        let _view = if outcome == "accepted" {
+            Some(control.click_and_type(b"").await)
+        } else {
+            None
+        };
         assert_eq!(control.change("handback").await, StatusCode::ACCEPTED);
         control.expect("handing_back").await;
         control.expect("running").await;

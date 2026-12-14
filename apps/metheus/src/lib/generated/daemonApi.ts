@@ -47,11 +47,11 @@ export type AgentSettings = {
 /**  Only arguments already disclosed by the approval may appear here. */
 export type ApprovalDisplay = { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "workspace_attach"; paths: string[] } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
 
-export type ApprovalHostTarget = { kind: "daemon_host"; id: string };
+export type ApprovalExecutionTarget = { kind: "daemon_host"; id: string } | { kind: "device"; name: string };
 
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
 
-export type ApprovalTarget = ApprovalHostTarget | string;
+export type ApprovalTarget = ApprovalExecutionTarget | string;
 
 /**  A durable warning that does not add an item to the Conversation Timeline. */
 export type AttachmentWarning = {
@@ -108,7 +108,7 @@ export type BotCardComponent = {
  */
 export type BotCardMessages = SurfaceMessage[];
 
-export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "busy" | "paused" | "available";
+export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "queue_full" | "paused" | "available";
 
 export type BotPermissionMode = "automatic_review" | "run_all";
 
@@ -607,7 +607,7 @@ export type ScheduledTasksList = {
 	failures: ScheduledRunFailure[],
 };
 
-export type ScreenCommand = { action: "takeover" } | { action: "assist"; request: string } | { action: "reopen" } | { action: "handback" } | { action: "input"; text: string } | { action: "event"; event: ScreenInputEvent };
+export type ScreenCommand = { action: "takeover" } | { action: "assist"; request: string } | { action: "reopen" } | { action: "handback" };
 
 export type ScreenControl = {
 	connection: string,
@@ -617,12 +617,9 @@ export type ScreenControl = {
 	reason?: ScreenControlFailure,
 };
 
-export type ScreenControlFailure = "storage" | "executor_unavailable" | "screen_lost" | "screen_limit" | "stop_unconfirmed" | "handback_unconfirmed";
+export type ScreenControlFailure = "storage" | "executor_unavailable" | "screen_lost" | "queue_full" | "transition_in_progress" | "stop_unconfirmed" | "handback_unconfirmed";
 
 export type ScreenControlStatus = "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
-
-/**  Coordinates are native Bot Screen pixels. Wheel deltas are signed steps. */
-export type ScreenInputEvent = { kind: "move"; x: number; y: number } | { kind: "button"; x: number; y: number; button: number; pressed: boolean } | { kind: "wheel"; x: number; y: number; dx: number; dy: number } | { kind: "key"; code: string; pressed: boolean };
 
 /**  Lifecycle of one Bot Screen reported by the graphical executor. */
 export type ScreenState = "idle" | "active" | "lost";

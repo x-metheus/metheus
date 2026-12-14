@@ -1,6 +1,6 @@
 # Chromium on Linux Bot Screens
 
-The executor uses Debian’s Chromium binary at `/usr/lib/chromium/chromium` and runs as an unprivileged user. Chromium needs its namespace sandbox. The `bot-screen-executor` job in [checks.yml](../../.github/workflows/checks.yml) shows the Docker seccomp setup and runs the offline tests on Xvfb with Openbox.
+The executor uses Debian’s Chromium binary at `/usr/lib/chromium/chromium` and runs as an unprivileged user. Chromium needs its namespace sandbox. The `bot-screen-executor` job in [checks.yml](../../.github/workflows/checks.yml) shows the Docker seccomp setup and runs the offline tests on TigerVNC’s `Xtigervnc` with Openbox. Install `tigervnc-standalone-server` on Debian. Each Bot Screen has its own X server and a private RFB Unix socket. Both X11 and RFB TCP listeners are disabled.
 
 On a dedicated Bot Computer, install [chromium-policy.json](chromium-policy.json) before starting the executor. This is a **machine-wide** managed Chromium policy. It applies to other Chromium users on the machine too.
 

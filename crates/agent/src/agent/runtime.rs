@@ -100,7 +100,7 @@ pub fn build_with_computer(
         workspace.map(host_tools::WorkspaceRoot),
         credential_files,
     );
-    host_approval::install(&mut app, instance_id);
+    app.insert_resource(host_approval::Host(instance_id));
     desktop_tools::install(&mut app, desktops, store.clone());
     super::bot_computer::install(&mut app, computer);
     super::tool_discovery::ConversationTools::validate(app.world_mut())?;

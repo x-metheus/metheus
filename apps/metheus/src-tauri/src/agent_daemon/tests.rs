@@ -956,6 +956,36 @@ async fn assert_managed_shutdown(
 }
 
 #[tokio::test]
+async fn an_http_pairing_link_outside_the_local_endpoint_ignores_local_configuration() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path(), 0);
+    let daemon = launcher(home.path(), home.path());
+    for endpoint in ["[::1]:0", "127.0.0.1:0"] {
+        let listener = AsyncTcpListener::bind(endpoint).await.unwrap();
+        let link = crate::pairing_request(&format!(
+            "metheus://pair?service=http://{}&code=fixture-code",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let (paired, ()) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            tokio::join!(daemon.exchange_pairing_link(link, None), async {
+                let mut stream = accept_health_request(&listener).await;
+                write_health(&mut stream, r#"{"service":"other-service"}"#).await;
+            })
+        })
+        .await
+        .expect("probe the remote listener");
+        let Err(error) = paired else {
+            panic!("paired to another service")
+        };
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["code"],
+            "shell_daemon_response_invalid"
+        );
+    }
+}
+
+#[tokio::test]
 async fn remote_pairing_rejects_an_incompatible_daemon_before_exchanging_the_code() {
     tokio::time::timeout(REQUEST_TIMEOUT * 2, async {
         let listener = AsyncTcpListener::bind((Ipv4Addr::LOCALHOST, 0))

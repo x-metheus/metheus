@@ -60,7 +60,7 @@ async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited(
     let message = work["messageId"].as_i64().unwrap();
     let mut events = daemon.events(&client, id, reply.cursor.unwrap()).await;
 
-    let write = json!({"path": "tally.txt", "content": "14"});
+    let write = json!({"target":"host", "path": "tally.txt", "content": "14"});
     child
         .tools(&[("write-tally", "write", write.clone())])
         .await;
@@ -303,6 +303,7 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
             "record",
             "write",
             json!({
+                "target":"host",
                 "path": "receipt.txt", "content": "fixture receipt",
             }),
         )])

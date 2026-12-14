@@ -7,7 +7,7 @@ use metheus_daemon_core::{
     stream_event::StreamEvent,
 };
 use std::{path::Path, pin::Pin, time::Duration};
-use tokio::{runtime::Handle, time::timeout};
+use tokio::{io::AsyncReadExt, runtime::Handle, time::timeout};
 use uuid::Uuid;
 
 async fn status(
@@ -33,7 +33,7 @@ async fn status(
 }
 
 #[tokio::test]
-#[ignore = "requires the Linux graphical CI job's executor binary, Xvfb and Openbox"]
+#[ignore = "requires the Linux graphical CI job's executor binary, Xtigervnc and Openbox"]
 async fn disconnect_and_executor_restart_preserve_pause_without_restoring_a_grant() {
     let dir = tempfile::tempdir().unwrap();
     let db = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
@@ -81,20 +81,6 @@ async fn disconnect_and_executor_restart_preserve_pause_without_restoring_a_gran
     assert_eq!(computer.probe(bot).await, Err(BotComputerStatus::Paused));
     let mut feed = Box::pin(computer.connect(bot, device).unwrap());
     let (connection, revision) = status(feed.as_mut(), "failed_to_stop").await;
-    assert!(matches!(
-        computer
-            .change(
-                bot,
-                device,
-                old,
-                grant,
-                Action::Input {
-                    text: "stale".into()
-                }
-            )
-            .await,
-        Err(ControlError::Conflict)
-    ));
     assert!(
         computer
             .change(bot, device, connection, revision, Action::Reopen)
@@ -104,12 +90,38 @@ async fn disconnect_and_executor_restart_preserve_pause_without_restoring_a_gran
     let (_, fresh) = status(feed.as_mut(), "controlled").await;
     assert_ne!(fresh, grant);
     assert_eq!(computer.probe(bot).await, Err(BotComputerStatus::Paused));
-    assert!(
-        computer
-            .change(bot, device, connection, fresh, Action::Handback)
-            .await
-            .is_ok()
-    );
+    // Even with a live screen again, neither the old connection nor its
+    // revision on the new connection can start an input stream.
+    for stale in [(old, grant), (connection, grant), (old, fresh)] {
+        let (mut client, relay) = tokio::io::duplex(64);
+        timeout(
+            Duration::from_secs(2),
+            computer.watch_screen(bot, device, Some(stale), relay),
+        )
+        .await
+        .expect("stale grants must close without waiting for a handshake");
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    let (mut client, relay) = tokio::io::duplex(64);
+    let watch = computer.watch_screen(bot, device, Some((connection, fresh)), relay);
+    let handback = async {
+        let mut greeting = [0; 12];
+        client.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(&greeting, b"RFB 003.008\n");
+        assert!(
+            computer
+                .change(bot, device, connection, fresh, Action::Handback)
+                .await
+                .is_ok()
+        );
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::join!(watch, handback)
+    })
+    .await
+    .expect("handback must close the authorized RFB stream");
     status(feed.as_mut(), "running").await;
     assert!(computer.probe(bot).await.is_ok());
     executor.shutdown().await;

@@ -22,10 +22,11 @@ use crate::connection::is_daemon_update_request;
 use crate::connection_ipc::{
     CancellationHandle, CancellationId, ConnectionGeneration, ConnectionScope,
 };
-use crate::http::{https_client, read_bounded_into, ReadBoundedError};
+use crate::http::{read_bounded_into, remote_client, ReadBoundedError};
 use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
+pub(super) mod screen;
 pub(super) mod sse;
 
 const MAX_PROBLEM_BYTES: usize = 64 * 1024;
@@ -54,7 +55,7 @@ impl CurrentProxy {
 pub(super) struct Proxy {
     pub(super) connection: Option<Connection>,
     pub(super) generation: ConnectionGeneration,
-    https: OnceCell<Client>,
+    remote: OnceCell<Client>,
     protocol_mismatch: Mutex<Option<PeerProtocolMismatch>>,
     retired: CancellationToken,
     requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
@@ -70,6 +71,7 @@ struct CancellableRequest {
     token: CancellationToken,
     started: bool,
     pending_frame: Option<(u32, oneshot::Sender<()>)>,
+    screen_writer: Option<tokio::sync::mpsc::Sender<screen::Write>>,
 }
 
 struct ActiveCancellation<'a> {
@@ -89,7 +91,7 @@ impl Proxy {
         Self {
             connection,
             generation,
-            https: OnceCell::new(),
+            remote: OnceCell::new(),
             protocol_mismatch: Mutex::new(None),
             retired: CancellationToken::new(),
             requests: Mutex::new(HashMap::new()),
@@ -162,6 +164,7 @@ impl Proxy {
                     token: self.retired.child_token(),
                     started: false,
                     pending_frame: None,
+                    screen_writer: None,
                 });
                 Ok(())
             }
@@ -205,6 +208,29 @@ impl Proxy {
         self.run_until_cancelled(scope, token, operation).await
     }
 
+    /// Channel::send queues work in Tauri. Allow a single unacknowledged
+    /// delivery per stream. Proxy::run cancels the wait on abort or retirement.
+    async fn deliver<T: tauri::ipc::IpcResponse>(
+        &self,
+        handle: &CancellationHandle,
+        frames: &tauri::ipc::Channel<T>,
+        sequence: u32,
+        frame: T,
+    ) -> Result<(), ShellError> {
+        let (acknowledge, received) = oneshot::channel();
+        {
+            let mut requests = self.requests();
+            self.require_current(Some(&handle.scope))?;
+            let request = requests.get_mut(handle).ok_or_else(request_cancelled)?;
+            if request.token.is_cancelled() {
+                return Err(request_cancelled());
+            }
+            request.pending_frame = Some((sequence, acknowledge));
+            frames.send(frame).map_err(|_| request_cancelled())?;
+        }
+        received.await.map_err(|_| request_cancelled())
+    }
+
     fn start_cancellation(
         &self,
         scope: &ConnectionScope,
@@ -236,23 +262,23 @@ impl Proxy {
         result
     }
 
-    async fn https(&self) -> Result<&Client, ShellError> {
-        self.https
+    async fn remote_client(&self) -> Result<&Client, ShellError> {
+        self.remote
             .get_or_try_init(|| async {
                 let client =
-                    tauri::async_runtime::spawn_blocking(|| https_client(Duration::from_secs(5)))
+                    tauri::async_runtime::spawn_blocking(|| remote_client(Duration::from_secs(5)))
                         .await
                         .map_err(|error| {
                             ShellError::new(
                                 ShellProblem::ShellCommandFailed,
-                                "Could not start the Agent Daemon TLS client",
+                                "Could not start the remote Agent Daemon client",
                             )
                             .detail(error)
                         })?;
                 client.map_err(|error| {
                     ShellError::new(
                         ShellProblem::ShellDaemonUnreachable,
-                        "Could not create the Agent Daemon TLS client",
+                        "Could not create the remote Agent Daemon client",
                     )
                     .detail(error)
                 })
@@ -271,7 +297,7 @@ impl Proxy {
             .ok_or_else(connection_changed)
     }
 
-    fn probe_origin(&self, scope: &ConnectionScope) -> Result<url::Url, ShellError> {
+    fn probe_origin(&self, scope: &ConnectionScope) -> Result<(), ShellError> {
         self.require_current(Some(scope))?;
         let url = crate::service_origin(&scope.expected_origin)?;
         if url.origin().ascii_serialization() != scope.expected_origin
@@ -282,7 +308,7 @@ impl Proxy {
         {
             return Err(connection_changed());
         }
-        Ok(url)
+        Ok(())
     }
 }
 
@@ -759,7 +785,12 @@ async fn paired_request<R: Runtime>(
         }
     }
     connection
-        .daemon_request(&webview.state::<LocalDaemon>(), method, path, proxy.https())
+        .daemon_request(
+            &webview.state::<LocalDaemon>(),
+            method,
+            path,
+            proxy.remote_client(),
+        )
         .await
         .map(ControlFlow::Continue)
 }
@@ -787,10 +818,20 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
     let proxy = proxy.get();
     proxy
         .run(&scope, cancellation_id, async {
-            let url = proxy.probe_origin(&scope)?;
-            let health = if url.scheme() == "https" {
+            proxy.probe_origin(&scope)?;
+            let local_id = proxy
+                .connection
+                .as_ref()
+                .and_then(|active| active.local_instance_id);
+            let health = if let Some(id) = local_id {
+                webview
+                    .state::<LocalDaemon>()
+                    .verified_connection(&scope.expected_origin, id)
+                    .await?
+                    .1
+            } else {
                 let health = probe_remote_health(
-                    proxy.https().await?,
+                    proxy.remote_client().await?,
                     &scope.expected_origin,
                     Duration::from_secs(5),
                 )
@@ -799,17 +840,6 @@ pub(super) async fn probe_daemon_protocol<R: Runtime>(
                     proxy.observe_remote_protocol(health.protocol_version);
                 }
                 health
-            } else {
-                let id = proxy
-                    .connection
-                    .as_ref()
-                    .filter(|connection| connection.base_url == scope.expected_origin)
-                    .and_then(|connection| connection.local_instance_id);
-                webview
-                    .state::<LocalDaemon>()
-                    .verified_connection(&scope.expected_origin, id)
-                    .await?
-                    .1
             };
             Ok(DaemonHealthObservation {
                 connection_generation: scope.connection_generation,

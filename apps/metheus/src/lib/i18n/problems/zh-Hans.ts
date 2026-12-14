@@ -26,7 +26,7 @@ export const zhHansProblems = problemMessages({
   shell_keychain_unavailable: "无法访问系统钥匙串。请解锁后重新打开 Metheus。",
   shell_saved_connection_invalid: "已保存的连接无效。请从系统钥匙串中移除 Metheus 的 Agent Daemon 连接，然后重新打开 Metheus 并配对。",
   shell_pairing_save_failed: "配对码已使用，但 Metheus 无法保存连接。请检查系统钥匙串并获取新的配对码。",
-  shell_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址，或带有已配置端口的本地 HTTP 地址。请勿包含路径或凭据。",
+  shell_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址。私有 IP 地址或主机名也可以使用 HTTP。请勿包含路径或凭据。",
   shell_pairing_link_required: "要切换连接，请打开新 Agent Daemon 提供的配对链接。",
   shell_pairing_code_invalid: "请输入 Agent Daemon 提供的有效配对码。",
   shell_pairing_code_unavailable: "无法从本地 Agent Daemon 获取配对码。请重试，或手动输入配对码。",
@@ -110,7 +110,7 @@ export const zhHansProblems = problemMessages({
   permission_mode_invalid: "请选择 Bot 权限模式。",
   permission_rules_invalid: "请每行填写一条规则并删除空行。",
   device_name_required: "请输入设备名称。",
-  device_name_invalid: "请输入不含控制字符的设备名称。",
+  device_name_invalid: "请输入不含控制字符的设备名称。host 是保留名称。",
   device_name_too_long: "请将设备名称缩短至 {max_bytes} 字节以内。",
   bot_name_required: "请输入 Bot 名称。",
   // Card Responses (#176)
@@ -246,7 +246,6 @@ export const zhHansProblems = problemMessages({
   update_install_failed: "Agent Daemon 无法安装更新。请在主机上查看 Agent Daemon 日志。",
 
   // desktop-local (#182)
-  desktop_remote_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址，不要包含路径或凭据。",
   desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",
   desktop_unknown_daemon_problem: "Agent Daemon 报告了错误。",
   desktop_pairing_protocol_mismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",

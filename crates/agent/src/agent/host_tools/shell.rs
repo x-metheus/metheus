@@ -1,7 +1,10 @@
+use crate::agent::execution::{self, parameters};
+use crate::agent::host_approval::HostCall;
 use metheus_local_tools::{ShellArgs, ShellError, ShellExit, ShellRun, ShellSpill};
+use metheus_protocol::operation::{self, Operation};
 use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{
-    ExitStatus, KeptEnd, OutputCut, Tool, ToolContext, ToolExecutionError, args_schema,
+    ExitStatus, KeptEnd, OutputCut, Tool, ToolContext, ToolExecutionError, ToolOutput, args_schema,
 };
 use rig_harness::prelude::{CallPlace, PerCallTool};
 use serde_json::Value;
@@ -9,28 +12,24 @@ use serde_json::Value;
 use super::credentials::{Args, DESCRIPTION};
 use crate::agent::host_approval::{authorize_shell, failed_settlement};
 use crate::agent::tool_errors::dispatch_error;
-use metheus_daemon_core::credential_attachments::Attachment;
 use metheus_daemon_core::host_tools::{SHELL, WorkspaceShell, shell};
 use metheus_daemon_core::store::recovery::dispatch::Settlement;
 
-impl Args {
-    pub(super) fn into_shell(
-        self,
-    ) -> Result<(WorkspaceShell, Vec<Attachment>), ToolExecutionError> {
-        let shell = WorkspaceShell::new(ShellArgs {
-            command: self.command,
-            cwd: self.cwd.map(Into::into),
-            timeout_secs: self.timeout_secs,
-        })
-        .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
-        Ok((shell, self.credentials))
-    }
+pub(super) fn workspace_shell(
+    args: operation::ShellArgs,
+) -> Result<WorkspaceShell, ToolExecutionError> {
+    WorkspaceShell::new(ShellArgs {
+        command: args.command,
+        cwd: args.cwd.map(Into::into),
+        timeout_secs: args.timeout_secs,
+    })
+    .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))
 }
 
 #[derive(Clone, Default)]
-pub(super) struct HostShell(Option<CallPlace>);
+pub(super) struct Shell(Option<CallPlace>);
 
-impl PerCallTool for HostShell {
+impl PerCallTool for Shell {
     const LIVE: bool = true;
 
     fn at(&self, place: CallPlace) -> Self {
@@ -38,10 +37,10 @@ impl PerCallTool for HostShell {
     }
 }
 
-impl Tool for HostShell {
+impl Tool for Shell {
     const NAME: &'static str = SHELL;
-    type Args = Args;
-    type Output = String;
+    type Args = execution::Args<Args>;
+    type Output = ToolOutput;
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
@@ -51,7 +50,7 @@ impl Tool for HostShell {
             "`sh -c`"
         };
         format!(
-            "Run a command with {interpreter} in the Agent Workspace. Each call uses a fresh shell \
+            "Run a command on the selected target. The host uses {interpreter} in the Agent Workspace. Each call uses a fresh shell \
              with empty stdin and waits until the command exits unless `timeout_secs` is set. \
              Returns interleaved stdout and stderr and the exit status. Long output keeps the \
              beginning and end. Do not assume a git repository. {DESCRIPTION}"
@@ -59,7 +58,7 @@ impl Tool for HostShell {
     }
 
     fn parameters(&self) -> Value {
-        args_schema::<Args>()
+        parameters(args_schema::<Args>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -69,40 +68,64 @@ impl Tool for HostShell {
     async fn call(
         &self,
         context: &mut ToolContext,
-        args: Args,
-    ) -> Result<String, ToolExecutionError> {
-        let place = self.0.as_ref().ok_or_else(|| {
-            ToolExecutionError::refused("Daemon-host shell requires an Agent Workspace.")
-        })?;
-        let (command, credentials) = args.into_shell()?;
-        if place.overlaid || !credentials.is_empty() {
-            return Err(ToolExecutionError::refused(
-                "This shell call requires Daemon-host approval.",
-            ));
-        }
-        let (reservation, cwd) = authorize_shell(context, &command).await?;
-        let mut shell = shell();
-        if let Some(filter) = place.filter.clone() {
-            shell = shell.with_line_filter(move |line| filter.apply(line));
-        }
-        if let Some(live) = place.live.clone() {
-            shell = shell.with_live_output(move |_, line| live.line(line));
-        }
-        if let Some(spill) = &place.spill {
-            shell = shell.with_spill_directory(&spill.0);
-        }
-        let timeout_secs = command.args().timeout_secs;
-        let result = shell
-            .run(command.into_args(cwd))
-            .await
-            .map_err(shell_error)
-            .and_then(|run| publish(context, run, timeout_secs));
-        reservation
-            .settle(settlement(context, &result))
-            .await
-            .map_err(|error| dispatch_error(&error))?;
-        result
+        args: Self::Args,
+    ) -> Result<ToolOutput, ToolExecutionError> {
+        let Args {
+            command,
+            cwd,
+            timeout_secs,
+            credentials,
+        } = args.operation;
+        let operation = Operation::Shell(operation::ShellArgs {
+            command,
+            cwd,
+            timeout_secs,
+        });
+        execution::run(
+            context,
+            self.0.as_ref(),
+            &args.target,
+            operation,
+            credentials,
+        )
+        .await
     }
+}
+
+pub(in crate::agent) async fn run_shell(
+    host: &HostCall<'_>,
+    context: &mut ToolContext,
+    args: operation::ShellArgs,
+) -> Result<String, ToolExecutionError> {
+    let place = host.place;
+    let command = workspace_shell(args)?;
+    if place.overlaid {
+        return Err(ToolExecutionError::refused(
+            "This shell call requires Daemon-host approval.",
+        ));
+    }
+    let (reservation, cwd) = authorize_shell(host, &command).await?;
+    let mut shell = shell();
+    if let Some(filter) = place.filter.clone() {
+        shell = shell.with_line_filter(move |line| filter.apply(line));
+    }
+    if let Some(live) = place.live.clone() {
+        shell = shell.with_live_output(move |_, line| live.line(line));
+    }
+    if let Some(spill) = &place.spill {
+        shell = shell.with_spill_directory(&spill.0);
+    }
+    let timeout_secs = command.args().timeout_secs;
+    let result = shell
+        .run(command.into_args(cwd))
+        .await
+        .map_err(shell_error)
+        .and_then(|run| publish(context, run, timeout_secs));
+    reservation
+        .settle(settlement(context, &result))
+        .await
+        .map_err(|error| dispatch_error(&error))?;
+    result
 }
 
 pub(super) fn settlement(

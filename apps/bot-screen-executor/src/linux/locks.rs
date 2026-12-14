@@ -1,4 +1,4 @@
-//! Xvfb can leave both names behind on abnormal termination. A missing or
+//! The X server can leave both names behind on abnormal termination. A missing or
 //! unreadable PID is not evidence of death. Leave ambiguous entries alone.
 use nix::{
     errno::Errno,

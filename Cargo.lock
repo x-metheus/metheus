@@ -4169,6 +4169,7 @@ dependencies = [
  "rig-ecs",
  "rig-harness",
  "rig-reqwest",
+ "ring",
  "rusqlite",
  "schemars 1.2.3",
  "scraper",

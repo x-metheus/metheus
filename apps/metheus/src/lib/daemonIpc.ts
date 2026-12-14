@@ -39,6 +39,7 @@ export async function resultOf<T>(call: Promise<NativeResult<T>>): Promise<T> {
 
 export interface ActiveConnectionSnapshot {
   paired: boolean;
+  local: boolean;
   baseUrl: string | null;
   connectionGeneration: ConnectionGeneration;
   protocolVersion: number;
@@ -79,18 +80,23 @@ export async function currentConnectionSnapshot(): Promise<ActiveConnectionSnaps
   const snapshot = await daemonBootstrap();
   return {
     paired: snapshot.paired,
+    local: snapshot.localDaemon.paired,
     baseUrl: snapshot.baseUrl,
     connectionGeneration: snapshot.connectionGeneration,
     protocolVersion: snapshot.protocol.version,
   };
 }
 
-export async function assertActiveScope(scope: ConnectionScope): Promise<number> {
+export async function activeConnectionForScope(scope: ConnectionScope): Promise<ActiveConnectionSnapshot> {
   const current = await currentConnectionSnapshot();
   if (!current.paired || current.baseUrl !== scope.expectedOrigin || current.connectionGeneration !== scope.connectionGeneration) {
     throw connectionChanged();
   }
-  return current.protocolVersion;
+  return current;
+}
+
+export async function assertActiveScope(scope: ConnectionScope): Promise<number> {
+  return (await activeConnectionForScope(scope)).protocolVersion;
 }
 
 export async function waitFor(ms: number, signal?: AbortSignal): Promise<void> {

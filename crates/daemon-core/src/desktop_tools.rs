@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use futures::{Stream, stream};
+use metheus_protocol::operation::Operation;
 use metheus_protocol::target_device::{
-    Approval, Call, Cancel, CredentialPayload, Execution, Operation, Platform, Ready, Request,
+    Call, Cancel, CredentialPayload, Execution, Platform, Ready, Request,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -95,7 +96,6 @@ struct Pending {
     pending_consent: Option<crate::store::PendingDesktopConsent>,
     effect: Option<EffectPermit>,
     reservation: Option<Reservation>,
-    confirmation: Option<Uuid>,
 }
 
 impl Pending {
@@ -109,9 +109,23 @@ impl Pending {
     }
 }
 
-enum Consent {
-    Ordinary,
-    Credentials(Proposal),
+/// Credential delivery uses native consent for each command. Repeating any
+/// effect additionally requires a fresh, manual Bot approval.
+pub enum Consent {
+    Ordinary(crate::approvals::Authorization),
+    Credentials {
+        proposal: Proposal,
+        repeat: Option<crate::approvals::Authorization>,
+    },
+}
+
+impl Consent {
+    fn authorization(&self) -> Option<crate::approvals::Authorization> {
+        match self {
+            Self::Ordinary(approval) => Some(*approval),
+            Self::Credentials { repeat, .. } => *repeat,
+        }
+    }
 }
 
 pub enum AuthorizeError {
@@ -179,6 +193,10 @@ impl TargetDevices {
         )
     }
 
+    pub(crate) fn paired_devices(&self) -> Arc<[crate::store::Device]> {
+        self.store.desktop_device_snapshot()
+    }
+
     pub fn presence(&self, device: Uuid) -> Option<(Uuid, Option<Platform>)> {
         self.sessions
             .lock()
@@ -207,7 +225,6 @@ impl TargetDevices {
         session: Uuid,
         id: Uuid,
         native_approved: bool,
-        confirmation: Option<Uuid>,
     ) -> Result<Option<CredentialPayload>, AuthorizeError> {
         let (consent, effect) = {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
@@ -220,41 +237,44 @@ impl TargetDevices {
                 .get_mut(&id)
                 .filter(|pending| !pending.result.is_closed() && pending.approval.is_pending())
                 .ok_or(AuthorizeError::Unavailable)?;
-            // Only the native approval challenge can release an outcome-unknown repeat.
-            if pending.confirmation != confirmation
-                || (matches!(pending.consent, Some(Consent::Credentials(_)))
-                    && !(peer.credential_delivery && native_approved))
+            if matches!(pending.consent, Some(Consent::Credentials { .. }))
+                && !(peer.credential_delivery && native_approved)
             {
                 return Err(AuthorizeError::Unavailable);
             }
             let consent = pending.consent.take().ok_or(AuthorizeError::Unavailable)?;
             (consent, pending.effect.take())
         };
+        let revision = consent
+            .authorization()
+            .map(crate::approvals::Authorization::revision);
         let delivery = match consent {
-            Consent::Ordinary => None,
-            Consent::Credentials(proposal) => match proposal.deliver(&self.store.vault()).await {
-                Ok(delivery) => Some(delivery),
-                Err(credentials::CredentialFailure::Protection(error)) => {
-                    self.fail_dispatch(
-                        device,
-                        session,
-                        id,
-                        DispatchFailure::VaultProtection(error),
-                    );
-                    return Err(AuthorizeError::VaultProtection(error));
+            Consent::Ordinary(_) => None,
+            Consent::Credentials { proposal, .. } => {
+                match proposal.deliver(&self.store.vault()).await {
+                    Ok(delivery) => Some(delivery),
+                    Err(credentials::CredentialFailure::Protection(error)) => {
+                        self.fail_dispatch(
+                            device,
+                            session,
+                            id,
+                            DispatchFailure::VaultProtection(error),
+                        );
+                        return Err(AuthorizeError::VaultProtection(error));
+                    }
+                    Err(credentials::CredentialFailure::Refused(message)) => {
+                        self.result(
+                            device,
+                            session,
+                            id,
+                            Execution::Refused {
+                                message: message.into(),
+                            },
+                        );
+                        return Err(AuthorizeError::CredentialsChanged);
+                    }
                 }
-                Err(credentials::CredentialFailure::Refused(message)) => {
-                    self.result(
-                        device,
-                        session,
-                        id,
-                        Execution::Refused {
-                            message: message.into(),
-                        },
-                    );
-                    return Err(AuthorizeError::CredentialsChanged);
-                }
-            },
+            }
         };
         let (payload, checks) = delivery.map_or((None, None), |delivery| {
             (Some(delivery.payload), Some(delivery.checks))
@@ -272,6 +292,11 @@ impl TargetDevices {
             )?;
                 if !active {
                     return Ok(Err(DispatchFailure::Interrupted));
+                }
+                if let Some(revision) = revision
+                    && crate::store::approval_revision(&tx)? != revision
+                {
+                    return Ok(Err(DispatchFailure::Guard(DispatchError::Stale)));
                 }
                 if let Some(checks) = checks
                     && (!ephemeral_handles_current(
@@ -366,12 +391,23 @@ impl TargetDevices {
         &self,
         target: &Destination,
         operation: Operation,
-        credentials: Option<Proposal>,
+        consent: Consent,
         effect: Option<EffectPermit>,
     ) -> Result<Execution, DispatchFailure> {
+        if effect
+            .as_ref()
+            .is_some_and(EffectPermit::requires_confirmation)
+            && !matches!(
+                consent.authorization(),
+                Some(crate::approvals::Authorization::Once(_))
+            )
+        {
+            return Err(DispatchFailure::Guard(DispatchError::Stale));
+        }
         let session = target.session.ok_or(DispatchFailure::Offline)?;
         let id = Uuid::new_v4();
         let (result, receive) = oneshot::channel();
+        let needs_consent;
         {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
             let Some(connected) = sessions
@@ -380,23 +416,14 @@ impl TargetDevices {
             else {
                 return Err(DispatchFailure::Offline);
             };
-            if credentials.is_some() && !connected.credential_delivery {
+            if matches!(consent, Consent::Credentials { .. }) && !connected.credential_delivery {
                 return Err(DispatchFailure::NativeConsentRequired);
             }
             let mut request = Call::new(id, operation);
-            let confirmation = effect
-                .as_ref()
-                .filter(|effect| effect.requires_confirmation())
-                .map(|_| Uuid::new_v4());
-            if let Some(confirmation) = confirmation {
-                request.approval = Approval::OutcomeUnknown { confirmation };
-            }
-            let consent = if let Some(proposal) = credentials {
+            if let Consent::Credentials { proposal, .. } = &consent {
                 request.credential_detail = Some(proposal.detail.clone());
-                Consent::Credentials(proposal)
-            } else {
-                Consent::Ordinary
-            };
+            }
+            needs_consent = request.requires_native_approval();
             if connected.pending.len() >= 16
                 || connected
                     .events
@@ -413,8 +440,11 @@ impl TargetDevices {
                     consent: Some(consent),
                     effect,
                     reservation: None,
-                    confirmation,
-                    pending_consent: self.store.begin_desktop_consent(target.bot),
+                    pending_consent: if needs_consent {
+                        self.store.begin_desktop_consent(target.bot)
+                    } else {
+                        None
+                    },
                 },
             );
         }
@@ -424,20 +454,22 @@ impl TargetDevices {
             session,
             id,
         };
-        let notification = self
-            .store
-            .record_desktop_approval_notification(target.bot, || {
-                let sessions = self.sessions.lock().expect("desktop registry poisoned");
-                sessions
-                    .get(&target.device)
-                    .filter(|peer| peer.id == session)
-                    .and_then(|peer| peer.pending.get(&id))
-                    .is_some_and(|pending| {
-                        !pending.result.is_closed() && pending.approval.is_pending()
-                    })
-            });
-        if let Err(error) = notification {
-            tracing::warn!(%error, "Could not record desktop approval notification");
+        if needs_consent {
+            let notification = self
+                .store
+                .record_desktop_approval_notification(target.bot, || {
+                    let sessions = self.sessions.lock().expect("desktop registry poisoned");
+                    sessions
+                        .get(&target.device)
+                        .filter(|peer| peer.id == session)
+                        .and_then(|peer| peer.pending.get(&id))
+                        .is_some_and(|pending| {
+                            !pending.result.is_closed() && pending.approval.is_pending()
+                        })
+                });
+            if let Err(error) = notification {
+                tracing::warn!(%error, "Could not record desktop approval notification");
+            }
         }
         let DesktopResult {
             execution,

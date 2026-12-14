@@ -323,6 +323,26 @@ async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_comp
         ["write (Agent Daemon)"]
     );
     assert!(prepare(&store, run.id).await.requires_confirmation());
+
+    // An interrupted device write must remain guarded even when the run ID changes.
+    let device = Uuid::new_v4();
+    let operation =
+        metheus_protocol::operation::Operation::Write(metheus_protocol::operation::WriteArgs {
+            path: "Documents/report.txt".into(),
+            content: "update".into(),
+        });
+    let owner = Some(ReceiptOwner::ScheduledRun(run.id));
+    store
+        .prepare_desktop_effect(bot, owner, device, &operation, &[])
+        .await
+        .unwrap()
+        .unwrap()
+        .reserve(&store, |_| Ok(true))
+        .await
+        .unwrap()
+        .settle(Settlement::Unknown)
+        .await
+        .unwrap();
     drop(store);
 
     let store = Store::open(file.path()).unwrap();
@@ -336,6 +356,21 @@ async fn scheduled_action_retry_and_restart_both_require_confirmation_for_a_comp
     assert_eq!(action.completed_effects, ["write (Agent Daemon)"]);
     assert!(prepare(&store, rerun.id).await.requires_confirmation());
     assert!(!prepare(&store, run.id).await.requires_confirmation());
+    let owner = Some(ReceiptOwner::ScheduledRun(rerun.id));
+    assert!(matches!(
+        store
+            .prepare_desktop_effect(bot, owner, device, &operation, &[])
+            .await,
+        Err(super::dispatch::DispatchError::OutcomeUnknown)
+    ));
+    assert!(
+        store
+            .prepare_desktop_effect(bot, owner, device, &operation, &[])
+            .await
+            .unwrap()
+            .unwrap()
+            .requires_confirmation()
+    );
     drop(store);
 
     let store = Store::open(file.path()).unwrap();
@@ -727,7 +762,7 @@ async fn http_receipts_keep_the_request_and_credential_bindings_private() {
 
 #[tokio::test]
 async fn invalid_target_device_edits_cannot_obtain_a_reservation() {
-    use metheus_protocol::target_device::{EditArgs, Operation, Replacement};
+    use metheus_protocol::operation::{EditArgs, Operation, Replacement};
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
@@ -756,7 +791,7 @@ async fn invalid_target_device_edits_cannot_obtain_a_reservation() {
                 let key = effect_key(
                     db,
                     EffectScope::Desktop { device },
-                    "desktop_edit",
+                    "edit",
                     serde_json::json!(args),
                 )?;
                 assert!(guards_for(db, &key)?.is_empty());
@@ -771,7 +806,7 @@ async fn invalid_target_device_edits_cannot_obtain_a_reservation() {
 async fn target_device_shell_guards_isolate_device_and_ordered_field_bindings() {
     use super::dispatch::{DispatchError, Settlement};
     use crate::credential_attachments::Attachment;
-    use metheus_protocol::target_device::{Operation, ShellArgs};
+    use metheus_protocol::operation::{Operation, ShellArgs};
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
@@ -803,6 +838,10 @@ async fn target_device_shell_guards_isolate_device_and_ordered_field_bindings() 
         prepare(device, &fields).await,
         Err(DispatchError::AlreadyRunning)
     ));
+    // A different spelling of the same device must not bypass a running command.
+    assert!(matches!(store.prepare_effect(bot, None, EffectScope::Desktop { device }, "shell".into(),
+        serde_json::json!({"target":"  LAPTOP  ", "command":"update-report", "cwd":"Documents", "timeout_secs":30, "credentials":fields})
+    ).await, Err(DispatchError::AlreadyRunning)));
     let mut reversed = fields.clone();
     reversed.reverse();
     for (target, credentials) in [
@@ -955,7 +994,7 @@ async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision
                         target: "Agent Daemon".into(),
                         tool: "shell".into(),
                         operation: "Update report".into(),
-                        arguments: ReviewArguments::DaemonHost(json!({"command":"update-report"})),
+                        arguments: ReviewArguments::WorkspaceShell(shell(None, None)),
                     },
                     check,
                 )

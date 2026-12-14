@@ -66,7 +66,7 @@ impl Display {
             )?
             .reply()?;
         if image.depth != 24 || image.data.len() != WIDTH as usize * HEIGHT as usize * 4 {
-            return Err("unexpected Xvfb pixel layout".into());
+            return Err("unexpected X server pixel layout".into());
         }
         let mut pixels = image.data;
         if setup.image_byte_order == ImageOrder::MSB_FIRST {
@@ -91,10 +91,6 @@ impl Display {
         Ok(STANDARD.encode(bytes))
     }
 
-    pub fn frame(&self) -> Result<String> {
-        jpeg(&self.pixels()?, WIDTH, HEIGHT, 1024 * 1024)
-    }
-
     pub fn thumbnail(&self) -> Result<String> {
         let pixels = self.pixels()?;
         let stride = WIDTH as usize * 4;
@@ -113,20 +109,20 @@ impl Display {
                 small.extend(sum.map(|v| (v / 16) as u8));
             }
         }
-        jpeg(&small, WIDTH / 4, HEIGHT / 4, 45 * 1024)
+        encode_thumbnail(&small)
     }
 }
 
-fn jpeg(pixels: &[u8], width: u16, height: u16, limit: usize) -> Result<String> {
+fn encode_thumbnail(pixels: &[u8]) -> Result<String> {
     for quality in [80, 55, 30, 10] {
         let mut bytes = Vec::new();
         jpeg_encoder::Encoder::new(&mut bytes, quality).encode(
             pixels,
-            width,
-            height,
+            WIDTH / 4,
+            HEIGHT / 4,
             jpeg_encoder::ColorType::Bgra,
         )?;
-        if bytes.len() <= limit {
+        if bytes.len() <= 45 * 1024 {
             return Ok(STANDARD.encode(bytes));
         }
     }

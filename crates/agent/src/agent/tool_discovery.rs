@@ -105,19 +105,24 @@ struct Availability<'w, 's> {
 }
 
 impl Availability<'_, '_> {
-    fn for_call(&self, call: Entity) -> impl Fn(&str) -> bool {
+    fn for_call(&self, call: Entity, scope: Option<ExecutionScope>) -> impl Fn(&str) -> bool {
         use std::cell::LazyCell;
-        let desktop = LazyCell::new(move || self.devices.available(call));
+        let desktop = LazyCell::new(move || self.devices.available(call, scope));
         let workspace =
             LazyCell::new(|| self.workspace.as_ref().is_some_and(|root| root.available()));
-        move |name| {
-            if super::desktop_tools::is_desktop_tool(name) {
-                *desktop
-            } else if name == super::reply_files::NAME
-                || metheus_daemon_core::host_tools::NAMES.contains(&name)
-            {
+        move |name| match super::execution::operation(name) {
+            Some(operation) => {
                 *workspace
-            } else {
+                    || (*desktop
+                        && scope.is_none_or(|run| {
+                            run.mode.allows_operation(
+                                metheus_daemon_core::execution_target::PlaceKind::Device,
+                                operation,
+                            )
+                        }))
+            }
+            None if name == super::reply_files::NAME => *workspace,
+            None => {
                 name != metheus_daemon_core::web_search::NAME
                     || self.journal.store.has_web_search_provider()
             }
@@ -139,7 +144,8 @@ fn prepare(
             .as_ref()
             .or_else(|| agents.get(agent).ok())
             .is_some_and(|connection| connection.spec.input.image);
-        let available = availability.for_call(call);
+        let scope = scopes.for_call(call, agent);
+        let available = availability.for_call(call, scope);
         let Ok(mut state) = turns.get_mut(turn) else {
             continue;
         };
@@ -161,7 +167,6 @@ fn prepare(
                     .contains_key(&(Source::Builtin, native.name.to_owned()))
                     && available(native.name))
         });
-        let scope = scopes.for_call(call, agent);
         let same_scope = state.scope == scope;
         state.scope = scope;
         state.reconcile(|name| available(name) && (name != CALL || same_scope));
@@ -448,7 +453,7 @@ impl Discovery<'_, '_> {
             && let Ok((&TurnOf(owner), mut state)) = self.turns.get_mut(turn)
             && owner == agent
         {
-            let available = self.availability.for_call(call);
+            let available = self.availability.for_call(call, state.scope);
             state
                 .eligible
                 .retain(|definition| available(definition.native.name));

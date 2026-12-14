@@ -4,8 +4,6 @@
 //! before delivery. A probe never allocates or observes a desktop.
 
 pub mod browser;
-mod input;
-pub use input::{Input, InputEvent, valid_text};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -15,7 +13,6 @@ use uuid::Uuid;
 pub const VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_REPLY_BYTES: usize = 5 * 1024 * 1024;
-const MAX_JPEG_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +27,7 @@ pub struct Request {
 #[serde(rename_all = "snake_case")]
 pub enum LeaseKind {
     Viewer,
+    Controller,
     Help,
 }
 
@@ -61,10 +59,6 @@ pub enum Operation {
         lease: Uuid,
         kind: LeaseKind,
     },
-    Frame {
-        revision: Uuid,
-        lease: Uuid,
-    },
     /// One-way. Also sent if the retain acknowledgement has not arrived.
     Release {
         revision: Uuid,
@@ -78,13 +72,6 @@ pub enum Operation {
         revision: Uuid,
         next_revision: Uuid,
     },
-    ControlFrame {
-        revision: Uuid,
-    },
-    Input {
-        revision: Uuid,
-        input: Input,
-    },
     /// One-way. Cancel only this Bot's request with the given request ID.
     Cancel {
         target: Uuid,
@@ -96,7 +83,6 @@ impl Operation {
     pub fn reply_limit(&self) -> usize {
         match self {
             Self::Screenshot { .. } => MAX_REPLY_BYTES,
-            Self::Frame { .. } | Self::ControlFrame { .. } => 1_400_000,
             Self::Browser { .. } => 1024 * 1024,
             _ => 64 * 1024,
         }
@@ -112,13 +98,10 @@ impl Operation {
             | Self::Windows { revision }
             | Self::Thumbnail { revision }
             | Self::Screenshot { revision }
-            | Self::ControlFrame { revision }
             | Self::Retain { revision, .. }
-            | Self::Frame { revision, .. }
             | Self::Release { revision, .. }
             | Self::Stop { revision, .. }
-            | Self::Resume { revision, .. }
-            | Self::Input { revision, .. } => Some(revision),
+            | Self::Resume { revision, .. } => Some(revision),
         }
     }
 }
@@ -139,6 +122,9 @@ pub struct Observation {
     pub screen: Option<ScreenState>,
     pub screenshots: bool,
     pub browser_actions: bool,
+    /// Private Xvnc endpoint. Only a retained viewer may receive it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rfb_socket: Option<std::path::PathBuf>,
     pub jpeg: Option<String>,
     pub screenshot: Option<String>,
     pub windows: Option<Vec<String>>,
@@ -157,6 +143,7 @@ impl Observation {
     fn matches(&self, bot: Uuid, operation: &Operation) -> bool {
         let active = self.screen == Some(ScreenState::Active);
         let payloads = [
+            self.rfb_socket.is_some(),
             self.web.is_some(),
             self.jpeg.is_some(),
             self.screenshot.is_some(),
@@ -176,7 +163,22 @@ impl Observation {
                         .is_some_and(|web| web.matches(bot, action))
             }
             Operation::Probe {} | Operation::Resume { .. } => payloads == 0,
-            Operation::Open { .. } | Operation::Retain { .. } => active && payloads == 0,
+            Operation::Retain {
+                kind: LeaseKind::Viewer | LeaseKind::Controller,
+                ..
+            } => {
+                active
+                    && payloads == 1
+                    && self.rfb_socket.as_ref().is_some_and(|path| {
+                        path.is_absolute()
+                            && path.file_name().is_some_and(|name| name == "rfb.sock")
+                    })
+            }
+            Operation::Open { .. }
+            | Operation::Retain {
+                kind: LeaseKind::Help,
+                ..
+            } => active && payloads == 0,
             Operation::Close { .. } => self.screen == Some(ScreenState::Idle) && payloads == 0,
             Operation::Windows { .. } => {
                 payloads == 1
@@ -187,13 +189,8 @@ impl Observation {
                                 .all(|title| title.len() <= 4096 && !title.contains('\0'))
                     })
             }
-            Operation::Thumbnail { .. } | Operation::Frame { .. } => {
-                let limit = if matches!(operation, Operation::Thumbnail { .. }) {
-                    45 * 1024
-                } else {
-                    MAX_JPEG_BYTES
-                };
-                active && payloads == 1 && self.jpeg.as_ref().is_some_and(|s| image(s, limit))
+            Operation::Thumbnail { .. } => {
+                active && payloads == 1 && self.jpeg.as_ref().is_some_and(|s| image(s, 45 * 1024))
             }
             Operation::Screenshot { .. } => {
                 active
@@ -258,7 +255,13 @@ pub enum State {
         revision: Uuid,
         observation: Observation,
     },
-    Busy {
+    Pinned {
+        revision: Uuid,
+    },
+    TransitionInProgress {
+        revision: Uuid,
+    },
+    QueueFull {
         revision: Uuid,
     },
     TemporarilyUnavailable {
@@ -274,13 +277,6 @@ pub enum State {
         screen: Option<ScreenState>,
     },
     Stopped(StopEvidence),
-    Delivered {
-        revision: Uuid,
-    },
-    ControlFrame {
-        revision: Uuid,
-        jpeg: String,
-    },
     /// A second reply to Retain means the original screen was lost.
     Released {
         revision: Uuid,
@@ -308,16 +304,18 @@ impl Reply {
         match (op, &self.state) {
             (Operation::Cancel { .. } | Operation::Release { .. }, _) => false,
             (_, State::TemporarilyUnavailable { .. }) => true,
-            (_, State::Busy { revision } | State::Interrupted { revision }) => {
+            (Operation::Close { .. }, State::Pinned { revision }) => current(revision),
+            (
+                Operation::Stop { .. } | Operation::Resume { .. },
+                State::TransitionInProgress { revision },
+            ) => current(revision),
+            (Operation::Stop { .. } | Operation::Resume { .. }, State::QueueFull { .. }) => false,
+            (_, State::QueueFull { revision } | State::Interrupted { revision }) => {
                 op.revision() == Some(*revision)
             }
             (_, State::Paused { revision, .. }) => current(revision),
             (Operation::Stop { next_revision, .. }, State::Stopped(stop)) => {
                 stop.confirms(*next_revision)
-            }
-            (Operation::Input { .. }, State::Delivered { revision }) => current(revision),
-            (Operation::ControlFrame { .. }, State::ControlFrame { revision, jpeg }) => {
-                current(revision) && image(jpeg, MAX_JPEG_BYTES)
             }
             (
                 Operation::Retain { lease, .. },
@@ -369,10 +367,9 @@ impl Request {
                     next_revision,
                 } => !next_revision.is_nil() && revision != next_revision,
                 Operation::Browser { action, .. } => action.valid(self.bot),
-                Operation::Input { input, .. } => input.valid(),
-                Operation::Retain { lease, .. }
-                | Operation::Release { lease, .. }
-                | Operation::Frame { lease, .. } => !lease.is_nil(),
+                Operation::Retain { lease, .. } | Operation::Release { lease, .. } => {
+                    !lease.is_nil()
+                }
                 Operation::Cancel { target } => !target.is_nil() && *target != self.id,
                 _ => true,
             }

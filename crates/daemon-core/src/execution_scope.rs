@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::approvals::Source;
+use crate::execution_target::PlaceKind;
 use crate::store::work::UserMessageSource;
-use crate::tool_names::WORKSPACE_READ;
+use metheus_protocol::operation::OperationKind;
 
 /// Feedback for operations forbidden by the Run's read-only mode.
 pub const READ_ONLY_REFUSAL: &str =
@@ -25,11 +26,13 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
-    /// Check the declared Precheck operation before consulting the Bot's current approvals.
-    pub(crate) fn check_precheck(self, operation: &str) -> Result<(), &'static str> {
-        (self == Self::Normal || operation == WORKSPACE_READ)
-            .then_some(())
-            .ok_or(READ_ONLY_REFUSAL)
+    /// A read-only Run is confined to workspace files. Even a normal Run
+    /// cannot start a command on a paired device.
+    pub fn allows_operation(self, place: PlaceKind, operation: OperationKind) -> bool {
+        match self {
+            Self::ReadOnly => (place, operation) == (PlaceKind::Host, OperationKind::Read),
+            Self::Normal => (place, operation) != (PlaceKind::Device, OperationKind::Shell),
+        }
     }
 }
 
@@ -88,15 +91,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn read_only_prechecks_only_allow_workspace_reads() {
-        assert_eq!(PermissionMode::ReadOnly.check_precheck("read"), Ok(()));
-        assert_eq!(
-            PermissionMode::ReadOnly.check_precheck("shell"),
-            Err(READ_ONLY_REFUSAL)
-        );
-        assert_eq!(
-            PermissionMode::ReadOnly.check_precheck("task"),
-            Err(READ_ONLY_REFUSAL)
-        );
+    fn scheduled_permissions_distinguish_workspace_reads_and_paired_device_operations() {
+        use crate::execution_target::PlaceKind::{Device, Host};
+        use metheus_protocol::operation::OperationKind::{Edit, Read, Shell, Write};
+        assert!(PermissionMode::ReadOnly.allows_operation(Host, Read));
+        assert!(!PermissionMode::ReadOnly.allows_operation(Device, Read));
+        for place in [Host, Device] {
+            for operation in [Write, Edit, Shell] {
+                assert!(!PermissionMode::ReadOnly.allows_operation(place, operation));
+            }
+            for operation in [Read, Write, Edit] {
+                assert!(PermissionMode::Normal.allows_operation(place, operation));
+            }
+        }
+        assert!(PermissionMode::Normal.allows_operation(Host, Shell));
+        assert!(!PermissionMode::Normal.allows_operation(Device, Shell));
     }
 }

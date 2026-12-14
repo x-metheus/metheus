@@ -436,10 +436,19 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
         run = next;
     }
     let run = super::tool_discovery_search::load_native(&mut provider, run, "read").await;
+    super::host_tools::tool(
+        run,
+        1,
+        "read",
+        json!({"target":"Laptop", "path":"Documents/release.json"}),
+    )
+    .await;
+    let run = provider.next().await;
+    assert!(super::host_tools::latest_result(&run).contains("Scheduled Task is read-only"));
     run.tools(&[(
         "write",
         "write",
-        json!({"path":"forbidden.txt", "content":"should not be written"}),
+        json!({"target":"host", "path":"forbidden.txt", "content":"should not be written"}),
     )])
     .await;
     let run = provider.next().await;
@@ -986,7 +995,7 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
         .tools(&[(
             "write",
             "write",
-            json!({"path":"retry-marker.txt", "content":"saved"}),
+            json!({"target":"host", "path":"retry-marker.txt", "content":"saved"}),
         )])
         .await;
     let continued = provider.next().await;

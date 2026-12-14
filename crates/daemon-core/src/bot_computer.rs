@@ -5,8 +5,10 @@ pub mod approval;
 pub mod browser;
 mod control;
 mod executor;
+#[cfg(unix)]
+mod rfb;
 mod viewer;
-pub use control::{Action, ControlError, ControlFeed, ScreenControl};
+pub use control::{Action, ControlError, ScreenControl};
 pub use executor::{Executor, ExecutorSettings};
 pub use metheus_bot_screen_protocol::ScreenState;
 
@@ -15,6 +17,7 @@ use crate::{
     read_retry::{ReadRetry, transient_io},
     store::Store,
 };
+use executor::CallError;
 use metheus_bot_screen_protocol::{Observation, Operation, State};
 use serde::Serialize;
 use std::{io, sync::Arc};
@@ -31,7 +34,7 @@ pub struct BotComputer {
 pub enum BotComputerStatus {
     Unsupported,
     TemporarilyUnavailable,
-    Busy,
+    QueueFull,
     Paused,
     Available,
 }
@@ -110,9 +113,9 @@ impl BotComputer {
             .await
             .ok_or(BotComputerStatus::Paused)?;
         match reply {
-            Some(State::Busy { .. }) => Err(BotComputerStatus::Busy),
-            Some(State::Paused { .. }) => Err(BotComputerStatus::Paused),
-            Some(State::Available {
+            Err(CallError::QueueFull) => Err(BotComputerStatus::QueueFull),
+            Ok(State::Paused { .. }) => Err(BotComputerStatus::Paused),
+            Ok(State::Available {
                 revision,
                 observation,
             }) => Ok((revision, observation)),
@@ -120,12 +123,11 @@ impl BotComputer {
         }
     }
 
-    async fn exchange(&self, bot: Uuid, request: Operation) -> Option<State> {
-        self.try_exchange(bot, request).await.ok()
-    }
-
-    async fn try_exchange(&self, bot: Uuid, request: Operation) -> io::Result<State> {
-        let controls = self.controls.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+    async fn exchange(&self, bot: Uuid, request: Operation) -> Result<State, CallError> {
+        let controls = self
+            .controls
+            .as_ref()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
         controls
             .client
             .call(bot, request)
@@ -236,7 +238,7 @@ impl<'a> ToolSession<'a> {
                 .while_running(
                     self.bot,
                     control,
-                    self.computer.try_exchange(self.bot, request.clone()),
+                    self.computer.exchange(self.bot, request.clone()),
                 )
                 .await
                 .ok_or(BotComputerStatus::Paused)?;
@@ -246,9 +248,9 @@ impl<'a> ToolSession<'a> {
                     observation,
                 }) => return Ok((revision, observation)),
                 Ok(State::Paused { .. }) => return Err(BotComputerStatus::Paused),
-                Ok(State::Busy { .. }) => return Err(BotComputerStatus::Busy),
+                Err(CallError::QueueFull) => return Err(BotComputerStatus::QueueFull),
                 Ok(State::Interrupted { .. }) if retryable => {}
-                Err(error)
+                Err(CallError::Transport(error))
                     if retryable
                         && (transient_io(&error)
                             || error.kind() == io::ErrorKind::UnexpectedEof) => {}

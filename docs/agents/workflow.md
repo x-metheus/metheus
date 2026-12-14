@@ -1,0 +1,32 @@
+# Project rules for agent workflows
+
+Apply the relevant section when using a skill or delegating that step. Pass the section to the worker responsible for it.
+
+## Writing a spec or splitting tickets
+
+- For changes to persisted data, protocols or public interfaces, record what must survive, which versions must interoperate and what can be removed. Resolve consequential unknowns before implementing compatibility code. A fresh-database decision never authorizes deleting user data.
+- Give each shared decision, contract and regression fixture one owner. Order dependent tickets after that change. Name the existing entry point and test to extend in each handoff so parallel workers don't build competing implementations.
+
+## Implementing related changes
+
+- Share the baseline revision, paths, design decisions and completed checks once. Before starting a dependent ticket, inspect what landed on the integration branch and narrow the remaining work. If another ticket already solved it, verify the acceptance criteria and skip the duplicate implementation.
+- Run the smallest relevant test while editing. For host/device dispatch, scheduling, transfer or recovery changes, use `mise run test-execution-targets` before integration. Skip that extra run if the full workspace suite will run on the same inputs. Keep the worktree's build outputs through the last check.
+- Hand off the commit, changed behavior, tests and report paths. The merger checks the integration result and any conflict resolutions. Reserve the full PR run for the integrated change.
+
+## Reviewing a change
+
+Give both reviewers the same immutable base and head, spec and relevant compatibility decisions. Keep their reports separate and wait for both before issuing the final review.
+
+- Standards review follows [Coding Standards](../../CODING_STANDARDS.md), including the production call trace for shared behavior.
+- Spec review follows each replacement or consolidation through every production entry point. Identify surviving old paths and check whether the spec requires them.
+- Distinguish reproduced failures, reachable defects with a complete call path, and hypotheses with missing preconditions. For historical data, identify a prior writer that could persist the record. Investigate hypotheses before adding workarounds.
+
+## Before marking a PR ready
+
+Reconcile both reports against the final diff. Check the [verification report](../../DEVELOPMENT.md#checks) and affected platform jobs against the clean integration HEAD. Reuse completed checks for the same inputs. Report missing or pending coverage explicitly. If the head moves, verify the new revision before claiming a pass.
+
+## Maintaining downloaded skills
+
+[skills-lock.json](../../skills-lock.json) identifies upstream sources. Keep project exceptions here, judgment calls in Coding Standards and mechanical checks in repository tools.
+
+When explicitly updating downloaded skills, use the upstream installer and review its lockfile and file changes together. Compare changed steps with the matching section here, retire redundant rules and run `mise run check-invariants`. It checks installed file contents against the skills CLI v2 lockfile offline. If the installer changes its hash format, update that check from the new CLI source.

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::Store;
-use crate::host_tools::{SHELL, default_shell_directory};
+use crate::host_tools::{EDIT, SHELL, WRITE, default_shell_directory};
 use crate::tool_names::tool_name;
 
 pub mod dispatch;
@@ -53,19 +53,25 @@ impl EffectKey {
 }
 
 /// Fingerprint a canonical request. MCP callers pass the inner tool name and arguments.
-/// Desktop callers pass the resolved device as scope and may leave the routing alias in arguments.
+/// Device callers pass the resolved identity as scope.
 pub(super) fn effect_key(
     db: &Connection,
     scope: EffectScope,
     operation: &str,
     mut arguments: Value,
 ) -> Result<EffectKey> {
+    if matches!(scope, EffectScope::Desktop { .. }) {
+        ensure!(
+            matches!(operation, EDIT | WRITE | SHELL),
+            "Unsupported device operation"
+        );
+    }
     // Dispatch and schema imports use the same defaults. Never interpret an
     // MCP tool's arguments, even if its name matches a built-in operation.
     if let Some(fields) = arguments.as_object_mut() {
         match scope {
             EffectScope::Desktop { .. } => {
-                fields.remove("device");
+                fields.remove("target");
             }
             EffectScope::Daemon if operation == SHELL => {
                 fields.retain(|field, value| match field.as_str() {

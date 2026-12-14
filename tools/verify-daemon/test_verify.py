@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,9 +22,9 @@ class VerificationTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
 
-    def run_checks(self, *checks):
+    def run_checks(self, *checks, end=("abc123", True)):
         with patch.object(verify, "checks", return_value=checks), redirect_stdout(io.StringIO()):
-            with redirect_stderr(io.StringIO()) as errors:
+            with patch.object(verify, "checkout", return_value=end), redirect_stderr(io.StringIO()) as errors:
                 code = verify.verify(self.directory, "abc123", True)
         report = json.loads((self.directory / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(report["revision"], "abc123")
@@ -41,6 +43,17 @@ class VerificationTest(unittest.TestCase):
         fast = report["checks"]["test-daemon-fast"]
         self.assertEqual((fast["passed"], fast["failed"], fast["ignored"]), (12, 0, 2))
         self.assertEqual(report["checks"]["test-daemon-default"]["passed"], 7)
+
+    def test_nested_launcher_result_is_not_an_extra_workspace_suite(self):
+        output = """     Running unittests src/main.rs (target/debug/deps/metheus)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 156 filtered out;
+test result: ok. 156 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;
+     Running tests/conversation.rs (target/debug/deps/conversation)
+test result: ok. 2 passed; 0 failed; 0 ignored;
+   Doc-tests metheus
+test result: ok. 3 passed; 0 failed; 0 ignored;"""
+        counts = verify.test_counts(output.splitlines(), "test-workspace")
+        self.assertEqual(counts, {"passed": 161, "failed": 0, "ignored": 1})
 
     def test_failure_preserves_output_and_stops_before_the_next_check(self):
         failure = "src/lib.rs:42: assertion failed\ntest result: FAILED. 2 passed; 1 failed; 0 ignored;"
@@ -61,3 +74,75 @@ class VerificationTest(unittest.TestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertEqual(report["checks"]["test-daemon-fast"]["status"], "failed")
+
+    def test_workspace_runs_bindings_once_and_checks_the_generated_diff(self):
+        plan = dict(verify.checks("pr"))
+        self.assertNotIn("gen-types", plan)
+        self.assertEqual(plan["test-workspace"], ["cargo", "test", "--workspace", "--locked"])
+        self.assertLess(list(plan).index("test-workspace"), list(plan).index("generated-diff"))
+        self.assertIn("--exit-code", plan["generated-diff"])
+        self.assertIn("apps/metheus/src/lib/generated", plan["generated-diff"])
+        self.assertIn("apps/metheus/tests/helpers/conversation-snapshot-wire.ts", plan["generated-diff"])
+
+    def test_workspace_generates_snapshots_only_during_workspace_tests(self):
+        probe = [sys.executable, "-c", (
+            "import os\n"
+            "assert os.environ['UPDATE_TAURI_BINDINGS'] == os.environ['UPDATE_DAEMON_API'] == '1'\n"
+            "print('test result: ok. 2 passed; 0 failed; 0 ignored;')"
+        )]
+        with patch.dict(os.environ, UPDATE_TAURI_BINDINGS="0", UPDATE_DAEMON_API="0"):
+            code, _, _ = self.run_checks(("test-workspace", probe))
+            self.assertEqual(code, 0)
+            self.assertEqual(os.environ["UPDATE_DAEMON_API"], "0")
+
+    @unittest.skipUnless(os.name == "posix", "Unix-only integration tests")
+    def test_ignored_test_guard_requires_one_pass_and_a_successful_cargo_exit(self):
+        script = Path(__file__).with_name("test-ignored.sh")
+        for count, status in [(0, 0), (1, 1), (1, 0)]:
+            with self.subTest(count=count, status=status):
+                output = f"test result: ok. {count} passed; 0 failed; 0 ignored;"
+                result = subprocess.run([
+                    "bash", "-c", f'cargo() {{ echo "{output}"; return {status}; }}; source "$1"',
+                    "test", str(script),
+                ], capture_output=True)
+                self.assertEqual(result.returncode == 0, count == 1 and status == 0)
+
+    def test_bun_counts_passes_skips_and_failures(self):
+        code, report, _ = self.run_checks(("desktop-tests", command(" 23 pass\n 2 skip\n 1 fail", 1)))
+        self.assertEqual(code, 1)
+        result = report["checks"]["desktop-tests"]
+        self.assertEqual((result["passed"], result["skipped"], result["failed"]), (23, 2, 1))
+
+    def test_missing_target_group_cannot_hide_behind_another_passing_group(self):
+        output = "test host_tools::works ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;"
+        code, report, _ = self.run_checks(("test-execution-targets", command(output)))
+        self.assertEqual(code, 1)
+        self.assertIn("desktop_tools::", report["checks"]["test-execution-targets"]["reason"])
+
+    def test_revision_change_invalidates_success(self):
+        code, report, _ = self.run_checks(("docs", command("ok")), end=("def456", False))
+        self.assertEqual(code, 1)
+        self.assertEqual(report["end_revision"], "def456")
+        self.assertEqual(report["status"], "stale")
+
+    def test_explicit_retry_reuses_only_successful_stages_of_the_same_clean_checkout(self):
+        previous = self.directory / "first"
+        previous.mkdir()
+        checks = [("format", command("ok")), ("docs", command("failed", 1))]
+        with patch.object(verify, "checks", return_value=checks), patch.object(
+            verify, "checkout", return_value=("abc123", False)
+        ), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(verify.verify(previous, "abc123", False, "pr"), 1)
+            report = previous / "summary.json"
+            for revision, dirty in [("other", False), ("abc123", True)]:
+                with self.assertRaises(ValueError):
+                    verify.resume_checks(report, revision, dirty)
+            passed = verify.resume_checks(report, "abc123", False)
+            self.assertEqual(list(passed), ["format"])
+            with patch.object(verify, "run_check", return_value={"status": "passed"}) as run:
+                self.assertEqual(verify.verify(self.directory, "abc123", False, "pr", passed), 0)
+                run.assert_called_once_with("docs", checks[1][1], self.directory)
+            summary = json.loads((self.directory / "summary.json").read_text())
+            self.assertEqual(Path(summary["checks"]["format"]["log"]), previous / "format.log")
+            (previous / "format.log").unlink()
+            self.assertFalse(verify.resume_checks(report, "abc123", False))

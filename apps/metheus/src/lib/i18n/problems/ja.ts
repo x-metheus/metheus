@@ -26,7 +26,7 @@ export const jaProblems = problemMessages({
   shell_keychain_unavailable: "システムのキーチェーンを開けませんでした。ロックを解除してから Metheus を開き直してください。",
   shell_saved_connection_invalid: "保存済みの接続が無効です。システムのキーチェーンから Metheus の Agent Daemon 接続を削除し、Metheus を開き直して再度ペアリングしてください。",
   shell_pairing_save_failed: "ペアリングコードは使用済みですが、Metheus は接続を保存できませんでした。システムのキーチェーンを確認し、新しいペアリングコードを取得してください。",
-  shell_daemon_address_invalid: "Agent Daemon の HTTPS アドレス、または設定済みのポートを含むローカル HTTP アドレスを入力してください。パスや認証情報は不要です。",
+  shell_daemon_address_invalid: "Agent Daemon の HTTPS アドレスを入力してください。プライベート IP アドレスやホスト名には HTTP も使えます。パスや認証情報は含めないでください。",
   shell_pairing_link_required: "接続先を変更するには、新しい Agent Daemon のペアリングリンクを開いてください。",
   shell_pairing_code_invalid: "Agent Daemon が発行した有効なペアリングコードを入力してください。",
   shell_pairing_code_unavailable: "ローカルの Agent Daemon からペアリングコードを取得できませんでした。再試行するか、コードを手動で入力してください。",
@@ -110,7 +110,7 @@ export const jaProblems = problemMessages({
   permission_mode_invalid: "Bot の権限モードを選択してください。",
   permission_rules_invalid: "1 行につき 1 つのルールを入力し、空白行は削除してください。",
   device_name_required: "デバイス名を入力してください。",
-  device_name_invalid: "制御文字を含まないデバイス名を入力してください。",
+  device_name_invalid: "制御文字を含まないデバイス名を入力してください。host は予約名です。",
   device_name_too_long: "デバイス名を {max_bytes} バイト以内に短くしてください。",
   bot_name_required: "Bot の名前を入力してください。",
   // Card Responses (#176)
@@ -246,7 +246,6 @@ export const jaProblems = problemMessages({
   update_install_failed: "Agent Daemon の更新をインストールできませんでした。ホストで Agent Daemon のログを確認してください。",
 
   // desktop-local (#182)
-  desktop_remote_daemon_address_invalid: "Agent Daemon の HTTPS アドレスを入力してください。パスや認証情報は含めないでください。",
   desktop_not_agent_daemon: "このアドレスには Agent Daemon がありません。Agent Daemon が案内するアドレスを使用してください。",
   desktop_unknown_daemon_problem: "Agent Daemon でエラーが発生しました。",
   desktop_pairing_protocol_mismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",

@@ -11,7 +11,7 @@ use axum::{Extension, Json};
 use futures::StreamExt;
 use metheus_protocol::target_device::{
     AuthorizationResponse, CHANNEL_PATH, Execution, MAX_RESULT_PAYLOAD_BYTES,
-    NATIVE_CONFIRMATION_HEADER, NATIVE_CREDENTIAL_HEADER, Presence,
+    NATIVE_CREDENTIAL_HEADER, Presence,
 };
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ use super::Daemon;
 use super::pairing::PairedDevice;
 use super::request::{RequestJson, RequestPath, RequestQuery};
 use crate::desktop_tools::AuthorizeError;
-use crate::https::TrustedHttps;
+use crate::remote::TrustedHttps;
 
 pub(super) fn routes(routes: &mut super::Routes<'_>) {
     use super::Shared::{DesktopRegistration, Device};
@@ -98,25 +98,9 @@ async fn authorize(
     headers: HeaderMap,
 ) -> Response {
     let native_approved = native_consent(&daemon, device, &headers, https).await;
-    let confirmation_headers = headers.get_all(NATIVE_CONFIRMATION_HEADER);
-    let mut confirmation = confirmation_headers.iter();
-    let confirmation = match (confirmation.next(), confirmation.next()) {
-        (None, None) => None,
-        (Some(value), None) => {
-            let Some(id) = value
-                .to_str()
-                .ok()
-                .and_then(|value| Uuid::parse_str(value).ok())
-            else {
-                return StatusCode::NOT_FOUND.into_response();
-            };
-            Some(id)
-        }
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
     let outcome = match daemon
         .desktops
-        .authorize(device, session, call, native_approved, confirmation)
+        .authorize(device, session, call, native_approved)
         .await
     {
         Ok(None) => AuthorizationResponse::Authorized,

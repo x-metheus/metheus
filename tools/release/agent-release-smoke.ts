@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { verifyNotices } from "./verify-notices";
 
 const nativeScript = path.join(import.meta.dirname, "windows-app/native.ps1");
 const archive = process.env.METHEUS_SMOKE_AGENT_ARCHIVE;
@@ -39,7 +40,13 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async
     }
     let reply = "The swatch is cobalt.";
     let tool: { name: string; arguments: string } | undefined;
-    if (input.includes("Recall QN-731")) {
+    if (JSON.stringify(messages[0].content).includes("Bot approval reviewer")) {
+      const { proposed_call } = JSON.parse(typeof user.content === "string" ? user.content : user.content[0].text);
+      assert.equal(proposed_call.tool, "read");
+      assert.equal(proposed_call.place, "device");
+      assert.equal(proposed_call.arguments.path, looseFile);
+      reply = JSON.stringify({ always_ask: "no_match", allow_without_asking: "no_match", request_authorization: "authorized" });
+    } else if (input.includes("Recall QN-731")) {
       if (last.role === "tool") {
         assert.match(last.content, /The fixture swatch is cobalt/);
         reply = "Recalled cobalt from QN-731.";
@@ -49,12 +56,12 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async
         assert.match(last.content, /Executed on .+\./);
         assert.match(last.content, /Fixture file contains cobalt/);
         reply = "The desktop file contains cobalt.";
-      } else tool = { name: "desktop_read", arguments: JSON.stringify({ device: "this computer", path: looseFile }) };
+      } else tool = { name: "read", arguments: JSON.stringify({ target: "this computer", path: looseFile }) };
     } else if (input.includes("Read the host fixture")) {
       if (last.role === "tool") {
         assert.match(last.content, /Fixture file contains cobalt/);
         reply = "The host file contains cobalt.";
-      } else tool = { name: "read", arguments: JSON.stringify({ path: "sample.txt" }) };
+      } else tool = { name: "read", arguments: JSON.stringify({ target: "host", path: "sample.txt" }) };
     } else if (input.includes("Read the attachment")) assert.ok(input.includes(readMarker), "provider received the attached text");
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `smoke_${tool.name}`, type: "function", function: tool }] }
       : { role: "assistant", content: reply };
@@ -225,11 +232,6 @@ async function openDesktop() {
   assert.match(engine.origin, /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost)$/);
   console.log(`Native WebView ${engine.agent}`);
 }
-async function nativeWindow(title: string) {
-  assert.ok(existsSync("/etc/metheus-linux-app") && process.env.DISPLAY === ":99" &&
-    process.env.METHEUS_SMOKE_DIR?.startsWith("/tmp/metheus-webkit-"), "requires the private native smoke display");
-  return until(title, () => command(["xdotool", "search", "--onlyvisible", "--name", `^${title}$`]).trim().split("\n").at(-1));
-}
 
 try {
   if (app) {
@@ -246,6 +248,8 @@ try {
   mkdirSync(unpacked);
   command(["tar", "-xzf", archive, "-C", unpacked]);
   const binary = path.join(unpacked, `metheus-agent-daemon${process.platform === "win32" ? ".exe" : ""}`);
+  verifyNotices(command([binary, "--notices"]));
+  pass("Standalone archive exposes generated third-party notices");
   standalone = Bun.spawn([binary], { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "inherit", env: {
     ...process.env, HOME: home, USERPROFILE: home,
     METHEUS_AGENT_RECALL_MODEL_DIR: undefined, METHEUS_AGENT_RECALL_BUNDLE_DIR: undefined,
@@ -398,19 +402,13 @@ try {
           !composer.querySelector('input[webkitdirectory]');
       `), "the Chat composer has only attachment and send controls");
       await send(`Read the fixture on this computer at ${looseFile}`);
-      const prompt = await nativeWindow("Approve desktop tool");
-      const geometry = command(["xdotool", "getwindowgeometry", "--shell", prompt]);
-      const width = Number(geometry.match(/^WIDTH=(\d+)$/m)?.[1]);
-      const height = Number(geometry.match(/^HEIGHT=(\d+)$/m)?.[1]);
-      assert.ok(width > 0 && height > 30);
-      command(["xdotool", "mousemove", "--window", prompt, String(Math.floor(width / 4)), String(height - 15), "click", "1"]);
       await visible("The desktop file contains cobalt.");
       await until("completed read tool", () => script(`
         return [...document.querySelectorAll('[data-slot="trace-line"]')].some(row =>
           row.querySelector('[data-slot="trace-title"]')?.textContent === 'read' &&
           row.querySelector('[data-slot="trace-description"]')?.textContent?.startsWith('Completed · '));
       `));
-      pass("Packaged WebKitGTK routes a Chat-described file to the paired desktop and obtains native approval");
+      pass("Packaged WebKitGTK reads a paired device file after automatic review");
     }
   }
   assert.deepEqual(failures, []);

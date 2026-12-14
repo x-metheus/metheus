@@ -27,6 +27,8 @@
           "allow-preview-daemon-attachment",
           "allow-download-daemon-attachment",
           "allow-stream-daemon-events",
+          "allow-watch-bot-screen",
+          "allow-write-bot-screen",
           "allow-acknowledge-daemon-stream",
           "allow-probe-daemon-protocol",
           "allow-register-daemon-request",

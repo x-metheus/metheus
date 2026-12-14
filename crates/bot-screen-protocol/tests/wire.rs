@@ -1,6 +1,5 @@
 use metheus_bot_screen_protocol::{
-    Input, InputEvent, LeaseKind, MAX_REPLY_BYTES, Observation, Operation, Reply, Request,
-    ScreenState, State,
+    LeaseKind, MAX_REPLY_BYTES, Observation, Operation, Reply, Request, ScreenState, State, VERSION,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -53,26 +52,50 @@ fn stop_requires_new_revision_and_all_attestations() {
 }
 
 #[test]
-fn input_is_bounded_at_both_ends() {
+fn executor_rejects_legacy_input() {
     let bot = Uuid::new_v4();
     let revision = Uuid::new_v4();
-    let input = |input| Request::new(bot, Operation::Input { revision, input }).encode();
-    for text in [String::new(), "a\0b".into(), "字".repeat(4096)] {
-        assert!(input(Input::Text { text }).is_err());
-    }
-    let wire = input(Input::Text {
-        text: "你好🌍".into(),
-    })
-    .unwrap();
-    assert!(Request::decode(&wire).is_ok());
-    assert!(
-        input(Input::Event {
-            event: InputEvent::Move { x: 1280, y: 0 }
-        })
-        .is_err()
-    );
-    let invalid = json!({"version":1,"id":bot,"bot":bot,"operation":{"op":"input","revision":revision,"input":{"event":{"kind":"wheel","x":1,"y":2,"dx":5,"dy":0}}}});
+    let invalid = json!({"version":1,"id":bot,"bot":bot,"operation":{"op":"input","revision":revision,"input":{"text":"hello"}}});
     assert!(Request::decode(format!("{invalid}\n").as_bytes()).is_err());
+}
+
+#[test]
+fn screen_refusals_are_specific_to_the_operation_and_revision() {
+    let bot = Uuid::new_v4();
+    let revision = Uuid::new_v4();
+    let next_revision = Uuid::new_v4();
+    for (operation, status) in [
+        (Operation::Close { revision }, "pinned"),
+        (
+            Operation::Stop {
+                revision,
+                next_revision,
+            },
+            "transition_in_progress",
+        ),
+        (
+            Operation::Resume {
+                revision,
+                next_revision,
+            },
+            "transition_in_progress",
+        ),
+        (Operation::Open { revision }, "queue_full"),
+    ] {
+        let request = Request::new(bot, operation);
+        let matches = |status: &str, revision: Uuid| {
+            let wire = json!({"version":VERSION,"id":request.id,"bot":bot,"state":{"status":status,"revision":revision}});
+            Reply::decode(format!("{wire}\n").as_bytes())
+                .unwrap()
+                .matches(&request)
+        };
+        assert!(matches(status, revision));
+        assert!(!matches(status, next_revision));
+        let conflict = status == "transition_in_progress";
+        assert_eq!(matches("transition_in_progress", revision), conflict);
+        assert_eq!(matches("queue_full", revision), !conflict);
+        assert_eq!(matches("pinned", revision), status == "pinned");
+    }
 }
 
 #[test]
@@ -86,8 +109,11 @@ fn previews_are_lease_and_revision_bound_and_never_part_of_a_probe() {
         Operation::Windows { revision },
         Operation::Thumbnail { revision },
         Operation::Screenshot { revision },
-        Operation::Frame { revision, lease },
-        Operation::ControlFrame { revision },
+        Operation::Retain {
+            revision,
+            lease,
+            kind: LeaseKind::Controller,
+        },
         Operation::Retain {
             revision,
             lease,
@@ -114,7 +140,7 @@ fn previews_are_lease_and_revision_bound_and_never_part_of_a_probe() {
     let thumb = Request::new(bot, Operation::Thumbnail { revision });
     assert!(thumb.reply(active(Some("a".repeat(61444)))).is_err());
     assert!(thumb.reply(active(Some("!!!!".into()))).is_err());
-    assert!(thumb.reply(State::Busy { revision: bot }).is_err());
+    assert!(thumb.reply(State::QueueFull { revision: bot }).is_err());
     assert!(Reply::decode(&vec![0; MAX_REPLY_BYTES + 1]).is_err());
 }
 

@@ -28,13 +28,12 @@ struct Executor {
 
 impl Executor {
     fn start() -> Self {
-        Self::configured(2, 900)
+        Self::configured(900)
     }
 
-    fn configured(limit: u32, idle: u32) -> Self {
+    fn configured(idle: u32) -> Self {
         Self::launch(
             Command::new(env!("CARGO_BIN_EXE_metheus-bot-screen-executor"))
-                .env("METHEUS_BOT_SCREEN_LIMIT", limit.to_string())
                 .env("METHEUS_BOT_SCREEN_IDLE_SECONDS", idle.to_string()),
         )
     }
@@ -65,10 +64,14 @@ impl Executor {
         request
     }
 
-    fn receive(&mut self, request: &Request) -> State {
+    fn next_reply(&mut self) -> Reply {
         let mut line = Vec::new();
         self.wire.read_until(b'\n', &mut line).unwrap();
-        let reply = Reply::decode(&line).unwrap();
+        Reply::decode(&line).unwrap()
+    }
+
+    fn receive(&mut self, request: &Request) -> State {
+        let reply = self.next_reply();
         assert!(reply.matches(request));
         reply.state
     }
@@ -163,7 +166,7 @@ fn startup_removes_only_dead_pid_x_locks_and_stale_sockets() {
 fn shutdown_interrupts_an_unready_server() {
     use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
-    let server = bin.path().join("Xvfb");
+    let server = bin.path().join("Xtigervnc");
     fs::write(&server, "#!/bin/sh\nexec sleep 30\n").unwrap();
     fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
     let mut executor = Executor::launch(
@@ -303,6 +306,87 @@ fn probe_is_stable_and_does_not_start_a_desktop() {
 }
 
 #[test]
+fn each_screen_serves_rfb_only_on_its_own_private_socket_until_close() {
+    use std::{
+        io::Read,
+        os::unix::fs::{FileTypeExt, MetadataExt},
+        path::Path,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = Executor::launch(
+        Command::new(env!("CARGO_BIN_EXE_metheus-bot-screen-executor")).env("TMPDIR", root.path()),
+    );
+    let open_socket = |previous: Option<&Path>| {
+        let socket = fs::read_dir(root.path())
+            .unwrap()
+            .map(|dir| dir.unwrap().path())
+            .filter(|dir| dir.is_dir())
+            .flat_map(|dir| fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.metadata().unwrap().file_type().is_socket() && Some(path.as_path()) != previous
+            })
+            .expect("screen has a dedicated RFB socket");
+        for (path, mode) in [(socket.parent().unwrap(), 0o700), (socket.as_path(), 0o600)] {
+            let metadata = path.metadata().unwrap();
+            assert_eq!(metadata.uid(), nix::unistd::geteuid().as_raw());
+            assert_eq!(metadata.mode() & 0o777, mode);
+        }
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut greeting = [0; 12];
+        stream.read_exact(&mut greeting).unwrap();
+        assert_eq!(&greeting, b"RFB 003.008\n");
+        socket
+    };
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let first = open_socket(None);
+    executor.open(Uuid::new_v4());
+    let second = open_socket(Some(&first));
+
+    assert_no_tcp_listeners(&executor);
+    executor.observe(bot, Operation::Close { revision });
+    assert!(!first.exists());
+    assert!(UnixStream::connect(&second).is_ok());
+    drop(executor);
+    assert!(!second.exists());
+}
+
+// Match TCP listeners by inode so other services in the same network namespace are ignored.
+fn assert_no_tcp_listeners(executor: &Executor) {
+    use std::{io::ErrorKind, path::Path};
+
+    let mut listeners = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if !Path::new(table).exists() {
+            continue;
+        }
+        for line in fs::read_to_string(table).unwrap().lines().skip(1) {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if fields[3] == "0A" {
+                listeners.push(format!("socket:[{}]", fields[9]));
+            }
+        }
+    }
+    for pid in executor.children() {
+        for fd in fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
+            let target = match fd.unwrap().path().read_link() {
+                Err(err) if err.kind() == ErrorKind::NotFound => continue, // already closed
+                result => result.unwrap(),
+            };
+            assert!(
+                !listeners.iter().any(|socket| target == Path::new(socket)),
+                "desktop process {pid} listens on TCP"
+            );
+        }
+    }
+}
+
+#[test]
 fn desktops_have_independent_process_groups_and_close_rotates_only_one_revision() {
     use nix::unistd::{Pid, getpgid};
     let mut executor = Executor::start();
@@ -334,9 +418,31 @@ fn desktops_have_independent_process_groups_and_close_rotates_only_one_revision(
 }
 
 #[test]
-fn leases_pin_the_screen_and_busy_open_is_never_queued() {
-    let mut executor = Executor::configured(1, 1);
-    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+fn three_bots_open_concurrently_without_evicting_each_other() {
+    let mut executor = Executor::start();
+    let screens = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()]
+        .map(|bot| (bot, executor.probe(bot, ScreenState::Idle)));
+    let mut pending = screens
+        .map(|(bot, revision)| executor.send(bot, Operation::Open { revision }))
+        .to_vec();
+    while !pending.is_empty() {
+        let reply = executor.next_reply();
+        let index = pending
+            .iter()
+            .position(|request| reply.matches(request))
+            .unwrap();
+        pending.swap_remove(index);
+        assert!(matches!(reply.state, State::Available { .. }));
+    }
+    for (bot, revision) in screens {
+        assert_eq!(executor.probe(bot, ScreenState::Active), revision);
+    }
+}
+
+#[test]
+fn leases_prevent_close_and_idle_reclamation_until_release() {
+    let mut executor = Executor::configured(1);
+    let a = Uuid::new_v4();
     let revision = executor.open(a);
     let lease = Uuid::new_v4();
     assert!(matches!(
@@ -350,14 +456,9 @@ fn leases_pin_the_screen_and_busy_open_is_never_queued() {
         ),
         State::Available { .. }
     ));
-    let other = executor.probe(b, ScreenState::Idle);
-    assert!(matches!(
-        executor.call(b, Operation::Open { revision: other }),
-        State::Busy { .. }
-    ));
     assert!(matches!(
         executor.call(a, Operation::Close { revision }),
-        State::Busy { .. }
+        State::Pinned { .. }
     ));
     std::thread::sleep(Duration::from_millis(1250));
     assert_eq!(executor.probe(a, ScreenState::Active), revision);
@@ -365,9 +466,6 @@ fn leases_pin_the_screen_and_busy_open_is_never_queued() {
     std::thread::sleep(Duration::from_millis(1500));
     assert!(executor.children().is_empty());
     assert_ne!(executor.probe(a, ScreenState::Idle), revision);
-    assert_eq!(executor.open(b), other);
-    executor.open(a);
-    assert_ne!(executor.probe(b, ScreenState::Idle), other);
 }
 
 fn assert_jpeg(data: String, dimensions: (u16, u16), limit: usize) {
@@ -451,14 +549,15 @@ fn captures_real_windows_only_on_their_own_display() {
 }
 
 #[test]
-fn frames_require_the_exact_live_viewer_lease() {
+fn only_viewer_leases_receive_the_private_xvnc_socket() {
+    use std::{io::Read, os::unix::fs::PermissionsExt};
+
     let mut executor = Executor::start();
     let bot = Uuid::new_v4();
     let revision = executor.open(bot);
     for kind in [LeaseKind::Help, LeaseKind::Viewer] {
         let lease = Uuid::new_v4();
-        let frame = Operation::Frame { revision, lease };
-        executor.observe(
+        let observation = executor.observe(
             bot,
             Operation::Retain {
                 revision,
@@ -466,32 +565,32 @@ fn frames_require_the_exact_live_viewer_lease() {
                 kind,
             },
         );
-        assert!(matches!(
-            executor.call(
-                bot,
-                Operation::Frame {
-                    revision,
-                    lease: Uuid::new_v4()
-                }
-            ),
-            State::TemporarilyUnavailable { .. }
-        ));
         match kind {
-            LeaseKind::Help => assert!(matches!(
-                executor.call(bot, frame.clone()),
-                State::TemporarilyUnavailable { .. }
-            )),
-            LeaseKind::Viewer => assert_jpeg(
-                executor.observe(bot, frame.clone()).jpeg.unwrap(),
-                (1280, 800),
-                1024 * 1024,
-            ),
+            LeaseKind::Help => assert!(observation.rfb_socket.is_none()),
+            LeaseKind::Viewer | LeaseKind::Controller => {
+                let path = observation.rfb_socket.unwrap();
+                assert_eq!(
+                    fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+                let mut stream = UnixStream::connect(path).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut version = [0; 12];
+                stream.read_exact(&mut version).unwrap();
+                assert_eq!(&version, b"RFB 003.008\n");
+            }
         }
         executor.send(bot, Operation::Release { revision, lease });
-        assert!(matches!(
-            executor.call(bot, frame),
-            State::TemporarilyUnavailable { .. }
-        ));
+    }
+}
+
+fn controller_view(revision: Uuid) -> Operation {
+    Operation::Retain {
+        revision,
+        lease: Uuid::new_v4(),
+        kind: LeaseKind::Controller,
     }
 }
 

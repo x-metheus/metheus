@@ -76,24 +76,12 @@ async fn assist(control: &Control, request: &Value) -> StatusCode {
 pub(crate) async fn complete_linux_verification(daemon: &Daemon, bot: &str, request: &Value) {
     let token = pair(daemon, &http_client(), "helper").await;
     super::browser_control::wait_for_form(daemon, bot, &token).await;
-    let mut control = Control::subscribe(daemon, bot, &token, "controller").await;
+    let mut control = Control::open(daemon, bot, &token).await;
     assert_eq!(control.state["status"], "running");
     assert_eq!(assist(&control, request).await, StatusCode::ACCEPTED);
     control.expect("stopping").await;
     control.expect("controlled").await;
-    let frame = control.events.until("frame").await;
-    assert!(frame["jpeg"].as_str().unwrap().starts_with("/9j/"));
-    // Opening a tab focuses the address bar. Click the verification field
-    // covering the middle of the screen, just as a viewer must do.
-    for pressed in [true, false] {
-        let response = http_client().post(&control.url).bearer_auth(&control.token)
-            .json(&json!({
-                "connection": control.state["connection"], "revision": control.state["revision"],
-                "action":"event", "event":{"kind":"button", "button":1, "x":640, "y":400, "pressed":pressed}
-            })).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    }
-    assert_eq!(control.change("input").await, StatusCode::NO_CONTENT);
+    let _view = control.click_and_type(b"synthetic").await;
     assert_eq!(control.change("handback").await, StatusCode::ACCEPTED);
     control.expect("handing_back").await;
     control.expect("running").await;
@@ -139,35 +127,34 @@ async fn text_only_verification_needs_an_explicit_stop_grant_and_handback() {
     call.tools(&[("help", HELP, json!({"reason": REASON}))])
         .await;
     let request = pending(&mut events).await;
-    let mut control = Control::subscribe(&daemon, bot, &token, "controller").await;
+    let mut control = Control::open(&daemon, bot, &token).await;
     assert_eq!(control.state["status"], "running");
     assert_eq!(assist(&control, &request).await, StatusCode::ACCEPTED);
     control.expect("stopping").await;
-    assert_eq!(control.change("input").await, StatusCode::CONFLICT);
+    control.expect_denied().await;
     executor.expect(bot, "stop").await.stopped().await;
     control.expect("controlled").await;
-    let frame = executor.expect(bot, "control_frame").await;
-    let jpeg = super::test_jpeg(1280, 800);
-    frame
-        .reply(json!({"status":"control_frame","revision":control.state["revision"],"jpeg":jpeg}))
-        .await;
-    assert_eq!(control.events.expect("frame").await["jpeg"], jpeg);
-    let late = executor.expect(bot, "control_frame").await;
-    let (status, text) = tokio::join!(control.change("input"), async {
-        executor.expect(bot, "input").await.deliver().await
-    });
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(text.as_deref(), Some("synthetic"));
+    assert_eq!(control.state["controller"], true);
+    let (mut view, mut display, _lease) = control.attach(&mut executor, bot).await;
+    let private = "private display data";
+    tokio::io::AsyncWriteExt::write_all(&mut display, private.as_bytes())
+        .await
+        .unwrap();
+    super::expect_bytes(&mut view, private.as_bytes()).await;
+    let click = [5, 1, 2, 128, 1, 144, 5, 0, 2, 128, 1, 144];
+    tokio::io::AsyncWriteExt::write_all(&mut view, &click)
+        .await
+        .unwrap();
+    super::expect_bytes(&mut display, &click).await;
     assert_eq!(
         cancel(&daemon, bot, &token, &request).await,
         StatusCode::CONFLICT
     );
     assert!(provider.calls.try_recv().is_err());
     control.handback(&mut executor, bot).await;
-    drop(late);
     let call = provider.next().await;
     assert!(call.last_message().to_string().contains("handback"));
-    assert!(!call.body.to_string().contains(&jpeg));
+    assert!(!call.body.to_string().contains(private));
     assert_eq!(assist(&control, &request).await, StatusCode::CONFLICT);
     chat_reply(call, &mut stream, "I will check what changed.").await;
     assert!(
@@ -341,7 +328,7 @@ async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
     let token = pair(&daemon, &client, "helper").await;
     let (_stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
     let position = help_position(&daemon.snapshot(&client, bot).await, &request, "pending");
-    let control = Control::subscribe(&daemon, bot, &token, "controller").await;
+    let control = Control::open(&daemon, bot, &token).await;
     let _lease = executor.help_leases.try_recv().unwrap();
     for (screen, status) in [
         ("lost", StatusCode::SERVICE_UNAVAILABLE),

@@ -11,7 +11,6 @@ use uuid::Uuid;
 use super::Writer;
 use super::autonomous_tasks::{BUDGET_EXHAUSTED, BUDGET_EXHAUSTED_CODE};
 use super::conversation::{BotAgent, owning_bot, reply_entry_id};
-use super::desktop_tools::DESKTOP_SHELL;
 use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
@@ -23,6 +22,7 @@ use metheus_daemon_core::logging::{Activity, ActivityKind, DestinationKind, Term
 use metheus_daemon_core::store::scheduled_tasks::Report as ScheduledReport;
 use metheus_daemon_core::store::work::TurnFailure;
 use metheus_daemon_core::store::{ActiveExecution, ReplyParts, SubagentFailure};
+use metheus_protocol::operation::OperationKind;
 
 #[derive(Component)]
 pub(super) struct CommittedReport(pub(super) i64);
@@ -205,22 +205,23 @@ fn on_instructions(
 }
 
 fn credential_failure<'a>(name: &str, result: &'a ToolResult) -> Option<&'a str> {
-    match name {
-        http_request::REQUEST => scheduled_credential_failure(result),
-        DESKTOP_SHELL => super::desktop_tools::scheduled_credential_failure(name, result),
-        "shell" | super::credential_requests::NAME => {
-            let refusal = result.refusal()?;
-            matches!(
-                refusal.code(),
-                Some(
-                    metheus_daemon_core::host_tools::UNATTENDED
-                        | super::credential_requests::UNATTENDED
-                )
-            )
-            .then(|| refusal.message())
-        }
-        _ => None,
+    if name == http_request::REQUEST {
+        return scheduled_credential_failure(result);
     }
+    let refusal = result.refusal()?;
+    let code = refusal.code()?;
+    let unattended = match super::execution::operation(name) {
+        Some(OperationKind::Shell) => matches!(
+            code,
+            metheus_daemon_core::host_tools::UNATTENDED
+                | metheus_daemon_core::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED
+        ),
+        _ => {
+            name == super::credential_requests::NAME
+                && code == super::credential_requests::UNATTENDED
+        }
+    };
+    unattended.then(|| refusal.message())
 }
 
 fn on_credential_failure(

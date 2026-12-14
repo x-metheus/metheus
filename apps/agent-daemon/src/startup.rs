@@ -11,15 +11,19 @@ use anyhow::{Context, Result, ensure};
 
 use crate::config::Config;
 
-pub(crate) struct Https {
+pub(crate) struct Remote {
     pub(crate) address: SocketAddr,
+    pub(crate) tls: Option<Tls>,
+}
+
+pub(crate) struct Tls {
     pub(crate) cert: PathBuf,
     /// Omit for a combined certificate and private key PEM.
     pub(crate) key: Option<PathBuf>,
 }
 
 pub(crate) struct Options {
-    pub(crate) https: Option<Https>,
+    pub(crate) remote: Option<Remote>,
     pub(crate) screen_executor: Option<PathBuf>,
     vault_key_file: Option<PathBuf>,
     pub(crate) file_logs: bool,
@@ -34,12 +38,17 @@ impl Options {
         let mut flags = HashMap::new();
         while let Some(flag) = args.next() {
             let flag = flag.to_str().context("unknown_or_duplicate_argument")?;
+            let (flag, inline) = match flag.split_once('=') {
+                Some(("--host-tools", value)) => ("--host-tools", Some(value)),
+                _ => (flag, None),
+            };
             let value = match flag {
-                "--file-logs" | "--no-self-update" | "--host-tools" => OsString::from("true"),
+                "--file-logs" | "--no-self-update" => OsString::from("true"),
+                "--host-tools" => OsString::from(inline.unwrap_or("true")),
                 "--listen-port"
                 | "--workspace"
                 | "--vault-key-file"
-                | "--https-listen"
+                | "--remote-listen"
                 | "--tls-cert"
                 | "--tls-key"
                 | "--bot-screen-executor" => args
@@ -60,27 +69,24 @@ impl Options {
             |flag: &str, variable: &str| flags.get(flag).cloned().or_else(|| env::var_os(variable));
         let cert = value("--tls-cert", "METHEUS_TLS_CERT").map(PathBuf::from);
         let key = value("--tls-key", "METHEUS_TLS_KEY").map(PathBuf::from);
-        let https = match parse(
-            value("--https-listen", "METHEUS_HTTPS_LISTEN"),
-            "invalid_https_listen",
-        )? {
-            Some(address) => {
-                let https = Https {
-                    address,
-                    cert: cert.context("tls_cert_required")?,
-                    key,
-                };
-                ensure!(!https.cert.as_os_str().is_empty(), "tls_cert_required");
+        let address = parse(
+            value("--remote-listen", "METHEUS_REMOTE_LISTEN"),
+            "invalid_remote_listen",
+        )?;
+        ensure!(
+            address.is_some() || (cert.is_none() && key.is_none()),
+            "remote_listen_required"
+        );
+        let tls = match cert {
+            Some(cert) => {
+                ensure!(!cert.as_os_str().is_empty(), "tls_cert_required");
                 ensure!(
-                    !https
-                        .key
-                        .as_ref()
-                        .is_some_and(|key| key.as_os_str().is_empty()),
+                    !key.as_ref().is_some_and(|path| path.as_os_str().is_empty()),
                     "invalid_tls_key"
                 );
-                Some(https)
+                Some(Tls { cert, key })
             }
-            None if cert.is_some() || key.is_some() => anyhow::bail!("https_listen_required"),
+            None if key.is_some() => anyhow::bail!("tls_cert_required"),
             None => None,
         };
         let vault_key_file = value("--vault-key-file", "METHEUS_VAULT_KEY_FILE").map(PathBuf::from);
@@ -91,7 +97,7 @@ impl Options {
             );
         }
         Ok(Self {
-            https,
+            remote: address.map(|address| Remote { address, tls }),
             screen_executor: value("--bot-screen-executor", "METHEUS_BOT_SCREEN_EXECUTOR")
                 .map(PathBuf::from),
             vault_key_file,

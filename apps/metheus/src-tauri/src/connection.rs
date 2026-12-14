@@ -43,25 +43,25 @@ impl Connection {
         self.local_instance_id.map(|id| (id, self.base_url.clone()))
     }
 
-    /// Builds a paired request, initializing the HTTPS client only for remote connections.
+    /// Local pairings verify the saved instance before sending the device token.
     pub(super) async fn daemon_request<'client>(
         &self,
         local: &LocalDaemon,
         method: Method,
         path: &str,
-        https: impl Future<Output = Result<&'client Client, ShellError>>,
+        remote: impl Future<Output = Result<&'client Client, ShellError>>,
     ) -> Result<RequestBuilder, ShellError> {
         let verified;
         let client = match self.local_instance_id {
             Some(id) => {
                 verified = if is_daemon_update_request(&method, path) {
-                    local.verified_connection(&self.base_url, Some(id)).await?.0
+                    local.verified_connection(&self.base_url, id).await?.0
                 } else {
                     local.verified_client(id, &self.base_url).await?
                 };
                 &verified
             }
-            None => https.await?,
+            None => remote.await?,
         };
         Ok(client
             .request(method, format!("{}{path}", self.base_url))
@@ -247,7 +247,7 @@ pub(super) fn pairing_link_required() -> ShellError {
     )
 }
 
-fn pairing_origin(value: &str) -> Result<Url, ShellError> {
+pub(super) fn pairing_origin(value: &str) -> Result<Url, ShellError> {
     let mut url = service_origin(value)?;
     // The local pairing exchange connects to the verified IPv4 loopback address.
     if url.scheme() == "http" && url.host_str() == Some("localhost") {
@@ -263,8 +263,7 @@ pub(super) fn service_origin(value: &str) -> Result<Url, ShellError> {
             .detail(error)
             .field("baseUrl")
     })?;
-    let loopback = is_loopback_service(&url);
-    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+    if !transport_allowed(&url)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.path() != "/"
@@ -280,12 +279,12 @@ pub(super) fn service_origin(value: &str) -> Result<Url, ShellError> {
     Ok(url)
 }
 
-fn is_loopback_service(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
+fn transport_allowed(url: &Url) -> bool {
+    match (url.scheme(), url.host()) {
+        ("https", Some(_)) | ("http", Some(url::Host::Domain(_))) => true,
+        ("http", Some(url::Host::Ipv4(ip))) => metheus_egress::private_ip(ip.into()),
+        ("http", Some(url::Host::Ipv6(ip))) => metheus_egress::private_ip(ip.into()),
+        _ => false,
     }
 }
 
@@ -353,9 +352,13 @@ pub(super) fn decode_connection(secret: &str) -> Result<Connection, ShellError> 
     let mut connection: Connection =
         serde_json::from_str(secret).map_err(|_| invalid_saved_connection())?;
     let origin = service_origin(&connection.base_url).map_err(|_| invalid_saved_connection())?;
+    // A saved local pairing pins the instance and the canonical loopback endpoint.
+    // The live identity is verified again before sending the device token.
     if origin.scheme() == "https" {
         connection.local_instance_id = None;
-    } else if connection.local_instance_id.is_none() {
+    } else if connection.local_instance_id.is_some()
+        && !agent_daemon::is_local_endpoint_candidate(&origin)
+    {
         return Err(invalid_saved_connection());
     }
     if connection.token.is_empty() {
@@ -681,19 +684,18 @@ pub(super) async fn resolve_pairing_request(
     decision: PairingDecision,
 ) -> Result<Option<BootstrapState>, ShellError> {
     daemon_proxy::require_main(&webview)?;
-    let Some(pending) = state.commit.lock().await.decide_pairing(id, decision)? else {
-        return Ok(None);
+    let (pending, proxy) = {
+        let mut commit = state.commit.lock().await;
+        let Some(pending) = commit.decide_pairing(id, decision)? else {
+            return Ok(None);
+        };
+        let proxy = app.state::<CurrentProxy>().get();
+        proxy.require_generation(pending.info.connection_generation)?;
+        (pending, proxy)
     };
-    let url = service_origin(&pending.link.service_url)?;
-    let code = pending.link.code;
-    // Both exchanges construct their own unauthenticated requests to the bound origin.
-    let connection = if url.scheme() == "https" {
-        agent_daemon::exchange_remote_pairing_code(&url, &code).await
-    } else {
-        daemon
-            .exchange_pairing_code(url.as_str(), &code, None)
-            .await
-    };
+    let connection = daemon
+        .exchange_pairing_link(pending.link, proxy.connection.as_ref())
+        .await;
     save_connection(
         &app,
         &state,

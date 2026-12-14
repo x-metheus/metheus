@@ -5,7 +5,6 @@ use reqwest::{Method, Response};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{ipc::Channel, Runtime, State, Webview};
-use tokio::sync::oneshot;
 
 use super::{
     app_protocol_conflict, daemon_request_error, decode_json_outcome, immediate_outcome,
@@ -30,18 +29,19 @@ pub(crate) struct StreamRequest {
 
 impl StreamRequest {
     fn validate(&self) -> Result<usize, ShellError> {
-        if let Some(bot) = self.path.strip_prefix("/bots/").and_then(|path| {
-            path.strip_suffix("/computer/watch")
-                .or_else(|| path.strip_suffix("/computer/controller"))
-        }) {
+        if let Some(bot) = self
+            .path
+            .strip_prefix("/bots/")
+            .and_then(|path| path.strip_suffix("/computer/control"))
+        {
             if !valid_segment(bot) {
                 return Err(request_denied("path"));
             }
             if self.last_event_id.is_some() {
                 return Err(request_denied("lastEventId"));
             }
-            // A 1 MiB JPEG in base64 plus the JSON and SSE envelope.
-            return Ok(1_400_000);
+            // Control status and the current grant only.
+            return Ok(4096);
         }
         if self.path != "/conversations/events" {
             let bot = self
@@ -212,26 +212,18 @@ async fn deliver(
     sequence: u32,
     payload: StreamPayload,
 ) -> Result<(), ShellError> {
-    let (acknowledge, received) = oneshot::channel();
-    {
-        let mut requests = proxy.requests();
-        proxy.require_current(Some(&handle.scope))?;
-        let request = requests.get_mut(handle).ok_or_else(request_cancelled)?;
-        if request.token.is_cancelled() {
-            return Err(request_cancelled());
-        }
-        request.pending_frame = Some((sequence, acknowledge));
-        frames
-            .send(StreamFrame {
+    proxy
+        .deliver(
+            handle,
+            frames,
+            sequence,
+            StreamFrame {
                 connection_generation: handle.scope.connection_generation,
                 sequence,
                 payload,
-            })
-            .map_err(|_| request_cancelled())?;
-    }
-    // Channel::send queues work in Tauri. Wait for the receiving end before reading
-    // or decoding any more events. Proxy::run drops this wait on abort or retirement.
-    received.await.map_err(|_| request_cancelled())
+            },
+        )
+        .await
 }
 
 fn invalid_stream(message: &'static str) -> ShellError {

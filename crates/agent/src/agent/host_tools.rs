@@ -9,14 +9,13 @@ use std::path::{Path, PathBuf};
 use metheus_local_tools::Seen;
 use rig_core::tool::ToolExecutionError;
 use rig_harness::prelude::{
-    Agent, App, AppPerCallExt, CallPlace, Component, Resource, TokioRuntime, ToolOptions,
+    Agent, App, AppPerCallExt, CallPlace, Component, Resource, ToolOptions,
 };
 
 use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::host_tools::{CredentialFiles, EDIT, READ, SHELL, WRITE};
 
-pub(super) use credentials::CredentialShell;
-pub(super) use files::FileCall;
+pub(super) use shell::run_shell;
 
 #[derive(Debug, Resource)]
 pub(super) struct WorkspaceRoot(pub(super) PathBuf);
@@ -46,23 +45,66 @@ pub(super) fn register(
         app.insert_resource(HostCredentialFiles(files));
     }
     app.register_required_components::<Agent, HostSeen>();
-    let files = FileCall::registration(app.world().resource::<TokioRuntime>().0.clone());
-    app.add_tool_per_call(files::Read(files.clone()), ToolOptions::default())
-        .add_tool_per_call(files::Edit(files.clone()), ToolOptions::default())
-        .add_tool_per_call(files::Write(files), ToolOptions::default())
-        .add_tool_per_call(shell::HostShell::default(), ToolOptions::default());
-    Native::shared(Loading::Deferred, READ, "Read a workspace file")
-        .aliases(&["file contents", "读取文件", "查看文件"])
-        .register(app);
-    Native::shared(Loading::Deferred, EDIT, "Edit a workspace file")
-        .aliases(&["replace text", "修改文件", "编辑文件"])
-        .register(app);
-    Native::shared(Loading::Deferred, WRITE, "Write a workspace file")
-        .aliases(&["create file", "写入文件", "创建文件"])
-        .register(app);
-    Native::shared(Loading::Deferred, SHELL, "Run a workspace shell command")
-        .aliases(&["run command", "执行命令", "终端"])
-        .register(app);
+    app.add_tool_per_call(files::Read::default(), ToolOptions::default())
+        .add_tool_per_call(files::Edit::default(), ToolOptions::default())
+        .add_tool_per_call(files::Write::default(), ToolOptions::default())
+        .add_tool_per_call(shell::Shell::default(), ToolOptions::default());
+    Native::shared(
+        Loading::Deferred,
+        READ,
+        "Read a file on host or a paired device",
+    )
+    .aliases(&[
+        "read desktop file",
+        "读取电脑文件",
+        "读取设备文件",
+        "file contents",
+        "读取文件",
+        "查看文件",
+    ])
+    .register(app);
+    Native::shared(
+        Loading::Deferred,
+        EDIT,
+        "Edit a file on host or a paired device",
+    )
+    .aliases(&[
+        "edit desktop file",
+        "修改电脑文件",
+        "编辑设备文件",
+        "replace text",
+        "修改文件",
+        "编辑文件",
+    ])
+    .register(app);
+    Native::shared(
+        Loading::Deferred,
+        WRITE,
+        "Write a file on host or a paired device",
+    )
+    .aliases(&[
+        "write desktop file",
+        "写入电脑文件",
+        "创建文件",
+        "create file",
+        "写入文件",
+        "写入设备文件",
+    ])
+    .register(app);
+    Native::shared(
+        Loading::Deferred,
+        SHELL,
+        "Run a shell command on host or a paired device",
+    )
+    .aliases(&[
+        "run desktop command",
+        "电脑上执行命令",
+        "设备终端",
+        "run command",
+        "执行命令",
+        "终端",
+    ])
+    .register(app);
 }
 
 pub(super) fn resolve(place: &CallPlace, path: &Path) -> Result<PathBuf, ToolExecutionError> {

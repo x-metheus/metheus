@@ -1,6 +1,6 @@
 //! The reader retains the cancellation handle, never the busy Session. A
 //! persistent worker per live desktop also keeps Linux's parent-death signal
-//! tied to the thread that actually spawned Xvfb and its clients.
+//! tied to the thread that actually spawned the X server and its clients.
 use super::{
     control::Control,
     display::Display,
@@ -166,10 +166,7 @@ impl Session {
                 }
             }
             Operation::Browser { action, .. } => self.browser(request.bot, action),
-            Operation::Stop { .. }
-            | Operation::Resume { .. }
-            | Operation::Input { .. }
-            | Operation::ControlFrame { .. } => self.control(request),
+            Operation::Stop { .. } | Operation::Resume { .. } => self.control(request),
             op => self.observe(op),
         }
     }

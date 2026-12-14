@@ -11,15 +11,13 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::ProblemBody;
+use crate::operation::{Operation, OperationKind};
 
 /// Base path for the native Target Device tool channel.
 pub const CHANNEL_PATH: &str = "/api/desktop-tools";
 
 /// Header carrying the paired device's native credential proof.
 pub const NATIVE_CREDENTIAL_HEADER: &str = "x-metheus-native-credential";
-
-/// Header carrying the single confirmation challenge for an outcome-unknown repeat.
-pub const NATIVE_CONFIRMATION_HEADER: &str = "x-metheus-native-confirmation";
 
 /// Maximum JSON body size in bytes for an authorization response delivering credentials.
 pub const MAX_CREDENTIAL_PAYLOAD_BYTES: usize = 512 * 1024;
@@ -90,12 +88,15 @@ pub struct Call {
     /// Credential metadata shown during native consent for a shell operation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_detail: Option<CredentialDetail>,
-    /// Additional confirmation required before repeating a call with an unknown outcome.
-    #[serde(flatten)]
-    pub approval: Approval,
 }
 
 impl Call {
+    /// Ordinary operations have already passed the daemon's Bot Approval Rules.
+    /// Secret delivery still needs a local decision.
+    pub const fn requires_native_approval(&self) -> bool {
+        self.credential_detail.is_some()
+    }
+
     /// Creates an ordinary call without credential attachments.
     #[must_use]
     pub const fn new(id: Uuid, operation: Operation) -> Self {
@@ -103,7 +104,6 @@ impl Call {
             id,
             operation,
             credential_detail: None,
-            approval: Approval::Ordinary,
         }
     }
 }
@@ -125,7 +125,7 @@ impl<'de> Deserialize<'de> for Call {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(try_from = "Object<WireRequest>")]
 pub enum Request {
-    /// A decoded call ready for local validation and approval.
+    /// A decoded call ready for local validation and any required native approval.
     Call(Call),
     /// A call that the desktop should refuse before seeking approval.
     Refused {
@@ -154,25 +154,17 @@ impl Request {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WireRequest {
     id: Uuid,
-    name: OperationName,
+    name: OperationKind,
     // Keep the JSON intact until decoding the specific arguments so Serde still sees
     // duplicate fields and an argument error cannot discard the call ID.
     arguments: Box<RawValue>,
     credential_detail: Option<Object<CredentialDetail>>,
-    #[serde(default)]
-    outcome_unknown: bool,
-    confirmation: Option<Uuid>,
 }
 
 impl TryFrom<Object<WireRequest>> for Request {
     type Error = &'static str;
 
     fn try_from(Object(wire): Object<WireRequest>) -> Result<Self, Self::Error> {
-        let approval = match (wire.outcome_unknown, wire.confirmation) {
-            (false, None) => Approval::Ordinary,
-            (true, Some(confirmation)) => Approval::OutcomeUnknown { confirmation },
-            _ => return Err("invalid desktop approval challenge"),
-        };
         let Ok(operation) = wire.name.decode(&wire.arguments) else {
             return Ok(Self::Refused {
                 id: wire.id,
@@ -193,7 +185,6 @@ impl TryFrom<Object<WireRequest>> for Request {
             id: wire.id,
             operation,
             credential_detail,
-            approval,
         }))
     }
 }
@@ -221,35 +212,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-/// An operation and the arguments specific to it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(
-    tag = "name",
-    content = "arguments",
-    rename_all = "lowercase",
-    deny_unknown_fields
-)]
-pub enum Operation {
-    /// Read text or an image from a file.
-    Read(ReadArgs),
-    /// Apply ordered text replacements to a file.
-    Edit(EditArgs),
-    /// Write the full contents of a file.
-    Write(WriteArgs),
-    /// Run a command in the Target Device's native shell.
-    Shell(ShellArgs),
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum OperationName {
-    Read,
-    Edit,
-    Write,
-    Shell,
-}
-
-impl OperationName {
+impl OperationKind {
     fn decode(self, arguments: &RawValue) -> serde_json::Result<Operation> {
         let json = arguments.get();
         match self {
@@ -257,116 +220,6 @@ impl OperationName {
             Self::Edit => serde_json::from_str(json).map(|Object(args)| Operation::Edit(args)),
             Self::Write => serde_json::from_str(json).map(|Object(args)| Operation::Write(args)),
             Self::Shell => serde_json::from_str(json).map(|Object(args)| Operation::Shell(args)),
-        }
-    }
-}
-
-/// Arguments for reading text or an image from a file.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReadArgs {
-    /// File path on the Target Device.
-    pub path: String,
-    /// First text line to read, counting from one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u64>,
-    /// Maximum number of text lines to read.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u64>,
-}
-
-/// Arguments for applying text replacements to a file.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct EditArgs {
-    /// File path on the Target Device.
-    pub path: String,
-    /// Replacements applied in order to the result of the preceding replacement.
-    pub edits: Vec<Replacement>,
-}
-
-/// One text replacement in an edit call.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Replacement {
-    /// Existing text to match.
-    pub old_text: String,
-    /// Text inserted in its place.
-    pub new_text: String,
-    /// Whether to replace every match. Defaults to a single match.
-    #[serde(default)]
-    pub replace_all: bool,
-}
-
-/// Arguments for writing the full contents of a file.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct WriteArgs {
-    /// File path on the Target Device.
-    pub path: String,
-    /// New file contents.
-    pub content: String,
-}
-
-/// Arguments for running a command in the Target Device's native shell.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShellArgs {
-    /// Command line for the Target Device's shell.
-    pub command: String,
-    /// Requested working directory. The desktop requires a directory before approval.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    /// Requested timeout in seconds, subject to the desktop's execution limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timeout_secs: Option<u64>,
-}
-
-/// Additional approval required before a Target Device tool may run.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
-#[serde(into = "ApprovalFields")]
-pub enum Approval {
-    /// Local approval for an ordinary tool call.
-    #[default]
-    Ordinary,
-    /// Explicit confirmation to repeat a call whose outcome is unknown.
-    OutcomeUnknown {
-        /// Challenge that must accompany the authorization request.
-        confirmation: Uuid,
-    },
-}
-
-impl Approval {
-    /// Confirmation challenge to send when authorizing this call.
-    #[must_use]
-    pub const fn confirmation(self) -> Option<Uuid> {
-        match self {
-            Self::Ordinary => None,
-            Self::OutcomeUnknown { confirmation } => Some(confirmation),
-        }
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ApprovalFields {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    outcome_unknown: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    confirmation: Option<Uuid>,
-}
-
-impl From<Approval> for ApprovalFields {
-    fn from(approval: Approval) -> Self {
-        match approval {
-            Approval::Ordinary => Self {
-                outcome_unknown: None,
-                confirmation: None,
-            },
-            Approval::OutcomeUnknown { confirmation } => Self {
-                outcome_unknown: Some(true),
-                confirmation: Some(confirmation),
-            },
         }
     }
 }

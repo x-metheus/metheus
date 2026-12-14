@@ -472,11 +472,45 @@ fn run_desktop(
 mod bootstrap_tests;
 
 #[test]
+fn remote_pairing_links_and_saved_connections_require_tls_for_public_ips() {
+    for (origin, allowed) in [
+        ("http://192.168.1.2:8766", true),
+        ("http://daemon.lan:8766", true),
+        ("http://[fd00::1]", true),
+        ("http://100.96.0.9", true),
+        ("https://8.8.8.8", true),
+        ("http://8.8.8.8", false),
+        ("http://[::ffff:8.8.8.8]", false),
+        ("http://[2606:4700:4700::1111]", false),
+        ("http://0.0.0.0", false),
+        ("http://user@daemon.lan", false),
+        ("http://daemon.lan/path", false),
+    ] {
+        let link = format!("metheus://pair?service={origin}&code=fixture");
+        assert_eq!(pairing_request(&link).is_some(), allowed, "{origin}");
+        let saved = serde_json::json!({"baseUrl": origin, "token": "fixture"});
+        assert_eq!(
+            decode_connection(&saved.to_string()).is_ok(),
+            allowed,
+            "{origin}"
+        );
+    }
+}
+
+#[test]
 fn saved_local_pairing_requires_a_daemon_identity() {
     let unverified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token"}"#;
-    assert!(decode_connection(unverified).is_err());
+    assert!(decode_connection(unverified)
+        .unwrap()
+        .saved_local_instance()
+        .is_none());
     let verified = r#"{"baseUrl":"http://127.0.0.1:8765","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
-    assert!(decode_connection(verified).is_ok());
+    assert!(decode_connection(verified)
+        .unwrap()
+        .saved_local_instance()
+        .is_some());
+    let other_loopback = verified.replace("127.0.0.1", "127.0.0.2");
+    assert!(decode_connection(&other_loopback).is_err());
     let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
     assert!(decode_connection(https)
         .unwrap()
@@ -517,7 +551,7 @@ fn pairing_links_require_the_metheus_scheme() {
     assert!(pairing_request(
         "metheus://pair?service=http%3A%2F%2Fdaemon.example&code=fixture-code"
     )
-    .is_none());
+    .is_some());
 }
 
 #[cfg(desktop)]

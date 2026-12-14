@@ -46,6 +46,9 @@ pub(super) struct Pairing {
 #[derive(Clone, Copy)]
 pub(super) struct PairedDevice(pub(super) Uuid);
 
+#[derive(Clone)]
+pub(super) struct Revocation(pub(super) watch::Receiver<()>);
+
 #[derive(Clone, Copy)]
 pub(super) enum Access {
     Conversation,
@@ -140,6 +143,8 @@ async fn authorize(
                         .subscribe();
                     drop(sessions);
                     request.extensions_mut().insert(PairedDevice(device));
+                    // Upgraded connections outlive the HTTP response body.
+                    request.extensions_mut().insert(Revocation(revoked.clone()));
                     let mut response = tokio::select! {
                         biased;
                         _ = revoked.changed() => return denied(access),
@@ -265,6 +270,14 @@ async fn issue(
                 max_bytes: DEVICE_NAME_MAX_BYTES,
             },
             "Enter a device name of up to 120 bytes.",
+            "name",
+        ));
+    }
+    if metheus_daemon_core::execution_target::is_host(name) {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::DeviceNameInvalid,
+            "The name host is reserved for the Agent Daemon.",
             "name",
         ));
     }

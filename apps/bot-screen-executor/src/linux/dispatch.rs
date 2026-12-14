@@ -3,7 +3,9 @@ use super::{
     session::{Desktop, Session},
     worker::InFlight,
 };
-use metheus_bot_screen_protocol::{Operation, Request, ScreenState, State, browser::Action};
+use metheus_bot_screen_protocol::{
+    LeaseKind, Operation, Request, ScreenState, State, browser::Action,
+};
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -16,9 +18,8 @@ use uuid::Uuid;
 pub(super) struct Screens {
     sessions: HashMap<Uuid, Session>,
     busy: HashMap<Uuid, InFlight>,
-    // Never reactivate a control revision, even after desktop loss or eviction.
+    // Never reactivate a control revision, even after desktop loss or idle reclamation.
     control_revisions: HashSet<Uuid>,
-    limit: usize,
     idle: Duration,
 }
 
@@ -38,7 +39,6 @@ impl Screens {
             sessions: HashMap::new(),
             busy: HashMap::new(),
             control_revisions: HashSet::new(),
-            limit: setting("METHEUS_BOT_SCREEN_LIMIT", 2)? as usize,
             idle: Duration::from_secs(setting("METHEUS_BOT_SCREEN_IDLE_SECONDS", 900)?.into()),
         })
     }
@@ -95,23 +95,6 @@ impl Screens {
         Ok(())
     }
 
-    fn make_room(&mut self) -> bool {
-        let active = |s: &&Session| s.state() == ScreenState::Active;
-        if self.sessions.values().filter(active).count() + self.busy.len() < self.limit {
-            return true;
-        }
-        let victim = self
-            .sessions
-            .values_mut()
-            .filter(|s| s.state() == ScreenState::Active && !s.pinned())
-            .min_by_key(|s| s.last_used);
-        if let Some(session) = victim {
-            *session = Session::default();
-            return true;
-        }
-        false
-    }
-
     pub fn dispatch(&mut self, request: Request, writer: &mut impl Write) -> io::Result<()> {
         let bot = request.bot;
         if let Operation::Stop { next_revision, .. } | Operation::Resume { next_revision, .. } =
@@ -146,9 +129,7 @@ impl Screens {
             }
             Operation::Stop { next_revision, .. } | Operation::Resume { next_revision, .. } => {
                 self.control_revisions.extend([revision, next_revision]);
-                if matches!(op, Operation::Stop { .. }) {
-                    session.release_all(writer)?;
-                }
+                session.release_all(writer)?;
                 if session.state() == ScreenState::Active {
                     let session = self.sessions.remove(&bot).expect("ready session");
                     self.busy
@@ -157,17 +138,18 @@ impl Screens {
                 }
                 session.control(&request)
             }
-            Operation::Input { .. } | Operation::ControlFrame { .. }
-                if session.control != Control::Stopped =>
-            {
-                session.unavailable()
-            }
+            Operation::Retain {
+                kind: LeaseKind::Controller,
+                ..
+            } if session.control != Control::Stopped => session.unavailable(),
             _ if session.control != Control::Running
                 && !matches!(
                     op,
                     Operation::Open { .. }
-                        | Operation::Input { .. }
-                        | Operation::ControlFrame { .. }
+                        | Operation::Retain {
+                            kind: LeaseKind::Controller,
+                            ..
+                        }
                 ) =>
             {
                 session.paused()
@@ -176,18 +158,22 @@ impl Screens {
                 revision,
                 observation: session.observation(),
             },
-            Operation::Retain { lease, .. }
-                if session.state() == ScreenState::Active
+            Operation::Retain { lease, kind, .. }
+                if let Desktop::Active(display) = &session.desktop
                     && !session.leases.contains_key(&lease) =>
             {
+                let mut observation = session.observation();
+                if matches!(kind, LeaseKind::Viewer | LeaseKind::Controller) {
+                    observation.rfb_socket = Some(display.rfb_socket());
+                }
                 session.leases.insert(lease, request.clone());
                 State::Available {
                     revision,
-                    observation: session.observation(),
+                    observation,
                 }
             }
             Operation::Retain { .. } => session.unavailable(),
-            Operation::Close { .. } if session.pinned() => State::Busy { revision },
+            Operation::Close { .. } if session.pinned() => State::Pinned { revision },
             Operation::Close { .. } => {
                 *session = Session::default();
                 State::Available {
@@ -206,14 +192,10 @@ impl Screens {
                     Operation::Open { .. } => session.state() != ScreenState::Active,
                     _ => false,
                 };
-                if start && !self.make_room() {
-                    State::Busy { revision }
-                } else {
-                    let session = self.sessions.remove(&bot).expect("ready session");
-                    self.busy
-                        .insert(bot, InFlight::start(session, request, start)?);
-                    return Ok(());
-                }
+                let session = self.sessions.remove(&bot).expect("ready session");
+                self.busy
+                    .insert(bot, InFlight::start(session, request, start)?);
+                return Ok(());
             }
         };
         writer.write_all(&request.reply(state)?)
@@ -244,7 +226,7 @@ impl InFlight {
                 screen: self.status.screen,
             },
             Operation::Stop { .. } | Operation::Resume { .. } if self.fencing() => {
-                State::Busy { revision }
+                State::TransitionInProgress { revision }
             }
             Operation::Resume { .. } if self.control != Control::Stopped => {
                 State::TemporarilyUnavailable {
@@ -259,7 +241,7 @@ impl InFlight {
             _ if self.waiting.len() >= 128
                 && !matches!(request.operation, Operation::Release { .. }) =>
             {
-                State::Busy { revision }
+                State::QueueFull { revision }
             }
             _ => {
                 self.waiting.push_back(request);

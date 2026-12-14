@@ -312,7 +312,7 @@ test("the pairing screen renders a startup keychain problem in the Display Langu
   }
 });
 
-test("switching to Remote shows only HTTPS pairing and makes no Local IPC calls", async () => {
+test("Remote submits a loopback HTTP container address without Local IPC calls", async () => {
   const calls = recordNative();
   const bootstrap = await bootstrapConnection();
   await withNativeDesktop(bootstrap, { paired: false, baseUrl: bootstrap.localDaemon.baseUrl }, async browser => {
@@ -328,16 +328,25 @@ test("switching to Remote shows only HTTPS pairing and makes no Local IPC calls"
     expect(document.body.textContent).not.toContain("Run with app");
     await act(async () => {
       const setValue = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")!.set!;
-      setValue.call(address, "http://127.0.0.1:8765");
+      setValue.call(address, "http://127.0.0.1:8766");
       address.dispatchEvent(new browser.Event("input", { bubbles: true }));
       const code = document.querySelector<HTMLInputElement>("#pairing-code")!;
       setValue.call(code, "fixture-code");
       code.dispatchEvent(new browser.Event("input", { bubbles: true }));
     });
     await act(async () => document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
-    expect(connectionState().problem).toMatchObject({ code: "desktop_remote_daemon_address_invalid", field: "baseUrl" });
-    expect(calls.map(call => call.command)).toEqual(["set_desktop_tools_enabled"]);
+    expect(calls.map(call => call.command)).toEqual(["set_desktop_tools_enabled", "pair_remote_connection"]);
+    expect(calls[1]?.args).toMatchObject({ baseUrl: "http://127.0.0.1:8766", code: "fixture-code" });
   });
+});
+
+test("a loopback URL without a local pairing identity uses the remote exchange", async () => {
+  const calls = recordNative();
+  await bootstrapConnection();
+  await pairService({ serviceUrl: localDaemon.baseUrl, code: "fixture-code" });
+  expect(calls).toEqual([
+    { command: "pair_remote_connection", args: { baseUrl: localDaemon.baseUrl, code: "fixture-code", connectionGeneration: "0" } },
+  ]);
 });
 
 test("a blank manual pairing code is reported on the pairing code field", async () => {

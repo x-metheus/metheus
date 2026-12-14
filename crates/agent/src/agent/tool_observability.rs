@@ -10,14 +10,16 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, owning_bot};
-use super::desktop_tools::{Target, is_desktop_tool};
+use super::execution::Target;
 use metheus_daemon_core::activity_problems;
 use metheus_daemon_core::desktop_tools::DesktopApproval;
 use metheus_daemon_core::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
+use metheus_protocol::operation::OperationKind;
 
 struct Execution {
     bot: Uuid,
-    name: String,
+    credential_request: bool,
+    operation: Option<OperationKind>,
     activity: Activity,
     desktop_approval: Option<DesktopApproval>,
 }
@@ -62,7 +64,9 @@ fn started(
     let Some(bot) = owning_bot(agent, &agents) else {
         return;
     };
-    let destination = if is_desktop_tool(name) {
+    let operation = super::execution::operation(name);
+    let target = target.filter(|target| target.device().is_some());
+    let destination = if target.is_some() {
         DestinationKind::Desktop
     } else if name == super::http_request::REQUEST {
         DestinationKind::Http
@@ -74,9 +78,16 @@ fn started(
         .entry(effect.id())
         .or_insert_with(|| Execution {
             bot,
-            name: name.to_owned(),
-            activity: Activity::start(bot, Uuid::new_v4(), ActivityKind::Tool, name, destination),
-            desktop_approval: target.map(|target| target.destination.approval.clone()),
+            credential_request: name == super::credential_requests::NAME,
+            operation,
+            activity: Activity::start(
+                bot,
+                Uuid::new_v4(),
+                ActivityKind::Tool,
+                operation.map(OperationKind::name).unwrap_or(name),
+                destination,
+            ),
+            desktop_approval: target.map(|target| target.approval.clone()),
         });
 }
 
@@ -108,7 +119,7 @@ pub(super) fn settled(
             record.disposition,
             Disposition::Cancelled | Disposition::Superseded | Disposition::AnsweredWhileRunning
         ) {
-            if execution.name == super::credential_requests::NAME {
+            if execution.credential_request {
                 (
                     TerminalStatus::Interrupted,
                     Some(Problem::ToolCredentialCaptureInterrupted),
@@ -126,7 +137,7 @@ pub(super) fn settled(
             }
         } else {
             match outcome {
-                Ok(Answered::ToolResult { result }) => tool_result(&execution.name, result),
+                Ok(Answered::ToolResult { result }) => tool_result(&execution, result),
                 Err(report) => {
                     let kind = match report.kind {
                         ErrorKind::Tool(kind) => kind,
@@ -145,12 +156,12 @@ pub(super) fn settled(
     }
 }
 
-fn tool_result(name: &str, result: &ToolResult) -> (TerminalStatus, Option<Problem>) {
+fn tool_result(execution: &Execution, result: &ToolResult) -> (TerminalStatus, Option<Problem>) {
     if result.is_skipped() {
         return (TerminalStatus::Cancelled, None);
     }
     if result.is_success() {
-        let status = if matches!(name, "shell" | "desktop_shell") {
+        let status = if execution.operation == Some(OperationKind::Shell) {
             result
                 .output()
                 .as_text()
@@ -172,7 +183,7 @@ fn tool_result(name: &str, result: &ToolResult) -> (TerminalStatus, Option<Probl
             }
         };
     }
-    let status = if is_desktop_tool(name)
+    let status = if execution.desktop_approval.is_some()
         && (result.is_error_kind(ToolErrorKind::Cancelled)
             || result.is_error_kind(ToolErrorKind::Network))
     {

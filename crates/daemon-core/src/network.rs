@@ -10,8 +10,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use encoding_rs::{Encoding, UTF_8};
+pub use metheus_egress::private_ip;
 use metheus_egress::{AddressSelection, read_bounded_into};
-pub(crate) use metheus_egress::{ReadBoundedError, public_ip};
+pub(crate) use metheus_egress::{ReadBoundedError, private_or_loopback_ip, public_ip};
 use mime::Mime;
 use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use reqwest::{Client, ClientBuilder, Response};
@@ -23,27 +24,14 @@ pub const URL_LIMIT: usize = 8 * 1024;
 const BODY_LIMIT: usize = 512 * 1024;
 const TEXT_LIMIT: usize = 24 * 1024;
 
-/// Loopback, RFC 1918 IPv4, or RFC 4193 IPv6 ULA addresses permitted for private HTTP bindings.
-pub(crate) fn private_or_loopback_ip(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-    }
-}
-
 /// Local, private, or CGNAT addresses permitted for explicitly trusted origins, excluding cloud
 /// metadata endpoints.
 pub(crate) fn trusted_local_ip(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            if matches!(ip.octets(), [100, 100, 100, 200] | [168, 63, 129, 16]) {
-                return false;
-            }
-            let [a, b, ..] = ip.octets();
-            ip.is_loopback() || ip.is_private() || (a == 100 && (64..=127).contains(&b))
+    private_ip(ip)
+        && match ip.to_canonical() {
+            IpAddr::V4(ip) => !ip.is_link_local() && ip.octets() != [100, 100, 100, 200],
+            IpAddr::V6(ip) => !ip.is_unicast_link_local(),
         }
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-    }
 }
 
 /// Builds clients for user-directed egress with proxies, redirects, and retries disabled.

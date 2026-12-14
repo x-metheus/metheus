@@ -4,14 +4,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::agent::host_approval::HostCall;
 use metheus_credential_redaction::Scrubber;
-use rig_core::tool::{Tool, ToolContext, ToolExecutionError, args_schema};
-use rig_harness::prelude::CallPlace;
+use metheus_protocol::operation::ShellArgs;
+use rig_core::tool::{ToolContext, ToolExecutionError};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::runtime::Handle;
-use uuid::Uuid;
+use serde_json::json;
 
 use zeroize::Zeroizing;
 
@@ -23,11 +22,9 @@ use metheus_daemon_core::activity_problems::{EPHEMERAL_UNAVAILABLE, MISSING_CRED
 use metheus_daemon_core::approvals::{self, credentials::CredentialApproval};
 use metheus_daemon_core::credential_attachments::{Attachment, references};
 use metheus_daemon_core::ephemeral_credentials::{
-    CredentialScope, ResolutionError, ephemeral_handles_current, resolve_credentials,
+    ResolutionError, ephemeral_handles_current, resolve_credentials,
 };
-use metheus_daemon_core::host_tools::{CredentialFiles, SHELL, UNATTENDED, shell};
-use metheus_daemon_core::store::Store;
-use metheus_daemon_core::store::recovery::ReceiptOwner;
+use metheus_daemon_core::host_tools::{CredentialFiles, UNATTENDED, shell};
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, Settlement};
 use metheus_daemon_core::store::vault::{
     References, ResolvedCredential, SavedRevisions, VaultStore,
@@ -43,7 +40,7 @@ pub(crate) struct Args {
     pub(super) command: String,
     /// Seconds before stopping the command. Omit to wait until it exits.
     pub(super) timeout_secs: Option<u64>,
-    /// Working directory relative to the Agent Workspace. Defaults to the Workspace root.
+    /// Working directory. Required on a device. On host defaults to the Agent Workspace root.
     pub(super) cwd: Option<String>,
     /// Credential fields to deliver as private files, in environment variable order starting at 1.
     #[serde(default)]
@@ -51,49 +48,19 @@ pub(crate) struct Args {
     pub(super) credentials: Vec<Attachment>,
 }
 
-#[derive(Clone)]
-pub(crate) struct CredentialShell {
-    pub(crate) store: Store,
-    pub(crate) runtime: Handle,
-    pub(crate) bot: Uuid,
-    pub(crate) host: Uuid,
-    pub(crate) place: CallPlace,
-    pub(crate) scope: Option<CredentialScope>,
-    pub(crate) unattended: bool,
-    pub(crate) owner: Option<ReceiptOwner>,
-    pub(crate) files: Option<CredentialFiles>,
-}
-
-impl Tool for CredentialShell {
-    const NAME: &'static str = SHELL;
-    type Args = Args;
-    type Output = String;
-    type Error = ToolExecutionError;
-
-    fn description(&self) -> String {
-        DESCRIPTION.into()
-    }
-
-    fn parameters(&self) -> Value {
-        args_schema::<Args>()
-    }
-
-    async fn call(
+impl HostCall<'_> {
+    pub(in crate::agent) async fn credential_shell(
         &self,
         context: &mut ToolContext,
-        args: Args,
+        args: ShellArgs,
+        credentials: Vec<Attachment>,
     ) -> Result<String, ToolExecutionError> {
         if self.place.overlaid {
             return Err(ToolExecutionError::refused(
                 "Shell cannot run in a Workspace overlay.",
             ));
         }
-        if args.credentials.is_empty() {
-            return Err(ToolExecutionError::invalid_args(
-                "Expected credential attachments.",
-            ));
-        }
-        if self.unattended {
+        if self.call.unattended {
             let message = "Scheduled Tasks cannot attach credentials to shell commands. Add or adjust credentials in Desktop Settings → Credential Vault. Use an interactive Conversation to approve a shell attachment.";
             return Err(ToolExecutionError::refused(message)
                 .with_code(UNATTENDED)
@@ -104,38 +71,29 @@ impl Tool for CredentialShell {
                     .to_string(),
                 ));
         }
-        let files = self.files.as_ref().ok_or_else(files_unavailable)?;
-        let (command, credentials) = args.into_shell()?;
+        let files = self.call.files.as_ref().ok_or_else(files_unavailable)?;
+        let command = super::shell::workspace_shell(args)?;
         let references = references(&credentials).map_err(reference_error)?;
         let path = command.directory().to_owned();
-        let canonical = resolve(&self.place, &path)?;
+        let canonical = resolve(self.place, &path)?;
         let operation = format!("{canonical:?}\n{}", command.args().command);
-        let approved = self.clone();
-        let checked_path = path.clone();
-        let dispatch_path = path.clone();
-        let checked_target = canonical.clone();
-        let task = self.runtime.spawn(async move {
-            let effect = approved
-                .store
-                .prepare_workspace_shell(approved.bot, approved.owner, &command, &credentials)
-                .await
-                .map_err(|error| dispatch_error(&error))?;
-            approved
-                .authorize(
-                    references,
-                    &credentials,
-                    operation,
-                    checked_path,
-                    checked_target,
-                    effect.requires_confirmation(),
-                )
-                .await
-                .map(|resolved| (command, credentials, resolved, effect))
-        });
-        let _abort = AbortOnDrop(task.abort_handle());
-        let (command, credentials, (resolved, revisions), effect) =
-            task.await.map_err(|_| approval_unavailable())??;
-        if resolve(&self.place, &path)? != canonical {
+        let effect = self
+            .call
+            .store
+            .prepare_workspace_shell(self.call.bot, self.call.owner, &command, &credentials)
+            .await
+            .map_err(|error| dispatch_error(&error))?;
+        let (resolved, revisions) = self
+            .authorize_credentials(
+                references,
+                &credentials,
+                operation,
+                path.clone(),
+                canonical.clone(),
+                effect.requires_confirmation(),
+            )
+            .await?;
+        if resolve(self.place, &path)? != canonical {
             return Err(ToolExecutionError::refused(
                 "The Workspace path changed while waiting for approval.",
             ));
@@ -165,34 +123,22 @@ impl Tool for CredentialShell {
                 None => text,
             }
         });
-        let store = self.store.clone();
-        let scope = self.scope.clone();
-        let handles: Vec<_> = credentials.into_iter().map(|entry| entry.handle).collect();
-        let dispatch_place = self.place.clone();
-        let dispatch_target = canonical.clone();
-        let record = self.runtime.spawn(async move {
-            if !resolve(&dispatch_place, &dispatch_path)
-                .is_ok_and(|current| current == dispatch_target)
-            {
-                return Err(DispatchError::Stale);
-            }
-            effect
-                .reserve(&store, move |tx| {
-                    Ok(ephemeral_handles_current(
-                        scope.as_ref(),
-                        handles.iter().map(String::as_str),
-                    ) && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
-                })
-                .await
-        });
-        let _abort = AbortOnDrop(record.abort_handle());
-        let reservation = record
+        if !resolve(self.place, &path).is_ok_and(|current| current == canonical) {
+            return Err(dispatch_error(&DispatchError::Stale));
+        }
+        let scope = self.call.scope.clone();
+        let reservation = effect
+            .reserve(&self.call.store, move |tx| {
+                Ok(ephemeral_handles_current(
+                    scope.as_ref(),
+                    credentials.iter().map(|entry| entry.handle.as_str()),
+                ) && VaultStore::mark_used_in_dispatch(tx, &revisions)?)
+            })
             .await
-            .map_err(|_| approval_unavailable())?
             .map_err(|error| dispatch_error(&error))?;
         let place = self.place.clone();
         let timeout_secs = command.args().timeout_secs;
-        let execution = self.runtime.spawn(async move {
+        let execution = self.call.runtime.spawn(async move {
             // The process future owns the lease through cancellation and output capture.
             let _lease = lease;
             if !resolve(&place, &path).is_ok_and(|current| current == canonical) {
@@ -207,7 +153,10 @@ impl Tool for CredentialShell {
         {
             Ok(run) => run,
             Err(error) => {
-                let settle = self.runtime.spawn(reservation.settle(Settlement::Rejected));
+                let settle = self
+                    .call
+                    .runtime
+                    .spawn(reservation.settle(Settlement::Rejected));
                 settle
                     .await
                     .unwrap_or(Err(DispatchError::OutcomeUnknown))
@@ -219,7 +168,7 @@ impl Tool for CredentialShell {
             .map_err(shell_error)
             .and_then(|run| publish(context, run, timeout_secs));
         let settlement = settlement(context, &output);
-        let settle = self.runtime.spawn(reservation.settle(settlement));
+        let settle = self.call.runtime.spawn(reservation.settle(settlement));
         settle
             .await
             .unwrap_or(Err(DispatchError::OutcomeUnknown))
@@ -228,10 +177,8 @@ impl Tool for CredentialShell {
             ToolExecutionError::other("The Agent Daemon could not run the approved shell command.")
         })
     }
-}
 
-impl CredentialShell {
-    async fn authorize(
+    async fn authorize_credentials(
         &self,
         mut references: References,
         credentials: &[Attachment],
@@ -241,11 +188,12 @@ impl CredentialShell {
         outcome_unknown: bool,
     ) -> Result<(BTreeMap<String, ResolvedCredential>, Arc<SavedRevisions>), ToolExecutionError>
     {
-        let vault = self.store.vault();
+        let vault = self.call.store.vault();
         let (revisions, (credential_labels, field_names)) = {
-            let resolved = resolve_credentials(&vault, self.scope.as_ref(), references.clone())
-                .await
-                .map_err(resolution_error)?;
+            let resolved =
+                resolve_credentials(&vault, self.call.scope.as_ref(), references.clone())
+                    .await
+                    .map_err(resolution_error)?;
             let revisions: SavedRevisions = resolved
                 .iter()
                 .filter_map(|(handle, credential)| {
@@ -260,13 +208,13 @@ impl CredentialShell {
                 .unzip();
             (Arc::new(revisions), details)
         };
-        let approval = CredentialApproval::shell(self.host, operation, outcome_unknown);
+        let approval = CredentialApproval::shell(self.call.host, operation, outcome_unknown);
         let expected = Arc::clone(&revisions);
         let place = self.place.clone();
         if !approval
             .ask(
-                &self.store,
-                self.bot,
+                &self.call.store,
+                self.call.bot,
                 credential_labels,
                 field_names,
                 approvals::Check::database(move |db| {
@@ -297,7 +245,7 @@ impl CredentialShell {
             return Err(credential_changed());
         }
         resolved.extend(
-            resolve_credentials(&vault, self.scope.as_ref(), ephemeral)
+            resolve_credentials(&vault, self.call.scope.as_ref(), ephemeral)
                 .await
                 .map_err(resolution_error)?,
         );

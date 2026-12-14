@@ -1,5 +1,7 @@
 # Metheus 的 Bot 远程电脑与容器化部署调研
 
+> **已被替代，仅作历史记录。** 这里描述的官方容器、共享浏览器登录、Python 执行器、屏幕上限和 JPEG 推流已由 [#420](https://github.com/x-metheus/metheus/issues/420) 以及 [ADR 0036](../agents/adr/0036-name-the-execution-target-in-every-operation.md)、[ADR 0037](../agents/adr/0037-allow-plain-http-on-private-networks.md)、[ADR 0038](../agents/adr/0038-stream-bot-screens-over-vnc.md) 取代。现行定义以 [GLOSSARY](../../GLOSSARY.md) 和上述 ADR 为准。下文的实验数据仍可参考。
+
 调研于 2026-12-12，关联[产品规格 #392](https://github.com/x-metheus/metheus/issues/392)。仓库引用已按 `3eade6b4` 复核。以下产品范围包含已确认的服务运行、并发和接管规则。已在临时 Linux 容器实测共享浏览器双输出、独立桌面、Cua Driver 与 Linux 原生操作、沙箱和重建持久化。真人通过 Metheus 客户端的完整接管仍需验证。
 
 **结论**　同一台 Bot 电脑上的软件、文件、用户配置和登录供所有 Bot 使用。每个 Bot 必须能同时操作自己的屏幕。建议同一官方容器内每个活跃 Bot 使用独立显示服务、会话总线和桌面执行进程。原生浏览器独立运行已通过双向接管，但登录各自维护。一个有界面的 Chromium 实例配两块显示输出会串焦点，拦住另一方的窗口也违反独立工作要求。后续实验把同一无头 Chromium 的页面分别呈现到独立桌面，同时通过共享登录和基本并发操作。此方案需要自建浏览器界面，未覆盖完整桌面浏览器功能。

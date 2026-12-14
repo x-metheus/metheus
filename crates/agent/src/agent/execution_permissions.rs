@@ -12,12 +12,16 @@ use super::recovery::Journal;
 use super::staged_reply::CARD_TOOLS;
 use metheus_daemon_core::approvals::Source;
 use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
+use metheus_daemon_core::execution_target::{PlaceKind, is_host};
 use metheus_daemon_core::logging::agent_wait;
 
 #[derive(Component, Clone, Copy)]
 pub(super) struct RunScope(pub(super) ExecutionScope);
 
-fn allows_tool(mode: PermissionMode, name: &str) -> bool {
+fn allows_tool(mode: PermissionMode, name: &str, place: PlaceKind) -> bool {
+    if let Some(operation) = super::execution::operation(name) {
+        return mode.allows_operation(place, operation);
+    }
     mode == PermissionMode::Normal
         || CARD_TOOLS.contains(&name)
         || super::bot_computer::allows_read_only(name)
@@ -26,7 +30,6 @@ fn allows_tool(mode: PermissionMode, name: &str) -> bool {
             TASK | MESSAGE
                 | WAIT
                 | super::tool_discovery::SEARCH
-                | metheus_daemon_core::host_tools::READ
                 | super::reply_files::NAME
                 | super::web_fetch::NAME
                 | super::http_request::LIST
@@ -173,7 +176,8 @@ fn restrict_run_tools(
         // A direct Credential Request still reaches the unattended recovery handler.
         model.request_mut().tools.retain(|tool| {
             let name = tool.name.as_str();
-            name != super::credential_requests::NAME && allows_tool(scope.mode, name)
+            name != super::credential_requests::NAME
+                && allows_tool(scope.mode, name, PlaceKind::Host)
         });
     }
 }
@@ -187,21 +191,31 @@ fn guard(
         let Some(scope) = scopes.for_call(call, agent) else {
             continue;
         };
-        if decision.is_decided() || scope.mode == PermissionMode::Normal {
+        if decision.is_decided() {
             continue;
         }
         let function = &tool.call.function;
         let name = function.name.as_str();
+        let place = if super::execution::selector(function).is_some_and(is_host) {
+            PlaceKind::Host
+        } else {
+            PlaceKind::Device
+        };
+        let allowed = allows_tool(scope.mode, name, place);
         // Shell adapters refuse attachments for any Run and supply their own recovery guidance.
-        if !allows_tool(scope.mode, name)
-            && !metheus_daemon_core::host_tools::credential_attempt(name, &function.arguments)
-            && !super::desktop_tools::credential_attempt(function)
-        {
+        if !allowed && !super::desktop_tools::credential_attempt(function) {
+            let refusal = match scope.mode {
+                PermissionMode::Normal => super::desktop_tools::SCHEDULED_SHELL,
+                PermissionMode::ReadOnly => READ_ONLY_REFUSAL,
+            };
             decision.decide(
                 Decider::plugin("scheduled_tasks"),
-                Outcome::refused(READ_ONLY_REFUSAL),
+                Outcome::refused(refusal),
             );
-        } else if name == MESSAGE && !message_stays_in_scope(scope, tool, &agents, &scopes) {
+        } else if scope.mode == PermissionMode::ReadOnly
+            && name == MESSAGE
+            && !message_stays_in_scope(scope, tool, &agents, &scopes)
+        {
             // Rig messages can steer the recipient's Turn. Keep messages within the same Run.
             decision.decide(Decider::plugin("scheduled_tasks"), Outcome::refused(
                 "A read-only Scheduled Task can message only agents in its Run. Use the final answer to report to the Conversation.",
@@ -298,12 +312,13 @@ mod tests {
         let mut blocked = Vec::new();
         for (agent, name) in [
             (action, "write"),
+            (normal, "shell"),
             (child, "shell"),
-            (grandchild, "desktop_read"),
+            (grandchild, "read"),
             (grandchild, "mcp_register"),
             (scheduled_subagent, "edit"),
         ] {
-            blocked.push(tool(world, agent, name, json!({})));
+            blocked.push(tool(world, agent, name, json!({"target":"Laptop"})));
         }
         blocked.push(tool(
             world,
@@ -332,11 +347,13 @@ mod tests {
             TASK,
             WAIT,
         ] {
-            allowed.push(tool(world, grandchild, name, json!({})));
+            allowed.push(tool(world, grandchild, name, json!({"target":"host"})));
         }
         allowed.push(tool(world, action, MESSAGE, json!({"agent": "child"})));
         allowed.push(tool(world, root, "write", json!({})));
         allowed.push(tool(world, normal, "write", json!({})));
+        allowed.push(tool(world, normal, "read", json!({"target":"Laptop"})));
+        allowed.push(tool(world, normal, "shell", json!({"target":"host"})));
         world.run_schedule(AgentPass);
         for call in blocked {
             assert!(

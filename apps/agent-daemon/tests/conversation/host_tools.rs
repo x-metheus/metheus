@@ -61,7 +61,11 @@ pub(super) async fn start_for_model(
     (daemon, work)
 }
 
-async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> (Daemon, PathBuf) {
+pub(super) async fn start_automatic(
+    directory: &Path,
+    provider: &Provider,
+    model: &str,
+) -> (Daemon, PathBuf) {
     let work = workspace(directory);
     let db = directory.join("conversation/.metheus/metheus.sqlite3");
     provision_settings(&db);
@@ -69,7 +73,7 @@ async fn start_automatic(directory: &Path, provider: &Provider, model: &str) -> 
     fs::write(
         daemon_home(&db).join("config.toml"),
         format!(
-            "listen_port = 0\nworkspace = {configured}\nhost_tools_enabled = true\n{}",
+            "listen_port = 0\nworkspace = {configured}\n{}",
             super::VAULT_FIXTURE_CONFIG,
         ),
     )
@@ -102,6 +106,53 @@ pub(super) async fn set_permissions(daemon: &Daemon, settings: Value) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.json::<Value>().await.unwrap(), settings);
+}
+
+#[tokio::test]
+async fn host_tools_use_the_flag_then_environment_then_config() {
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    for (config, env, flag, expected) in [
+        (false, None, None, "no_match"),
+        (false, Some("true"), None, "loaded"),
+        (true, Some("false"), None, "no_match"),
+        (true, Some("true"), Some("--host-tools=false"), "no_match"),
+        (false, Some("false"), Some("--host-tools=true"), "loaded"),
+        (false, Some("false"), Some("--host-tools"), "loaded"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join(".metheus/metheus.sqlite3");
+        let mut command = Daemon::command(&db, &provider);
+        fs::write(
+            daemon_home(&db).join("config.toml"),
+            format!(
+                "listen_port = 0\nhost_tools_enabled = {config}\n{}",
+                super::VAULT_FIXTURE_CONFIG
+            ),
+        )
+        .unwrap();
+        command
+            .env("METHEUS_AGENT_MODEL", super::MODEL)
+            .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY)
+            .args(flag);
+        if let Some(value) = env {
+            command.env("METHEUS_HOST_TOOLS", value);
+        }
+        let daemon = Daemon::launch(command).await;
+        let bot = daemon.create(&client).await;
+        let mut stream = send(&daemon, &client, &bot, "Check host shell availability.").await;
+        let call = provider.next().await;
+        let (call, result) = super::scheduled_tasks::discovery::search(
+            &mut provider,
+            call,
+            "shell",
+            json!({"query":"shell", "target":"shell", "source":"builtin"}),
+        )
+        .await;
+        assert_eq!(result["status"], expected, "{config}, {env:?}, {flag:?}");
+        chat_reply(call, &mut stream, "Checked.").await;
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -167,7 +218,8 @@ pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String
     device["token"].as_str().unwrap().to_owned()
 }
 
-const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
+const AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
+const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain"}"#;
 
 pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     let reviewer = provider.next().await;
@@ -225,10 +277,10 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
             provider.next().await,
             1,
             "read",
-            json!({"path": "shared.txt"}),
+            json!({"target":"host", "path": "shared.txt"}),
         )
         .await;
-        let input = review(&mut provider, NO_MATCH).await;
+        let input = review(&mut provider, AUTHORIZED).await;
         assert_eq!(input["request"], REQUEST);
         assert_eq!(input["proposed_call"]["arguments"]["path"], "shared.txt");
         let continued = provider.next().await;
@@ -236,10 +288,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
         let read = approval(&mut events).await;
         assert_eq!(read["status"], "allowed");
         assert_eq!(read["bot"], id);
-        assert_eq!(
-            read["reason"]["code"],
-            "approval_read_without_matching_rule"
-        );
+        assert_eq!(read["reason"]["code"], "approval_request_authorized");
 
         if bot == &first {
             let mut peer_events = ReplyStream::new(follow(&responder).await.unwrap());
@@ -248,7 +297,7 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
                 continued,
                 2,
                 "write",
-                json!({"path": "verified.txt", "content": "verified"}),
+                json!({"target":"host", "path": "verified.txt", "content": "verified"}),
             )
             .await;
             let input = review(&mut provider, NO_MATCH).await;
@@ -342,12 +391,12 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
         main,
         1,
         "write",
-        json!({"path": "results.txt", "content": "verified"}),
+        json!({"target":"host", "path": "results.txt", "content": "verified"}),
     )
     .await;
     let input = review(
         &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"match"}"#,
+        r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"uncertain"}"#,
     )
     .await;
     assert_eq!(
@@ -369,18 +418,23 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     for (index, response, reason) in [
         (
             2,
-            r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+            r#"{"always_ask":"match","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
             "approval_always_ask",
         ),
         (
             3,
-            r#"{"always_ask":"match","allow_without_asking":"match"}"#,
+            r#"{"always_ask":"match","allow_without_asking":"match","request_authorization":"authorized"}"#,
             "approval_rules_conflict",
         ),
         (
             4,
-            r#"{"always_ask":"uncertain","allow_without_asking":"no_match"}"#,
+            r#"{"always_ask":"uncertain","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
             "approval_rules_uncertain",
+        ),
+        (
+            6,
+            r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
+            "approval_review_unavailable",
         ),
         (
             5,
@@ -393,7 +447,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
                 next,
                 index,
                 "edit",
-                json!({"path": "results.txt", "edits": [
+                json!({"target":"host", "path": "results.txt", "edits": [
                     {"old_text": OLD_TEXT, "new_text": "verified", "replace_all": true},
                     {"old_text": "verified", "new_text": OLD_TEXT}
                 ]}),
@@ -410,7 +464,13 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             assert_eq!(second["new_text_omitted"], true);
             assert!(!input.to_string().contains(OLD_TEXT));
         } else {
-            tool(next, index, "read", json!({"path": "results.txt"})).await;
+            tool(
+                next,
+                index,
+                "read",
+                json!({"target":"host", "path": "results.txt"}),
+            )
+            .await;
             review(&mut provider, response).await;
         }
         let pending = approval(&mut events).await;
@@ -510,7 +570,7 @@ async fn an_approval_cannot_dispatch_after_the_workspace_path_changes() {
         provider.next().await,
         1,
         "edit",
-        json!({"path": "alias.txt", "edits": [
+        json!({"target":"host", "path": "alias.txt", "edits": [
             {"old_text": "fixture", "new_text": "changed"}
         ]}),
     )
@@ -546,6 +606,15 @@ async fn an_approval_cannot_dispatch_after_the_workspace_path_changes() {
 
 #[tokio::test]
 async fn pending_approval_expires_after_restart() {
+    check_expired_approval(false).await;
+}
+
+#[tokio::test]
+async fn a_pending_approval_for_a_retired_operation_cannot_be_approved_after_upgrade() {
+    check_expired_approval(true).await;
+}
+
+async fn check_expired_approval(retired: bool) {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
@@ -558,7 +627,7 @@ async fn pending_approval_expires_after_restart() {
         provider.next().await,
         1,
         "write",
-        json!({"path": "note.txt", "content": "fixture"}),
+        json!({"target":"host", "path": "note.txt", "content": "fixture"}),
     )
     .await;
     review(&mut provider, NO_MATCH).await;
@@ -570,9 +639,18 @@ async fn pending_approval_expires_after_restart() {
     let db = directory
         .path()
         .join("conversation/.metheus/metheus.sqlite3");
+    if retired {
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        assert_eq!(connection.execute(
+            "UPDATE pending_bot_approvals SET event = json_set(event, '$.tool', 'retired_write', '$.target', 'Laptop')", []
+        ).unwrap(), 1);
+    }
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, cursor).await;
     let stale = approval(&mut events).await;
+    if retired {
+        assert_eq!(stale["tool"], "retired_write");
+    }
     assert_eq!(stale["id"], pending["id"]);
     assert_eq!(stale["status"], "stale");
     assert_eq!(
@@ -607,7 +685,7 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
         provider.next().await,
         1,
         "write",
-        json!({"path": "note.txt", "content": "sample"}),
+        json!({"target":"host", "path": "note.txt", "content": "sample"}),
     )
     .await;
     review(&mut provider, NO_MATCH).await;
@@ -687,13 +765,25 @@ async fn invalid_writes_and_shell_calls_never_reach_approval_or_block_a_correcte
     let mut reply = send(&daemon, &client, &bot, "Write the report.").await;
     let mut call = provider.next().await;
     for (index, (name, input)) in [
-        ("write", json!({"path":"", "content":"draft"})),
-        ("write", json!({"path":"report\0.txt", "content":"draft"})),
-        ("write", json!({"path":"report.txt", "content":42})),
-        ("shell", json!({"command":APPEND_FIXTURE, "timeout_secs":0})),
+        (
+            "write",
+            json!({"target":"host", "path":"", "content":"draft"}),
+        ),
+        (
+            "write",
+            json!({"target":"host", "path":"report\0.txt", "content":"draft"}),
+        ),
+        (
+            "write",
+            json!({"target":"host", "path":"report.txt", "content":42}),
+        ),
         (
             "shell",
-            json!({"command":APPEND_FIXTURE, "timeout_secs":1.5}),
+            json!({"target":"host", "command":APPEND_FIXTURE, "timeout_secs":0}),
+        ),
+        (
+            "shell",
+            json!({"target":"host", "command":APPEND_FIXTURE, "timeout_secs":1.5}),
         ),
     ]
     .into_iter()
@@ -714,7 +804,7 @@ async fn invalid_writes_and_shell_calls_never_reach_approval_or_block_a_correcte
         call,
         6,
         "write",
-        json!({"path":"report.txt", "content":"draft"}),
+        json!({"target":"host", "path":"report.txt", "content":"draft"}),
     )
     .await;
     chat_reply(provider.next().await, &mut reply, "Written.").await;
@@ -748,7 +838,7 @@ async fn invalid_edits_never_reach_approval_or_block_a_corrected_batch() {
             call,
             index,
             "edit",
-            json!({"path":"report.txt", "edits":edits}),
+            json!({"target":"host", "path":"report.txt", "edits":edits}),
         )
         .await;
         call = provider.next().await;
@@ -765,7 +855,7 @@ async fn invalid_edits_never_reach_approval_or_block_a_corrected_batch() {
         call,
         5,
         "edit",
-        json!({"path":"report.txt", "edits":[
+        json!({"target":"host", "path":"report.txt", "edits":[
             first, {"old_text":"reviewed", "new_text":"published"}
         ]}),
     )
@@ -797,12 +887,12 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
             (
                 "write_sibling",
                 "write",
-                json!({"path": "sibling.txt", "content": "original write"}),
+                json!({"target":"host", "path": "sibling.txt", "content": "original write"}),
             ),
             (
                 "edit_selected",
                 "edit",
-                json!({"path": "selected.txt", "edits": [
+                json!({"target":"host", "path": "selected.txt", "edits": [
                     {"old_text": "old", "new_text": "draft"},
                     {"old_text": "draft", "new_text": "new", "replace_all": false}
                 ]}),
@@ -815,7 +905,7 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
         .tools(&[(
             "edit_other",
             "edit",
-            json!({"path": "other.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
+            json!({"target":"host", "path": "other.txt", "edits": [{"old_text": "old", "new_text": "new"}]}),
         )])
         .await;
     let continued = provider.next().await;
@@ -847,7 +937,7 @@ async fn a_fresh_turn_selects_which_failed_host_operation_to_try_again() {
     let restored = daemon.snapshot(&client, id).await;
     assert_eq!(timeline_items(&restored), timeline_items(&before_restart));
     let mut reply = send(&daemon, &client, &bot, "Update selected.txt only.").await;
-    let edit = json!({"path":"selected.txt", "edits":[
+    let edit = json!({"target":"host", "path":"selected.txt", "edits":[
         {"old_text":"old", "new_text":"draft", "replace_all":false},
         {"old_text":"draft", "new_text":"new"}
     ]});
@@ -1039,17 +1129,17 @@ pub(super) const APPEND_FIXTURE: &str = "Add-Content -LiteralPath report.txt -Va
 #[tokio::test]
 async fn message_retry_continues_after_interim_reply_and_requires_confirmation_for_completed_write()
 {
-    let write = json!({"path":"report.txt", "content":"seedx"});
-    let shell = json!({"command": APPEND_FIXTURE});
-    let float_timeout = json!({"command": APPEND_FIXTURE, "timeout_secs": 30.0, "cwd":"./"});
-    let integer_timeout = json!({"command": APPEND_FIXTURE, "timeout_secs": 30});
-    let explicit_shell =
-        json!({"command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null});
-    let edit = json!({"path":"report.txt", "edits":[
+    let write = json!({"target":"host", "path":"report.txt", "content":"seedx"});
+    let shell = json!({"target":"host", "command": APPEND_FIXTURE});
+    let float_timeout =
+        json!({"target":"host", "command": APPEND_FIXTURE, "timeout_secs": 30.0, "cwd":"./"});
+    let integer_timeout = json!({"target":"host", "command": APPEND_FIXTURE, "timeout_secs": 30});
+    let explicit_shell = json!({"target":"host", "command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null});
+    let edit = json!({"target":"host", "path":"report.txt", "edits":[
         {"old_text":"seed", "new_text":"draft"},
         {"old_text":"draft", "new_text":"seedx"}
     ]});
-    let explicit_edit = json!({"path":"report.txt", "edits":[
+    let explicit_edit = json!({"target":"host", "path":"report.txt", "edits":[
         {"old_text":"seed", "new_text":"draft", "replace_all":false},
         {"old_text":"draft", "new_text":"seedx", "replace_all":false}
     ]});
@@ -1207,14 +1297,20 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         first = load_native(&mut provider, first, name).await;
     }
 
-    tool(first, 1, "read", json!({"path": "sample.txt"})).await;
+    tool(
+        first,
+        1,
+        "read",
+        json!({"target":"host", "path": "sample.txt"}),
+    )
+    .await;
     let read = provider.next().await;
     assert!(latest_result(&read).contains("initial sample"));
     tool(
         read,
         2,
         "edit",
-        json!({"path": "sample.txt", "edits": [
+        json!({"target":"host", "path": "sample.txt", "edits": [
             {"old_text": "initial sample", "new_text": "edited sample"}
         ]}),
     )
@@ -1225,7 +1321,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         edit,
         3,
         "write",
-        json!({"path": "sample.txt", "content": "replacement sample\n"}),
+        json!({"target":"host", "path": "sample.txt", "content": "replacement sample\n"}),
     )
     .await;
     let replaced = provider.next().await;
@@ -1236,7 +1332,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         replaced,
         4,
         "write",
-        json!({"path": "sample.txt", "content": "stale replacement\n"}),
+        json!({"target":"host", "path": "sample.txt", "content": "stale replacement\n"}),
     )
     .await;
     let stale = provider.next().await;
@@ -1246,7 +1342,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         stale,
         5,
         "write",
-        json!({"path": "sub/result.txt", "content": "command fixture\n"}),
+        json!({"target":"host", "path": "sub/result.txt", "content": "command fixture\n"}),
     )
     .await;
     let created = provider.next().await;
@@ -1258,7 +1354,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         created,
         6,
         "write",
-        json!({"path": "../outside.txt", "content": "unauthorized creation\n"}),
+        json!({"target":"host", "path": "../outside.txt", "content": "unauthorized creation\n"}),
     )
     .await;
     let outside_write = provider.next().await;
@@ -1272,14 +1368,20 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
     };
     #[cfg(not(unix))]
     let outside_path = "../outside.txt";
-    tool(outside_write, 10, "read", json!({"path": outside_path})).await;
+    tool(
+        outside_write,
+        10,
+        "read",
+        json!({"target":"host", "path": outside_path}),
+    )
+    .await;
     let outside_read = provider.next().await;
     assert!(latest_result(&outside_read).contains("is outside"));
     tool(
         outside_read,
         11,
         "edit",
-        json!({"path": outside_path, "edits": [
+        json!({"target":"host", "path": outside_path, "edits": [
             {"old_text": "outside Workspace", "new_text": "updated"}
         ]}),
     )
@@ -1292,7 +1394,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         outside_edit,
         7,
         "shell",
-        json!({"command": require_filtered_environment(SHELL_COMMAND), "cwd": "sub", "credentials": []}),
+        json!({"target":"host", "command": require_filtered_environment(SHELL_COMMAND), "cwd": "sub", "credentials": []}),
     )
     .await;
     let ran = provider.next().await;
@@ -1308,7 +1410,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         ran,
         8,
         "shell",
-        json!({"command": SHELL_COMMAND, "cwd": ".."}),
+        json!({"target":"host", "command": SHELL_COMMAND, "cwd": ".."}),
     )
     .await;
     let outside_cwd = provider.next().await;
@@ -1317,7 +1419,7 @@ async fn host_tools_complete_a_confined_file_and_shell_workflow() {
         outside_cwd,
         9,
         "shell",
-        json!({"command": TIMEOUT_COMMAND, "timeout_secs": 1}),
+        json!({"target":"host", "command": TIMEOUT_COMMAND, "timeout_secs": 1}),
     )
     .await;
     let timed_out = provider.next().await;
@@ -1365,7 +1467,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
     for event in [
         json!({"type": "message_start", "message": {"id": "msg_fixture", "type": "message", "role": "assistant", "model": "claude-haiku-4-5", "content": [], "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 3, "output_tokens": 1}}}),
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_fixture_read", "name": "read", "input": {}}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json!({"path": "pixel.png"}).to_string()}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json!({"target":"host", "path": "pixel.png"}).to_string()}}),
         json!({"type": "content_block_stop", "index": 0}),
         json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 2}}),
         json!({"type": "message_stop"}),
@@ -1386,7 +1488,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
             .unwrap()
             .contains("Bot approval reviewer")
     );
-    reviewer.messages_reply(NO_MATCH).await;
+    reviewer.messages_reply(AUTHORIZED).await;
     let continued = provider.next().await;
     let result = continued.body["messages"]
         .as_array()

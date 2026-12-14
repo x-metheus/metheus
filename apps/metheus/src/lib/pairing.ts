@@ -67,6 +67,7 @@ function applyConnectionSnapshot(bootstrap: BootstrapState): void {
 function syncWatchedConnection(): void {
   setWatchedConnection(connectionWatchers > 0 && state ? {
     paired: state.paired,
+    local: state.localDaemon.paired,
     baseUrl: state.paired ? state.serviceUrl : null,
     connectionGeneration: state.connectionGeneration,
     protocolVersion: desktopProtocolVersion(),
@@ -169,22 +170,23 @@ export async function pairService(
   { serviceUrl, code, localInstanceId }: PairingRequest,
   onProblem?: (problem: DisplayProblem) => void,
   expectedGeneration = connectionState().connectionGeneration,
-  httpsOnly = false,
+  remote = false,
 ): Promise<void> {
   if (connectionState().connectionGeneration !== expectedGeneration) return;
   await pair(serviceUrl, async ({ connectionGeneration }) => {
     const address = URL.parse(serviceUrl.trim());
     const protocol = address?.protocol;
-    if (!address || (protocol !== "https:" && (httpsOnly || protocol !== "http:"))
+    // Native pairing applies the same private IP policy as the Agent Daemon.
+    if (!address || (protocol !== "https:" && protocol !== "http:")
       || address.username || address.password || address.pathname !== "/" || address.href !== `${address.origin}/`) {
-      throw new ProblemError({ code: httpsOnly ? "desktop_remote_daemon_address_invalid" : "shell_daemon_address_invalid", field: "baseUrl" });
+      throw new ProblemError({ code: "shell_daemon_address_invalid", field: "baseUrl" });
     }
     const pairingCode = code.trim();
     if (!pairingCode || new TextEncoder().encode(pairingCode).length > 256 || /\p{Cc}/u.test(pairingCode)) {
       throw new ProblemError({ code: "shell_pairing_code_invalid", field: "code" });
     }
-    return resultOf(address.protocol === "http:"
-      ? commands.pairLocalConnection(address.origin, pairingCode, localInstanceId ?? null, connectionGeneration)
+    return resultOf(!remote && localInstanceId != null
+      ? commands.pairLocalConnection(address.origin, pairingCode, localInstanceId, connectionGeneration)
       : commands.pairRemoteConnection(address.origin, pairingCode, connectionGeneration));
   }, onProblem);
 }

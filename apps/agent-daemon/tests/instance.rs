@@ -69,6 +69,7 @@ fn configure_daemon_command(mut command: Command, profile: &Path) -> Command {
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("ANTHROPIC_BASE_URL")
+        .env_remove("METHEUS_HOST_TOOLS")
         .env_remove("METHEUS_AGENT_RECALL_DOWNLOAD")
         .env_remove("METHEUS_AGENT_RECALL_BUNDLE_DIR")
         .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
@@ -157,6 +158,25 @@ async fn version_exits_without_creating_or_locking_a_daemon_home() {
         .unwrap();
     assert!(locked.status.success(), "{:?}", locked.stderr);
     assert_eq!(locked.stdout, pristine.stdout);
+}
+
+#[tokio::test]
+async fn notices_print_without_opening_a_daemon_home() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut command = tokio::process::Command::from(daemon(profile.path()));
+    command.arg("--notices").kill_on_drop(true);
+    let output = timeout(DEADLINE, command.output()).await.unwrap().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(!profile.path().join(".metheus").exists());
+    if let Some(path) = option_env!("METHEUS_DAEMON_NOTICES") {
+        assert_eq!(output.stdout, fs::read(path).unwrap());
+    } else {
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("development build")
+        );
+    }
 }
 
 // Build an archive containing a daemon compiled with METHEUS_DAEMON_BUILD_VERSION=2.0.0.
@@ -724,7 +744,8 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         .unwrap();
     assert_eq!(order, (1, 0));
     drop(db);
-    for name in ["data", "secrets", "cache", "logs", "master.key", "backups"] {
+    assert!(home.join("cache/secrets").is_dir());
+    for name in ["data", "secrets", "logs", "master.key", "backups"] {
         assert!(!home.join(name).exists(), "unexpected {name}");
     }
     assert!(!unused.exists());
@@ -741,6 +762,11 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
 async fn startup_cleans_stale_shell_attachments_with_host_tools_disabled() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
+    fs::write(
+        home.join("config.toml"),
+        "listen_port = 0\nhost_tools_enabled = false\n",
+    )
+    .unwrap();
     let cache = home.join("cache");
     fs::create_dir(&cache).unwrap();
     let attachments = cache.join("secrets");
@@ -1651,14 +1677,22 @@ async fn startup_rejects_ambiguous_or_invalid_overrides_before_readiness() {
             &["--no-self-update", "--no-self-update"][..],
             "unknown_or_duplicate_argument",
         ),
+        (
+            &["--host-tools", "--host-tools=false"],
+            "unknown_or_duplicate_argument",
+        ),
+        (&["--host-tools=invalid"], "invalid_host_tools"),
         (&["--listen-port", "65536"], "invalid_listen_port"),
         (&["--workspace", "--host-tools"], "missing_startup_value"),
         (&["--vault-key-file", "relative"], "invalid_vault_key_file"),
-        (&["--tls-key", "server.key"], "https_listen_required"),
-        (&["--https-listen", "0.0.0.0:8443"], "tls_cert_required"),
+        (&["--tls-key", "server.key"], "remote_listen_required"),
         (
-            &["--https-listen", "invalid", "--tls-cert", "server.pem"],
-            "invalid_https_listen",
+            &["--remote-listen", "0.0.0.0:8766", "--tls-key", "server.key"],
+            "tls_cert_required",
+        ),
+        (
+            &["--remote-listen", "invalid", "--tls-cert", "server.pem"],
+            "invalid_remote_listen",
         ),
     ] {
         let mut command = daemon(profile.path());
@@ -1683,11 +1717,16 @@ async fn configured_https_never_falls_back_to_plaintext() {
     let profile = tempfile::tempdir().unwrap();
     configured_home(profile.path());
     let mut combined = daemon(profile.path());
-    combined.args(["--https-listen", "0.0.0.0:8443", "--tls-cert", "server.pem"]);
+    combined.args([
+        "--remote-listen",
+        "0.0.0.0:8443",
+        "--tls-cert",
+        "server.pem",
+    ]);
     failed(combined, "tls_cert_read_failed").await;
     let mut separate = daemon(profile.path());
     separate
-        .env("METHEUS_HTTPS_LISTEN", "[::]:8443")
+        .env("METHEUS_REMOTE_LISTEN", "[::]:8443")
         .env("METHEUS_TLS_CERT", "cert.pem")
         .env("METHEUS_TLS_KEY", "key.pem");
     failed(separate, "tls_cert_read_failed").await;
@@ -1717,13 +1756,13 @@ async fn invalid_tls_material_fails_before_readiness() {
         )
         .unwrap();
         let mut command = daemon(profile.path());
-        command.args(["--https-listen", "127.0.0.1:0", "--tls-cert", "server.pem"]);
+        command.args(["--remote-listen", "127.0.0.1:0", "--tls-cert", "server.pem"]);
         failed(command, reason).await;
     }
     fs::write(profile.path().join("cert.pem"), cert).unwrap();
     let mut command = daemon(profile.path());
     command.args([
-        "--https-listen",
+        "--remote-listen",
         "127.0.0.1:0",
         "--tls-cert",
         "cert.pem",
@@ -1767,7 +1806,7 @@ async fn tls_handshake_negotiates_only_http1_and_serves_the_same_daemon() {
     )
     .unwrap();
     command
-        .env("METHEUS_HTTPS_LISTEN", tls.address.to_string())
+        .env("METHEUS_REMOTE_LISTEN", tls.address.to_string())
         .env("METHEUS_TLS_CERT", "cert.pem")
         .env("METHEUS_TLS_KEY", "key.pem");
     let (_child, local) = listening(command).await;
@@ -1863,12 +1902,12 @@ async fn occupied_https_port_prevents_loopback_readiness() {
     let mut command = daemon(profile.path());
     command
         .env(
-            "METHEUS_HTTPS_LISTEN",
+            "METHEUS_REMOTE_LISTEN",
             occupied.local_addr().unwrap().to_string(),
         )
         .env("METHEUS_TLS_CERT", "cert.pem")
         .env("METHEUS_TLS_KEY", "key.pem");
-    failed(command, "https_bind_failed").await;
+    failed(command, "remote_bind_failed").await;
 }
 
 #[tokio::test]

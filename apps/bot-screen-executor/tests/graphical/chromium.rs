@@ -62,7 +62,7 @@ fn fixture(held: Option<std::sync::mpsc::Sender<std::net::TcpStream>>) -> String
                     write!(client.get_mut(), "HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                     return;
                 }
-                if request.starts_with("GET /armed ") {
+                if request.starts_with("GET /armed ") || request.starts_with("GET /popup ") {
                     held.unwrap().send(client.into_inner()).unwrap();
                     return;
                 }
@@ -243,7 +243,7 @@ fn browser_pid(root: &Path, bot: Uuid) -> i32 {
         .unwrap()
 }
 
-fn wait_for(mut condition: impl FnMut() -> bool) {
+pub(super) fn wait_for(mut condition: impl FnMut() -> bool) {
     let start = std::time::Instant::now();
     while !condition() {
         assert!(
@@ -256,14 +256,23 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 
 fn key(pid: i32, key: &str) {
     let env = fs::read_to_string(format!("/proc/{pid}/environ")).unwrap();
+    let mut focus = Command::new("xdotool");
+    focus.args(["getactivewindow", "getwindowpid"]);
     let mut command = Command::new("xdotool");
     for var in ["DISPLAY", "XAUTHORITY"] {
         let value = env
             .split('\0')
             .find_map(|entry| entry.strip_prefix(&format!("{var}=")))
             .unwrap();
+        focus.env(var, value);
         command.env(var, value);
     }
+    // CDP can report a loaded page before Openbox focuses its window.
+    let expected = pid.to_string();
+    wait_for(|| {
+        let active = focus.output().unwrap();
+        active.status.success() && String::from_utf8_lossy(&active.stdout).trim() == expected
+    });
     assert!(command.args(["key", key]).status().unwrap().success());
 }
 
@@ -325,10 +334,12 @@ fn lost_paused_screen_reopens_chromium_before_a_fresh_takeover() {
     ));
     assert_ne!(browser_pid(root.path(), bot), original);
     let grant = crate::takeover::stop(&mut executor, bot, revision);
-    assert!(matches!(
-        executor.call(bot, Operation::ControlFrame { revision: grant }),
-        State::ControlFrame { .. }
-    ));
+    assert!(
+        executor
+            .observe(bot, controller_view(grant))
+            .rfb_socket
+            .is_some()
+    );
 }
 
 #[test]

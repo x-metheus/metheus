@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window, type HTMLButtonElement as BrowserButton } from "happy-dom";
+import { Window, type HTMLButtonElement as BrowserButton, type HTMLCanvasElement as BrowserCanvas } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ScheduledTasks } from "../src/components/ScheduledTasks.tsx";
@@ -12,6 +12,7 @@ import { recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
 import { closeSettings, useAppUi } from "../src/lib/appUiStore.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
+import { installScreenFixture } from "./helpers/rfb.ts";
 import { waitForText } from "./helpers/waitForText.ts";
 
 const baseUrl = "https://daemon.example";
@@ -37,6 +38,7 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
     MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
+    ImageData: class { constructor(readonly data: Uint8ClampedArray) {} },
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
@@ -124,61 +126,61 @@ test("opening starts a preview on demand and stopping leaves the desktop running
   }
 });
 
-test("watching shows changing read-only frames, scales, reconnects and closes without restarting preview", async () => {
-  const restore = installNativeFixture({ baseUrl });
-  const active = () => Response.json({ botComputer: "available", screen: "active" });
-  let frames!: ReadableStreamDefaultController<Uint8Array>;
-  const live = () => new Response(new ReadableStream<Uint8Array>({ start(controller) { frames = controller; } }), {
-    headers: { "content-type": "text/event-stream" },
-  });
-  const send = (jpeg: string) => act(async () => frames.enqueue(new TextEncoder().encode(`event: frame\ndata: ${JSON.stringify({ jpeg })}\n\n`)));
-  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async url => String(url).endsWith("/watch") ? live() : active()) as typeof fetch);
+test("watching decodes successive RFB updates through native IPC, scales, reconnects and closes without restarting preview", async () => {
+  const screen = installScreenFixture(baseUrl);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async _url => Response.json({ botComputer: "available", screen: "active" })) as typeof fetch);
   try {
     await withPanel([], async browser => {
       const { document } = browser;
       const click = (label: string) => act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === label)!.click());
-      const image = () => document.querySelector('[role="dialog"] img');
+      await screen.prepare(browser);
+      const canvas = () => document.querySelector<BrowserCanvas>('[role="dialog"] canvas');
       await waitForText(() => document.body.textContent, "Screen is active");
       await click("Watch live");
-      await send("/9j/QQ==");
-      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/QQ==");
+      expect(document.querySelector('[role="dialog"] [role="status"]')).not.toBeNull();
+      await screen.connect();
+      await screen.update(11);
+      expect(canvas()?.width).toBe(1280);
+      expect(document.querySelector('[role="dialog"] [role="status"]')).toBeNull();
+      const before = screen.writes.length;
+      await act(async () => {
+        canvas()!.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true }));
+        canvas()!.dispatchEvent(Object.assign(new browser.MouseEvent("wheel", { bubbles: true }), { deltaY: 120 }));
+      });
+      expect(screen.writes).toHaveLength(before);
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Read-only");
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Taking control pauses all computer work by this Bot.");
       await click("Actual size");
-      await send("/9j/Qg==");
-      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qg==");
+      await screen.update(22);
       await click("Fit to window");
-      await act(async () => frames.enqueue(new TextEncoder().encode("event: unchanged\ndata: {}\n\n")));
-      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qg==");
-      await act(async () => frames.close());
-      expect(image()).toBeNull();
+      expect(screen.views).toHaveLength(1);
+      await screen.close();
+      expect(canvas()).toBeNull();
       await click("Reconnect");
-      await send("/9j/Qw==");
-      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/Qw==");
+      await screen.connect();
       await act(async () => {
         Object.defineProperty(document, "hidden", { value: true, configurable: true });
         document.dispatchEvent(new browser.Event("visibilitychange"));
       });
-      expect(image()).toBeNull();
-      expect(fetcher.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
+      expect(canvas()).toBeNull();
+      expect(screen.views.at(-1)?.signal.aborted).toBe(true);
       await act(async () => {
         Object.defineProperty(document, "hidden", { value: false });
         document.dispatchEvent(new browser.Event("visibilitychange"));
       });
-      expect(image()).toBeNull();
-      await send("/9j/RA==");
-      expect(image()?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/RA==");
+      await screen.connect();
+      await screen.update(33);
       await click("日本語");
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain("読み取り専用");
       await click("ビューアーを閉じる");
-      expect(document.querySelector("img")).toBeNull();
-      const streams = fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/"));
-      expect(streams.map(([url]) => url)).toEqual(Array(3).fill(`${baseUrl}/bots/${botId}/computer/watch`));
-      expect(streams[2]![1]?.signal?.aborted).toBe(true);
-    }, undefined, "en", 11);
+      expect(canvas()).toBeNull();
+      expect(screen.views.map(({ bot, grant }) => [bot, grant])).toEqual(Array(3).fill([botId, null]));
+      expect(screen.views.at(-1)?.signal.aborted).toBe(true);
+      expect(fetcher.mock.calls.some(([url]) => String(url).includes("/computer/"))).toBe(false);
+    }, undefined, "en", 13);
   } finally {
     fetcher.mockRestore();
-    restore();
+    screen.restore();
   }
 });
 
@@ -187,11 +189,11 @@ test("drawer handback uses the displayed pause once and never applies a delayed 
   let events!: ReadableStreamDefaultController<Uint8Array>;
   const posts: unknown[] = [];
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
-    if (String(url).endsWith("/control")) {
+    if (String(url).endsWith("/control") && init?.method === "POST") {
       posts.push(JSON.parse(String(init?.body)));
       return new Response(null, { status: 202 });
     }
-    if (String(url).endsWith("/controller")) {
+    if (String(url).endsWith("/control")) {
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
         headers: { "content-type": "text/event-stream" },
       });
@@ -245,7 +247,7 @@ test("Conversation offers localized help without watching and binds each choice 
     ] });
     if (path.endsWith("/events")) return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
     if (path.includes("/computer/")) computer.push([path, init?.body ? JSON.parse(String(init.body)) : null]);
-    if (path.endsWith("/controller")) return new Response(new ReadableStream({ start(controller) {
+    if (path.endsWith("/control") && init?.method !== "POST") return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode(`event: control\ndata: ${JSON.stringify({ connection, revision, status: "running", controller: false })}\n\n`));
     } }), { headers: { "content-type": "text/event-stream" } });
     return new Response(null, { status: path.endsWith("/control") ? 202 : 204 });
@@ -268,7 +270,7 @@ test("Conversation offers localized help without watching and binds each choice 
           expect(document.body.textContent).toContain("Complete the verification in the browser.");
           expect(document.body.textContent).toContain("Taking control pauses all computer work by this Bot.");
           await act(async () => button(takeover).click());
-          expect(computer).toEqual([[`/bots/${botId}/computer/controller`, null], [`/bots/${botId}/computer/control`, { action: "assist", connection, revision, request }]]);
+          expect(computer).toEqual([[`/bots/${botId}/computer/control`, null], [`/bots/${botId}/computer/control`, { action: "assist", connection, revision, request }]]);
           expect(document.querySelector('[role="dialog"]')).not.toBeNull();
           expect(document.querySelector("img")).toBeNull();
         } else {
@@ -284,18 +286,18 @@ test("Conversation offers localized help without watching and binds each choice 
   }
 });
 
-test("takeover waits for a grant and private frame, maps fitted input and closes without handing back", async () => {
-  const restore = installNativeFixture({ baseUrl });
+test("takeover waits for a grant and private RFB connection, maps fitted input and closes without handing back", async () => {
+  const screen = installScreenFixture(baseUrl);
   let events!: ReadableStreamDefaultController<Uint8Array>;
   let paused = false;
   const posts: Record<string, unknown>[] = [];
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
-    if (String(url).endsWith("/control")) {
+    if (String(url).endsWith("/control") && init?.method === "POST") {
       const body = JSON.parse(String(init?.body));
       posts.push(body);
-      return new Response(null, { status: ["takeover", "reopen", "handback"].includes(body.action) ? 202 : 204 });
+      return new Response(null, { status: 202 });
     }
-    if (String(url).endsWith("/watch") || String(url).endsWith("/controller")) {
+    if (String(url).endsWith("/control")) {
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
         headers: { "content-type": "text/event-stream" },
       });
@@ -310,8 +312,11 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
     await withPanel([], async browser => {
       const { document } = browser;
       const click = (label: string) => act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+      await screen.prepare(browser);
       await click("Watch live");
-      await send("frame", { jpeg: "/9j/QQ==" });
+      await screen.connect();
+      const pasteField = () => document.querySelector('input[aria-label="Paste text here to send to the Bot Screen clipboard"]') as InstanceType<typeof browser.HTMLInputElement> | null;
+      expect(pasteField()).toBeNull();
       await click("Take control");
       await state("running", false);
       await state("stopping", true);
@@ -321,47 +326,42 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       expect(posts).toEqual([{ connection, revision, action: "takeover" }]);
       await state("controlled", true);
       expect(document.querySelector("textarea")).toBeNull();
-      await send("frame", { jpeg: "/9j/Qg==" });
-      const image = document.querySelector("img")!;
-      expect(image.getAttribute("src")).toEndWith("/9j/Qg==");
-      image.getBoundingClientRect = () => new browser.DOMRect(10, 20, 640, 600);
-      await act(async () => { image.dispatchEvent(new browser.PointerEvent("pointerdown", { bubbles: true, clientX: 330, clientY: 220, button: 0 })); });
-      expect(posts.at(-1)).toEqual({ connection, revision, action: "event", event: { kind: "button", pressed: true, button: 1, x: 640, y: 200 } });
-      const keyboard = document.querySelector("textarea")!;
-      // Happy DOM does not emulate WebKit's conversion of typed spaces to
-      // non-breaking spaces in a nowrap textarea. Guard the override as well.
-      expect(keyboard.classList.contains("whitespace-pre-wrap")).toBe(true);
-      for (const text of [" ", "  ", "\u00a0"]) {
-        await act(async () => {
-          keyboard.value = text;
-          keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, data: text }));
-        });
-        expect(posts.at(-1)).toEqual({ connection, revision, action: "input", text });
-      }
+      expect(screen.views[0]?.signal.aborted).toBe(true);
+      expect(screen.views[1]?.grant).toEqual({ connection, revision });
+      expect(pasteField()).toBeNull();
+      const image = document.querySelector("canvas")!;
+      // Happy DOM has no layout. noVNC fits the canvas to the parent at ServerInit.
+      image.parentElement!.getBoundingClientRect = image.getBoundingClientRect = () => new browser.DOMRect(10, 120, 640, 400);
+      await screen.connect();
+      await screen.update(12);
+      const before = screen.writes.length;
       await act(async () => {
-        keyboard.value = "中文English";
-        keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, data: keyboard.value }));
+        image.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, clientX: 330, clientY: 220, buttons: 1 }));
+        image.dispatchEvent(new browser.MouseEvent("mouseup", { bubbles: true, clientX: 330, clientY: 220, buttons: 0 }));
+        for (const type of ["keydown", "keyup"]) image.dispatchEvent(new browser.KeyboardEvent(type, { key: "a", code: "KeyA", bubbles: true }));
+        const clipboardData = new browser.DataTransfer();
+        clipboardData.setData("text/plain", "abc");
+        const field = pasteField()!;
+        field.focus();
+        const shortcut = new browser.KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true, cancelable: true });
+        field.dispatchEvent(shortcut);
+        expect(shortcut.defaultPrevented).toBe(false);
+        field.dispatchEvent(new browser.ClipboardEvent("paste", { bubbles: true, clipboardData }));
+        expect(document.activeElement).toBe(image);
       });
-      expect(posts.at(-1)).toEqual({ connection, revision, action: "input", text: "中文English" });
-      await act(async () => {
-        keyboard.value = "输入法";
-        keyboard.dispatchEvent(new browser.InputEvent("input", { bubbles: true, isComposing: true }));
-      });
-      expect(posts.at(-1)?.text).toBe("中文English");
-      await act(async () => {
-        keyboard.dispatchEvent(Object.assign(new browser.CompositionEvent("compositionend", { bubbles: true }), { data: "输入法" }));
-      });
-      expect(posts.at(-1)?.text).toBe("输入法");
-      await act(async () => {
-        image.dispatchEvent(Object.assign(new browser.MouseEvent("wheel", { clientX: 330, clientY: 220 }), { deltaX: 0, deltaY: -120 }));
-      });
-      expect(posts.at(-1)?.event).toEqual({ kind: "wheel", x: 640, y: 200, dx: 0, dy: -1 });
+      expect(screen.writes.slice(before)).toEqual([
+        [5, 1, 2, 128, 0, 200], [5, 0, 2, 128, 0, 200],
+        [4, 1, 0, 0, 0, 0, 0, 97], [4, 0, 0, 0, 0, 0, 0, 97],
+        [6, 0, 0, 0, 0, 0, 0, 3, 97, 98, 99],
+      ]);
+      expect(posts).toEqual([{ connection, revision, action: "takeover" }]);
       paused = true;
       await click("Close viewer");
-      expect(document.querySelector("img")).toBeNull();
+      expect(document.querySelector("canvas")).toBeNull();
+      expect(screen.views[1]?.signal.aborted).toBe(true);
       expect(document.body.textContent).toContain("Re-enter");
       expect(posts.some(p => p.action === "handback")).toBe(false);
-      expect(fetcher.mock.calls.find(([url]) => String(url).endsWith("/controller"))?.[1]?.signal?.aborted).toBe(true);
+      expect(fetcher.mock.calls.find(([url, init]) => String(url).endsWith("/control") && init?.method !== "POST")?.[1]?.signal?.aborted).toBe(true);
       await click("Re-enter");
       const count = posts.length;
       await state("stopping", false);
@@ -372,72 +372,81 @@ test("takeover waits for a grant and private frame, maps fitted input and closes
       expect(document.body.textContent).toContain("could not confirm");
       expect(document.querySelector("textarea")).toBeNull();
       await click("Re-enter");
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "transition_in_progress" });
+      expect(document.body.textContent).toContain("already changing hands");
+      await click("Re-enter");
+      expect(posts.at(-1)?.action).toBe("takeover");
       await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_lost" });
       expect(document.body.textContent).toContain("desktop was lost");
       await click("Restart screen");
       expect(posts.at(-1)?.action).toBe("reopen");
-      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "screen_limit" });
-      expect(document.body.textContent).toContain("screen limit");
+      await send("control", { connection, revision, status: "failed_to_stop", controller: false, reason: "queue_full" });
+      expect(document.body.textContent).toContain("screen’s request queue is full");
       await click("Restart screen");
       expect(posts.at(-1)?.action).toBe("reopen");
       const requested = posts.length;
       await state("stopping", true);
-      await send("frame", { jpeg: "/9j/RA==" });
-      expect(document.querySelector("img")).toBeNull();
+      expect(document.querySelector("canvas")).toBeNull();
       expect(document.querySelector("textarea")).toBeNull();
       await state("controlled", true);
       expect(posts).toHaveLength(requested);
-      await send("frame", { jpeg: "/9j/Qw==" });
+      await screen.connect();
       await click("Hand back");
       expect(posts.at(-1)?.action).toBe("handback");
-      await send("frame", { jpeg: "/9j/RA==" });
-      expect(document.querySelector("img")).toBeNull();
+      // Closing RFB before the control request arrives would revoke the grant.
+      expect(screen.views.at(-1)?.signal.aborted).toBe(false);
+      const sent = screen.writes.length;
+      await act(async () => {
+        document.querySelector("canvas")!.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true }));
+      });
+      expect(screen.writes).toHaveLength(sent);
+      await screen.close();
+      await state("handing_back", false);
+      expect(document.querySelector("canvas")).toBeNull();
       await state("running", false);
       expect(document.body.textContent).toContain("The Bot has control");
-    }, undefined, "en", 11);
+    }, undefined, "en", 13);
   } finally {
     fetcher.mockRestore();
-    restore();
+    screen.restore();
   }
 });
 
 test.each(["bot", "connection"])("a %s change ends a viewer after an explicit retry and clears the last frame", async change => {
-  const restore = installNativeFixture({ baseUrl });
-  const frame = new TextEncoder().encode('event: frame\ndata: {"jpeg":"/9j/QQ=="}\n\n');
+  const screen = installScreenFixture(baseUrl);
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "queue_full" }))
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }))
-    .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.enqueue(frame); } }), {
-      headers: { "content-type": "text/event-stream" },
-    }))
     .mockResolvedValueOnce(Response.json({ botComputer: "unsupported" }));
   try {
     jest.useFakeTimers();
     await withPanel([], async (browser, switchPanel) => {
       const { document } = browser;
+      await screen.prepare(browser);
       await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Watch live")!.click());
-      expect(document.body.textContent).toContain("screen limit");
+      expect(document.body.textContent).toContain("screen’s request queue is full");
       expect(document.querySelector("img")).toBeNull();
       await act(async () => { jest.advanceTimersByTime(12_000); });
       expect(fetcher.mock.calls).toHaveLength(2);
       await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "Reconnect")!.click());
-      expect(document.querySelector("img")?.getAttribute("src")).toEndWith("/9j/QQ==");
-      const signal = fetcher.mock.calls.at(-1)?.[1]?.signal;
+      await screen.connect();
+      expect(document.querySelector("canvas")).not.toBeNull();
+      const signal = screen.views.at(-1)?.signal;
       expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
       const next = change === "bot" ? scope : { ...scope, connectionGeneration: "1" };
       const reset = installNativeFixture({ baseUrl, bootstrap: { connectionGeneration: next.connectionGeneration } });
       try {
         await switchPanel(change === "bot" ? "other" : botId, next);
         expect(signal?.aborted).toBe(true);
-        expect(document.querySelector("img")).toBeNull();
+        expect(document.querySelector("canvas")).toBeNull();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
       } finally { reset(); }
-    }, undefined, "en", 11);
+    }, undefined, "en", 13);
   } finally {
     jest.useRealTimers();
     fetcher.mockRestore();
-    restore();
+    screen.restore();
   }
 });
 
@@ -534,7 +543,7 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
       expect(panel.querySelector("img") === null).toBe(true);
       expect(panel.textContent).toContain(result === "paused" ? "paused during takeover" : "temporarily unavailable");
       await act(async () => { jest.advanceTimersByTime(10_000); });
-      expect(fetcher.mock.calls.filter(([url]) => !String(url).endsWith("/controller"))).toHaveLength(4);
+      expect(fetcher.mock.calls.filter(([url, init]) => !String(url).endsWith("/control") || init?.method === "POST")).toHaveLength(4);
     }, undefined, "en", 11);
   } finally {
     jest.useRealTimers();
@@ -544,16 +553,17 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
 });
 
 test.each([
-  ["en", "Open screen", "screen limit"],
-  ["zh-Hans", "打开屏幕", "已达到屏幕数量上限"],
-  ["zh-Hant", "開啟螢幕", "已達螢幕數量上限"],
-  ["ja", "画面を開く", "画面数が上限に達しました"],
-])("%s reports capacity immediately and allows a fresh open", async (language, open, message) => {
+  ["en", "Open screen", "screen’s request queue is full"],
+  ["zh-Hans", "打开屏幕", "此屏幕的请求队列已满"],
+  ["zh-Hant", "開啟螢幕", "此螢幕的請求佇列已滿"],
+  ["ja", "画面を開く", "この画面のリクエストキューがいっぱいです"],
+])("%s reports a full request queue and allows a fresh open", async (language, open, message) => {
   const restore = installNativeFixture({ baseUrl });
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "idle" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }))
-    .mockResolvedValueOnce(Response.json({ botComputer: "busy" }));
+    .mockResolvedValueOnce(Response.json({ botComputer: "queue_full" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "available", screen: "active" }))
+    .mockResolvedValueOnce(Response.json({ botComputer: "queue_full" }));
   try {
     await withPanel([], async browser => {
       const panel = browser.document.querySelector("aside")!;
@@ -562,7 +572,12 @@ test.each([
       expect(panel.textContent).toContain(message);
       expect(button().disabled).toBe(false);
       await act(async () => button().click());
-      expect(fetcher.mock.calls.slice(1).map(([url]) => String(url))).toEqual(Array(2).fill(`${baseUrl}/bots/${botId}/computer/open`));
+      expect(panel.textContent).toContain(message);
+      expect(fetcher.mock.calls.slice(1).map(([url]) => String(url))).toEqual([
+        `${baseUrl}/bots/${botId}/computer/open`,
+        `${baseUrl}/bots/${botId}/computer/open`,
+        `${baseUrl}/bots/${botId}/computer/thumbnail`,
+      ]);
     }, undefined, language, 11);
   } finally {
     fetcher.mockRestore();
@@ -591,7 +606,7 @@ test("failed and paused screens allow a fresh check, never an automatic retry of
         await act(async () => button("Check again").click());
       }
       expect(button("Open screen").disabled).toBe(false);
-      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/")).map(([url]) => String(url).split("/").at(-1))).toEqual(["open", "controller"]);
+      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/")).map(([url]) => String(url).split("/").at(-1))).toEqual(["open", "control"]);
     }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();
