@@ -32,6 +32,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     ResizeObserver: browser.ResizeObserver, MutationObserver: browser.MutationObserver,
+    IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
   });
@@ -47,6 +48,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
   const avatars = scenario === "bot-avatars";
+  if (avatars) browser.happyDOM.settings.device.prefersReducedMotion = "reduce";
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
     : providerRemoval || loginAutostartRetry || avatars || scenario === "bot-double-submit" ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
   const initialSettings = Promise.withResolvers<void>();
@@ -229,16 +231,41 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const other = await element('nav button[aria-label="Notification Bot"]:not([aria-current])');
       const colors = avatarColors(selected, 24);
       const otherColors = avatarColors(other, 24);
-      const face = selected.querySelector("svg")!.innerHTML;
-      assert.notEqual(face, other.querySelector("svg")!.innerHTML);
       const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
+      const moving = "[data-part][transform]";
+      const face = selected.querySelector("svg")!;
+      assert.ok(selected.querySelector(moving));
+      assert.equal(other.querySelector(moving), null);
+      assert.notEqual(face.innerHTML, other.querySelector("svg")!.innerHTML);
       await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
         kind: "event", id: "1", event: "bot", data: JSON.stringify({ ...otherBot, name: "Renamed Bot" }),
       } }));
       const header = await element('header:has(h1[title="Renamed Bot"])');
       assert.deepEqual(avatarColors(header, 32), colors);
       const renamed = await element('nav [aria-current="page"][aria-label="Renamed Bot"]');
-      assert.equal(renamed.querySelector("svg")!.innerHTML, face);
+      assert.equal(renamed.querySelector("svg"), face);
+      const stillPose = (surface: typeof header) => [...surface.querySelectorAll(moving)].map(part => part.getAttribute("transform"));
+      const idle = stillPose(header);
+      assert.deepEqual(stillPose(renamed), idle);
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 2, payload: {
+        kind: "event", id: "2", event: "item", data: JSON.stringify({
+          kind: "message", position: "1", settled: false, message: { id: 1, role: "user", text: "Check totals" },
+          work: { messageId: 1, status: "running" },
+        }),
+      } }));
+      const marker = await element('[role="status"] [data-slot="marker-icon"]');
+      assert.equal(marker.querySelector(moving), null);
+      assert.ok(text().includes("Working…"));
+      const working = stillPose(header);
+      assert.notDeepEqual(working, idle);
+      assert.deepEqual(stillPose(renamed), working);
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 3, payload: {
+        kind: "event", id: null, event: "native_desktop_consent", data: JSON.stringify(true),
+      } }));
+      const attention = stillPose(header);
+      assert.notDeepEqual(attention, working);
+      assert.deepEqual(stillPose(renamed), attention);
+      assert.ok(!text().includes("Working…"));
 
       const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
       await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
@@ -256,6 +283,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await element('nav [aria-current="page"][aria-label="Notification Bot · Credential requested"]');
       assert.deepEqual(avatarColors(header, 32), otherColors);
       await until(() => browser.document.activeElement?.id === "credential-request-capture", "focused credential request");
+      assert.equal(renamed.querySelector(moving), null);
+      assert.ok(header.querySelector(moving));
       break;
     }
     case "bot-double-submit": {

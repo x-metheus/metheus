@@ -56,6 +56,7 @@ async function withDesktop(
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData, File: browser.File,
     MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
@@ -848,6 +849,7 @@ test("the workspace keeps the same Bot Avatar in the sidebar, header and Schedul
     await act(async () => setTasksOpen(true));
     const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
     expect(avatarColors(drawer, 48)).toEqual(colors);
+    expect(drawer.querySelector("[data-part][transform]")).toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     await act(async () => setAppearanceMode("dark"));
     expect(browser.document.documentElement.style.colorScheme).toBe("dark");
