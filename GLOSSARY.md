@@ -138,7 +138,7 @@ The connection-wide stream for live **Device Notifications** and **Credential Re
 
 **Activity Status**
 
-A short, transient status phrase describing what a **Bot** is currently doing while working in a **Conversation**. It is never stored in the **Conversation Timeline**, stays owned by the active turn (hidden by clients while waiting for user input), and clears once that work finishes.
+A short, transient status phrase describing what a **Bot** is currently doing while working in a **Conversation**. It follows the step the **Bot** is taking: thinking, a kind of work such as searching, or the **Bot**'s own short description of the current tool use. It is never stored in the **Conversation Timeline**, stays owned by the active turn (hidden by clients while waiting for user input), and clears once that work finishes.
 _Avoid_: tool trace, tool status
 
 **Interim Reply**
