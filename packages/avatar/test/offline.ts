@@ -2,15 +2,17 @@ import { chromium, type Page } from "playwright";
 import { build } from "vite";
 import type { AvatarEvent } from "../src";
 
-export const interruptedLanding: AvatarEvent[] = [
-  { at: 0, frame: { pose: "idle", cue: { kind: "done", id: "land" } } },
-  { at: 1000, frame: { pose: "idle", cue: { kind: "done", id: "jump" } } },
-  { at: 1250, frame: { pose: "working" } },
-  { at: 1330, frame: { pose: "replying" } },
-  { at: 1410, frame: { pose: "attention" } },
-  { at: 1490, frame: { pose: "waiting" } },
-  { at: 1570, frame: { pose: "blocked" } },
-];
+export function attachmentSequence(): AvatarEvent[] {
+  return [
+    { at: 0, frame: { pose: "idle", cue: { kind: "done", id: "land" } } },
+    { at: 1000, frame: { pose: "idle", cue: { kind: "done", id: "jump" } } },
+    { at: 1250, frame: { pose: "working" } },
+    { at: 1330, frame: { pose: "replying" } },
+    { at: 1410, frame: { pose: "attention" } },
+    { at: 1490, frame: { pose: "waiting" } },
+    { at: 1570, frame: { pose: "blocked" } },
+  ];
+}
 
 /** Inject the consumer into a blank browser with no server, stylesheet or network. */
 export async function withOfflineHost(exercise: (page: Page) => Promise<void>) {

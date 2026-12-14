@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { avatarEmotions, avatarStates, resolveIdentity, workSequence } from "../src";
-import { interruptedLanding, withOfflineHost } from "./offline";
+import { attachmentSequence, withOfflineHost } from "./offline";
 import { catalog } from "../src/catalog";
 
 const styles = ["clay", "critters", "thumbs"];
@@ -180,7 +180,7 @@ for (const style of styles) {
         }
         window.hide();
         return { error, jump, lag, residual, margin, rebound };
-      }, { definition, identity, sequence: interruptedLanding });
+      }, { definition, identity, sequence: attachmentSequence() });
       expect(result.error).toBeLessThan(0.001);
       expect(result.jump).toBeGreaterThan(0.1);
       expect(result.jump).toBeLessThan(6);

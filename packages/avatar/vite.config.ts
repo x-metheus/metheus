@@ -15,6 +15,8 @@ export default defineConfig({
         "styles/pixelbot": "src/styles/pixelbot.ts",
         "styles/sprouts": "src/styles/sprouts.ts",
         "styles/thumbs": "src/styles/thumbs.ts",
+        "styles/voxel-art": "src/styles/voxel-art.ts",
+        "styles/voxel-bot": "src/styles/voxel-bot.ts",
       },
       formats: ["es"],
     },
