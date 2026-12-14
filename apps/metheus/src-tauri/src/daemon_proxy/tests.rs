@@ -133,7 +133,7 @@ fn a_retired_or_cancelled_attachment_download_discards_an_in_flight_body() {
                 .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n")
                 .expect("start an incomplete attachment response");
             started.send(()).expect("signal transfer in progress");
-            assert_eq!(request.wire.read(&mut [0]).expect("transfer closed"), 0);
+            assert_peer_closed(&mut request.wire);
         });
         let running = window.clone();
         let origin = fixture.origin.clone();
@@ -1050,11 +1050,7 @@ fn message_submission_drops_the_unfinished_sse_body_after_success_headers() {
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
         )
         .expect("write SSE response headers");
-        assert_eq!(
-            wire.read(&mut [0])
-                .expect("client must close without reading the response body"),
-            0
-        );
+        assert_peer_closed(wire);
     });
     let response = json_request(
         &window,
@@ -1268,11 +1264,7 @@ fn cancelling_a_registered_request_drops_the_in_flight_body() {
         headers_sent
             .send(())
             .expect("signal response is in progress");
-        assert_eq!(
-            wire.read(&mut [0])
-                .expect("cancelled request must close its connection"),
-            0
-        );
+        assert_peer_closed(wire);
     });
     let running = window.clone();
     let request_scope = json!({"expectedOrigin": fixture.origin, "connectionGeneration": "0"});
@@ -1482,7 +1474,7 @@ fn live_view_uses_bounded_binary_delivery_and_cancels_idle_or_blocked_reads() {
             assert_eq!(&version, b"RFB 003.008\n");
             if !idle { request.wire.write_all(&[255, 0, 128]).unwrap(); }
             sent.send(()).unwrap();
-            assert_eq!(request.wire.read(&mut [0]).unwrap(), 0);
+            assert_peer_closed(&mut request.wire);
         });
         let grant = idle.then(
             || json!({"connection":uuid::Uuid::from_u128(2),"revision":uuid::Uuid::from_u128(3)}),
@@ -1581,7 +1573,7 @@ fn cancelling_or_retiring_a_stream_closes_http_while_the_webview_is_behind() {
         let server = fixture.serve_request("GET /conversations/events HTTP/1.1", |request| {
             assert!(!request.headers.contains_key("last-event-id"));
             request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\nevent: caught_up\ndata: null\n\n").expect("open SSE stream");
-            assert_eq!(request.wire.read(&mut [0]).expect("close HTTP with a frame pending"), 0);
+            assert_peer_closed(&mut request.wire);
         });
         let (handle, stream) = subscribe(&window, &fixture.origin, "/conversations/events", None);
         let frame = frames
@@ -1840,6 +1832,16 @@ fn accept_request(listener: &TcpListener) -> WireRequest {
         request: request.trim_end().into(),
         headers,
         wire: reader.into_inner(),
+    }
+}
+
+#[track_caller]
+fn assert_peer_closed(wire: &mut TcpStream) {
+    // Closing with unread response bytes can send a TCP reset instead of a FIN.
+    match wire.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        result => panic!("expected the client to close the connection, got {result:?}"),
     }
 }
 
