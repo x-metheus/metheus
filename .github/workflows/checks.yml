@@ -113,7 +113,11 @@ jobs:
       - run: bun --cwd=packages/avatar install --frozen-lockfile
       - run: bun --cwd=packages/avatar run build
       - run: bun --cwd=packages/avatar x playwright install --with-deps chromium
-      - run: bun --cwd=packages/avatar run test
+      - name: Run Avatar package tests
+        env:
+          # Prefer Playwright's bundled headless Chromium over slow system /usr/bin/chromium.
+          CHROMIUM_PATH: ''
+        run: bun --cwd=packages/avatar test test --timeout 30000
       - run: bun --cwd=apps/avatar-playground install --frozen-lockfile
       - run: bun --cwd=apps/avatar-playground run build
       - name: Run Avatar Playground Playwright checks
