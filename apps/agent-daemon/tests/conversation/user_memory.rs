@@ -376,7 +376,17 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
             "Always reply in English (United States).",
             "English (United States)",
         ),
+        ("My preferred language is English (U.S.).", "English (U.S.)"),
         ("Set my reply language to es-419.", "es-419"),
+        ("Always respond in en-IN.", "en-IN"),
+        (
+            "Change my reply language to Spanish (Latin America).",
+            "Spanish (Latin America)",
+        ),
+        (
+            "Please reply in Traditional Chinese by default.",
+            "Traditional Chinese",
+        ),
         (
             "Remember to always respond in German for all Bots.",
             "German",
@@ -429,6 +439,30 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
     chat_reply(continued, &mut stream, "Saved.").await;
 
     for (text, value) in [
+        (
+            "Please respond in French (July) by default.",
+            "French (July)",
+        ),
+        (
+            "Please reply in French (one week) by default.",
+            "French (one week)",
+        ),
+        (
+            "Please reply in French (every Friday) by default.",
+            "French (every Friday)",
+        ),
+        (
+            "Please reply in English (Monday morning) by default.",
+            "English (Monday morning)",
+        ),
+        (
+            "From now on, remember to reply in French every Friday.",
+            "French every Friday",
+        ),
+        (
+            "Always respond in English (Weekends).",
+            "English (Weekends)",
+        ),
         (
             "Please reply in French (today) by default.",
             "French (today)",

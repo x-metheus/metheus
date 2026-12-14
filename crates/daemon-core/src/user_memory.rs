@@ -184,10 +184,7 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
         .into_iter()
         .find_map(|verb| prefix.strip_prefix(verb)?.strip_suffix(" to "))
         .is_some_and(|subject| subject_matches_key(key, subject));
-    let mut value_lower = value.to_lowercase();
-    if key == REPLY_LANGUAGE {
-        value_lower = language_label_words(&value_lower)?;
-    }
+    let value_lower = value.to_lowercase();
     let value_words = format!(" {value_lower} ");
     if [
         " today ",
@@ -223,12 +220,20 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                 && (value.contains('/') || matches!(value, "UTC" | "GMT"))
         }
         REPLY_LANGUAGE => {
-            let declaration = correction
+            let explicit_default = correction
                 || matches!(
                     prefix,
-                    "my default reply language is " | "my preferred language is "
+                    "always reply in "
+                        | "always respond in "
+                        | "my default reply language is "
+                        | "my preferred language is "
+                        | "from now on, reply in "
                 );
-            (declaration && suffix.is_empty()) || reply_language_directive(prefix, suffix)
+            let declaration = explicit_default && suffix.is_empty();
+            let directive = reply_language_directive(prefix, suffix);
+            (declaration || directive)
+                && (regional_language_tag(&value_lower)
+                    || (!scoped_language(&value_lower) && (declaration || language_name(value))))
         }
         UNITS => {
             (correction
@@ -258,58 +263,46 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
     clear.then_some((start, start + proposal.evidence.len()))
 }
 
-fn language_label_words(value: &str) -> Option<String> {
-    // UserMemory stores the user's own label, including compound names and combining marks.
-    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
-        let word = r"\p{L}[\p{L}\p{M}]*";
-        Regex::new(&format!(
-            r"\A{word}(?:[ ’'-]{word})*(?:-[0-9]{{3}}| \({word}(?:[ ’'-]{word})*\))?\z"
-        ))
-        .expect("valid language label pattern")
+// A region subtag such as IN in en-IN is part of the name, not a preposition.
+fn regional_language_tag(lower: &str) -> bool {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A[a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|[0-9]{3})\z")
+            .expect("valid regional language tag pattern")
     });
-    // A tool can propose the entire tail as the value. Keep scope, duration and
-    // conditions outside the label so they cannot bypass the directive check.
-    const QUALIFIERS: &[&str] = &[
-        "across",
-        "after",
-        "before",
-        "by",
-        "during",
-        "except",
-        "for",
-        "from",
-        "here",
-        "if",
-        "in",
-        "just",
-        "next",
-        "now",
-        "occasionally",
-        "on",
-        "once",
-        "only",
-        "sometimes",
-        "temporarily",
-        "this",
-        "through",
-        "unless",
-        "until",
-        "when",
-        "whenever",
-        "while",
-    ];
-    if !LABEL.is_match(value) {
-        return None;
-    }
-    // Check parenthesized words both here and in the shared temporary-value guard.
-    let normalized = value.replace(['(', ')'], " ");
-    if normalized
-        .split_whitespace()
-        .any(|word| QUALIFIERS.contains(&word))
-    {
-        return None;
-    }
-    Some(normalized)
+    TAG.is_match(lower)
+}
+
+// A proposal can absorb qualifiers into its value. Check scope even for an
+// explicit declaration, including words inside parentheses and date ranges.
+fn scoped_language(lower: &str) -> bool {
+    static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?x)\b(?:
+            across|after|before|by|during|except|for|from|here|if|in|just|on|only|this|
+            through|unless|until|when|whenever|while|
+            each|every|next|now|once|occasionally|sometimes|temporar(?:y|ily)|today|tonight|tomorrow|
+            daily|nightly|weekly|monthly|yearly|spring|summer|autumn|fall|winter|
+            january|february|march|april|may|june|july|august|september|october|november|december|
+            (?:mon|tues|wednes|thurs|fri|satur|sun)days?|
+            (?:morning|afternoon|evening|night|minute|hour|day|weekday|weekend|week|month|year)s?
+        )\b").expect("valid preference scope pattern")
+    });
+    SCOPE.is_match(lower)
+}
+
+// In a directive the language sits between the action and its modifiers.
+// Accept a single name or tag, plus named components such as a script or
+// region. Keep existing explicit declarations free to use their own spelling.
+fn language_name(value: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        let word = r"\p{L}[\p{L}\p{M}]*";
+        let named = r"[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}]*";
+        let region = format!(r"(?:{named}(?:[ ’'-]{named})*|(?:[A-Z]\.){{2,}})");
+        Regex::new(&format!(
+            r"\A{word}(?:[’'-]{word})*(?: {named})*(?: \({region}\))?\z"
+        ))
+        .expect("valid language name pattern")
+    });
+    NAME.is_match(value)
 }
 
 fn reply_language_directive(prefix: &str, suffix: &str) -> bool {
