@@ -13,7 +13,8 @@ type SettingsState = {
 
 export type ColorMode = "system" | "light" | "dark";
 type OnboardingConnectionTab = "local" | "remote";
-export type BotAction = { kind: "create" } | { kind: "edit" | "delete"; bot: AgentBot };
+export type BotAction = { kind: "create" } | { kind: "delete"; bot: AgentBot };
+type BotDrawerTab = "overview" | "settings";
 
 type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget };
 
@@ -31,7 +32,7 @@ type AppUiState = {
   providerStepSkipped: boolean;
   onboardingConnectionTab: OnboardingConnectionTab;
   notificationTargets: readonly QueuedNotification[];
-  tasksOpen: boolean;
+  botDrawerTab: BotDrawerTab | undefined;
   botAction: BotAction | undefined;
 };
 
@@ -47,7 +48,7 @@ const appUiStore = createStore<AppUiState>({
   settings: closedSettings, aboutOpen: false, appearanceMode: "system", animateBotAvatars: true,
   automaticUpdateChecks: true, dismissedUpdateVersion: null,
   dismissedDaemonUpdateVersions: {}, dismissedCombinedUpdates: {}, selectedBots: {}, providerStepSkipped: false,
-  onboardingConnectionTab: "local", notificationTargets: [], tasksOpen: false, botAction: undefined,
+  onboardingConnectionTab: "local", notificationTargets: [], botDrawerTab: undefined, botAction: undefined,
 });
 
 export function useAppUi<T>(select: (state: AppUiState) => T): T {
@@ -58,7 +59,7 @@ export function setUiConnectionGeneration(connectionGeneration: ConnectionGenera
   appUiStore.setState(state => state.connectionGeneration === connectionGeneration ? state : {
     ...state, connectionGeneration,
     providerStepSkipped: false, onboardingConnectionTab: "local",
-    settings: closedSettings, tasksOpen: false, botAction: undefined,
+    settings: closedSettings, botDrawerTab: undefined, botAction: undefined,
     notificationTargets: state.notificationTargets.filter(entry => entry.scope.connectionGeneration === connectionGeneration),
   });
 }
@@ -80,8 +81,8 @@ export function setAboutOpen(aboutOpen: boolean) {
   appUiStore.setState(state => state.aboutOpen === aboutOpen ? state : { ...state, aboutOpen });
 }
 
-export function setTasksOpen(tasksOpen: boolean) {
-  appUiStore.setState(state => ({ ...state, tasksOpen }));
+export function setBotDrawerTab(botDrawerTab: BotDrawerTab | undefined) {
+  appUiStore.setState(state => ({ ...state, botDrawerTab }));
 }
 
 export function setBotAction(botAction: BotAction | undefined, expected?: BotAction) {

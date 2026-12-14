@@ -53,7 +53,7 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
         <DisplayLanguageProvider preferredLanguages={[language]}>
           <ChooseJapanese />
           {content ?? <BotDrawer key={id} scope={connection} bot={{ id, name: id, duties: null, allowAutonomousTaskCreation: true }}
-            saveAvatar={async () => {}} reload={() => {}} />}
+            save={async () => {}} reload={() => {}} />}
         </DisplayLanguageProvider>
       </QueryClientProvider>,
     ));

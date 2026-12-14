@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import type { AgentBot } from "../lib/agentDaemon.ts";
-import { setTasksOpen, useAppUi } from "../lib/appUiStore.ts";
+import { setBotDrawerTab, useAppUi } from "../lib/appUiStore.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
@@ -15,11 +15,11 @@ export function ConversationTopChrome({ bot, avatarFrame, sidebarButton }: {
 }) {
   const { locale } = useDisplayLanguage();
   const { isMobile } = useSidebar();
-  const open = useAppUi(state => state.tasksOpen);
+  const open = useAppUi(state => state.botDrawerTab !== undefined);
   const trigger = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(open);
   useLayoutEffect(() => {
-    if (wasOpen.current && !open) trigger.current?.focus();
+    if (wasOpen.current && !open && document.activeElement === document.body) trigger.current?.focus();
     wasOpen.current = open;
   }, [open]);
 
@@ -30,7 +30,7 @@ export function ConversationTopChrome({ bot, avatarFrame, sidebarButton }: {
       <h1 title={bot.name} aria-label={bot.name} className="absolute top-3 right-3 z-10 flex max-w-[min(20rem,calc(100%-5rem))]">
         <Button ref={trigger} variant="ghost" aria-label={translate(locale, "botScreen.drawer")} aria-expanded={false}
           className="h-auto max-w-full gap-2 rounded-full border-sidebar-border bg-background/85 py-1 pr-4 pl-1 shadow-sm backdrop-blur [&_svg]:pointer-events-auto"
-          onClick={() => setTasksOpen(true)}>
+          onClick={() => setBotDrawerTab("overview")}>
           <BotAvatar key={bot.id} botId={bot.id} avatar={bot.avatar} size={32} frame={avatarFrame} interactive />
           <span className="truncate font-semibold">{bot.name}</span>
         </Button>
