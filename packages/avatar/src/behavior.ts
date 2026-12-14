@@ -42,10 +42,14 @@ function blink(ms: number, seed: number) {
 }
 
 function glance(ms: number, seed: number) {
-  const slot = seed + Math.floor(ms / 960) * 2;
-  const from = noise(slot - 2), to = noise(slot);
+  const index = Math.floor(ms / 960);
+  const slot = seed + index * 2;
+  // Alternate sides so consecutive random holds still read as a scan.
+  const direction = (seed + index) % 2 ? 1 : -1;
+  const from = -direction * (0.55 + noise(slot - 2) * 0.45);
+  const to = direction * (0.55 + noise(slot) * 0.45);
   const shift = smooth((ms % 960 - noise(slot + 1) * 550) / 210);
-  return 2 * (from + (to - from) * shift) - 1;
+  return from + (to - from) * shift;
 }
 
 export function createBehavior(seed: string, { tempo, amplitude }: Personality) {
@@ -55,7 +59,7 @@ export function createBehavior(seed: string, { tempo, amplitude }: Personality) 
   return (p: Pose, at: number, options?: AvatarBehavior) => {
     const ms = at * tempo + offset;
     if (options?.blink !== false && p.blink) p.eyes *= 1 - 0.93 * p.blink * blink(ms, hash);
-    if (options?.gaze !== false && p.scan) p.gazeX += amplitude * p.scan * glance(ms, hash ^ 0x9e3779b9);
+    if (options?.gaze !== false && p.scan) p.gazeX += Math.min(1, amplitude) * p.scan * glance(ms, hash ^ 0x9e3779b9);
     if (options?.breathing !== false && p.breath) {
       const breath = ms * 0.0023 + 0.42 * Math.sin(ms * 0.00083);
       p.lift += amplitude * p.breath * Math.sin(breath);
