@@ -128,10 +128,13 @@ export function BotDrawer({ scope, bot, save, reload }: {
           </span>
         </Button>
         {!renameDraft ? <h1 className="max-w-full" title={bot.name}>
-          <Button variant="ghost" className="h-9 max-w-full cursor-text" disabled={busy || !!avatar}
+          <Button variant="ghost" className="relative h-9 max-w-full cursor-text px-8" disabled={busy || !!avatar}
             title={translate(locale, "conversation.nav.renameBot")} onDoubleClick={rename}
             onClick={event => { if (event.detail === 0) rename(); }}>
             <span className="truncate text-lg font-semibold">{bot.name}</span>
+            <span aria-hidden="true" className="absolute right-2.5 text-muted-foreground opacity-0 transition-opacity group-hover/button:opacity-100 group-focus-visible/button:opacity-100">
+              <PencilIcon />
+            </span>
           </Button>
         </h1> : <Field className="items-center *:w-auto" data-invalid={nameProblem.control["aria-invalid"]}>
           <Input id="drawer-bot-name" aria-label={translate(locale, "conversation.nav.botName")} autoFocus required
