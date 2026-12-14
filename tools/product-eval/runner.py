@@ -80,7 +80,7 @@ def executor(packet):
     return module
 
 
-def summarize(manifest, trials, assessments):
+def summarize(manifest, trials, assessments, *, partial_events=()):
     summary = reconcile(manifest, trials, assessments)
     planned = {row["trial_id"]: row for row in manifest["planned"]}
     mismatches = [row["trial_id"] for row in trials
@@ -93,8 +93,10 @@ def summarize(manifest, trials, assessments):
         import timing
         excluded = set(summary["duplicates"] + summary["wrong_run"] + mismatches)
         matched = [t for t in trials if t["trial_id"] in planned and t["trial_id"] not in excluded]
+        runs = manifest.get("scheduled_runs")
+        partial = [timing.measure(partial_events, scheduled_runs=runs)] if partial_events else []
         summary["timing"] = timing.summarize(matched, assessments, planned=len(planned),
-                                             scheduled_runs=manifest.get("scheduled_runs"))
+                                             scheduled_runs=runs, partial=partial)
     return {"version": 1, "case_id": manifest["pins"]["id"], "revision": manifest["pins"]["revision"],
             **summary, "unmeasured": manifest["unmeasured"],
             "statuses": [trial["status"] for trial in trials],
@@ -196,11 +198,11 @@ def replay(out):
     if packet.pins != pins or any(row["case_id"] != pins["id"] for row in manifest["planned"]):
         raise ValueError("case pins do not match the planned case")
     module = executor(packet)
-    summary = summarize(manifest, trials, saved)
+    summary = summarize(manifest, trials, saved, partial_events=events if not trials else ())
     if "timing" in summary:
         import timing
-        if any(t.get("timing") != timing.measure(events, scheduled_runs=manifest.get("scheduled_runs")) for t in trials):
-            raise ValueError("timing does not match the saved observations")
+        for trial in trials:
+            timing.verify(trial, events, manifest)
     if [e["seq"] for e in events] != list(range(1, len(events) + 1)):
         raise ValueError("invalid observation sequence")
     scores = [adjudicate(packet, trial, module.checks(packet, trial, events)) for trial in trials]
@@ -217,7 +219,11 @@ def report(out):
 
 def original_assessment(out):
     """Validate a saved trial before independent rescoring or human review."""
-    summary, original, manifest, trials, saved, events = replay(out)
+    return require_original(replay(out))
+
+
+def require_original(replayed):
+    summary, original, manifest, trials, saved, events = replayed
     if (len(trials) != 1 or len(saved) != 1 or summary.get("assessment_mismatch") or summary.get("plan_mismatch")
             or any(summary[key] for key in ("missing", "unexpected", "duplicates", "wrong_run"))):
         raise ValueError("expected one intact original assessment")

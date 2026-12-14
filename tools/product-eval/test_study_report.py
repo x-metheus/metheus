@@ -77,6 +77,26 @@ class StudyReport(unittest.TestCase):
             self.assertIsNone(sample["assessment"])
             self.assertFalse(report["complete"])
 
+    def test_torn_report_keeps_only_the_contiguous_flushed_prefix(self):
+        manifest, _, _, _ = evidence.read_run(HERE / "fixtures/small-text/pass")
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            evidence.save(run / "manifest.json", manifest)
+            (run / "report.json").write_bytes(b'{"trials":[')
+            prefix = b'{"seq":1,"kind":"submit","offset_ns":10}\n'
+            for bad in (b'{}\n', b'{broken\n', b'{"seq":3,"kind":"submit"}\n',
+                        b'{"seq":2,"kind":"dispatch","offset_ns":9}\n'):
+                with self.subTest(bad=bad):
+                    (run / "events.jsonl").write_bytes(prefix + bad + b'{"seq":2,"kind":"outcome_verified"}\n')
+                    report = study_report.read(run)
+                    sample, = report["samples"].values()
+                    self.assertEqual(sample["events"], [json.loads(prefix)])
+                    self.assertIsNone(sample["trial"])
+                    self.assertIsNone(sample["assessment"])
+                    self.assertFalse(report["complete"])
+                    self.assertTrue(report["evidence_gaps"])
+                    self.assertEqual((run / "report.json").read_bytes(), b'{"trials":[')
+
     def test_missing_link_cannot_prove_success_and_saved_run_failure_survives(self):
         manifest, trials, scores = report_fixtures.population(gap=False)
         scores[0].update(checks=[{"rule": "reply", "events": [5], "passed": True}])
@@ -243,6 +263,10 @@ class StudyReport(unittest.TestCase):
         self.assertEqual(result["comparisons"][0]["matched"]["A"]["timing"]["metrics"]["completion"]["missing"], 10)
         with self.assertRaisesRegex(ValueError, "events"):
             study_report.build(manifest, trials, scores, events={"A-0-0": events[:-1]})
+        trials[0]["timing"]["elapsed_ns"]["completion"] = 1
+        scores[0].update(evidence_sha256=evidence.digest(trials[0]))
+        with self.assertRaisesRegex(ValueError, "timing"):
+            study_report.build(manifest, trials, scores, events={"A-0-0": events})
 
     def test_lost_receipt_keeps_quality_sibling_cache_coverage_and_known_spend(self):
         calls = usage_fixtures.report_b()

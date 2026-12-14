@@ -124,6 +124,79 @@ class Study(unittest.TestCase):
         self.assertEqual(summary["resources"]["requests"], 12)
 
     @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_damaged_snapshots_never_turn_recovery_into_success_or_block_replay(self):
+        original = self.run_study()
+        self.assertTrue(original["complete"])
+        for name in ("study.json", "summary.json"):
+            path = self.out / name
+            path.chmod(0o600)
+            path.write_bytes(b'{"version":')
+            recovered = study.recover(self.out)
+            self.assertFalse(recovered["complete"])
+            self.assertEqual(recovered["snapshot_gaps"], ["study.json"] if name == "study.json" else
+                             ["study.json", "summary.json"])
+            self.assertEqual(study.recover(self.out), recovered)
+            self.assertEqual(path.read_bytes(), b'{"version":')
+            report = study_report.read(self.out)
+            self.assertFalse(report["complete"])
+            self.assertIn(name, report["snapshot_gaps"])
+            self.assertEqual(report["full"]["A"]["passes"], 1)
+            self.assertEqual(report["study"]["total_nanos"], original["settled_nanos"])
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_bad_partial_receipt_stops_the_prefix_without_erasing_the_ledger_charge(self):
+        original = self.run_study()
+        key = original["rows"][0]["trial_id"]
+        bundle = self.out / key
+        events = evidence.read_run(bundle)[3]
+        attempt, = [e for e in events if e["kind"] == "attempt"]
+        attempt["receipt"]["bill"]["nanos"] += 1
+        stream = bundle / "events.jsonl"
+        stream.chmod(0o600)
+        stream.write_text("".join(json.dumps(e) + "\n" for e in events))
+        for path in (bundle / "report.json", self.out / "study.json", self.out / "summary.json"):
+            path.unlink()
+        recovered = study.recover(self.out)
+        self.assertEqual(recovered["missing_attempt_evidence"], original["received"])
+        report = study_report.read(self.out)
+        self.assertEqual(report["study"]["total_nanos"], original["settled_nanos"])
+        self.assertEqual(report["samples"][key]["events"], events[:attempt["seq"] - 1])
+        self.assertIsNone(report["samples"][key]["trial"])
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_torn_reports_keep_only_events_bound_to_the_frozen_row(self):
+        self.profile["repeats"] = 3
+        original = self.run_study()
+        self.assertTrue(original["complete"])
+        first, torn, damaged = [r["trial_id"] for r in original["rows"]]
+        events = evidence.read_run(self.out / torn)[3]
+        for key in (torn, damaged):
+            path = self.out / key / "report.json"
+            path.chmod(0o600)
+            path.write_bytes(b'{"trials":')
+        manifest = self.out / damaged / "manifest.json"
+        manifest.chmod(0o600)
+        for damage in (b'{', (self.out / first / "manifest.json").read_bytes()):
+            with self.subTest(damage=damage[:10]):
+                manifest.write_bytes(damage)
+                for name in ("study.json", "summary.json"):
+                    (self.out / name).unlink()
+                recovered = study.recover(self.out)
+                self.assertFalse(recovered["complete"])
+                self.assertEqual(recovered["settled_nanos"], original["settled_nanos"])
+                self.assertEqual([r["verdict"] for r in recovered["rows"]], ["pass", None, None])
+                self.assertEqual(recovered["missing_attempt_evidence"], original["received"][-1:])
+                report = study_report.read(self.out)
+                self.assertEqual(report["samples"][torn]["events"], events)
+                self.assertIsNone(report["samples"][damaged]["events"])
+                self.assertIsNone(report["samples"][torn]["trial"])
+                arm = report["full"]["A"]
+                self.assertEqual((arm["started"], arm["completed"], arm["decisive"]), (3, 1, 1))
+                self.assertEqual(arm["timing"]["observed"], 2)
+                self.assertEqual(arm["timing"]["censored"], 0)
+                self.assertEqual(manifest.read_bytes(), damage)
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
     def test_missing_usage_preserves_verdict_and_stops_remaining_dispatch(self):
         self.profile["controls"]["fault_script"] = "missing_usage"
         self.profile["repeats"] = 2

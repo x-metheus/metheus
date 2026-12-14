@@ -42,8 +42,16 @@ def claim(parent, trial_id):
 
 
 def inspect_home(parent, row, *, reclaim=False):
-    """Recheck identity and a nonblocking exclusive lease before removing any state."""
-    status, _ = _inspect_home(parent, row, reclaim=reclaim)
+    """Record only the confirmed Home effect. Keep uncertain resources actionable."""
+    status, reason = _inspect_home(parent, row, reclaim=reclaim)
+    if not reclaim:
+        return status
+    row.update(cleanup=status, effects="home_removed" if status == "reclaimed" else "unknown")
+    if reason:
+        row.update(reason=reason, next_action="Verify ownership, directory identity, contents and inactivity before removal.")
+    else:
+        row.pop("reason", None)
+        row.pop("next_action", None)
     return status
 
 
@@ -87,6 +95,17 @@ def child_command(command):
 
 
 @contextmanager
+def _cleanup():
+    # A failed stop stays unverified, but must never turn Ctrl-C into a retryable error.
+    interrupted = isinstance(sys.exc_info()[1], KeyboardInterrupt)
+    try:
+        yield
+    except Exception:
+        if not interrupted:
+            raise
+
+
+@contextmanager
 def offline_home():
     """The supervisor owns one Home across restarts. Its stdin is the runner's lease."""
     with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-u", __file__, "offline"], stdin=subprocess.PIPE,
@@ -99,17 +118,19 @@ def offline_home():
             try:
                 yield owner  # The fixture reads exactly one readiness line from stdout.
             finally:
-                print("stop", file=owner.stdin, flush=True)
-                if owner.stdout.readline() != "stopped\n":
-                    raise RuntimeError("offline Daemon cleanup failed")
-                observe("daemon_stopped", True)
+                with _cleanup():
+                    print("stop", file=owner.stdin, flush=True)
+                    if owner.stdout.readline() != "stopped\n":
+                        raise RuntimeError("offline Daemon cleanup failed")
+                    observe("daemon_stopped", True)
 
         try:
             yield home, start
         finally:
-            owner.stdin.close()
-            if owner.wait(timeout=10):
-                raise RuntimeError("offline Home cleanup failed")
+            with _cleanup():
+                owner.stdin.close()
+                if owner.wait(timeout=10):
+                    raise RuntimeError("offline Home cleanup failed")
 
 
 @contextmanager
@@ -120,12 +141,10 @@ def _owned_home():
         yield str(parent / row["home"])
     finally:
         lease.close()
-        status, reason = _inspect_home(parent, row, reclaim=True)
-        if status != "reclaimed":
+        if inspect_home(parent, row, reclaim=True) != "reclaimed":
             # The runner may already be dead. Write beside the Home without trusting its contents.
             record = parent / (row["home"] + ".recovery.json")
-            row.update(path=str(parent / row["home"]), cleanup=status, reason=reason,
-                       next_action="Verify ownership, directory identity, contents and inactivity before removal.")
+            row["path"] = str(parent / row["home"])
             with os.fdopen(os.open(record, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
                 json.dump(row, stream)
             raise RuntimeError(f"offline Home retained, see private recovery record {record.name}")

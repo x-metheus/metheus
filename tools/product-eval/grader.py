@@ -267,6 +267,5 @@ def report(out, manifest, state):
                    unmeasured=["native calibration", "live model behavior", "live prices"],
                    **{k: state[k] for k in
                       ("stop", "settled_nanos", "reserved_nanos", "unresolved_nanos", "resources")})
-    if not (out / "summary.json").exists():
-        evidence.save(out / "summary.json", summary)
+    evidence.publish_summary(out, summary)
     return summary

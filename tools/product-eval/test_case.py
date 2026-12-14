@@ -70,6 +70,35 @@ class CaseCLI(unittest.TestCase):
                 self.assertIs(offline["complete"], code == 1)
                 self.assertEqual((offline["checks"], offline["failed_checks"]), (4, 2))
 
+    def test_torn_trial_replays_same_clock_milestones_without_a_finished_trial(self):
+        import study_report
+
+        packet = catalog.load_case(CONVERSATION[1], 1)
+        plan = dict(trial_id="t", case_id=CONVERSATION[1], goal=packet.case["stop"], arm="offline", pair_key="one")
+        manifest = dict(version=1, run_id="controlled", planned=[plan], pins=packet.pins, inputs={}, timed=True,
+                        unmeasured=executor(packet).UNMEASURED)
+        self.out.mkdir()
+        save(self.out / "manifest.json", manifest)
+        (self.out / "report.json").write_bytes(b'{"version":')
+        events = [dict(seq=1, kind="submit", offset_ns=10_000_000),
+                  dict(seq=2, kind="dispatch", offset_ns=41_920_000),
+                  dict(seq=3, kind="provider_first_token", role="main", offset_ns=44_880_000),
+                  dict(seq=4, kind="outcome_verified", observer="client", offset_ns=90_000_000)]
+        (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        result = cli("report", "--run", self.out)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual((summary["observed"], summary["verdicts"]), (0, []))
+        arm = study_report.read(self.out)["full"]["offline"]
+        self.assertEqual((arm["started"], arm["completed"], arm["decisive"]), (1, 0, 0))
+        self.assertEqual(summary["timing"], arm["timing"])
+        self.assertEqual(arm["timing"]["observed"], 1)
+        self.assertEqual(arm["timing"]["censored"], 1)
+        metrics = arm["timing"]["metrics"]
+        self.assertEqual(metrics["dispatch"]["p50_ms"], 31.92)
+        self.assertEqual(metrics["provider_first_token"]["p95_ms"], 34.88)
+        self.assertEqual(metrics["completion"]["count"], 0)
+
     def test_missing_daemon_preserves_an_unavailable_row_and_replay_checks_actual_coverage(self):
         result = cli("run", "--case", CONVERSATION[1], "--daemon", self.out.parent / "absent", "--out", self.out)
         self.assertEqual(result.returncode, 2)

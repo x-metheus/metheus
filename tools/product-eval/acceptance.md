@@ -13,7 +13,7 @@ The shared fixture explicitly disables self-updates in each evaluation Home. Ord
 
 If the offline supervisor cannot verify ownership or remove a Home safely, it preserves the uncertain resource and writes a private `study-*.recovery.json` beside it in the system temporary directory. This record survives runner termination. Inspect its reason and compare the recorded path, device, inode and ownership marker with the directory. Confirm that the lease is free and every occupant belongs to this trial before removing anything. Keep the record and directory private if there is any doubt.
 
-Ctrl-C during a trial saves the canceled trial and stops further dispatch. `undispatched` lists each remaining selected case, historical contrast and Delegation control with its revision and reason. The interrupted suite exits 2. Earlier evidence and confirmed violations remain available for replay.
+Ctrl-C during a trial saves the canceled trial and stops further dispatch even if the Daemon stop or Home supervisor also fails. Cleanup remains unverified when the supervisor cannot confirm it. `undispatched` lists each remaining selected case, historical contrast and Delegation control with its revision and reason. The interrupted suite exits 2. Earlier evidence and confirmed violations remain available for replay.
 
 ## Read the report
 

@@ -178,6 +178,10 @@ class Ledger:
             if row["cleanup"] != "active" or recovery.inspect_home(self.directory, row) != "busy":
                 raise Refused("interrupted session needs recovery")
 
+    def _reclaim(self, db, row):
+        recovery.inspect_home(self.directory, row, reclaim=True)
+        db.execute("UPDATE sessions SET record = ? WHERE home = ?", (json.dumps(row), row["home"]))
+
     @contextmanager
     def session(self, trial_id):
         """Register the peer and its Home before starting any child or listener."""
@@ -190,10 +194,7 @@ class Ledger:
         finally:
             with self._transaction() as db:
                 lease.close()
-                row["cleanup"] = recovery.inspect_home(self.directory, row, reclaim=True)
-                if row["cleanup"] == "reclaimed":
-                    row["effects"] = "home_removed"
-                db.execute("UPDATE sessions SET record = ? WHERE home = ?", (json.dumps(row), row["home"]))
+                self._reclaim(db, row)
             if row["cleanup"] != "reclaimed":
                 self.cancel("cleanup")
 
@@ -203,8 +204,7 @@ class Ledger:
         with self._transaction() as db:
             for row in self._sessions(db):
                 if row["cleanup"] != "reclaimed":
-                    row["cleanup"] = recovery.inspect_home(self.directory, row, reclaim=True)
-                    db.execute("UPDATE sessions SET record = ? WHERE home = ?", (json.dumps(row), row["home"]))
+                    self._reclaim(db, row)
             for attempt in self._snapshot(db)["attempts"]:
                 if attempt["status"] == "reserved":
                     attempt["status"] = "unresolved"

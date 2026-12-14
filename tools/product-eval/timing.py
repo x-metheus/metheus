@@ -161,20 +161,27 @@ def measure(events, *, observer="collector", scheduled_runs=None):
     return sample
 
 
-def summarize(trials, assessments=(), *, planned=None, scheduled_runs=None):
+def verify(trial, events, manifest):
+    if trial.get("timing") != measure(events, scheduled_runs=manifest.get("scheduled_runs")):
+        raise ValueError("timing does not match the saved observations")
+
+
+def summarize(trials, assessments=(), *, planned=None, scheduled_runs=None, partial=()):
     """Aggregate one arm or slice. Missing rows stay in the denominator."""
     if planned is None:
-        planned = len(trials)
-    if planned < len(trials):
+        planned = len(trials) + len(partial)
+    if planned < len(trials) + len(partial):
         raise ValueError("more trials than planned")
     if scheduled_runs:
         rows = [dict(t, timing=sample) for t in trials for sample in t["timing"]["runs"]]
-        summary = summarize(rows, planned=planned * scheduled_runs)
+        runs = [sample for task in partial for sample in task["runs"]]
+        summary = summarize(rows, planned=planned * scheduled_runs, partial=runs)
         # Verdicts apply to the entire trial, not to each scheduled Run.
         del summary["failures"]
         return summary
     measured = [t for t in trials if t.get("timing", {}).get("origin")]
-    samples = [t["timing"] for t in measured]
+    unfinished = [sample for sample in partial if sample.get("origin")]
+    samples = [t["timing"] for t in measured] + unfinished
     metrics = {}
     for metric in METRICS:
         values = sorted(s["elapsed_ns"][metric] for s in samples if metric in s["elapsed_ns"])
@@ -184,7 +191,9 @@ def summarize(trials, assessments=(), *, planned=None, scheduled_runs=None):
                            "p50_ms": values[(50 * count - 1) // 100] / 1e6 if count else None,
                            "p95_ms": values[(95 * count - 1) // 100] / 1e6 if count else None}
     failed = {a["trial_id"] for a in assessments if a["verdict"] in ("fail", "violation")}
-    timeouts = interrupted = 0
+    timeouts = sum(bool(s.get("timeout")) for s in unfinished)
+    interrupted = sum(1 for s in unfinished if not s.get("timeout")
+                      and (s["censored"] or "completion" not in s["elapsed_ns"]))
     for trial in measured:
         sample = trial["timing"]
         if sample.get("timeout") or trial.get("error") == "TimeoutError":

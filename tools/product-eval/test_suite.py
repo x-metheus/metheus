@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import catalog
+import recovery
 import suite
 
 HERE = Path(__file__).resolve().parent
@@ -40,10 +41,20 @@ class OfflineSuite(unittest.TestCase):
         def interrupt(packet, daemon, record, trial):
             # Never start a real process if dispatch incorrectly continues.
             args.daemon = self.out / "absent"
-            raise KeyboardInterrupt
+            def observe(*args):
+                raise OSError("stop observation failed")
 
-        with patch.object(module, "execute", interrupt):
+            with recovery.offline_home() as (home, start):
+                (home / "unexpected").touch()  # Also force a nonzero supervisor exit.
+                with start([sys.executable, "-c", "print('ready')"], {}, observe) as child:
+                    child.stdout.readline()
+                    raise KeyboardInterrupt
+
+        with patch.object(module, "execute", interrupt), patch.dict(os.environ, TMPDIR=str(self.out.parent),
+                                                                   TEMP=str(self.out.parent), TMP=str(self.out.parent)):
             report = suite.run(args)
+        recovery_record, = self.out.parent.glob("*.recovery.json")
+        self.assertIn("unexpected", json.loads(recovery_record.read_bytes())["reason"])
         self.assertEqual({p.name for p in self.out.iterdir()}, {first, "summary.json"})
         self.assertEqual(report["cases"][first], suite.case_result(self.out / first))
         self.assertEqual(report["cases"][first]["statuses"], ["canceled"])
