@@ -72,6 +72,8 @@ mise run eval-offline -- --group conversation
 mise run eval-offline
 ```
 
+The full suite includes [confined tool cases](tools/product-eval/cases.md) that require Linux, `/usr/bin/bwrap` with working private namespaces, system Python 3.11+ and a CA bundle. If isolation is unavailable, those trials report `unavailable` and the full run is incomplete. You can still run individual groups such as `conversation`.
+
 Choose [cases by impact](docs/specs/product-behavior-evaluations.md#select-checks-by-impact). Explicit selections require every requested case. The default runs every supported current Core revision and lists exclusions. Set `METHEUS_EVAL_DAEMON` to select another local build of the same sources. Pass `--issue` and `--base` or set `METHEUS_EVAL_ISSUE` and `METHEUS_EVAL_BASE` for verification. Defaults are the evaluation spec #491 and the first parent of HEAD. CI uses the PR base for merge commits. When that baseline includes a public catalog, the runner rejects edits to prior pins and history before launching the Daemon.
 
 Each run prints the path to a fresh private `summary.json` outside the checkout. Use `--out` for a new directory you control. Each case subdirectory holds the pinned manifest, events and judgments. Exit 1 indicates a decisive failure and 2 indicates invalid inputs or incomplete evidence. Inspect both `failed` and `complete` because a partial run can reveal a violation. Scripted replay leaves live qualities unmeasured.
