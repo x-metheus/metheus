@@ -19,6 +19,8 @@ See [Prepared Observation activation](activation.md) for the seven scripted poli
 
 See [Clarification and Progress](multi_turn.md) for the six multi-turn contrasts, conditional user answers, reconnect behavior and shared collector.
 
+See [Research](research.md) for the fixed-page comparison, unavailable and conflicting quotes, conditional budget correction and independent trial account checks.
+
 ## Confined Tools cases
 
 `tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.
