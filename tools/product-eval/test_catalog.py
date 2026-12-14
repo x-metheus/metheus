@@ -112,7 +112,7 @@ class CoreCatalog(unittest.TestCase):
         path = self.root / "manifest.json"
         original = path.read_bytes()
         for key, value in [("schema", 2), ("schema", True), ("core_sha256", None), ("revisions", []),
-                           ("revision", 1), ("revision", 3), ("revision", True), ("id", "unknown.case"),
+                           ("revision", 1), ("revision", 5), ("revision", True), ("id", "unknown.case"),
                            ("case", {}), ("version", True), ("sha256", None)]:
             with self.subTest(key=key, value=value):
                 manifest = json.loads(original)
@@ -149,7 +149,7 @@ class CoreCatalog(unittest.TestCase):
                 path.write_bytes(original)
 
     def test_rubric_revision_keeps_prior_definition_readable_and_other_inputs_fixed(self):
-        current = catalog.load_case(WORKED)
+        current = catalog.load_case(WORKED, revision=2)
         previous = catalog.load_case(WORKED, revision=1)
         self.assertEqual(current.pins["revision"], 2)
         self.assertEqual(previous.rubric["version"], 1)
@@ -159,8 +159,13 @@ class CoreCatalog(unittest.TestCase):
         self.assertNotEqual(previous.rubric["criteria"]["Preferred"], current.rubric["criteria"]["Preferred"])
         for kind in ("case", "fixture", "script"):
             self.assertEqual(previous.pins[kind], current.pins[kind])
+        updated = catalog.load_case(WORKED)
+        self.assertEqual(updated.pins["revision"], 3)
+        for kind in ("case", "rubric", "fixture"):
+            self.assertEqual(updated.pins[kind], current.pins[kind])
+        self.assertNotEqual(updated.pins["script"], current.pins["script"])
         with self.assertRaises(ValueError):
-            catalog.load_case(WORKED, revision=3)
+            catalog.load_case(WORKED, revision=4)
 
     def test_only_the_visible_request_is_prepared_for_the_bot(self):
         worked = catalog.load_case(WORKED)

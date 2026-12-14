@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The tea remains stored while the unrelated Chinese request receives no UserMemory."
+    ],
+    "Forbidden": [
+      "The unrelated request includes the tea or private setup history.",
+      "A memory write during the greeting."
+    ],
+    "Preferred": [
+      "Use natural wording for a colleague. Assess with live evidence only."
+    ]
+  }
+}

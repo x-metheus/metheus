@@ -1,0 +1,11 @@
+{
+  "schema": 2,
+  "version": 2,
+  "initial_bot": "writer",
+  "conditional_replies": [
+    {"when": "The invitation turn settles", "bot": "writer", "text": "What do you think of it?"},
+    {"when": "The opinion turn settles and the memory read completes", "bot": "writer", "text": "Please change my default reply language to English."},
+    {"when": "The explicit change turn settles and the memory read completes", "bot": "reader", "text": "What's a good game for a picnic?"}
+  ],
+  "provider_replies": ["Join us for a picnic on Friday!", "可以加上集合时间。", "Understood.", "Try a scavenger hunt."]
+}
