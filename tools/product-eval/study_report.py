@@ -1,0 +1,190 @@
+"""Read saved Metheus evidence and render a private, descriptive study report offline."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import accounting
+import evidence
+import report_html
+import timing
+
+
+def _interpret(report):
+    """Describe contrasts only. No synthetic measurement can authorize a replacement."""
+    reasons = ["Exploratory evidence only. No independent confirmation of superiority."]
+    if not report["complete"]:
+        reasons.append("Incomplete evidence or execution.")
+    if report["study"]["total_nanos"] is None:
+        reasons.append("Study cost unknown.")
+    if not report["comparisons"]:
+        reasons.append("Standalone observations only.")
+    for arm, roles in report["current"].items():
+        for role, current in roles.items():
+            measured = report["observations"].get(arm, {}).get(role, {}).get("snapshot")
+            if not current or not measured or measured != current:
+                reasons.append(f"{arm} {role} — Historical snapshot {measured or 'unknown'}. "
+                               f"Current snapshot {current or 'unknown'} unmeasured.")
+    losses = []
+    for link in report["comparisons"]:
+        note = f"{link['candidate']} vs {link['control']}"
+        if not link["paired"]:
+            reasons.append(f"{note} — No decisive pairs.")
+        elif not link["interval_95"] or link["interval_95"]["low_pp"] <= 0:
+            reasons.append(f"{note} — Insufficient precision to establish improvement.")
+        if link["partial"]:
+            reasons.append(f"{note} — Missing pairs reduce the scope.")
+        if link["losses"]:
+            reasons.append(f"{note} — Observed regressions require review.")
+            for pair in link["pairs"]:
+                if pair["difference"] < 0:
+                    losses.append(pair["trial_ids"][link["candidate"]])
+    verdicts = {key: verdict for arm in report["full"].values() for key, verdict in arm["verdicts"].items()}
+    violations = {key for key, verdict in verdicts.items() if verdict == "violation"}
+    if violations:
+        reasons.append("Known violations require review.")
+    # A control failure can be evidence of a gain, never a counterexample to that gain.
+    candidates = {link["candidate"] for link in report["comparisons"]} or set(report["full"])
+    eligible = [key for key in verdicts if report["samples"][key]["planned"]["arm"] in candidates]
+    examples = ([key for key in losses if key in violations]
+                or [key for key in eligible if key in violations] or losses
+                or [key for key in eligible if verdicts[key] == "fail"])
+    report.update(decision="abstain", limitations=reasons, counterexample=examples[0] if examples else None)
+
+
+def _event_gaps(manifest, observed, judged, events):
+    gaps = {}
+    if events.keys() - {row["trial_id"] for row in manifest["planned"]}:
+        raise ValueError("unexpected trial events")
+    for key, records in events.items():
+        if key not in observed:
+            gaps[key] = {"unfinalized": True}
+        elif observed[key].get("events_sha256") != evidence.digest(records):
+            raise ValueError("events differ from saved trial")
+    for key, trial in observed.items():
+        sequences = {row["seq"] for row in events.get(key, [])}
+        checks = judged.get(key, {}).get("checks", [])
+        missing = {seq for check in checks for seq in check.get("events", []) if seq not in sequences}
+        if missing or ("events_sha256" in trial and key not in events):
+            gaps[key] = {"missing_stream": key not in events, "missing_sequences": sorted(missing)}
+    return gaps
+
+
+def _summary_flags(manifest, summary):
+    if summary is None:
+        return True, False
+    if (summary.get("run_id", manifest["run_id"]) != manifest["run_id"]
+            or type(summary["complete"]) is not bool or type(summary["failed"]) is not bool):
+        raise ValueError("invalid run summary")
+    return summary["complete"], summary["failed"]
+
+
+def build(manifest, trials, assessments, receipts=(), *, events=None, observations=None,
+          current=None, summary=None, interrupted=False, synthetic=False, trial_manifests=None, **options):
+    """Extend accounting.summarize without changing its full and matched populations."""
+    observed = {t["trial_id"]: t for t in trials}
+    judged = {a["trial_id"]: a for a in assessments}
+    events = events or {}
+    gaps = _event_gaps(manifest, observed, judged, events)
+    # Apply reconciliation gaps to the comparison only. Preserve every original judgment below.
+    checked = [dict(score, gaps=["missing event evidence"]) if score["trial_id"] in gaps else score
+               for score in assessments]
+    report = accounting.summarize(manifest, trials, checked, receipts, trial_manifests=trial_manifests, **options)
+    report["evidence_gaps"] = gaps
+    samples = {}
+    for row in manifest["planned"]:
+        key = row["trial_id"]
+        samples[key] = {"planned": row, "trial": observed.get(key), "assessment": judged.get(key),
+                        "manifest": (trial_manifests or {}).get(key), "events": events.get(key)}
+    report["samples"] = samples
+    for population in [report["full"], *(link["matched"] for link in report["comparisons"])]:
+        for arm in population.values():
+            for group in [arm, *arm["by_language"].values()]:
+                ids = group["trial_ids"]
+                group["timing"] = timing.summarize([observed[k] for k in ids if k in observed],
+                                                   [judged[k] for k in ids if k in judged], planned=len(ids))
+    status = report["reconciliation"]
+    complete, failed = _summary_flags(manifest, summary)
+    profile = manifest.get("profile", manifest)
+    if (synthetic or manifest.get("settings", {}).get("model") == "scripted-model"
+            or ("pins" in manifest and "offline" in report["full"])):
+        report["synthetic"] = True
+    report.update(question=profile.get("question", manifest["planned"][0]["goal"]),
+                  scope=profile.get("scope", manifest["planned"][0]["case_id"]),
+                  treatment=profile.get("differences", []),
+                  manifest=manifest, observations=observations or {}, current=current or {},
+                  source_summary=summary, interrupted=interrupted,
+                  complete=status["complete"] and not interrupted and complete,
+                  failed=status["failed"] or failed)
+    _interpret(report)
+    return report
+
+
+def save_inputs(run, manifest, trials, assessments, receipts=(), **options):
+    """Save one final, private snapshot in an existing study directory for offline review."""
+    evidence.check_output(run)
+    inputs = dict(manifest=manifest, trials=trials, assessments=assessments, receipts=list(receipts), **options)
+    evidence.save(run / "study.json", {"version": 1, "inputs": inputs, "inputs_sha256": evidence.digest(inputs)})
+
+
+def read(run):
+    """Read saved evidence. Inspect also replays its mechanical integrity checks offline."""
+    if (run / "study.json").exists():
+        saved = json.loads((run / "study.json").read_bytes())
+        inputs = saved["inputs"]
+        if (type(saved["version"]) is not int or saved["version"] != 1
+                or saved["inputs_sha256"] != evidence.digest(inputs)):
+            raise ValueError("invalid study version or input digest")
+    elif (run / "plan.json").exists():
+        import inspect_adapter
+        inputs = inspect_adapter.read_inputs(run)
+    else:
+        manifest, trials, assessments, events = evidence.read_run(run)
+        row, = manifest["planned"]
+        source = run / "report.json"
+        inputs = {"manifest": manifest, "trials": trials, "assessments": assessments,
+                  "events": {row["trial_id"]: events} if trials or events else {},
+                  "summary": json.loads(source.read_bytes()).get("summary") if source.exists() else None}
+    if (run / "interrupted.json").exists():
+        inputs["interrupted"] = True
+    source = run / "summary.json"
+    if source.exists():
+        saved = json.loads(source.read_bytes())
+        complete, failed = _summary_flags(inputs["manifest"], saved)
+        if inputs.get("summary") is None:
+            inputs["summary"] = saved
+        elif inputs["summary"] != saved:
+            prior = inputs["summary"]
+            inputs["summary"] = dict(prior, saved_summary=saved, complete=complete and prior["complete"],
+                                     failed=failed or prior["failed"])
+    return build(**inputs)
+
+
+def write(report, out):
+    """Create an immutable local review in a new private directory."""
+    evidence.check_output(out)
+    page = report_html.render(report)
+    out.mkdir(mode=0o700)
+    evidence.save(out / "report.json", report)
+    with evidence.private_output(out / "index.html") as stream:
+        stream.write(page)
+    return out / "report.json"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--out", type=Path, help="new private directory (defaults to RUN/review)")
+    args = parser.parse_args()
+    report = read(args.run)
+    print(write(report, args.out or args.run / "review"))
+    return 2 if not report["complete"] else int(report["failed"])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
+        print(f"Invalid private study input or output ({type(error).__name__})", file=sys.stderr)
+        sys.exit(2)

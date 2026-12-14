@@ -83,7 +83,8 @@ def _by_role(rows, currency):
     groups = defaultdict(list)
     for row in rows:
         groups[row.get("role", "main")].append(row)
-    return {role: _cost(group, currency) for role, group in groups.items()}
+    return {role: {**_cost(group, currency), "cache": usage.cache_summary(group)}
+            for role, group in groups.items()}
 
 
 def _product(tasks, ids, verdicts, currency, missing):
@@ -104,7 +105,10 @@ def _populate(report, currency):
             goals = defaultdict(list)
             for key in arm["trial_ids"]:
                 goals[report["goals"][key]].append(key)
-            arm["cost"] = _product(tasks, arm["trial_ids"], arm["verdicts"], currency, missing)
+            for group in [arm, *arm["by_language"].values()]:
+                cost = _product(tasks, group["trial_ids"], arm["verdicts"], currency, missing)
+                group["cost"] = cost
+                group["cache"] = usage.cache_summary([report["requests"][key] for key in cost["request_ids"]])
             arm["cost"]["by_goal"] = {goal: _product(tasks, ids, arm["verdicts"], currency, missing)
                                      for goal, ids in goals.items()}
     report.update(tasks={key: _cost(list(_selected(tasks, [key])), currency, missing & {key}) for key in tasks},
@@ -186,7 +190,7 @@ def _checked(receipts, run, currency):
 
 
 def summarize(manifest, trials, assessments, receipts=(), *, ledger=None, currency=None,
-              links=None, seed=0, k=2, allocations=None):
+              links=None, seed=0, k=2, allocations=None, trial_manifests=None):
     """Add task, full and matched arm costs to comparison.compare, retaining its quality results.
 
     Supply one usage.py receipt per attempt, keeping an empty usage/bill row for
@@ -196,7 +200,8 @@ def summarize(manifest, trials, assessments, receipts=(), *, ledger=None, curren
     list. For a shared request, allocations[request_id] maps every parent trial
     to its predeclared positive integer weight. Omit unresolved weights entirely.
     """
-    report = comparison.compare(manifest, trials, assessments, links=links, seed=seed, k=k)
+    report = comparison.compare(manifest, trials, assessments, links=links, seed=seed, k=k,
+                                trial_manifests=trial_manifests)
     planned = manifest.get("profile", {}).get("limits", {}).get("currency")
     currency = currency or planned or "USD"
     if planned and currency != planned:

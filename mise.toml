@@ -83,6 +83,11 @@ description = "Reassess a saved offline case with a compatible rubric"
 run = "python3 -B tools/product-eval/case.py rescore"
 run_windows = "python -B tools/product-eval/case.py rescore"
 
+[tasks.eval-report]
+description = "Build a private study report from saved evidence offline"
+run = "python3 -B tools/product-eval/study_report.py"
+run_windows = "python -B tools/product-eval/study_report.py"
+
 [tasks.eval-plan]
 description = "Preview a study plan without dispatch"
 run = "python3 -B tools/product-eval/plan.py"
