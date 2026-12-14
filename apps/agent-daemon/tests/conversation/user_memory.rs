@@ -383,6 +383,14 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ("My preferred language is Biao Mon.", "Biao Mon"),
         ("Always reply in Old Mon.", "Old Mon"),
         (
+            "My preferred language is Serbian in Latin script.",
+            "Serbian in Latin script",
+        ),
+        (
+            "My preferred language is Chinese in traditional characters.",
+            "Chinese in traditional characters",
+        ),
+        (
             "My preferred language is Land Dayak languages (day).",
             "Land Dayak languages (day)",
         ),
@@ -486,6 +494,19 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
         ("Always reply in English (Mon-Fri).", "English (Mon-Fri)"),
         ("Always reply in English (Mar–Jun).", "English (Mar–Jun)"),
         ("Always reply in French on Sat.", "French on Sat"),
+        ("Always reply in English (May 1–3).", "English (May 1–3)"),
+        (
+            "Always reply in English (Mon, Wed, Fri).",
+            "English (Mon, Wed, Fri)",
+        ),
+        (
+            "My preferred language is Serbian in meetings.",
+            "Serbian in meetings",
+        ),
+        (
+            "My preferred language is Serbian in Latin script for meetings.",
+            "Serbian in Latin script for meetings",
+        ),
         ("Always reply in French (one day).", "French (one day)"),
         (
             "Always reply in French (for meetings).",

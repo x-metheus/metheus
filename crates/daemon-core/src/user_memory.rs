@@ -264,16 +264,20 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
     clear.then_some((start, start + proposal.evidence.len()))
 }
 
-// Preserve free-form names in existing declarations. An isolated region code
-// or subtag (English (IN), en-IN-u-nu-latn) is not a preposition in a clause.
+// Existing declarations allow free-form names. Look for evidence of scope
+// throughout the label, since a tool may include a condition in its value.
+// Prepositions alone are ambiguous (e.g. “Serbian in Latin script”).
 fn scoped_language(lower: &str) -> bool {
     static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
         // Short dates overlap ISO language codes and names such as Biao Mon.
-        // A range supplies independent schedule evidence even without “on”.
+        // Require a date, list, range or temporal modifier around them.
         let short_date = "mon|tues?|wed|thu|thurs?|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec";
         Regex::new(&format!(r"(?x)\b(?:
-            (?:{short_date})\.?\s*(?:[-–—]|\bto\b)\s*(?:{short_date})|
-            (?:across|after|at|before|by|during|except|for|from|if|in|on|through|unless|until|when|whenever|while)\s+|
+            (?:{short_date})\.?\s*(?:[-–—,/&]|\b(?:to|and|through)\b)\s*(?:{short_date})|
+            (?:{short_date})\.?\s+[0-9]+|[0-9]+\s+(?:{short_date})|
+            (?:on|in|from|by|through)\s+(?:{short_date})|
+            (?:after|before|during|except|if|unless|until|when|whenever|while)\s+|
+            (?:at|in|on|for)\s+(?:(?:my|the|a)\s+)?(?:work|school|meetings?|chats?|bots?|calls?|sessions?)|
             here|just|only|this|each|every|next|once|occasionally|sometimes|temporar(?:y|ily)|
             today|tonight|tomorrow|daily|nightly|weekly|monthly|yearly|spring|summer|autumn|fall|winter|
             january|february|march|april|june|july|august|september|october|november|december|
@@ -282,17 +286,9 @@ fn scoped_language(lower: &str) -> bool {
             (?:a|one)\s+day|days|(?:morning|afternoon|evening|night|minute|hour|weekday|weekend|week|month|year)s?
         )\b")).expect("valid preference scope pattern")
     });
-    // Script descriptions can introduce a name with “alias for” or “code
-    // for”. Still check any later scope, including after the closing bracket.
-    let Some((_, tail)) = lower.split_once([' ', '(', '[']) else {
-        return false;
-    };
-    SCOPE.find_iter(tail).any(|m| {
-        !m.as_str().starts_with("for ")
-            || !["alias ", "code "]
-                .iter()
-                .any(|noun| tail[..m.start()].ends_with(noun))
-    })
+    lower
+        .split_once([' ', '(', '['])
+        .is_some_and(|(_, tail)| SCOPE.is_match(tail))
 }
 
 // A tool can absorb a whole clause into its proposal. In a directive accept
