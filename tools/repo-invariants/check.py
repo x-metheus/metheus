@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify mechanical repository invariants replaced from agent-facing prose."""
 
+import argparse
 from collections import deque
 from functools import lru_cache
 import hashlib
@@ -8,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unittest
 
 
@@ -115,7 +117,7 @@ def strip_cfg_test_blocks(source):
     return "".join(out)
 
 
-class RepoInvariants(unittest.TestCase):
+class StaticRepoInvariants(unittest.TestCase):
     def test_downloaded_skills_match_lockfile(self):
         lock = json.loads((ROOT / "skills-lock.json").read_text(encoding="utf-8"))
         self.assertEqual(lock["version"], 2, "Review the skills CLI hash format before upgrading")
@@ -139,112 +141,6 @@ class RepoInvariants(unittest.TestCase):
                     f"{name} differs from skills-lock.json. Put local rules in docs/agents/workflow.md "
                     "or update via the skills CLI.",
                 )
-
-    def test_workspace_members_inherit_workspace_lints(self):
-        missing = []
-        for manifest in workspace_manifests():
-            text = manifest.read_text(encoding="utf-8")
-            if not re.search(r"(?m)^\[lints\]\s*\n\s*workspace\s*=\s*true\b", text):
-                missing.append(str(manifest.relative_to(ROOT)))
-        self.assertEqual(missing, [], f"Workspace members missing [lints] workspace = true: {missing}")
-
-    def test_specta_crates_exact_pinned_and_no_collect_feature(self):
-        violations = []
-        manifests = [ROOT / "Cargo.toml", *workspace_manifests()]
-        dep_section_re = re.compile(
-            r"^\[(?:workspace\.|(?:target\.[^]]+\.))?(?:dev-|build-)?dependencies\]$"
-        )
-        for manifest in manifests:
-            rel = manifest.relative_to(ROOT)
-            in_deps = False
-            for lineno, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
-                stripped = line.split("#", 1)[0].strip()
-                if stripped.startswith("[") and stripped.endswith("]"):
-                    in_deps = bool(dep_section_re.match(stripped))
-                    continue
-                if not in_deps:
-                    continue
-                match = re.match(r"^([a-z0-9_-]+)\s*(?:\.workspace\s*=\s*true|=\s*(.+))$", stripped)
-                if not match:
-                    continue
-                crate = match.group(1)
-                if crate not in SPECTA_CRATES:
-                    continue
-                rhs = match.group(2) or ""
-                if rhs and "workspace = true" not in rhs:
-                    ver_match = re.search(r'version\s*=\s*"([^"]+)"|^"([^"]+)"$', rhs)
-                    if not ver_match:
-                        violations.append(f"{rel}:{lineno} {crate} has unrecognized version spec")
-                    else:
-                        version = ver_match.group(1) or ver_match.group(2)
-                        if not version.startswith("="):
-                            violations.append(f"{rel}:{lineno} {crate} must use exact '=' pin, got {version!r}")
-                if re.search(r'"collect"', rhs):
-                    violations.append(f"{rel}:{lineno} {crate} must not enable the 'collect' feature")
-        self.assertEqual(violations, [], "\n".join(violations))
-
-    def test_daemon_builds_are_headless(self):
-        # Resolve each build independently. Workspace metadata also unifies features
-        # enabled by the desktop and includes dependencies of test targets.
-        graphical = re.compile(
-            r"(?:x11.*|xlib|xcb|xkbcommon.*|xkeysym|xtest|wayland.*|smithay.*|"
-            r"gtk\d*|gdk\d*|winit|tao|tauri|wry|webkit.*|chromiumoxide.*|"
-            r"metheus-(?:bot-screen|graphical-executor|bot-screen-executor))(?:-sys)?$"
-        )
-        for package in ("metheus-agent-daemon", "metheus-daemon-core"):
-            with self.subTest(package=package):
-                tree = subprocess.check_output(
-                    ["cargo", "tree", "--locked", "-p", package, "--target", "all",
-                     "--edges", "normal,build", "--prefix", "none", "--format", "{p}"],
-                    cwd=ROOT, text=True,
-                )
-                crates = {line.split()[0] for line in tree.splitlines() if line.strip()}
-                self.assertEqual(sorted(filter(graphical.fullmatch, crates)), [])
-
-    def test_shared_crate_dependency_boundaries(self):
-        metadata = cargo_metadata()
-        members = set(metadata["workspace_members"])
-        packages = {pkg["name"]: pkg for pkg in metadata["packages"] if pkg["id"] in members}
-        workspace_names = set(packages)
-
-        for leaf in sorted(LEAF_CRATES):
-            with self.subTest(leaf=leaf):
-                normal_workspace_deps = sorted(
-                    dep["name"]
-                    for dep in packages[leaf]["dependencies"]
-                    if dep["kind"] is None and dep["name"] in workspace_names
-                )
-                self.assertEqual(normal_workspace_deps, [], f"{leaf} must stay a leaf workspace crate")
-
-        daemon_instance_direct = {
-            dep["name"]
-            for dep in packages["metheus-daemon-instance"]["dependencies"]
-            if dep["kind"] is None
-        }
-        self.assertEqual(
-            sorted(daemon_instance_direct & DAEMON_INSTANCE_FORBIDDEN),
-            [],
-            "metheus-daemon-instance must not directly depend on SQLite/OS-dirs/Windows-sys (ADR 0021)",
-        )
-        daemon_instance_transitive = transitive_dependencies(
-            metadata, packages["metheus-daemon-instance"]["id"]
-        )
-        self.assertNotIn(
-            "rusqlite",
-            daemon_instance_transitive,
-            "metheus-daemon-instance must stay decoupled from rusqlite (ADR 0021)",
-        )
-
-        core_normal_deps = {
-            dep["name"]
-            for dep in packages["metheus-daemon-core"]["dependencies"]
-            if dep["kind"] is None
-        }
-        self.assertEqual(
-            sorted(core_normal_deps & {"tauri", "metheus-agent"}),
-            [],
-            "metheus-daemon-core must not depend on tauri or metheus-agent",
-        )
 
     def test_store_connection_is_never_exposed_in_ipc_or_capabilities(self):
         tauri_conf = (ROOT / "apps/metheus/src-tauri/tauri.conf.json").read_text(encoding="utf-8")
@@ -368,5 +264,133 @@ class RepoInvariants(unittest.TestCase):
         self.assertEqual(violations, [], "\n".join(violations))
 
 
+class CargoRepoInvariants(unittest.TestCase):
+    def test_workspace_members_inherit_workspace_lints(self):
+        missing = []
+        for manifest in workspace_manifests():
+            text = manifest.read_text(encoding="utf-8")
+            if not re.search(r"(?m)^\[lints\]\s*\n\s*workspace\s*=\s*true\b", text):
+                missing.append(str(manifest.relative_to(ROOT)))
+        self.assertEqual(missing, [], f"Workspace members missing [lints] workspace = true: {missing}")
+
+    def test_specta_crates_exact_pinned_and_no_collect_feature(self):
+        violations = []
+        manifests = [ROOT / "Cargo.toml", *workspace_manifests()]
+        dep_section_re = re.compile(
+            r"^\[(?:workspace\.|(?:target\.[^]]+\.))?(?:dev-|build-)?dependencies\]$"
+        )
+        for manifest in manifests:
+            rel = manifest.relative_to(ROOT)
+            in_deps = False
+            for lineno, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
+                stripped = line.split("#", 1)[0].strip()
+                if stripped.startswith("[") and stripped.endswith("]"):
+                    in_deps = bool(dep_section_re.match(stripped))
+                    continue
+                if not in_deps:
+                    continue
+                match = re.match(r"^([a-z0-9_-]+)\s*(?:\.workspace\s*=\s*true|=\s*(.+))$", stripped)
+                if not match:
+                    continue
+                crate = match.group(1)
+                if crate not in SPECTA_CRATES:
+                    continue
+                rhs = match.group(2) or ""
+                if rhs and "workspace = true" not in rhs:
+                    ver_match = re.search(r'version\s*=\s*"([^"]+)"|^"([^"]+)"$', rhs)
+                    if not ver_match:
+                        violations.append(f"{rel}:{lineno} {crate} has unrecognized version spec")
+                    else:
+                        version = ver_match.group(1) or ver_match.group(2)
+                        if not version.startswith("="):
+                            violations.append(f"{rel}:{lineno} {crate} must use exact '=' pin, got {version!r}")
+                if re.search(r'"collect"', rhs):
+                    violations.append(f"{rel}:{lineno} {crate} must not enable the 'collect' feature")
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_daemon_builds_are_headless(self):
+        # Resolve each build independently. Workspace metadata also unifies features
+        # enabled by the desktop and includes dependencies of test targets.
+        graphical = re.compile(
+            r"(?:x11.*|xlib|xcb|xkbcommon.*|xkeysym|xtest|wayland.*|smithay.*|"
+            r"gtk\d*|gdk\d*|winit|tao|tauri|wry|webkit.*|chromiumoxide.*|"
+            r"metheus-(?:bot-screen|graphical-executor|bot-screen-executor))(?:-sys)?$"
+        )
+        for package in ("metheus-agent-daemon", "metheus-daemon-core"):
+            with self.subTest(package=package):
+                tree = subprocess.check_output(
+                    ["cargo", "tree", "--locked", "-p", package, "--target", "all",
+                     "--edges", "normal,build", "--prefix", "none", "--format", "{p}"],
+                    cwd=ROOT, text=True,
+                )
+                crates = {line.split()[0] for line in tree.splitlines() if line.strip()}
+                self.assertEqual(sorted(filter(graphical.fullmatch, crates)), [])
+
+    def test_shared_crate_dependency_boundaries(self):
+        metadata = cargo_metadata()
+        members = set(metadata["workspace_members"])
+        packages = {pkg["name"]: pkg for pkg in metadata["packages"] if pkg["id"] in members}
+        workspace_names = set(packages)
+
+        for leaf in sorted(LEAF_CRATES):
+            with self.subTest(leaf=leaf):
+                normal_workspace_deps = sorted(
+                    dep["name"]
+                    for dep in packages[leaf]["dependencies"]
+                    if dep["kind"] is None and dep["name"] in workspace_names
+                )
+                self.assertEqual(normal_workspace_deps, [], f"{leaf} must stay a leaf workspace crate")
+
+        daemon_instance_direct = {
+            dep["name"]
+            for dep in packages["metheus-daemon-instance"]["dependencies"]
+            if dep["kind"] is None
+        }
+        self.assertEqual(
+            sorted(daemon_instance_direct & DAEMON_INSTANCE_FORBIDDEN),
+            [],
+            "metheus-daemon-instance must not directly depend on SQLite/OS-dirs/Windows-sys (ADR 0021)",
+        )
+        daemon_instance_transitive = transitive_dependencies(
+            metadata, packages["metheus-daemon-instance"]["id"]
+        )
+        self.assertNotIn(
+            "rusqlite",
+            daemon_instance_transitive,
+            "metheus-daemon-instance must stay decoupled from rusqlite (ADR 0021)",
+        )
+
+        core_normal_deps = {
+            dep["name"]
+            for dep in packages["metheus-daemon-core"]["dependencies"]
+            if dep["kind"] is None
+        }
+        self.assertEqual(
+            sorted(core_normal_deps & {"tauri", "metheus-agent"}),
+            [],
+            "metheus-daemon-core must not depend on tauri or metheus-agent",
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--group",
+        choices=("all", "static", "cargo"),
+        default="all",
+        help="Run all repository invariants, only pure-Python static checks, or only Cargo graph checks.",
+    )
+    args, remaining = parser.parse_known_args()
+    if args.group == "all":
+        unittest.main(argv=[sys.argv[0], *remaining], verbosity=2)
+        return
+    loader = unittest.defaultTestLoader
+    suite = loader.loadTestsFromTestCase(
+        StaticRepoInvariants if args.group == "static" else CargoRepoInvariants
+    )
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    main()

@@ -273,6 +273,7 @@ export const ja = {
   "conversation.nav.chooseBotName": "アシスタントに名前を付けてください。",
   "conversation.nav.botName": "Bot の名前",
   "avatar.preview": "{style} のアバターのプレビュー",
+  "avatar.edit": "アバターを編集",
   "avatar.style": "アバターのスタイル",
   "avatar.style.pixelbot": "ドット絵 Bot",
   "avatar.style.moods": "気分",

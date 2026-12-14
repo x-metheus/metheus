@@ -1,20 +1,22 @@
-"""Exercise the actual checks workflow selector with a case-only change."""
+"""Check offline evaluation wiring in the GitHub Actions workflow."""
 
-from fnmatch import fnmatchcase
 import os
 from pathlib import Path
-import re
 import subprocess
 import textwrap
+import tomllib
 import unittest
 
 
 class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[2]
+        self.workflow = (self.root / ".github/workflows/checks.yml").read_text()
+        self.daemon = self.workflow.split("\n  agent-daemon:\n")[1].split("\n  rig-acl:")[0]
+
     @unittest.skipUnless(os.name == "posix", "checks runs on Ubuntu")
     def test_daemon_checks_private_namespaces_before_testing(self):
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/checks.yml").read_text()
-        daemon = workflow.split("\n  agent-daemon:\n")[1].split("\n  windows-check:")[0]
-        setup = daemon.split("Install Bubblewrap", 1)[1].split("run: |\n", 1)[1].split("\n      - ", 1)[0]
+        setup = self.daemon.split("Install Bubblewrap", 1)[1].split("run: |\n", 1)[1].split("\n      - ", 1)[0]
         # A broken third-party feed must not block the namespace probe.
         install = textwrap.dedent(setup.split("probe_namespaces()", 1)[0])
         apt = "apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-"
@@ -38,34 +40,22 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertEqual(result.stdout.strip(), "profile" if attempts else "")
 
-    @unittest.skipUnless(os.name == "posix", "checks runs on Ubuntu")
-    def test_case_and_product_changes_select_tooling_and_scripted_daemon(self):
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/checks.yml").read_text()
-        paths = workflow.split("    paths:\n", 1)[1].split("  workflow_dispatch:", 1)[0]
-        patterns = re.findall(r"- '([^']+)'", paths)
-        selector = workflow.split("          echo \"Changed files:\"", 1)[1].split("\n  rig-acl:", 1)[0]
-        required = {"tooling=true", "agent_daemon=true"}
-        changes = {
-            "tools/product-eval/catalog/conversation.feeling/rubric-v1.json": required,
-            "tools/product-eval/cases_conversation.py": required,
-            "tools/memory-eval/evaluate.py": required,
-            "apps/agent-daemon/src/api/events.rs": required | {"native_vault=true"},
-        }
-        for path, jobs in changes.items():
-            with self.subTest(path=path):
-                self.assertTrue((Path(__file__).resolve().parents[2] / path).is_file())
-                self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))
-                result = subprocess.check_output(["bash", "-eu", "-c", textwrap.dedent(selector)], text=True,
-                                                 env=dict(os.environ, changed=path, GITHUB_OUTPUT="/dev/stdout"))
-                self.assertEqual({line for line in result.splitlines() if line.endswith("=true")},
-                                 jobs)
-        daemon = workflow.split("\n  agent-daemon:\n")[1].split("\n  windows-check:")[0]
+    def test_planned_jobs_run_lightweight_validation_and_clean_daemon_replay(self):
+        triggers = self.workflow.split("  workflow_dispatch:", 1)[0]
+        self.assertNotIn("paths:", triggers)
+        self.assertNotIn("paths-ignore:", triggers)
+        self.assertIn("tools/ci-plan/plan.py plan", self.workflow)
+        self.assertIn("needs.changes.outputs.agent_daemon == 'true'", self.daemon)
         # The event base may be many commits behind the checked-out revision.
-        checkout = daemon.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+        checkout = self.daemon.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("fetch-depth: 0", checkout)
-        self.assertIn("METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}", daemon)
-        self.assertLess(daemon.index("install -y bubblewrap"), daemon.index("mise run eval-offline"))
-        self.assertLess(daemon.index("cargo build --locked -p metheus-agent-daemon"),
-                        daemon.index("mise run eval-offline"))
-        self.assertIn("mise run eval-check", workflow.split("\n  tooling:\n")[1])
-        self.assertNotIn("eval-study", workflow)
+        self.assertIn("METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}", self.daemon)
+        replay = self.daemon.index("mise run eval-offline -- --require-clean")
+        self.assertLess(self.daemon.index("install -y bubblewrap"), replay)
+        self.assertLess(self.daemon.index("cargo build --locked -p metheus-agent-daemon"), replay)
+        tooling = self.workflow.split("\n  tools-python:\n")[1].split("\n  ci-summary:")[0]
+        self.assertIn("needs.changes.outputs.tools_python == 'true'", tooling)
+        tasks = tomllib.loads((self.root / "mise.toml").read_text())["tasks"]
+        self.assertIn(tasks["eval-check"]["run"], tooling)
+        self.assertNotIn("eval-offline", tooling)
+        self.assertNotIn("eval-study", self.workflow)

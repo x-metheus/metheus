@@ -1,17 +1,38 @@
 import { Avatar, avatarPersonalities, matchesVariants, resolveIdentity, type AvatarIdentity } from "@metheus/avatar";
 import { catalog as styles } from "@metheus/avatar/catalog";
 import { catalog } from "@metheus/brand-avatars/catalog";
-import { memo, useRef, useState, type ReactNode } from "react";
-import { ChevronDownIcon, RefreshCwIcon } from "@/components/icons";
+import { memo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ChevronDownIcon, CircleAlertIcon, RefreshCwIcon } from "@/components/icons";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { supportsBotAvatars } from "../lib/agentDaemon.ts";
+import { setAboutOpen } from "../lib/appUiStore.ts";
+import { subscribeDaemonHealthProtocol } from "../lib/daemonProtocol.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { catalogs, translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { botAvatarInteraction, useBotAvatarMotion } from "./BotAvatar.tsx";
 
 const generatedStyles = Array.from(styles.values());
+
+export function useBotAvatarSupport(scope: ConnectionScope) {
+  return useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotAvatars(scope));
+}
+
+export function AvatarUpdateRequired() {
+  const { locale } = useDisplayLanguage();
+  return <Alert>
+    <CircleAlertIcon />
+    <AlertDescription className="flex flex-col gap-2">
+      {translate(locale, "avatar.updateRequired")}
+      <Button type="button" size="sm" variant="outline" className="w-fit" aria-haspopup="dialog"
+        onClick={() => setAboutOpen(true)}>{translate(locale, "connection.upgrade.daemonTitle")}</Button>
+    </AlertDescription>
+  </Alert>;
+}
 
 export function newAvatarDraft() {
   const style = generatedStyles[Math.floor(Math.random() * generatedStyles.length)]!;
@@ -41,7 +62,8 @@ function Choice<Value extends string>({ id, label, value, items, disabled, selec
   </Field>;
 }
 
-export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, disabled }: {
+export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, disabled, idPrefix = "avatar" }: {
+  idPrefix?: string;
   draft: AvatarIdentity;
   onChange: (draft: AvatarIdentity) => void;
   disabled: boolean;
@@ -97,9 +119,9 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
         </Button>
       </div>
       <FieldGroup className="min-w-0 flex-1 gap-3">
-        <Choice id="avatar-style" label={translate(locale, "avatar.style")} value={draft.style} disabled={disabled}
+        <Choice id={`${idPrefix}-style`} label={translate(locale, "avatar.style")} value={draft.style} disabled={disabled}
           items={options} select={changeStyle} />
-        {!definition.fixedColors && palettes.length > 1 && <Choice id="avatar-palette" label={translate(locale, "avatar.palette")}
+        {!definition.fixedColors && palettes.length > 1 && <Choice id={`${idPrefix}-palette`} label={translate(locale, "avatar.palette")}
           value={draft.palette} disabled={disabled} items={palettes.map(([value, colors]) => ({ value, label: <>
             <span aria-hidden="true" className="flex shrink-0 items-center gap-0.5 @max-[10rem]/field-group:*:not-first:hidden">
               {Object.entries(colors).slice(0, 3).map(([key, color]) => <span key={key} style={{ backgroundColor: color }}
@@ -109,7 +131,7 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
           </> }))} select={palette => onChange(resolveIdentity(definition, {
             seed: draft.seed, palette, variants: draft.variants, personality: draft.personality,
           }))} />}
-        <Choice id="avatar-personality" label={translate(locale, "avatar.personality")} value={draft.personality} disabled={disabled}
+        <Choice id={`${idPrefix}-personality`} label={translate(locale, "avatar.personality")} value={draft.personality} disabled={disabled}
           items={avatarPersonalities.map(value => ({ value, label: translate(locale, `avatar.personality.${value}`) }))}
           select={personality => onChange({ ...draft, personality })} />
       </FieldGroup>
@@ -121,7 +143,7 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
       </CollapsibleTrigger>
       <CollapsibleContent>
         <FieldGroup className="grid grid-cols-2 gap-3 pt-2 @min-[23rem]/field-group:has-[>:last-child:nth-child(3)]:grid-cols-3">
-          {axes.map(([axis, spec]) => <Choice key={axis} id={`avatar-${axis}`} label={choice(axis)} value={draft.variants[axis]!}
+          {axes.map(([axis, spec]) => <Choice key={axis} id={`${idPrefix}-${axis}`} label={choice(axis)} value={draft.variants[axis]!}
             disabled={disabled} items={spec.choices.map(value => ({
               value, label: choice(value), disabled: conflicts({ ...overrides[draft.style], [axis]: value }).length > 0,
             }))} select={value => changePart(axis, value)} />)}

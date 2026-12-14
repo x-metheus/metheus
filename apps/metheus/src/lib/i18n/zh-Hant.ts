@@ -273,6 +273,7 @@ export const zhHant = {
   "conversation.nav.chooseBotName": "為你的助理取個名字。",
   "conversation.nav.botName": "Bot 名稱",
   "avatar.preview": "{style} 頭像預覽",
+  "avatar.edit": "編輯頭像",
   "avatar.style": "頭像風格",
   "avatar.style.pixelbot": "像素 Bot",
   "avatar.style.moods": "心情",

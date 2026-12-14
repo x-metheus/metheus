@@ -64,7 +64,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const discoveries: unknown[] = [];
   const edits: BotUpdate[] = [];
   const bots: AgentBot[] = customize ? [{ ...otherBot, id: "sample" }]
-    : scenario === "skip" || avatars || scenario === "bot-avatar-edit" ? [otherBot, notifiedBot]
+    : scenario === "skip" || avatars || scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" ? [otherBot, notifiedBot]
     : providerRemoval || scenario === "provider-refetch-error" ? [otherBot] : [];
   const request = {
     id: "capture", bot: notifiedBot.id, status: "pending", kind: "custom", persistence: "vault",
@@ -165,11 +165,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           return reply(list);
         }
         if (path.endsWith("/credential-requests") || path.endsWith("/credential-requests?status=pending")) return reply([]);
+        if (path.endsWith("/scheduled-tasks")) return reply({ plans: [], failures: [] });
+        if (path.endsWith("/capabilities")) return reply({ botComputer: "unsupported" });
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
         if (bot && method === "PATCH") {
           const patch: BotUpdate = JSON.parse(body!);
           edits.push(patch);
-          if (scenario === "bot-avatar-edit" && edits.length === 1) return { connectionGeneration, status: 503,
+          if (scenario === "bot-avatar-drawer" && edits.length === 1) await writeResponse.promise;
+          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer") && edits.length === 1) return { connectionGeneration, status: 503,
             outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
           const changed = { ...bot, ...patch };
           bots[bots.indexOf(bot)] = changed;
@@ -240,7 +243,16 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     await until(() => step() === "Connect to an Agent Daemon", "Step 1 after disconnect");
   };
 
+  async function openDrawer() {
+    if (!document.querySelector("#scheduled-tasks")) {
+      const trigger = await element("h1 button") as HTMLButtonElement;
+      await act(async () => trigger.click());
+    }
+    return element("#scheduled-tasks");
+  }
+
   async function editBot() {
+    await openDrawer();
     await click(customize ? "Bot 操作" : "Bot actions");
     const edit = await until(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
       .find(item => item.textContent.trim() === (customize ? "編輯 Bot" : "Edit Bot")), "Edit Bot");
@@ -258,7 +270,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   async function checkCreatedBot() {
     const selected = await element('nav [aria-current="page"][aria-label="First Bot"]');
     assert.equal(selected.textContent, "First Bot");
-    assert.deepEqual(avatarColors(selected, 52), avatarColors(await element('header:has(h1[title="First Bot"])'), 32));
+    assert.deepEqual(avatarColors(selected, 52), avatarColors(await element('h1[title="First Bot"]'), 32));
   }
 
   async function submitTwice(input: string) {
@@ -283,7 +295,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-avatar-races": {
-      const header = await element('header:has(h1[title="Other Bot"])');
+      const trigger = await element('h1[title="Other Bot"]');
       await until(() => readingSnapshot, "initial Conversation snapshot");
       const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
       const frame = (sequence: number, event: string, data: unknown) => act(async () => sync.onmessage({
@@ -292,7 +304,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await frame(1, "caught_up", null);
       bots[0] = { ...otherBot, avatar: metheusAvatar };
       await frame(2, "bot_profile_changed", otherBot.id);
-      const brand = () => avatarColors(header, 32).includes(metheusAvatar.colors.flame);
+      const brand = () => avatarColors(trigger, 32).includes(metheusAvatar.colors.flame);
       await until(brand, "selected profile refresh");
       await act(async () => snapshot.resolve());
       const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
@@ -331,14 +343,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(!brand() && !text().includes("Earlier"), "a delayed profile must not displace the confirmed list");
       await until(() => !holdList, "check the current list after disagreement");
       await act(async () => confirmation.resolve());
-      assert.deepEqual(avatarColors(root.querySelector('nav [aria-current="page"]')!, 52), avatarColors(header, 32));
+      assert.deepEqual(avatarColors(root.querySelector('nav [aria-current="page"]')!, 52), avatarColors(trigger, 32));
       assert.equal(streams.get("/bots/other/events"), conversation);
 
       const releaseOldDaemon = await delayRefresh(4);
       bots.splice(0, 2, { ...otherBot, name: "New daemon", avatar: metheusAvatar });
       current = { ...current, baseUrl: "https://another.example", connectionGeneration: "1" };
       await act(async () => emit("connection-changed", current));
-      const replacement = await element('header:has(h1[title="New daemon"])');
+      const replacement = await element('h1[title="New daemon"]');
       await releaseOldDaemon();
       await frame(5, "bot_profile_changed", otherBot.id);
       assert.ok(avatarColors(replacement, 32).includes(metheusAvatar.colors.flame));
@@ -387,12 +399,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
         kind: "event", id: "1", event: "bot", data: JSON.stringify(bots[0]),
       } }));
-      const header = await element('header:has(h1[title="Renamed Bot"])');
-      assert.deepEqual(avatarColors(header, 32), colors);
+      const trigger = await element('h1[title="Renamed Bot"]');
+      assert.deepEqual(avatarColors(trigger, 32), colors);
       const renamed = await element('nav [aria-current="page"][aria-label="Renamed Bot"]');
       assert.equal(renamed.querySelector("svg"), face);
-      const stillPose = (surface: typeof header) => [...surface.querySelectorAll(moving)].map(part => part.getAttribute("transform"));
-      const idle = stillPose(header);
+      const stillPose = (surface: typeof trigger) => [...surface.querySelectorAll(moving)].map(part => part.getAttribute("transform"));
+      const idle = stillPose(trigger);
       assert.deepEqual(stillPose(renamed), idle);
       await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 2, payload: {
         kind: "event", id: "2", event: "item", data: JSON.stringify({
@@ -403,13 +415,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const marker = await element('[role="status"] [data-slot="marker-icon"]');
       assert.equal(marker.querySelector(moving), null);
       assert.ok(text().includes("Working…"));
-      const working = stillPose(header);
+      const working = stillPose(trigger);
       assert.notDeepEqual(working, idle);
       assert.deepEqual(stillPose(renamed), working);
       await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 3, payload: {
         kind: "event", id: null, event: "native_desktop_consent", data: JSON.stringify(true),
       } }));
-      const attention = stillPose(header);
+      const attention = stillPose(trigger);
       assert.notDeepEqual(attention, working);
       assert.deepEqual(stillPose(renamed), attention);
       assert.ok(!text().includes("Working…"));
@@ -430,10 +442,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "updated sidebar avatar");
       assert.notDeepEqual(avatarColors(other, 52), otherColors);
       assert.equal(renamed.getAttribute("aria-current"), "page");
-      assert.deepEqual(stillPose(header), attention);
+      assert.deepEqual(stillPose(trigger), attention);
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal((await element(composer) as HTMLTextAreaElement).value, "Keep this draft");
-      assert.ok(await element('header button[aria-haspopup="menu"]:not([disabled])'));
+      assert.ok(await element('h1 button:not([disabled])'));
       await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 4, payload: {
         kind: "event", id: null, event: "credential_request", data: JSON.stringify(request),
       } }));
@@ -444,10 +456,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       await click(label);
       await element('nav [aria-current="page"][aria-label="Notification Bot · Credential requested"]');
-      assert.ok(avatarColors(header, 32).includes(metheusAvatar.colors.flame));
+      assert.ok(avatarColors(trigger, 32).includes(metheusAvatar.colors.flame));
       await until(() => browser.document.activeElement?.id === "credential-request-capture", "focused credential request");
       assert.equal(renamed.querySelector(moving), null);
-      assert.ok(header.querySelector(moving));
+      assert.ok(trigger.querySelector(moving));
       break;
     }
     case "bot-avatar-parts": {
@@ -493,16 +505,59 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal((await element("#avatar-eyes")).textContent, "方塊");
       break;
     }
+    case "bot-avatar-drawer": {
+      const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
+      const original = avatarColors(selected, 52);
+      const drawer = await openDrawer();
+      await click("Edit avatar");
+      assertInline();
+      const editor = await element("#avatar-editor");
+      assert.deepEqual(avatarColors(editor, 96), original);
+      await choose("#drawer-avatar-style", "Metheus");
+      const preview = avatarColors(editor, 96);
+      assert.notDeepEqual(preview, original);
+      assert.deepEqual(avatarColors(drawer, 48), preview);
+      assert.deepEqual(avatarColors(selected, 52), original);
+      await click("Cancel");
+      assert.ok(!drawer.querySelector("#avatar-editor"));
+      assert.deepEqual(avatarColors(drawer, 48), original);
+      assert.deepEqual(edits, []);
+      await click("Edit avatar");
+      await choose("#drawer-avatar-style", "Metheus");
+      await click("Save changes");
+      await element('#drawer-avatar-style[disabled]');
+      assert.ok(drawer.querySelector('button[aria-label="Edit avatar"][disabled]'));
+      await act(async () => writeResponse.resolve());
+      await until(() => drawer.textContent.includes("Could not reach the Agent Daemon."), "failed avatar update");
+      assert.deepEqual(avatarColors(drawer, 48), preview);
+      assert.deepEqual(avatarColors(selected, 52), original);
+      assert.deepEqual(edits, [{ avatar: { ...metheusAvatar, seed: otherBot.id } }]);
+      await click("Try again");
+      await until(() => !drawer.querySelector("#avatar-editor"), "successful avatar update");
+      assert.deepEqual(edits[1], edits[0]);
+      assert.deepEqual(avatarColors(drawer, 48), preview);
+      assert.deepEqual(avatarColors(selected, 52), preview);
+      await click("Edit avatar");
+      await choose("#drawer-avatar-style", "Pixelbot");
+      await click("Close drawer");
+      assert.deepEqual(avatarColors(await element('h1[title="Other Bot"]'), 32), preview);
+      assert.ok(!(await openDrawer()).querySelector("#avatar-editor"));
+      await click("Edit avatar");
+      await click("Notification Bot");
+      await element('#scheduled-tasks h1[title="Notification Bot"]');
+      assert.ok(!document.querySelector("#avatar-editor"));
+      break;
+    }
     case "bot-avatar-edit": {
       const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
-      const header = await element('header:has(h1[title="Other Bot"])');
-      const original = avatarColors(header, 32);
+      const drawer = await openDrawer();
+      const original = avatarColors(drawer, 48);
       const first = await editBot();
       assert.deepEqual(avatarColors(first, 96), original);
       await choose("#avatar-style", "Metheus");
       await click("Cancel");
       assert.equal(edits.length, 0);
-      assert.deepEqual(avatarColors(header, 32), original);
+      assert.deepEqual(avatarColors(drawer, 48), original);
       const dialog = await editBot();
       await click("Customize details");
       await choose("#avatar-cheeks", "Stripes");
@@ -524,7 +579,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => !document.querySelector("#bot-name"), "successful edit");
       assert.deepEqual(edits[1], edits[0]);
       assert.deepEqual(avatarColors(selected, 52), preview);
-      assert.deepEqual(avatarColors(header, 32), preview);
+      assert.deepEqual(avatarColors(drawer, 48), preview);
       assert.equal(selected.getAttribute("aria-current"), "page");
       assert.deepEqual(avatarColors(await editBot(), 96), preview);
       await choose("#avatar-style", "Pixelbot");
@@ -535,13 +590,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
         kind: "event", id: "1", event: "bot", data: JSON.stringify(otherBot),
       } }));
-      await until(() => !avatarColors(header, 32).includes(metheusAvatar.colors.flame), "live avatar update");
-      assert.deepEqual(avatarColors(header, 32), original);
+      await until(() => !avatarColors(drawer, 48).includes(metheusAvatar.colors.flame), "live avatar update");
+      assert.deepEqual(avatarColors(drawer, 48), original);
       await fill("#bot-name", "Renamed Bot");
       await click("Save changes");
       await element('nav [aria-current="page"][aria-label="Renamed Bot"]');
       assert.deepEqual(edits[2], { name: "Renamed Bot" });
-      assert.deepEqual(avatarColors(header, 32), original);
+      assert.deepEqual(avatarColors(drawer, 48), original);
       break;
     }
     case "bot-avatar-retry": {
@@ -571,7 +626,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Create Bot");
       await checkCreatedBot();
       assert.deepEqual(creations[1], creations[0]);
-      assert.deepEqual(avatarColors(await element('header:has(h1[title="First Bot"])'), 32), preview);
+      assert.deepEqual(avatarColors(await element('h1[title="First Bot"]'), 32), preview);
       break;
     }
     case "bot-old-peer": {
@@ -583,6 +638,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Create Bot");
       await checkCreatedBot();
       assert.deepEqual(creations, [{ name: "First Bot" }]);
+      const drawer = await openDrawer();
+      await click("Edit avatar");
+      assert.match(drawer.textContent, /Update the Agent Daemon/);
+      assert.ok(drawer.querySelector('#avatar-editor button[aria-haspopup="dialog"]'));
+      assert.ok(!drawer.querySelector("#drawer-avatar-style"));
+      assert.ok(!drawer.textContent.includes("Save changes"));
+      await click("Cancel");
+      assert.deepEqual(edits, []);
       const edit = await editBot();
       assert.ok(!edit.querySelector("#avatar-style, [data-part]"));
       assert.match(edit.textContent, /Update the Agent Daemon/);
@@ -608,7 +671,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(dialog.querySelector('#avatar-style[disabled]'));
       await act(async () => writeResponse.resolve());
       await checkCreatedBot();
-      assert.deepEqual(avatarColors(await element('header:has(h1[title="First Bot"])'), 32), preview);
+      assert.deepEqual(avatarColors(await element('h1[title="First Bot"]'), 32), preview);
       break;
     }
     case "save": {

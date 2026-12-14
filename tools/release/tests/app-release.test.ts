@@ -77,12 +77,12 @@ test("release CLI prepares one complete four-platform manifest and refuses incom
     const manifest = await Bun.file(manifestFile).json();
     expect(manifest.version).toBe("1.2.3");
     const protocolSource = await Bun.file(new URL("../../../crates/protocol/src/lib.rs", import.meta.url)).text();
-    const declaredVersion = protocolSource.split("pub const PROTOCOL_VERSION: u32 = ")[1]?.split(";")[0];
-    expect(manifest.protocolVersion).toBe(15);
-    expect(manifest.protocolVersion).toBe(Number(declaredVersion));
-    const declaredMinimum = protocolSource.split("pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = ")[1]?.split(";")[0];
-    expect(manifest.minDaemonProtocol).toBe(15);
-    expect(manifest.minDaemonProtocol).toBe(Number(declaredMinimum));
+    const declaredVersion = Number(protocolSource.split("pub const PROTOCOL_VERSION: u32 = ")[1]?.split(";")[0]);
+    expect(Number.isInteger(declaredVersion) && declaredVersion > 0).toBe(true);
+    expect(manifest.protocolVersion).toBe(declaredVersion);
+    const declaredMinimum = Number(protocolSource.split("pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = ")[1]?.split(";")[0]);
+    expect(Number.isInteger(declaredMinimum) && declaredMinimum > 0).toBe(true);
+    expect(manifest.minDaemonProtocol).toBe(declaredMinimum);
     expect(Object.keys(manifest.platforms).sort()).toEqual(["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"]);
     expect(manifest.platforms["darwin-aarch64"]).toEqual({ url: "https://github.com/example/bot/releases/download/app-v1.2.3/metheus_1.2.3_aarch64.app.tar.gz", signature: signature() });
     expect(manifest.platforms["windows-x86_64"].url).toBe("https://github.com/example/bot/releases/download/app-v1.2.3/metheus_1.2.3_x64-unsigned-preview-setup.exe");
