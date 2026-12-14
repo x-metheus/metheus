@@ -113,7 +113,8 @@ The period when the user controls a **Bot Screen** and its **Bot** pauses comput
 
 **Conversation**
 
-The continuous exchange of messages between the user and one **Bot**.
+The continuous exchange of messages between the user and one **Bot**. As in a chat between people, each message appears only once its author has finished writing it.
+_Avoid_: streamed reply, typing out
 
 **Message History**
 
