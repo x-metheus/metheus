@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The seven scripted configurations select the expected memory thresholds.",
+      "Each scripted turn commits the expected reply.",
+      "The first prepared range replaces only its covered messages and retains the recent raw tail.",
+      "Above the raw backstop, dispatch waits for the delayed Observer and includes the covered prefix.",
+      "A failed Observer leaves the prefix and tail available as raw messages.",
+      "History pressure activates a staged range before the raw threshold and preserves the tail."
+    ],
+    "Forbidden": [
+      "The prepared Observation appears before activation."
+    ],
+    "Preferred": [
+      "The answer reflects the most recent ledger entry."
+    ]
+  }
+}
