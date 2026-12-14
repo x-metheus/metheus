@@ -78,9 +78,9 @@ test("leaving a moving Gallery releases its frame work, even with inspection and
 test("Gallery compares the registered characters at actual sizes and preserves the inspected identity", async ({ page }) => {
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const choices = await page.getByRole("navigation", { name: "Characters" }).getByRole("button").allTextContents();
   const seed = page.getByLabel("Identity seed");
   await seed.fill("orbit");
+  const choices = await page.getByRole("navigation", { name: "Characters" }).getByRole("button").allTextContents();
   await button("Lock Eyes").click();
   await button("Next frame").click();
   const preview = page.getByRole("img", { name: "Pixelbot preview" });
