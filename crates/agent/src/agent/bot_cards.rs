@@ -199,7 +199,14 @@ struct ComponentReference {
 pub(super) fn register(app: &mut App) {
     repair::register(app);
     Native::shared(Loading::Deferred, SHOW_CARD, "Show a Bot Card")
-        .aliases(&["display a card", "interactive card", "展示卡片", "交互卡片"])
+        .aliases(&[
+            "display a card",
+            "interactive card",
+            "a2ui",
+            "展示卡片",
+            "交互卡片",
+            "a2ui卡片",
+        ])
         .register(app);
     Native::shared(
         Loading::Deferred,
