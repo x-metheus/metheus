@@ -327,14 +327,12 @@ class CompletionHandler(BaseHTTPRequestHandler):
                 for frame in frames:
                     self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for payload, reason in [({"role": "assistant", **delta}, None), ({}, finish)]:
-                chunk = {"id": "memory-eval", "object": "chat.completion.chunk", "created": 0,
-                         "model": request["model"], "choices": [{"index": 0, "delta": payload, "finish_reason": reason}]}
-                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-            self.wfile.write(b"data: [DONE]\n\n")
+            if wire.get("stream"):
+                self.send_error(400, "Expected a non-streaming Chat Completions request")
+                return
+            self.send_json({"id": "memory-eval", "object": "chat.completion", "created": 0,
+                            "model": request["model"], "choices": [{"index": 0, "finish_reason": finish,
+                                                                    "message": {"role": "assistant", **delta}}]})
         except (BrokenPipeError, ConnectionResetError):
             call["client_cancelled"] = True
         except (HTTPError, OSError, ValueError, KeyError) as error:
