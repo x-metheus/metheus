@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BotIcon, CircleAlertIcon, EllipsisIcon, MessageSquareIcon, MonitorIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
+import { BotIcon, CircleAlertIcon, EllipsisIcon, MonitorIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -40,6 +40,7 @@ import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -352,6 +353,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
+          <BotAvatar botId={bot.id} size={32} />
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "botScreen.drawer")} title={translate(locale, "botScreen.drawer")}
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
@@ -435,7 +437,8 @@ function AgentBotNav({ bots, selected, select, create, createDisabled, settingsB
   settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile, state } = useSidebar();
+  const avatarSize = isMobile || state === "expanded" ? 24 : 16;
   const newBot = translate(locale, "conversation.nav.newBot");
   const title = translate(locale, "conversation.nav.title");
   function navigate(action: () => void) {
@@ -466,10 +469,10 @@ function AgentBotNav({ bots, selected, select, create, createDisabled, settingsB
               const request = credentialRequests.get(bot.id);
               const label = request ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
               return <SidebarMenuItem key={bot.id}>
-                <SidebarMenuButton render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
+                <SidebarMenuButton className="py-1" render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
                   aria-label={label} title={request ? label : undefined} tooltip={label}
                   onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
-                  {request ? <CircleAlertIcon /> : <MessageSquareIcon />}<span>{bot.name}</span>
+                  {request ? <CircleAlertIcon /> : <BotAvatar botId={bot.id} size={avatarSize} />}<span>{bot.name}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>;
             })}</SidebarMenu>

@@ -1,11 +1,11 @@
 export const hexColor = /^#[0-9a-fA-F]{6}$/;
 
 function luminance(hex: string) {
-  const [r, g, b] = [1, 3, 5].map(index => {
+  function linearChannel(index: number) {
     const channel = Number.parseInt(hex.slice(index, index + 2), 16) / 255;
     return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
-  return r * 0.2126 + g * 0.7152 + b * 0.0722;
+  }
+  return linearChannel(1) * 0.2126 + linearChannel(3) * 0.7152 + linearChannel(5) * 0.0722;
 }
 
 /** WCAG non-text contrast for features against their immediate backing. */

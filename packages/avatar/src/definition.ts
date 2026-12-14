@@ -45,7 +45,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
   }
   function checkCondition(when: Record<string, string>, context: string) {
     for (const [axis, choice] of Object.entries(when)) {
-      if (!Object.hasOwn(variants, axis) || !variants[axis].choices.includes(choice)) {
+      if (!Object.hasOwn(variants, axis) || !variants[axis]?.choices.includes(choice)) {
         errors.push(`${context} refers to unknown ${axis} ${choice}`);
       }
     }
@@ -72,7 +72,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
         throw new DefinitionError([`${part.id} needs artwork ${path.svg}`]);
       }
       try {
-        const d = "d" in path ? path.d : readPath(artwork[path.svg]);
+        const d = "d" in path ? path.d : readPath(artwork[path.svg]!);
         for (const geometry of path.compact ? [d, path.compact] : [d]) {
           const commands = SVGPathData.parse(geometry);
           if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");

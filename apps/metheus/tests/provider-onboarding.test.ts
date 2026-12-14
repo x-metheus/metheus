@@ -22,6 +22,10 @@ test.each(["provider", "bot"])("back-to-back submits send one %s write while its
   await exerciseOnboarding(`${resource}-double-submit`);
 });
 
+test("Bot Avatars survive live renames and yield to actionable credential alerts in the sidebar", async () => {
+  await exerciseOnboarding("bot-avatars");
+});
+
 test("a failed initial settings fetch shows Retry and then loads the provider form", async () => {
   await exerciseOnboarding("retry");
 });
