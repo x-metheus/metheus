@@ -4,7 +4,9 @@ export const avatarStates = [
 ] as const;
 
 export type AvatarState = typeof avatarStates[number];
-export type AvatarEmotion = "neutral" | "happy" | "curious" | "focused" | "concerned";
+export const avatarEmotions = ["neutral", "happy", "curious", "focused", "concerned"] as const;
+export type AvatarEmotion = typeof avatarEmotions[number];
+export type MotionMode = "full" | "face-only" | "body-only" | "static";
 export type AvatarAction = "done";
 
 /** Reuse the cue ID across updates to the same one-time action. */

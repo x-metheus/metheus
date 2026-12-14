@@ -77,7 +77,13 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
           const commands = SVGPathData.parse(geometry);
           if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
         }
-        return { fill: path.fill, stroke: path.stroke, when: path.when, compact: path.compact, d };
+        const { fill, stroke, when, compact, frown, compactFrown } = path;
+        if (frown) morphPaths(d, frown);
+        if (compactFrown) {
+          if (!compact) throw new Error("compactFrown requires a compact path");
+          morphPaths(compact, compactFrown);
+        }
+        return { fill, stroke, when, compact, frown, compactFrown, d };
       } catch (error) {
         throw new DefinitionError([`${part.id} (${file}) invalid SVG path. ${error}`]);
       }
@@ -86,6 +92,15 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
   });
   if (errors.length) throw new DefinitionError(errors);
   return { ...result.data, parts: resolved };
+}
+
+export function morphPaths(start: string, end: string) {
+  const normalize = (path: string) => new SVGPathData(path).toAbs().normalizeHVZ().normalizeST().qtToC().aToC().commands;
+  const from = normalize(start), to = normalize(end);
+  if (from.length !== to.length || from.some((command, i) => command.type !== to[i].type)) {
+    throw new Error("Expression paths need matching commands");
+  }
+  return { from, to };
 }
 
 export function createCatalog(...styles: AvatarDefinition[]): ReadonlyMap<string, AvatarDefinition> {

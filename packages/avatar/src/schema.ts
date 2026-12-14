@@ -1,5 +1,19 @@
 import { z } from "zod";
 import { hexColor } from "./contrast";
+import { avatarEmotions, avatarStates } from "./frame";
+
+const expression = z.strictObject({
+  smile: z.number().min(-1).max(1).optional(),
+  jaw: z.number().min(0).max(1).optional(),
+  eyes: z.number().positive().optional(),
+});
+const state = expression.extend({
+  emotion: z.enum(avatarEmotions).optional(),
+  gazeX: z.number().optional(), gazeY: z.number().optional(),
+  lean: z.number().optional(), lift: z.number().optional(),
+  scale: z.number().positive().optional(), stretch: z.number().positive().optional(),
+  scan: z.number().optional(), bob: z.number().optional(),
+});
 
 const id = z.string().regex(/^[a-z][a-z0-9-]*$/);
 const paint = {
@@ -8,6 +22,9 @@ const paint = {
   when: z.record(id, id).optional(),
   // A simplified silhouette replaces fine outlines at small sizes.
   compact: z.string().min(1).optional(),
+  // Opposite ends of a smile morph use the same path commands.
+  frown: z.string().min(1).optional(),
+  compactFrown: z.string().min(1).optional(),
 };
 const path = z.union([
   z.strictObject({ ...paint, d: z.string().min(1) }),
@@ -21,6 +38,11 @@ export const definitionSchema = z.strictObject({
   name: z.string().trim().min(1),
   canvas: z.number().positive(),
   defaultPalette: id,
+  motion: z.strictObject({
+    expressions: z.partialRecord(z.enum(avatarEmotions), expression).optional(),
+    states: z.partialRecord(z.enum(avatarStates), state).optional(),
+    transitions: z.strictObject({ ordinary: z.number().positive(), attention: z.number().positive() }).optional(),
+  }).optional(),
   palettes: z.record(id, z.record(id, z.string().regex(hexColor))),
   contrast: z.array(z.tuple([id, id])).default([]),
   variants: z.record(id, z.strictObject({
@@ -34,6 +56,10 @@ export const definitionSchema = z.strictObject({
   parts: z.array(z.strictObject({
     id,
     fixed: z.boolean().optional(),
+    motion: z.strictObject({
+      role: z.enum(["eye", "mouth", "body"]),
+      body: z.number().optional(), gaze: z.number().optional(),
+    }).optional(),
     pivot: z.tuple([z.number(), z.number()]),
     paths: z.array(path).min(1),
   })).min(1),

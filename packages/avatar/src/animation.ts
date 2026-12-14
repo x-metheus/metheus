@@ -1,0 +1,146 @@
+import type { AvatarClock, AvatarEvent } from "./clock";
+import type { AvatarDefinition } from "./definition";
+import type { AvatarFrame } from "./frame";
+import { important, target, type Pose } from "./motion";
+
+// at (ms), lift, lean, stretch, eyelid change. Anticipation, jump, landing, settle.
+const done = [
+  [0, 0, 0, 0, 0], [130, 3, -5, -0.17, -0.35], [290, -7, 8, 0.1, -0.3],
+  [470, 2, 0, -0.12, -0.15], [590, -1, 0, 0.04, 0], [740, 0, 0, 0, 0],
+];
+
+function gesture(pose: Pose, elapsed: number) {
+  if (elapsed <= 0 || elapsed >= done[done.length - 1][0]) return;
+  const i = done.findIndex(([at]) => at >= elapsed);
+  const a = done[i - 1], b = done[i];
+  const t = (elapsed - a[0]) / (b[0] - a[0]);
+  const tween = (key: number) => a[key] + (b[key] - a[key]) * t * t * (3 - 2 * t);
+  pose.lift += tween(1);
+  pose.lean += tween(2);
+  pose.stretch += tween(3);
+  pose.eyes += tween(4);
+}
+
+function phase(seed: string) {
+  let hash = 2166136261;
+  for (const c of seed) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+  return (hash >>> 0) / 4294967296 * 3200;
+}
+
+// Keep phase on the instance timeline. Only the amplitudes change during a transition.
+function cycles(p: Pose, ms: number) {
+  const blink = Math.max(0, 1 - Math.abs(ms % 3200 - 1600) / 92);
+  p.eyes *= 1 - 0.93 * p.blink * blink * blink * (3 - 2 * blink);
+  p.gazeX += p.scan * Math.tanh(2 * Math.sin(ms * 0.004));
+  p.jaw += p.speech * (0.32 * Math.sin(ms * 0.026) + 0.13 * Math.sin(ms * 0.039));
+  p.lift += p.bob * Math.sin(ms * 0.011) + p.breath * Math.sin(ms * 0.0023);
+  p.stretch += p.breath * 0.018 * Math.cos(ms * 0.0023);
+  p.lean += p.bob * Math.sin(ms * 0.005);
+  return p;
+}
+
+function same(a: AvatarFrame, b: AvatarFrame) {
+  return a.pose === b.pose && a.emotion === b.emotion;
+}
+
+/** One active trajectory, plus at most one short-lived ordinary state. */
+export class Animation {
+  private readonly offset: number;
+  private readonly seen = new Set<string>();
+  private action = -Infinity;
+  private pending?: AvatarEvent;
+  private trajectory: (ms: number) => Pose;
+
+  constructor(private readonly definition: AvatarDefinition, seed: string, private frame: AvatarFrame, at = 0) {
+    this.offset = phase(seed);
+    const initial = target(definition, frame);
+    this.trajectory = () => ({ ...initial });
+    if (this.consume(frame)) this.action = at;
+  }
+
+  private consume({ cue, pose }: AvatarFrame) {
+    if (!cue || this.seen.has(cue.id)) return false;
+    this.seen.add(cue.id);
+    return !important(pose);
+  }
+
+  update(frame: AvatarFrame, at: number) {
+    this.advance(at);
+    const trigger = this.consume(frame);
+    if (!trigger && same(frame, this.pending?.frame ?? this.frame)) return;
+    this.pending = undefined;
+    if (!trigger && same(frame, this.frame)) return;
+    if (!trigger && !important(frame.pose) && frame.pose !== "replying" &&
+        frame.pose !== this.frame.pose && at >= this.action + done[done.length - 1][0]) {
+      this.pending = { frame, at: at + 85 };
+    } else {
+      this.transition(frame, at, trigger);
+    }
+  }
+
+  private advance(at: number) {
+    if (this.pending && this.pending.at <= at) {
+      this.transition(this.pending.frame, this.pending.at, false);
+      this.pending = undefined;
+    }
+  }
+
+  private transition(frame: AvatarFrame, at: number, trigger: boolean) {
+    const next = target(this.definition, frame);
+    const timing = this.definition.motion?.transitions;
+    const urgent = important(frame.pose);
+    const duration = urgent ? timing?.attention ?? 150 : timing?.ordinary ?? 260;
+    const omega = 5.8 / duration;
+    const previous = this.trajectory;
+    const interrupt = trigger || frame.pose !== this.frame.pose;
+    const from = (time: number) => {
+      const pose = previous(time);
+      if (interrupt) gesture(pose, time - this.action);
+      return pose;
+    };
+    const position = from(at), left = from(at - 0.1), right = from(at + 0.1);
+    if (interrupt) this.action = trigger ? at : -Infinity;
+    this.frame = frame;
+    const keys = Object.keys(next) as (keyof Pose)[];
+    // Closed-form critically damped spring, initialized with the incoming tangent.
+    // Keep only the sampled boundary values, never a chain of previous animations.
+    this.trajectory = time => {
+      const t = time - at;
+      const pose = { ...next };
+      const decay = Math.exp(-omega * t);
+      for (const key of keys) {
+        const delta = position[key] - next[key];
+        const velocity = (right[key] - left[key]) / 0.2;
+        pose[key] += (delta + (velocity + omega * delta) * t) * decay;
+      }
+      return pose;
+    };
+  }
+
+  sample(at: number) {
+    this.advance(at);
+    const pose = this.trajectory(at);
+    gesture(pose, at - this.action);
+    return cycles(pose, at + this.offset);
+  }
+}
+
+/** Rebuild only on rewinds or edits. Sampling in between events is stateless. */
+export function replay(definition: AvatarDefinition, seed: string, clock: AvatarClock) {
+  let events: readonly AvatarEvent[] | undefined;
+  let animation: Animation;
+  let index = 0, last = -1;
+  return () => {
+    if (clock.events !== events || clock.time < last) {
+      events = clock.events;
+      animation = new Animation(definition, seed, events[0].frame);
+      index = 1;
+    }
+    last = clock.time;
+    while (index < events.length && events[index].at <= last) {
+      const { at, frame } = events[index++];
+      animation.update(frame, at);
+    }
+    return animation.sample(last);
+  };
+}

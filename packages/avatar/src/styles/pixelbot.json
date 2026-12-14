@@ -3,6 +3,11 @@
   "id": "pixelbot",
   "name": "Pixelbot",
   "canvas": 96,
+  "motion": {
+    "expressions": { "focused": { "smile": 0.48, "eyes": 0.8 } },
+    "states": { "waiting": { "gazeX": -5, "lean": -10 }, "attention": { "eyes": 1.18 } },
+    "transitions": { "ordinary": 260, "attention": 150 }
+  },
   "defaultPalette": "mint",
   "palettes": {
     "mint": { "panel": "#152f38", "light": "#86efac", "rim": "#11634c", "accent": "#5edcce" },
@@ -32,6 +37,7 @@
     },
     {
       "id": "left-eye", "pivot": [28, 36],
+      "motion": { "role": "eye" },
       "paths": [
         { "when": { "eyes": "spark" }, "fill": "light", "stroke": "rim",
           "d": "M24 24h8v8h-8zM16 32h8v8h-8zM24 32h8v8h-8zM32 32h8v8h-8zM24 40h8v8h-8z",
@@ -44,6 +50,7 @@
     },
     {
       "id": "right-eye", "pivot": [68, 36],
+      "motion": { "role": "eye" },
       "paths": [
         { "when": { "eyes": "spark" }, "fill": "light", "stroke": "rim",
           "d": "M64 24h8v8h-8zM56 32h8v8h-8zM64 32h8v8h-8zM72 32h8v8h-8zM64 40h8v8h-8z",
@@ -56,14 +63,20 @@
     },
     {
       "id": "mouth", "pivot": [48, 64],
+      "motion": { "role": "mouth", "body": 0.65, "gaze": 0.36 },
       "paths": [
         { "when": { "mouth": "smile" }, "fill": "light", "stroke": "rim",
           "d": "M32 56h8v8h-8zM40 64h8v8h-8zM48 64h8v8h-8zM56 56h8v8h-8z",
-          "compact": "M32 56h9v7h14v-7h9v9h-7v8H39v-8h-7z" },
+          "frown": "M32 64h8v8h-8zM40 56h8v8h-8zM48 56h8v8h-8zM56 64h8v8h-8z",
+          "compact": "M32 56h9v7h14v-7h9v9h-7v8H39v-8h-7z",
+          "compactFrown": "M32 64h7v-8h18v8h7v9h-9v-7H41v7h-9z" },
         { "when": { "mouth": "slot" }, "fill": "light", "stroke": "rim",
-          "d": "M36 60h24v8H36z", "compact": "M36 60h24v10H36z" },
+          "d": "M36 60h6v0h12v0h6v8h-6v0H42v0h-6z", "frown": "M36 64h6v-8h12v8h6v8h-6v-8H42v8h-6z",
+          "compact": "M36 60h6v0h12v0h6v10h-6v0H42v0h-6z", "compactFrown": "M36 64h6v-8h12v8h6v10h-6v-8H42v8h-6z" },
         { "when": { "mouth": "grin" }, "fill": "light", "stroke": "rim",
-          "d": "M24 56h48v8h-8v8H32v-8h-8zM36 62v4h24v-4z", "compact": "M24 56h48v8h-8v8H32v-8h-8z" }
+          "d": "M24 56h48v8h-8v8H32v-8h-8zM36 62v4h24v-4z",
+          "frown": "M32 56h32v8h8v8H24v-8h8zM36 62v4h24v-4z",
+          "compact": "M24 56h48v8h-8v8H32v-8h-8z", "compactFrown": "M32 56h32v8h8v8H24v-8h8z" }
       ]
     },
     {

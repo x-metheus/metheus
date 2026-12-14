@@ -1,0 +1,108 @@
+import type { AvatarFrame } from "./frame";
+import { onFrame } from "./scheduler";
+
+/** Milliseconds from the start of a recording. */
+export interface AvatarEvent {
+  at: number;
+  frame: AvatarFrame;
+}
+
+/** A finite playback timeline. Live avatars need only supply `frame`. */
+export class AvatarClock {
+  private position = 0;
+  private running = false;
+  private rate = 1;
+  private viewers = 0;
+  private stop?: () => void;
+  private recording: readonly AvatarEvent[];
+  private readonly listeners = new Set<() => void>();
+
+  constructor(events: readonly AvatarEvent[], readonly duration: number) {
+    if (!Number.isFinite(duration) || duration <= 0 || events[0]?.at !== 0 ||
+        events.some(({ at }, i) => !Number.isFinite(at) || at > duration || (i > 0 && at <= events[i - 1].at))) {
+      throw new RangeError("Provide ordered events from zero through the recording duration");
+    }
+    this.recording = events;
+  }
+
+  get events() { return this.recording; }
+  get time() { return this.position; }
+  get playing() { return this.running; }
+  get speed() { return this.rate; }
+  set speed(value: number) {
+    if (!Number.isFinite(value) || value <= 0) throw new RangeError("Expected a positive playback speed");
+    this.rate = value;
+    this.notify();
+  }
+  get frame() {
+    let i = this.events.length - 1;
+    while (i > 0 && this.events[i].at > this.time) i--;
+    return this.events[i].frame;
+  }
+
+  play() {
+    if (this.position === this.duration) this.position = 0;
+    this.running = true;
+    this.sync();
+    this.notify();
+  }
+
+  pause() {
+    this.running = false;
+    this.sync();
+    this.notify();
+  }
+
+  step(direction: -1 | 1) {
+    this.running = false;
+    this.seek(this.time + direction * 1000 / 60);
+  }
+
+  seek(ms: number) {
+    if (!Number.isFinite(ms)) throw new RangeError("Expected a finite time");
+    this.position = Math.max(0, Math.min(ms, this.duration));
+    if (this.position === this.duration) this.running = false;
+    this.sync();
+    this.notify();
+  }
+
+  /** Editing from an earlier instant discards the superseded future. */
+  interrupt(frame: AvatarFrame) {
+    this.recording = [...this.events.filter(event => event.at < this.time), { at: this.time, frame }];
+    this.notify();
+  }
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  /** Only visible, moving consumers keep the clock advancing. */
+  observe() {
+    this.viewers++;
+    this.sync();
+    return () => {
+      this.viewers--;
+      this.sync();
+    };
+  }
+
+  private sync() {
+    if (!this.running || !this.viewers) {
+      this.stop?.();
+      this.stop = undefined;
+    } else if (!this.stop) {
+      let last = performance.now();
+      this.stop = onFrame(time => {
+        if (time <= last) return;
+        const delta = (time - last) * this.rate;
+        last = time;
+        this.seek(this.time + delta);
+      });
+    }
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
+}

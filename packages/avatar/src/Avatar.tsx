@@ -1,33 +1,58 @@
+import { useLayoutEffect, useRef } from "react";
 import type { AvatarDefinition } from "./definition";
-import type { AvatarFrame } from "./frame";
+import { mountAvatar } from "./engine";
+import type { AvatarClock } from "./clock";
+import type { AvatarFrame, MotionMode } from "./frame";
 import { resolveIdentity, type AvatarIdentity } from "./identity";
 
 export interface AvatarProps {
   definition: AvatarDefinition;
   identity?: AvatarIdentity;
   frame?: AvatarFrame;
+  /** Recorded events replace live frame input during playback. */
+  clock?: AvatarClock;
+  behaviorSeed?: string;
+  mode?: MotionMode;
   size: number;
   detail?: "auto" | "compact" | "full";
   /** Omit for a decorative avatar next to an existing accessible name. */
   label?: string;
 }
 
-export function Avatar({ definition, identity = resolveIdentity(definition), size, detail = "auto", label }: AvatarProps) {
+export function Avatar({ definition, identity = resolveIdentity(definition), frame, size, detail = "auto", label,
+  clock, behaviorSeed, mode = "full" }: AvatarProps) {
   const small = detail === "compact" || (detail === "auto" && size <= 24);
-  const { canvas, parts } = definition;
-  const { colors } = identity;
+  const { canvas } = definition;
+  const { colors, variants } = identity;
+  const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
+  const parts = definition.parts.map(part => ({
+    ...part,
+    paths: part.paths.filter(({ when }) => !when || Object.entries(when).every(([axis, value]) => variants[axis] === value))
+      .map(path => small && path.compact
+        ? { ...path, d: path.compact, stroke: undefined, frown: path.compactFrown } : path),
+  }));
+  const svg = useRef<SVGSVGElement>(null);
+  const engine = useRef<ReturnType<typeof mountAvatar> | null>(null);
+  const active = !!(frame || clock);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const mounted = mountAvatar(svg.current!, definition, behaviorSeed ?? String(Math.random()), clock);
+    engine.current = mounted;
+    return () => {
+      engine.current = null;
+      mounted.dispose();
+    };
+  }, [active, definition, clock, behaviorSeed]);
+  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts); });
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${canvas} ${canvas}`}
+    <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${canvas} ${canvas}`}
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}>
       {parts.map(part => (
         <g key={part.id} data-part={part.id}>
-          {part.paths.map(({ d, fill, stroke, when, compact }, index) => {
-            if (when && Object.entries(when).some(([axis, value]) => identity.variants[axis] !== value)) return null;
-            const simplified = small && compact;
-            return <path key={index} d={simplified || d} fill={colors[fill]}
-              stroke={!simplified && stroke ? colors[stroke] : undefined} strokeLinejoin="round" />;
-          })}
+          {part.paths.map(({ d, fill, stroke }, index) => (
+            <path key={`${artwork}-${index}`} d={d} fill={colors[fill]} stroke={stroke && colors[stroke]} strokeLinejoin="round" />
+          ))}
         </g>
       ))}
     </svg>
