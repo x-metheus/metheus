@@ -63,23 +63,27 @@ test("the leaves respond to each sustained speaking beat and freeze with the bod
   });
 });
 
-test("the tallest Sprouts flowers clear the canvas through the shared completion and landing", async () => {
-  const definition = catalog.get("sprouts")!;
-  const identity = resolveIdentity(definition, { variants: { pot: "footed", flowers: "daisies" } });
+test.each(["sprouts", "cats", "dogs"])("%s clears the canvas through the shared completion and landing", async style => {
+  const definition = catalog.get(style)!;
+  const identity = resolveIdentity(definition, style === "sprouts"
+    ? { variants: { pot: "footed", flowers: "daisies" } }
+    : { personality: "energetic" });
   await withOfflineHost(async page => {
     const margins = await page.evaluate(({ options, workSequence }) => {
       const clock = new window.AvatarClock(workSequence, 9000);
       return [16, 96].map(size => {
-        window.show(size, undefined, undefined, undefined, { ...options, clock, behaviorSeed: "preview" });
+        const behaviorSeed = options.definition.id === "sprouts" ? "preview" : "studio";
+        window.show(size, undefined, undefined, undefined, { ...options, clock, behaviorSeed });
         const svg = document.querySelector("svg")!;
         const canvas = svg.getBoundingClientRect();
-        const top = svg.querySelector('[data-part="right-flower"]')!;
-        const pot = svg.querySelector('[data-part="pot"]')!;
+        const parts = svg.querySelectorAll("g");
         let margin = Infinity;
         for (let t = 7000; t <= 7800; t += 8) {
           clock.seek(t);
-          margin = Math.min(margin, top.getBoundingClientRect().top - canvas.top,
-            canvas.bottom - pot.getBoundingClientRect().bottom);
+          for (const part of parts) {
+            const box = part.getBoundingClientRect();
+            margin = Math.min(margin, box.left - canvas.left, box.top - canvas.top, canvas.right - box.right, canvas.bottom - box.bottom);
+          }
         }
         return margin;
       });
@@ -100,8 +104,8 @@ function attachmentSequence(): AvatarEvent[] {
   ];
 }
 
-test("a springing Sprouts stays joined during landing, rapid interruptions and repeated seeks", async () => {
-  const definition = catalog.get("sprouts")!;
+test.each(["sprouts", "cats", "dogs"])("%s stays joined during landing, rapid interruptions and repeated seeks", async style => {
+  const definition = catalog.get(style)!;
   const sequence = attachmentSequence();
   await withOfflineHost(async page => {
     const result = await page.evaluate(({ options, sequence }) => {
@@ -110,13 +114,28 @@ test("a springing Sprouts stays joined during landing, rapid interruptions and r
       const matrix = (id: string) => document.querySelector<SVGGElement>(`[data-part="${id}"]`)!.getCTM()!;
       const point = (m: DOMMatrix, x = 0, y = 0) => new DOMPoint(x, y).matrixTransform(m);
       const distance = (a: DOMPoint, b: DOMPoint) => Math.hypot(a.x - b.x, a.y - b.y);
+      const { id } = options.definition;
+      const earY = id === "cats" ? 35 : 30;
+      // Points on the drawing, independent of the declared parent anchors.
+      const joints: [string, string, number, number, number?, number?][] = id === "sprouts"
+        ? [["pot", "stem", 50, 46, 0, 0], ["stem", "right-flower", 11, -23, 0, 3]]
+        : [["chest", "head", 50, 70], ["chest", "tail", id === "cats" ? 34 : 66, 91],
+          ["head", "left-ear", 30, earY], ["head", "right-ear", 70, earY]];
       let error = 0, jump = 0, lag = 0;
       const sample = (ms: number) => {
         clock.seek(ms);
-        const pot = matrix("pot"), stem = matrix("stem"), flower = matrix("right-flower");
-        error = Math.max(error, distance(point(pot, 50, 46), point(stem)), distance(point(stem, 11, -23), point(flower, 0, 3)));
-        lag = Math.max(lag, Math.abs(stem.inverse().multiply(flower).b));
-        return point(flower);
+        for (const [parent, child, x, y, u = x, v = y] of joints) {
+          error = Math.max(error, distance(point(matrix(parent), x, y), point(matrix(child), u, v)));
+        }
+        if (id === "sprouts") {
+          const flower = matrix("right-flower");
+          lag = Math.max(lag, Math.abs(matrix("stem").inverse().multiply(flower).b));
+          return point(flower);
+        }
+        const ear = matrix("head").inverse().multiply(matrix("left-ear"));
+        const tail = matrix("chest").inverse().multiply(matrix("tail"));
+        lag = Math.max(lag, Math.abs(ear.b - tail.b));
+        return point(matrix("head"), 50, 48);
       };
       const checkpoints = [130, 290, 470, 740, 1250, 1300, 1410, 1700, 2200];
       const direct = checkpoints.map(sample);

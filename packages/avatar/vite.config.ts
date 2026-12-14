@@ -6,6 +6,8 @@ export default defineConfig({
       entry: {
         index: "src/index.ts",
         catalog: "src/catalog.ts",
+        "styles/cats": "src/styles/cats.ts",
+        "styles/dogs": "src/styles/dogs.ts",
         "styles/gaze": "src/styles/gaze.ts",
         "styles/gaze-3d": "src/styles/gaze-3d.ts",
         "styles/initial-face": "src/styles/initial-face.ts",
