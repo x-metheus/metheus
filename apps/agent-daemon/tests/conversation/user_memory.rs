@@ -367,6 +367,13 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ),
         ("Please respond in Spanish by default.", "Spanish"),
         (
+            "Always reply in New Zealand English.",
+            "New Zealand English",
+        ),
+        ("My preferred language is हिन्दी.", "हिन्दी"),
+        ("Always respond in English (UK).", "English (UK)"),
+        ("Set my reply language to es-419.", "es-419"),
+        (
             "Remember to always respond in German for all Bots.",
             "German",
         ),
@@ -427,6 +434,11 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
             "French in this Bot",
         ),
         ("Always respond in French if I ask.", "French if I ask"),
+        ("Reply in French only here by default.", "French only here"),
+        (
+            "Reply in French (temporarily) by default.",
+            "French (temporarily)",
+        ),
         (
             "My preferred language is French temporarily.",
             "French temporarily",

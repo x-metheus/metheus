@@ -1,9 +1,10 @@
 mod management;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use anyhow::Result;
+use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -256,24 +257,42 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
 }
 
 fn language_label(value: &str) -> bool {
-    // Match compound names in full so a proposed value cannot absorb a scope,
-    // condition or duration after an otherwise valid language name.
-    match value.rsplit_once(' ') {
-        Some((modifier, language)) => matches!(
-            (modifier, language),
-            ("simplified" | "traditional" | "mandarin", "chinese")
-                | (
-                    "american" | "british" | "canadian" | "australian",
-                    "english"
-                )
-                | ("brazilian" | "european", "portuguese")
-                | ("canadian", "french")
-                | ("mexican" | "latin american", "spanish")
-        ),
-        None => value
-            .split('-')
-            .all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic)),
-    }
+    // UserMemory stores the user's own label, including compound names and combining marks.
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        let word = r"\p{L}[\p{L}\p{M}]*";
+        Regex::new(&format!(
+            r"\A{word}(?:[ ’'-]{word})*(?:-[0-9]{{3}}| \({word}\))?\z"
+        ))
+        .expect("valid language label pattern")
+    });
+    // A tool can propose the entire tail as the value. Keep scope, duration and
+    // conditions outside the label so they cannot bypass the directive check.
+    const QUALIFIERS: &[&str] = &[
+        "across",
+        "by",
+        "for",
+        "from",
+        "here",
+        "if",
+        "in",
+        "just",
+        "next",
+        "now",
+        "occasionally",
+        "once",
+        "only",
+        "sometimes",
+        "temporarily",
+        "this",
+        "unless",
+        "until",
+        "when",
+        "while",
+    ];
+    LABEL.is_match(value)
+        && !value
+            .split(' ')
+            .any(|word| QUALIFIERS.contains(&word.trim_matches(['(', ')'])))
 }
 
 fn reply_language_directive(prefix: &str, suffix: &str) -> bool {
