@@ -162,6 +162,9 @@ async fn tool_discovery_history_is_local_to_each_scheduled_run() {
             .accept(&daemon, &client, &json!({"build":build}))
             .await;
         let run = provider.next().await;
+        let snapshot = daemon.snapshot(&client, id).await;
+        assert!(snapshot["activityStatus"].is_null());
+        assert!(snapshot.get("activityStep").is_none());
         let run = web_choices(&mut provider, run, "new_run", "web_fetch").await;
         let (run, _) = search(&mut provider, run, "load", json!({"query":"web_search"})).await;
         let run = web_choices(&mut provider, run, "run_rank", "web_search").await;
@@ -364,7 +367,6 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
         "show_card",
         "card_components",
         "attach_images",
-        "set_status",
         "set_bot_duties",
         "recall",
         "inspect_user_memory",

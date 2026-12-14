@@ -600,9 +600,21 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     assert_eq!(root.body["model"], NEW_MODEL);
     assert_discovery_offer(&root);
     let task = tool_definition(&root, "task").unwrap();
+    // Keep the existing task budget and account separately for display metadata.
+    let mut parameters = task["parameters"].clone();
+    let purpose = parameters["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("purpose")
+        .unwrap();
+    assert_eq!(purpose["type"], "string");
     let characters = task["description"].as_str().unwrap().chars().count()
-        + task["parameters"].to_string().chars().count();
+        + parameters.to_string().chars().count();
     assert!(characters <= 2_000, "task uses {characters} characters");
+    assert!(
+        task["parameters"].to_string().chars().count() - parameters.to_string().chars().count()
+            <= 200
+    );
     reply(lookup, "Manifest lists the arrival.").await;
     let continuation = provider.next().await;
     assert_eq!(continuation.body["model"], MODEL);

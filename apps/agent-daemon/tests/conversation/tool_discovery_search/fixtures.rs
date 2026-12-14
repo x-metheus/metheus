@@ -51,8 +51,6 @@ pub(super) const CONVERSATION: &[Case] = &[
     ("zh_forget", "帮我删除记忆", "forget_user_memory"),
     ("en_duties", "Change ongoing duties", "set_bot_duties"),
     ("zh_duties", "修改你的职责", "set_bot_duties"),
-    ("en_activity", "Update progress", "set_status"),
-    ("zh_activity", "请更新进度", "set_status"),
     (
         "en_legacy",
         "Load plan management",
