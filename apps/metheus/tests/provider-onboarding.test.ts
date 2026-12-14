@@ -34,6 +34,10 @@ test("editing an avatar supports cancel and retry and omits unchanged fields on 
   await exerciseOnboarding("bot-avatar-edit");
 });
 
+test("the drawer previews and discards avatar drafts and retries an avatar-only save", async () => {
+  await exerciseOnboarding("bot-avatar-drawer");
+});
+
 test("an older compatible daemon offers an update and still accepts name-only creation", async () => {
   await exerciseOnboarding("bot-old-peer");
 });
