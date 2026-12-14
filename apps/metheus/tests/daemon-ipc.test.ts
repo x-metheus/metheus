@@ -149,6 +149,7 @@ test("a stale avatar draft cannot be posted to an older daemon", async () => {
   try {
     recordDaemonHealthProtocol(peer, 13);
     await expect(agentDaemon.create("New", peer, metheusAvatar)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
+    await expect(agentDaemon.updateBot("existing", { avatar: metheusAvatar }, peer)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
     expect(request).not.toHaveBeenCalled();
     expect(protocolMismatch(peer.expectedOrigin, peer.connectionGeneration)).toBeUndefined();
   } finally {

@@ -41,6 +41,7 @@ import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
+import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
@@ -1017,13 +1018,16 @@ test("changing connection generation or Bot forgets live batches and ignores the
   });
 });
 
-test("the Conversation publishes a live Bot rename to the workspace", async () => {
+test("the Conversation publishes a live Bot avatar edit and rename to the workspace", async () => {
   const profiles: AgentBot[] = [];
   await withConversationSession(async open => {
     const { receive, session } = await open(messageSnapshot([]), { onBotChanged: profile => profiles.push(profile) });
-    const renamed = { ...bot, name: "Release editor" };
-    await receive({ id: "22", event: "bot", data: renamed });
-    expect(session().bot?.name).toBe(renamed.name);
+    const edited = { ...bot, avatar: metheusAvatar };
+    await receive({ id: "22", event: "bot", data: edited });
+    expect(profiles.at(-1)).toEqual(edited);
+    const renamed = { ...edited, name: "Release editor" };
+    await receive({ id: "23", event: "bot", data: renamed });
+    expect(session().bot).toEqual(renamed);
     expect(profiles.at(-1)).toEqual(renamed);
   });
 });

@@ -1,6 +1,6 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, EllipsisIcon, MonitorIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -42,7 +42,7 @@ import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
-import { BotAvatar } from "./BotAvatar.tsx";
+import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
 import { BotAvatarPicker, newAvatarDraft } from "./BotAvatarPicker.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
@@ -512,7 +512,9 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
   const { locale } = useDisplayLanguage();
   const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
   const avatarSupported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotAvatars(scope));
-  const [avatar, setAvatar] = useState(() => action.kind === "create" ? newAvatarDraft() : undefined);
+  const [initialAvatar] = useState(() => action.kind === "create" ? newAvatarDraft()
+    : action.kind === "edit" ? botAppearance(action.bot.id, action.bot.avatar).identity : undefined);
+  const [avatar, setAvatar] = useState(initialAvatar);
   const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
   const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -534,7 +536,11 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
     if (busy || providerRequired) return;
     const trimmed = name.trim();
     const update: BotUpdate = {};
-    if (action.kind === "edit" && trimmed !== action.bot.name) update.name = trimmed;
+    if (action.kind === "edit") {
+      if (trimmed !== action.bot.name) update.name = trimmed;
+      // A rename must preserve even a newer avatar saved elsewhere while this dialog was open.
+      if (avatarSupported && avatar && replaceEqualDeep(initialAvatar, avatar) !== initialAvatar) update.avatar = avatar;
+    }
     if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
     void write.run(() => saveMutation.mutateAsync({ name: trimmed, update }));
   }
@@ -552,7 +558,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
   </ConfirmDialog>;
 
   return <Dialog open onOpenChange={closeOnDismiss}>
-    <DialogContent showCloseButton={!busy} closeLabel={translate(locale, "conversation.close")}>
+    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!busy} closeLabel={translate(locale, "conversation.close")}>
       <DialogHeader>
         <DialogTitle>{translate(locale, action.kind === "create" ? "conversation.nav.newBot" : "conversation.nav.editBot")}</DialogTitle>
         {action.kind === "create" && <DialogDescription>{translate(locale, "conversation.nav.chooseBotName")}</DialogDescription>}
@@ -570,7 +576,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
             }} required disabled={busy} {...nameProblem.control} />
             {nameProblem.error && <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} />}
           </Field>
-          {action.kind === "create" && (avatarSupported && avatar
+          {avatarSupported && avatar
             ? <BotAvatarPicker draft={avatar} onChange={setAvatar} disabled={busy} />
             : <Alert>
               <CircleAlertIcon />
@@ -579,7 +585,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
                 <Button type="button" size="sm" variant="outline" className="w-fit" aria-haspopup="dialog"
                   onClick={() => setAboutOpen(true)}>{translate(locale, "connection.upgrade.daemonTitle")}</Button>
               </AlertDescription>
-            </Alert>)}
+            </Alert>}
           {action.kind === "edit" && <Field orientation="horizontal" data-disabled={busy}>
             <FieldContent>
               <FieldLabel htmlFor="bot-autonomous-tasks">{translate(locale, "conversation.nav.allowAutonomousTaskCreation")}</FieldLabel>
@@ -591,7 +597,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
           </Field>}
         </FieldGroup>
         <DialogFooter>
-          <Button variant="outline" onClick={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
+          <Button type="button" variant="outline" onClick={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy || Boolean(providerRequired)}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, action.kind === "create" ? "conversation.nav.createBot" : "conversation.nav.saveChanges")}
           </Button>

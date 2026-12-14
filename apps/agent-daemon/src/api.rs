@@ -279,6 +279,7 @@ async fn create_bot(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EditBot {
     name: Option<String>,
+    avatar: Option<BotAvatar>,
     allow_autonomous_task_creation: Option<bool>,
 }
 
@@ -294,6 +295,7 @@ async fn update_bot(
             bot,
             BotUpdate {
                 name,
+                avatar: input.avatar,
                 allow_autonomous_task_creation: input.allow_autonomous_task_creation,
             },
         )

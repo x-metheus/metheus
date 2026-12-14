@@ -26,6 +26,14 @@ test("creating a Bot can reroll, discard and retry a previewed Metheus avatar", 
   await exerciseOnboarding("bot-avatar-retry");
 });
 
+test("localized avatar controls support keyboard navigation and changing a single part", async () => {
+  await exerciseOnboarding("bot-avatar-parts");
+});
+
+test("editing an avatar supports cancel and retry and omits unchanged fields on rename", async () => {
+  await exerciseOnboarding("bot-avatar-edit");
+});
+
 test("an older compatible daemon offers an update and still accepts name-only creation", async () => {
   await exerciseOnboarding("bot-old-peer");
 });

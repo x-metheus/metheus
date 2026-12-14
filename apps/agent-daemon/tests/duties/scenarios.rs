@@ -204,6 +204,22 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut events = daemon.events(&second, id, cursor).await;
 
+    let mut edited = before_rename["bot"].clone();
+    let avatar = &mut edited["avatar"];
+    avatar["colors"]["accent"] = json!("#dbeafe");
+    avatar["variants"]["eyes"] = json!("arch");
+    avatar["personality"] = json!("calm");
+    let saved = client
+        .patch(format!("{}/bots/{id}", daemon.url))
+        .json(&json!({"avatar": avatar}))
+        .send()
+        .await
+        .expect("edit only the avatar");
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(saved.json::<Value>().await.unwrap(), edited);
+    assert_eq!(events.until("bot").await, edited);
+    assert_eq!(daemon.read(&second, id).await["bot"], edited);
+
     let renamed = client
         .patch(format!("{}/bots/{id}", daemon.url))
         .json(&json!({"name": "  Prism  "}))
@@ -214,7 +230,7 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let renamed: Value = renamed.json().await.expect("read renamed Bot profile");
     assert_eq!(
         renamed,
-        json!({"id": id, "name": "Prism", "duties": revised, "allowAutonomousTaskCreation": true, "avatar": avatar})
+        json!({"id": id, "name": "Prism", "duties": revised, "allowAutonomousTaskCreation": true, "avatar": edited["avatar"]})
     );
     assert_eq!(events.until("bot").await, renamed);
     let expected = json!({"bot": renamed, "messages": before_rename["messages"]});

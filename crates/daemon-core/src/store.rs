@@ -610,6 +610,13 @@ impl Store {
                 )?;
                 bot.name = name;
             }
+            if let Some(avatar) = update.avatar {
+                tx.execute(
+                    "UPDATE bots SET avatar = ?2 WHERE id = ?1",
+                    params![key, serde_json::to_string(&avatar)?],
+                )?;
+                bot.avatar = Some(Box::new(avatar));
+            }
             if let Some(allowed) = update.allow_autonomous_task_creation {
                 if allowed {
                     tx.execute(
@@ -1073,6 +1080,7 @@ fn restore_conversation(
 
 pub struct BotUpdate {
     pub name: Option<String>,
+    pub avatar: Option<BotAvatar>,
     pub allow_autonomous_task_creation: Option<bool>,
 }
 
