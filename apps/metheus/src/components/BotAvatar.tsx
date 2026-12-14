@@ -2,6 +2,7 @@ import { Avatar, DefinitionError, resolveIdentity, type AvatarFrame, type Avatar
 import { catalog } from "@metheus/brand-avatars/catalog";
 import { memo, useMemo } from "react";
 import type { AgentBot } from "../lib/agentDaemon.ts";
+import { useAppUi } from "../lib/appUiStore.ts";
 
 const defaultStyle = catalog.get("pixelbot")!;
 
@@ -24,9 +25,14 @@ export function botAppearance(botId: string, avatar: AgentBot["avatar"]) {
   return { definition: defaultStyle, identity: resolveIdentity(defaultStyle, { seed: botId }) };
 }
 
+export function useBotAvatarMotion() {
+  return useAppUi(state => state.animateBotAvatars) ? "full" : "static";
+}
+
 /** Decorative and still unless the host supplies a live Conversation frame. */
 export const BotAvatar = memo(function BotAvatar({ botId, avatar, frame, ...display }: BotAvatarProps) {
+  const motion = useBotAvatarMotion();
   const appearance = useMemo(() => botAppearance(botId, avatar), [botId, avatar]);
   return <Avatar {...appearance} {...display} {...(frame && { frame })}
-    mode={frame?.pose === "unknown" ? "static" : "full"} />;
+    mode={frame?.pose === "unknown" ? "static" : motion} />;
 });

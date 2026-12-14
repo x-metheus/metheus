@@ -16,15 +16,16 @@ function Choice({ axis, choices }: { axis: string; choices: string[] }) {
   const locked = appearance.locks.includes(axis);
   const Lock = locked ? LockKeyhole : LockKeyholeOpen;
   const palette = axis === "palette";
+  const disabled = choices.length === 1;
   function choose(value: string) {
     appearance.select(palette
       ? { ...identity, palette: value, colors: undefined }
       : { ...identity, variants: { ...identity.variants, [axis]: value } });
   }
   return (
-    <Field orientation="horizontal" className="gap-2">
+    <Field orientation="horizontal" className="gap-2" data-disabled={disabled}>
       <FieldLabel htmlFor={`choice-${axis}`}>{label(axis)}</FieldLabel>
-      <NativeSelect className="min-w-24 flex-1" id={`choice-${axis}`} disabled={choices.length === 1}
+      <NativeSelect className="min-w-24 flex-1" id={`choice-${axis}`} disabled={disabled}
         value={palette ? identity.palette : identity.variants[axis]} onChange={event => choose(event.target.value)}>
         {choices.map(value => <NativeSelectOption key={value} value={value}>{label(value)}</NativeSelectOption>)}
       </NativeSelect>

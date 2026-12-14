@@ -68,7 +68,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && unconfiguredSettings === undefined && !workNeedsProvider(work)));
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
-  const { name, duties } = session.bot ?? bot;
+  const { name, duties } = onBotChanged ? bot : session.bot ?? bot;
   const { pending, waitingForUser, targetAnchor, turnError } = session;
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {

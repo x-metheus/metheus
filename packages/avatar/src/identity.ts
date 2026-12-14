@@ -1,5 +1,6 @@
 import { contrastErrors, hexColor } from "./contrast";
-import { DefinitionError, type AvatarDefinition } from "./definition";
+import { DefinitionError, matchesVariants, type AvatarDefinition } from "./definition";
+import { hashSeed } from "./hash";
 import { avatarPersonalities, type AvatarPersonality } from "./frame";
 
 /** Serializable appearance, independent of activity, size and playback time. */
@@ -10,13 +11,6 @@ export interface AvatarIdentity {
   colors: Record<string, string>;
   variants: Record<string, string>;
   personality: AvatarPersonality;
-}
-
-// FNV-1a over UTF-16 code units. Each axis starts its own sequence.
-function startIndex(key: string, count: number) {
-  let hash = 2166136261;
-  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
-  return (hash >>> 0) % count;
 }
 
 function resolveVariants(definition: AvatarDefinition, seed: string, explicit: AvatarIdentity["variants"] = {}) {
@@ -31,7 +25,7 @@ function resolveVariants(definition: AvatarDefinition, seed: string, explicit: A
   const reasons = new Set<string>();
   function complete(index: number): boolean {
     for (const { when, reason } of definition.conflicts) {
-      if (Object.entries(when).every(([axis, value]) => variants[axis] === value)) {
+      if (matchesVariants(variants, when)) {
         reasons.add(reason);
         return false;
       }
@@ -40,7 +34,7 @@ function resolveVariants(definition: AvatarDefinition, seed: string, explicit: A
     if (!next) return true;
     const [axis, spec] = next;
     const count = spec.choices.length;
-    const first = seed ? startIndex(`${definition.id}:${axis}:${seed}`, count) : spec.choices.indexOf(spec.default);
+    const first = seed ? hashSeed(`${definition.id}:${axis}:${seed}`) % count : spec.choices.indexOf(spec.default);
     for (let offset = 0; offset < count; offset++) {
       variants[axis] = spec.choices[(first + offset) % count]!;
       if (complete(index + 1)) return true;
@@ -57,7 +51,7 @@ export function resolveIdentity(definition: AvatarDefinition, choices: Partial<A
   const personality = choices.personality ?? definition.defaultPersonality ?? "calm";
   if (!avatarPersonalities.includes(personality)) throw new DefinitionError([`Unknown personality ${personality}`]);
   const palettes = Object.keys(definition.palettes);
-  const seededPalette = seed ? palettes[startIndex(`${definition.id}:palette:${seed}`, palettes.length)] : undefined;
+  const seededPalette = seed ? palettes[hashSeed(`${definition.id}:palette:${seed}`) % palettes.length] : undefined;
   const palette = choices.palette ?? seededPalette ?? definition.defaultPalette;
   if (!Object.hasOwn(definition.palettes, palette)) throw new DefinitionError([`Unknown palette ${palette}`]);
   const variants = resolveVariants(definition, seed, choices.variants);

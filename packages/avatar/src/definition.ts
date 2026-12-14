@@ -10,6 +10,11 @@ type Path = Exclude<PartSource["paths"][number], { svg: string }>;
 export type AvatarPart = Omit<PartSource, "paths"> & { paths: Path[] };
 export type AvatarDefinition = Omit<Source, "parts"> & { parts: AvatarPart[] };
 
+/** A path or conflict applies when every required variant has been selected. */
+export function matchesVariants(variants: Record<string, string>, when: Record<string, string>) {
+  return Object.entries(when).every(([axis, choice]) => variants[axis] === choice);
+}
+
 export class DefinitionError extends Error {
   constructor(readonly diagnostics: string[]) {
     super(diagnostics.join("\n"));
@@ -38,7 +43,9 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
   for (const [name, colors] of Object.entries(palettes)) {
     errors.push(...contrastErrors(name, colors, result.data.contrast));
   }
+  const defaults: Record<string, string> = {};
   for (const [axis, spec] of Object.entries(variants)) {
+    defaults[axis] = spec.default;
     if (axis === "palette") errors.push("The palette axis is reserved for color selection");
     if (!spec.choices.includes(spec.default)) errors.push(`Unknown default ${axis} ${spec.default}`);
     if (new Set(spec.choices).size !== spec.choices.length) errors.push(`Duplicate choice for ${axis}`);
@@ -52,7 +59,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
   }
   for (const { when, reason } of conflicts) {
     checkCondition(when, "Conflict");
-    if (Object.entries(when).every(([axis, choice]) => variants[axis]?.default === choice)) {
+    if (matchesVariants(defaults, when)) {
       errors.push(`Incompatible defaults. ${reason}`);
     }
   }

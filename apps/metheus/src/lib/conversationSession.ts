@@ -210,6 +210,7 @@ export function applyConversationFrame(
   feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: WireTimelineItem) => void,
 ): boolean {
   if (frame.id === undefined) {
+    if (frame.event === "caught_up") return true;
     if (frame.event === "error") {
       const problem = decodeDaemonProblem(frame.data);
       if (problem?.code !== "turn_result_unsaved" && problem?.code !== "desktop_unknown_daemon_problem") return false;
@@ -619,7 +620,7 @@ export function useConversationSession(
       signal,
       () => {
         if (signal.aborted || !following) return;
-        live = new ConversationActivity(feed, work => !!getWorkNoticeProblem(work));
+        live = new ConversationActivity(feed);
         setConnectionProblem(undefined);
         setStream({ source, activity: live });
         onScheduledTasksChanged?.(botId);

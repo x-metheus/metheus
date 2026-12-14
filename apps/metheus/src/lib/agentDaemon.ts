@@ -463,7 +463,8 @@ type ActivityStatusFrame = { id?: never; event: "activity_status"; data: Activit
 type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; data: boolean };
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
 export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
-  | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
+  | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame
+  | { id?: never; event: "caught_up"; data: null };
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
@@ -495,6 +496,8 @@ export async function followConversation(
       }
       received({ id, event, data: payload });
       cursor = id;
+    } else if (event === "caught_up") {
+      received({ event, data: null });
     } else if (event === "fragment" || event === "fragment_snapshot") {
       received({ event, data: readEventData<ReplyFragment>(data) });
     } else if (event === "fragment_discarded") {

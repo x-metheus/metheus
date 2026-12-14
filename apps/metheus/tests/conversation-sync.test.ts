@@ -293,7 +293,7 @@ test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("authentication and uncon
 test.each([
   ["queued", undefined], ["waiting", undefined], ["failed", undefined],
   ["failed", "turn_context_after_tools"], ["interrupted", "turn_context_retryable"],
-  ["failed", "turn_empty_model_reply"], ["failed", "tool_subagent_failed"], ["failed", "request_invalid"],
+  ["failed", "turn_bot_failed"], ["failed", "turn_empty_model_reply"], ["failed", "tool_subagent_failed"], ["failed", "request_invalid"],
 ] as const)("hides a notice for %s work with %s", (status, code) => {
   const feed = createConversationFeed();
   const problem = code && { code, message: "Operator diagnostic" };
@@ -769,6 +769,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
           deliver = received;
           if (follow) return follow(_botId, cursor, signal, connected, received);
           connected();
+          received({ event: "caught_up", data: null });
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
         },
       };
@@ -841,6 +842,27 @@ test("the Bot Avatar follows visible work through an Interim Reply without resta
   });
 });
 
+test("replayed work and legacy streams cannot trigger done before Conversation catch-up", async () => {
+  await withConversationSession(async open => {
+    const { receive, gestures, session } = await open(messageSnapshot([]), {
+      follow: async (_, _cursor, signal, connected) => {
+        connected();
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
+    await receive(work("22", "queued"), work("23", "completed"));
+    expect(gestures).toEqual([]);
+    await receive(work("24", "running"));
+    expect(session().avatar.pose).toBe("working");
+    await receive({ event: "caught_up", data: null }, work("25", "completed"));
+    expect(gestures).toEqual([]);
+    await receive(messageFrame("26", "2", plain, { messageId: plain.id, status: "queued" }));
+    await receive(messageFrame("27", "2", plain, { messageId: plain.id, status: "completed" }));
+    expect(gestures).toEqual(["done"]);
+  });
+});
+
 test("only the last completed message of an observed batch can trigger done", async () => {
   await withConversationSession(async open => {
     const { receive, session, gestures } = await open(messageSnapshot([]));
@@ -904,6 +926,21 @@ test.each(["timeline", "pending"] as const)("the Avatar distinguishes blocking d
       { cardId: surfaceId, groupId: "monitor", outcome: "pending" },
     ] }));
     expect(session().avatar.pose).toBe("replying");
+  });
+});
+
+test("a Bot failure stays blocked across reconnect without adding a retry notice, until new work succeeds", async () => {
+  await withConversationSession(async open => {
+    const work = { messageId: user.id, status: "failed", problem: { code: "turn_bot_failed", message: "Diagnostic" } } as const;
+    const first = await open(messageSnapshot([]));
+    await first.receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+    await first.receive(messageFrame("23", "1", user, work));
+    expect(first.session().avatar.pose).toBe("blocked");
+    const { session, receive } = await open({ ...messageSnapshot([user], "23"), work: [work] });
+    expect(session().avatar.pose).toBe("blocked");
+    await receive(messageFrame("24", "2", plain, { messageId: plain.id, status: "running" }));
+    await receive(messageFrame("25", "2", plain, { messageId: plain.id, status: "completed" }));
+    expect(session().avatar.pose).toBe("idle");
   });
 });
 
@@ -1102,16 +1139,17 @@ test("the live stream refreshes Activity Status and ignores an earlier turn's cl
   const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   const next = { turnId: "current", text: "Checking references" };
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
-    frame("activity_status", null) + frame("activity_status", next) +
+    frame("activity_status", null) + frame("caught_up", null) + frame("activity_status", next) +
     frame("native_desktop_consent", true) + frame("activity_status", { turnId: "previous", text: null }),
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
-    const status: (ConversationFeed["activityStatus"])[] = [];
+    const status: (ConversationFeed["activityStatus"] | "caught_up")[] = [];
     await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, received => {
+      if (received.event === "caught_up") status.push(received.event);
       if (applyConversationFrame(feed, received) && received.event === "activity_status") status.push(feed.activityStatus);
     }, daemonScope);
-    expect(status).toEqual([null, next]);
+    expect(status).toEqual([null, "caught_up", next]);
     expect(feed.activityStatus).toEqual(next);
     expect(feed.nativeDesktopConsentPending).toBe(true);
     expect(feed.cursor).toBe("21");

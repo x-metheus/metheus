@@ -97,6 +97,7 @@ pub struct BotAvatar {
     pub personality: AvatarPersonality,
 }
 
+/// Visual motion style of a Bot Avatar. This choice has no effect on Bot duties or decisions.
 #[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
@@ -548,6 +549,11 @@ impl Store {
         self.create_bot_with_avatar(name, None).await
     }
 
+    /// Stores a new Bot and its optional avatar selection in a single write.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the avatar cannot be serialized or the store cannot save the Bot.
     pub async fn create_bot_with_avatar(
         &self,
         name: String,

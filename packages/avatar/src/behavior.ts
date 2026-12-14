@@ -1,4 +1,5 @@
 import type { AvatarPersonality } from "./frame";
+import { hashSeed } from "./hash";
 import type { Pose } from "./motion";
 
 /** Switches for spontaneous movement. State-directed expressions remain intact. */
@@ -53,8 +54,7 @@ function glance(ms: number, seed: number) {
 }
 
 export function createBehavior(seed: string, { tempo, amplitude }: Personality) {
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i++) hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619);
+  const hash = hashSeed(seed);
   const offset = noise(hash) * 3200;
   return (p: Pose, at: number, options?: AvatarBehavior) => {
     const ms = at * tempo + offset;

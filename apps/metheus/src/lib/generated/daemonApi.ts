@@ -63,6 +63,7 @@ export type AttachmentWarning = {
 /**  Why the Bot received the message without this attachment. */
 export type AttachmentWarningCode = "attachment_unavailable" | "attachment_format_unsupported" | "attachment_model_unsupported";
 
+/**  Visual motion style of a Bot Avatar. This choice has no effect on Bot duties or decisions. */
 export type AvatarPersonality = "calm" | "curious" | "playful" | "focused" | "energetic" | "sleepy";
 
 export type Bot = {

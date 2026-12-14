@@ -36,6 +36,7 @@ const general: SettingsSection = {
   items: [
     { id: "autostart", titleKey: "general.autostart", keywordsKey: "settings.keywords.autostart" },
     { id: "appearance-label", titleKey: "general.appearance", keywordsKey: "settings.keywords.appearance" },
+    { id: "avatar-motion-label", titleKey: "general.animateBotAvatars", keywordsKey: "settings.keywords.avatarMotion" },
     { id: "display-language-label", titleKey: "general.language", keywordsKey: "settings.keywords.language" },
   ],
 };

@@ -26,6 +26,31 @@ test("Sprouts keeps its shape and readable still expressions in both themes at e
   }
 });
 
+test("inspection guides and clipping follow the full canvas of pets and voxel characters", async ({ page }) => {
+  await page.goto("/");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Inspect parts").click();
+  await button("Bounds").click();
+  await button("Clipping").click();
+  const overlay = page.locator("[data-inspection]");
+  const clip = overlay.locator('[data-guide="Clipping"]');
+  for (const name of ["Cats", "Dogs", "Voxel Art", "Voxel Bot"]) {
+    await button(name).click();
+    const preview = page.getByRole("img", { name: `${name} preview` });
+    await expect(overlay).toHaveAttribute("viewBox", (await preview.getAttribute("viewBox"))!);
+    const bounds = await clip.evaluate(rect => rect.getBoundingClientRect().toJSON());
+    expect(bounds).toEqual(await preview.evaluate(svg => svg.getBoundingClientRect().toJSON()));
+    const outside = await overlay.evaluate(svg => {
+      const canvas = svg.getBoundingClientRect();
+      return [...svg.querySelectorAll('[data-guide="Bounds"]')].some(part => {
+        const box = part.getBoundingClientRect();
+        return box.left < canvas.left || box.top < canvas.top || box.right > canvas.right || box.bottom > canvas.bottom;
+      });
+    });
+    await expect(clip).toHaveAttribute("stroke", outside ? "#ef4444" : "#0d9488");
+  }
+});
+
 test("inspection follows the visible Sprouts joints without changing playback or the comparison", async ({ page }) => {
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });

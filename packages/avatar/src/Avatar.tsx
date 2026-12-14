@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef } from "react";
 import { personalities, type AvatarBehavior } from "./behavior";
-import type { AvatarDefinition } from "./definition";
+import { matchesVariants, type AvatarDefinition } from "./definition";
 import { mountAvatar } from "./engine";
 import { createLayout } from "./layout";
 import type { AvatarClock } from "./clock";
@@ -39,7 +39,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
   const parts = definition.parts.map(part => ({
     ...part,
-    paths: part.paths.filter(({ when }) => !when || Object.entries(when).every(([axis, value]) => variants[axis] === value))
+    paths: part.paths.filter(({ when }) => !when || matchesVariants(variants, when))
       .map(path => small && "d" in path && path.compact
         ? { ...path, d: path.compact, stroke: undefined, frown: path.compactFrown } : path),
   }));

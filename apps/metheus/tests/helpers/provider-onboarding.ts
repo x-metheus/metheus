@@ -321,6 +321,19 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 24).includes(metheusAvatar.colors.flame), "unselected edit survives the race");
       assert.ok(!brand(), "an older Bot list must not replace a live edit");
 
+      // The selected stream can still be replaying A after the workspace has already shown B.
+      const stale = { ...otherBot, avatar: metheusAvatar, name: "Earlier name", duties: "Earlier duties" };
+      const confirmation = Promise.withResolvers<void>();
+      holdList = confirmation.promise;
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 2, payload: {
+        kind: "event", id: "2", event: "bot", data: JSON.stringify(stale),
+      } }));
+      assert.ok(!brand() && !text().includes("Earlier"), "a delayed profile must not displace the confirmed list");
+      await until(() => !holdList, "check the current list after disagreement");
+      await act(async () => confirmation.resolve());
+      assert.deepEqual(avatarColors(root.querySelector('nav [aria-current="page"]')!, 24), avatarColors(header, 32));
+      assert.equal(streams.get("/bots/other/events"), conversation);
+
       const releaseOldDaemon = await delayRefresh(4);
       bots.splice(0, 2, { ...otherBot, name: "New daemon", avatar: metheusAvatar });
       current = { ...current, baseUrl: "https://another.example", connectionGeneration: "1" };
@@ -463,7 +476,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(!dialog.querySelector("#avatar-palette, #avatar-eyes"));
       assert.ok(!dialog.textContent.includes("自訂細節"));
       assert.ok(dialog.textContent.includes("活潑"));
-      await choose("#avatar-style", "Pixelbot");
+      await choose("#avatar-style", "貓咪");
+      assert.ok(dialog.querySelector('[role="img"][aria-label="貓咪 頭像預覽"]'));
+      await choose("#avatar-style", "像素 Bot");
       await click("儲存變更");
       await until(() => !document.querySelector("#bot-name"), "successful customization");
       assert.deepEqual(edits, [{ avatar: {

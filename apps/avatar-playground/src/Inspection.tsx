@@ -41,7 +41,7 @@ const coordinates = (points: Point[]) => points.map(({ x, y }) => `${x},${y}`).j
 /** Observe the production SVG after its clock subscriber paints. No second animation or timer. */
 export function Guides({ clock, value, mode }: { clock: AvatarClock; value: Inspection; mode: MotionMode }) {
   const { definition, identity, controls } = useControls();
-  const { canvas, parts } = definition;
+  const { canvas, origin: [left, top] = [0, 0], parts } = definition;
   const overlay = useRef<SVGSVGElement>(null);
   const [marks, setMarks] = useState<Mark[]>([]);
   const show = (guide: string) => value.guides.includes(guide);
@@ -84,11 +84,12 @@ export function Guides({ clock, value, mode }: { clock: AvatarClock; value: Insp
   }, [clock, value, parts, mode, identity, controls.size, controls.behavior, controls.behaviorSeed]);
 
   const unit = canvas / controls.size;
-  const clipped = marks.some(mark => mark.box.some(p => p.x < 0 || p.y < 0 || p.x > canvas || p.y > canvas));
+  const clipped = marks.some(mark => mark.box.some(p =>
+    p.x < left || p.y < top || p.x > left + canvas || p.y > top + canvas));
   return (
-    <svg ref={overlay} data-inspection="" aria-hidden="true" viewBox={`0 0 ${canvas} ${canvas}`}
+    <svg ref={overlay} data-inspection="" aria-hidden="true" viewBox={`${left} ${top} ${canvas} ${canvas}`}
       className="pointer-events-none absolute inset-0 size-full overflow-visible" fill="none" strokeWidth={1.5 * unit}>
-      {show("Clipping") && <rect data-guide="Clipping" width={canvas} height={canvas} stroke={clipped ? "#ef4444" : "#0d9488"}
+      {show("Clipping") && <rect data-guide="Clipping" x={left} y={top} width={canvas} height={canvas} stroke={clipped ? "#ef4444" : "#0d9488"}
         strokeDasharray={`${4 * unit} ${3 * unit}`} />}
       {marks.map(({ id, parent, pivot, box, anchors, trail }) => (
         <g key={id}>

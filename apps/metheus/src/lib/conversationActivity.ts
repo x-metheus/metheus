@@ -6,25 +6,31 @@ function active(work: AgentWork) {
   return work.status === "queued" || work.status === "running" || work.status === "waiting";
 }
 
+function failed(work: AgentWork) {
+  return work.status === "interrupted" || work.status === "failed";
+}
+
 /** One continuous stream. Observe accepted items before React can batch several deliveries into one render. */
 export class ConversationActivity {
   private readonly pending = new Set<number>();
+  private caughtUp = false;
   private eligible = false;
   private supersededError: ConversationFeed["error"];
   private failed: boolean;
   cue: AvatarFrame["cue"];
 
-  constructor(private readonly feed: ConversationFeed, hasNotice: (work: AgentWork) => boolean) {
+  constructor(private readonly feed: ConversationFeed) {
     // A snapshot can restore a pose but cannot establish how the batch began.
     let latest: AgentWork | undefined;
     for (const item of feed.work.values()) {
       if (active(item)) this.pending.add(item.messageId);
       if (!latest || item.messageId > latest.messageId) latest = item;
     }
-    this.failed = !!latest && !active(latest) && hasNotice(latest);
+    this.failed = !!latest && failed(latest);
   }
 
   observe(frame: ConversationFrame): string | undefined {
+    if (frame.event === "caught_up" && frame.id === undefined) this.caughtUp = true;
     if (frame.event === "error") {
       this.cue = undefined;
       this.eligible = false;
@@ -44,7 +50,8 @@ export class ConversationActivity {
     }
     if (active(work)) {
       this.cue = undefined;
-      if (!this.pending.size) this.eligible = true;
+      // A legacy stream without a replay boundary can still show poses and controls.
+      if (!this.pending.size) this.eligible = this.caughtUp;
       // A retry can supersede the notice while another message keeps the failed batch open.
       if (!this.pending.has(work.messageId)) {
         this.failed = false;
@@ -56,7 +63,7 @@ export class ConversationActivity {
     const observed = this.pending.delete(work.messageId);
     if (work.status !== "completed") {
       this.eligible = false;
-      if (observed && (work.status === "interrupted" || work.status === "failed")) this.failed = true;
+      if (observed && failed(work)) this.failed = true;
       return;
     }
     if (observed && !this.pending.size && this.eligible && item.settled) return frame.id;

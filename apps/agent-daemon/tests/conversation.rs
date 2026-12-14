@@ -805,6 +805,73 @@ fn transcript(conversation: &Value) -> Vec<(&str, &str)> {
 }
 
 #[tokio::test]
+async fn conversation_catch_up_separates_replayed_work_from_live_items() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Before subscription").await);
+    let call = provider.next().await;
+    call.text("Finished").await;
+    call.finish().await;
+    reply.until("committed").await;
+    let cursor = daemon.snapshot(&client, id).await["cursor"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let subscribe = |after: i64| {
+        client
+            .get(format!("{}/bots/{id}/events", daemon.url))
+            .bearer_auth(SETTINGS_TOKEN)
+            .header("Last-Event-ID", after)
+    };
+    let mut events = ReplyStream::new(
+        subscribe(0)
+            .header("x-metheus-catch-up", "1")
+            .send()
+            .await
+            .unwrap(),
+    );
+    tokio::time::timeout(DEADLINE, async {
+        let mut replayed = Vec::new();
+        loop {
+            let (name, data) = events.next().await.unwrap();
+            if name == "caught_up" {
+                break;
+            }
+            if let Some(status) = data["work"]["status"].as_str() {
+                replayed.push(status.to_owned());
+            }
+        }
+        assert_eq!(replayed.first().unwrap(), "queued");
+        assert_eq!(replayed.last().unwrap(), "completed");
+        assert_eq!(events.cursor, None);
+        let mut legacy = ReplyStream::new(
+            subscribe(cursor)
+                .header(PROTOCOL_VERSION_HEADER, 13)
+                .send()
+                .await
+                .unwrap(),
+        );
+        let _live = daemon.send(&client, id, "After subscription").await;
+        for stream in [&mut events, &mut legacy] {
+            assert_eq!(
+                stream.expect("item").await["message"]["text"],
+                "After subscription"
+            );
+            assert!(stream.cursor.unwrap() > cursor);
+        }
+    })
+    .await
+    .unwrap();
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

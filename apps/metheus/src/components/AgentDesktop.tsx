@@ -279,20 +279,13 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       isCurrentConnection(scope) && feeds.get(botId) === feed);
   }, [baseUrl, botId, cacheAvailable, feed, feeds, scope]);
 
-  const updateBotProfile = useCallback((profile: AgentBot, source: "snapshot" | "event") => {
+  const updateBotProfile = useCallback((profile: AgentBot) => {
     if (!isCurrentConnection(scope)) return;
     const queryKey = daemonQueries.bots(scope).queryKey;
     const listed = queryClient.getQueryData(queryKey)?.find(bot => bot.id === profile.id);
     if (!listed || replaceEqualDeep(listed, profile) === listed) return;
-    // The snapshot and the list are independent reads. Resolve disagreement with a fresh list.
-    if (source === "snapshot") {
-      void queryClient.invalidateQueries({ queryKey });
-      return;
-    }
-    queryClient.setQueryData(queryKey, current =>
-      current?.map(bot => bot.id === profile.id ? profile : bot));
-    // Restart an older read so it still picks up edits to other Bots.
-    if (queryClient.isFetching({ queryKey })) void queryClient.invalidateQueries({ queryKey });
+    // Neither a snapshot nor a per-Bot event shares a revision with the workspace list.
+    void queryClient.invalidateQueries({ queryKey });
   }, [scope, queryClient]);
 
   const showNotification = useEffectEvent((notification: DeviceNotification) => {

@@ -109,7 +109,7 @@ checkTranslations("App text", catalogs, new Set(["native.notification.title", "n
 checkTranslations("Problem messages", problemCatalogs);
 checkTranslations("Problem controls", problemControls);
 
-test("every selectable avatar palette, part and variant has a localized label", () => {
+test("every selectable avatar style, palette, part and variant has a localized label", () => {
   const choices = new Set<string>();
   for (const style of avatarStyles.values()) {
     if (!style.fixedColors) for (const palette of Object.keys(style.palettes)) choices.add(palette);
@@ -120,6 +120,11 @@ test("every selectable avatar palette, part and variant has a localized label", 
   }
   for (const [locale, catalog] of Object.entries(catalogs)) {
     const messages = new Map<string, string>(Object.entries(catalog));
+    for (const { id, name } of avatarStyles.values()) {
+      const label = messages.get(`avatar.style.${id}`)?.trim();
+      expect(label, `${locale}: ${id}`).toBeTruthy();
+      if (locale === "en" || id === "metheus") expect(label).toBe(name);
+    }
     for (const choice of choices) expect(messages.get(`avatar.choice.${choice}`)?.trim(), `${locale}: ${choice}`).toBeTruthy();
   }
 });

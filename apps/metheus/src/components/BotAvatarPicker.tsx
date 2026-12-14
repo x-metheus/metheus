@@ -1,4 +1,4 @@
-import { Avatar, avatarPersonalities, resolveIdentity, type AvatarIdentity } from "@metheus/avatar";
+import { Avatar, avatarPersonalities, matchesVariants, resolveIdentity, type AvatarIdentity } from "@metheus/avatar";
 import { catalog as styles } from "@metheus/avatar/catalog";
 import { catalog } from "@metheus/brand-avatars/catalog";
 import { memo, useRef, useState, type ReactNode } from "react";
@@ -9,8 +9,8 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { catalogs, translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { useBotAvatarMotion } from "./BotAvatar.tsx";
 
-const options = Array.from(catalog.values(), ({ id, name }) => ({ value: id, label: name }));
 const generatedStyles = Array.from(styles.values());
 
 export function newAvatarDraft() {
@@ -47,8 +47,11 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
   disabled: boolean;
 }) {
   const { locale } = useDisplayLanguage();
+  const motion = useBotAvatarMotion();
   const messages: Readonly<Record<string, string>> = catalogs[locale];
   const choice = (id: string) => messages[`avatar.choice.${id}`] ?? id;
+  const styleLabel = (id: string) => messages[`avatar.style.${id}`] ?? id;
+  const options = Array.from(catalog.keys(), value => ({ value, label: styleLabel(value) }));
   const definition = catalog.get(draft.style)!;
   const palettes = Object.entries(definition.palettes);
   const axes = Object.entries(definition.variants).filter(([, axis]) => axis.choices.length > 1);
@@ -56,7 +59,7 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
   const [overrides, setOverrides] = useState<Record<string, AvatarIdentity["variants"]>>({});
 
   function conflicts(variants: AvatarIdentity["variants"]) {
-    return definition.conflicts.filter(({ when }) => Object.entries(when).every(([key, part]) => variants[key] === part));
+    return definition.conflicts.filter(({ when }) => matchesVariants(variants, when));
   }
 
   function changePart(axis: string, value: string) {
@@ -81,8 +84,8 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
   return <div className="flex min-w-0 flex-col gap-2">
     <div className="flex items-center gap-3 @min-[21rem]/field-group:gap-4">
       <div className="flex shrink-0 flex-col items-center gap-2">
-        <div className="rounded-2xl bg-muted p-2" role="img" aria-label={translate(locale, "avatar.preview", { style: definition.name })}>
-          <Avatar definition={definition} identity={draft} size={96} frame={{ pose: "idle" }} />
+        <div className="rounded-2xl bg-muted p-2" role="img" aria-label={translate(locale, "avatar.preview", { style: styleLabel(draft.style) })}>
+          <Avatar definition={definition} identity={draft} size={96} frame={{ pose: "idle" }} mode={motion} />
         </div>
         <Button type="button" variant="outline" size="sm" disabled={disabled} aria-label={translate(locale, "avatar.reroll")} onClick={() => {
           previous.current.clear();

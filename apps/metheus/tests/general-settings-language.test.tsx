@@ -5,6 +5,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { BotAvatar } from "../src/components/BotAvatar.tsx";
+import { BotAvatarPicker } from "../src/components/BotAvatarPicker.tsx";
 import { CredentialRequestCard } from "../src/components/CredentialRequestCard.tsx";
 import { ProblemDisplay } from "../src/components/ProblemDisplay.tsx";
 import { BotPermissions } from "../src/components/settings/BotPermissions.tsx";
@@ -118,6 +120,48 @@ test("General applies a chosen language immediately and remembers it on the next
     await chooseLanguage(browser, "システム");
     expect(browser.document.documentElement.lang).toBe("zh-Hans");
     expect(browser.document.body.textContent).toContain("界面语言");
+  });
+});
+
+test("General remembers the avatar motion switch and keeps live poses and picker previews still", async () => {
+  await withDesktop(async (browser, start) => {
+    // Happy DOM has no layout. Deliver the browser's initial visibility report for each avatar.
+    globalThis.IntersectionObserver = class extends IntersectionObserver {
+      constructor(private callback: IntersectionObserverCallback) { super(callback); }
+      override observe(target: Element) {
+        queueMicrotask(() => this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this));
+      }
+    };
+    const launch = (pose: "working" | "attention") => start(["en"], <>
+      <BotAvatar botId="bot" avatar={metheusAvatar} size={32} frame={{ pose }} />
+      <BotAvatarPicker draft={metheusAvatar} disabled={false} onChange={() => {}} />
+    </>);
+    const toggle = () => browser.document.querySelector<BrowserElement>('[role="switch"][aria-labelledby="avatar-motion-label"]')!;
+    const artwork = () => [32, 96].map(size => browser.document.querySelector(`svg[width="${size}"]`)!.innerHTML);
+    const checkMotion = async (moving: boolean) => {
+      const before = artwork();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving));
+    };
+    await launch("working");
+    expect(browser.document.getElementById("avatar-motion-label")?.textContent).toBe("Animate Bot avatars");
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await checkMotion(true);
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(browser.localStorage.getItem("metheus.animateBotAvatars")).toBe("false");
+    await checkMotion(false);
+    const [working] = artwork();
+    await launch("attention");
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(artwork()[0]).not.toBe(working);
+    await checkMotion(false);
+    await act(async () => toggle().click());
+    await checkMotion(true);
+    browser.happyDOM.settings.device.prefersReducedMotion = "reduce";
+    await launch("working");
+    await checkMotion(false);
   });
 });
 

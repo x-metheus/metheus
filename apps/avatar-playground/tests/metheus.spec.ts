@@ -147,6 +147,7 @@ test("Metheus keeps the approved silhouette, eyes and orange flame on transparen
   await page.getByRole("combobox", { name: "State", exact: true }).selectOption("idle");
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeDisabled();
   await expect(page.getByRole("combobox", { name: "Palette" })).toBeDisabled();
+  await expect(page.getByText("Palette", { exact: true })).toHaveCSS("opacity", "0.5");
   await expect(page.getByLabel("Flame color")).toBeDisabled();
   for (const theme of ["Light", "Dark"]) {
     await page.getByRole("button", { name: theme, exact: true }).click();
