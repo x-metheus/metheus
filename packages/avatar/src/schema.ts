@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { hexColor } from "./contrast";
-import { avatarEmotions, avatarStates } from "./frame";
+import { avatarEmotions, avatarPersonalities, avatarStates } from "./frame";
 
 const expression = z.strictObject({
   smile: z.number().min(-1).max(1).optional(),
@@ -48,6 +48,7 @@ export const definitionSchema = z.strictObject({
   name: z.string().trim().min(1),
   canvas: z.number().positive(),
   defaultPalette: id,
+  defaultPersonality: z.enum(avatarPersonalities).optional(),
   fixedColors: z.boolean().optional(),
   motion: z.strictObject({
     turnAtSize: z.number().positive().optional(),

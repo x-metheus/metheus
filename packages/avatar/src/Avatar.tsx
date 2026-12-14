@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
+import { personalities, type AvatarBehavior } from "./behavior";
 import type { AvatarDefinition } from "./definition";
 import { mountAvatar } from "./engine";
 import { createLayout } from "./layout";
 import type { AvatarClock } from "./clock";
 import type { AvatarFrame, MotionMode } from "./frame";
 import { resolveIdentity, type AvatarIdentity } from "./identity";
+import type { AvatarInteraction } from "./interaction";
 
 export interface AvatarProps {
   definition: AvatarDefinition;
@@ -13,6 +15,8 @@ export interface AvatarProps {
   /** Recorded events replace live frame input during playback. */
   clock?: AvatarClock;
   behaviorSeed?: string;
+  behavior?: AvatarBehavior;
+  interaction?: AvatarInteraction;
   mode?: MotionMode;
   size: number;
   detail?: "auto" | "compact" | "full";
@@ -21,10 +25,11 @@ export interface AvatarProps {
 }
 
 export function Avatar({ definition, identity = resolveIdentity(definition), frame, size, detail = "auto", label,
-  clock, behaviorSeed, mode = "full" }: AvatarProps) {
+  clock, behaviorSeed, behavior, interaction, mode = "full" }: AvatarProps) {
   const small = detail === "compact" || (detail === "auto" && size <= 24);
   const { canvas } = definition;
-  const { variants } = identity;
+  const { variants, personality } = identity;
+  const instance = useId();
   const colors = definition.fixedColors ? definition.palettes[identity.palette]! : identity.colors;
   const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
   const parts = definition.parts.map(part => ({
@@ -39,15 +44,19 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   const active = !!(frame || clock);
   useLayoutEffect(() => {
     if (!active) return;
-    const mounted = mountAvatar(svg.current!, definition, behaviorSeed ?? String(Math.random()), clock);
+    const mounted = mountAvatar(svg.current!, definition, clock);
     engine.current = mounted;
     return () => {
       engine.current = null;
       mounted.dispose();
     };
-  }, [active, definition, clock, behaviorSeed]);
+  }, [active, definition, clock]);
   const turn = !small && size >= (definition.motion?.turnAtSize ?? Infinity);
-  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts, turn); });
+  useLayoutEffect(() => {
+    engine.current?.update(frame, mode, artwork, parts, {
+      seed: behaviorSeed ?? instance, personality: personalities[personality], behavior, interaction, turn,
+    });
+  });
   return (
     <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${canvas} ${canvas}`}
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}

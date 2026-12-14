@@ -19,6 +19,15 @@ test("Pixelbot reproduces a seed, defaults to the reference and accepts a saved 
   expect(resolveIdentity(pixelbot, JSON.parse(JSON.stringify(chosen)))).toEqual(chosen);
 });
 
+test("a style can suggest a personality without changing the seeded artwork or a saved choice", () => {
+  const style = loadDefinition({ ...source, defaultPersonality: "curious" });
+  const original = resolveIdentity(pixelbot, { seed: "orbit" });
+  expect(resolveIdentity(style, { seed: "orbit" })).toEqual({ ...original, personality: "curious" });
+  expect(resolveIdentity(style, original)).toEqual(original);
+  expect(() => loadDefinition({ ...source, defaultPersonality: "invalid" })).toThrow(/defaultPersonality/);
+  expect(() => resolveIdentity(style, JSON.parse('{"personality":"invalid"}'))).toThrow(/personality/);
+});
+
 test("designed palettes and saved colors keep facial features legible against the panel", () => {
   expect(Object.keys(pixelbot.palettes).length).toBeGreaterThanOrEqual(8);
   for (const [palette, colors] of Object.entries(pixelbot.palettes)) {

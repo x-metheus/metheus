@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Avatar, AvatarClock, workSequence, type MotionMode } from "@metheus/avatar";
 import { Grid2x2, Moon, RotateCcw, Scan, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -57,7 +57,7 @@ function Comparison({ clock, mode }: { clock: AvatarClock; mode: MotionMode }) {
           <figure key={size} className="flex flex-col items-center gap-2">
             <div className="grid h-24 place-items-center">
               <Avatar definition={definition} identity={identity} label={`${definition.name} at ${size} px`}
-                clock={clock} mode={mode} behaviorSeed="preview" size={size} />
+                clock={clock} mode={mode} behaviorSeed={controls.behaviorSeed} behavior={controls.behavior} size={size} />
             </div>
             <figcaption className="text-xs font-medium tabular-nums">{size} px</figcaption>
           </figure>
@@ -74,6 +74,7 @@ export function Preview() {
   const [inspection, setInspection] = useState<Inspection>();
   const active = inspection?.isolate && !definition.parts.some(part => part.id === inspection.isolate)
     ? { ...inspection, isolate: "" } : inspection;
+  useLayoutEffect(() => { clock.emotion = controls.emotion; }, [clock, controls.emotion]);
   return (
     <main className="flex min-w-0 flex-col gap-3 bg-muted/40 p-3 md:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -87,7 +88,8 @@ export function Preview() {
           <div className="m-auto p-4">
             {controls.visible && <div className="relative">
               <Avatar definition={definition} identity={identity}
-                clock={clock} mode={mode} behaviorSeed="preview" label={`${definition.name} preview`} size={controls.size} />
+                clock={clock} mode={mode} behaviorSeed={controls.behaviorSeed} behavior={controls.behavior}
+                interaction={controls.interaction} label={`${definition.name} preview`} size={controls.size} />
               {active && (active.isolate || active.guides.length > 0) && <Guides clock={clock} value={active} mode={mode} />}
             </div>}
           </div>
