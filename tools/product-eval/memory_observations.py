@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import closing
+import re
 import sqlite3
 import time
 from uuid import UUID
@@ -53,6 +54,13 @@ def committed_history(history):
                 raw_tokens={marker: sizes[message_id] for marker, message_id in sources.items()})
 
 
+def injected_summaries(system):
+    """Project plain synthetic summaries from dispatched sections, excluding the XML wrappers."""
+    sections = re.findall(r"<observational_memory(?:\s[^>]*)?>\n(.*?)\n</observational_memory>", system, re.S)
+    return [dict(text_sha256=digest(section.partition("\n\n")[2]),
+                 log_tokens_estimate=(len(section.encode()) + 1) // 2 + 12) for section in sections]
+
+
 def observation_snapshot(root, bot):
     """Read only this fixture Bot's ranges, activation state and synthetic sentinels."""
     uri = (root / "metheus.sqlite3").as_uri() + "?mode=ro"
@@ -61,7 +69,24 @@ def observation_snapshot(root, bot):
         rows = db.execute("SELECT after_id, through_id, active, text FROM memory_observations "
                           "WHERE bot_id = ? ORDER BY through_id", (UUID(bot).bytes,))
         return [dict(range=[after, through], active=bool(active), text_sha256=digest(text),
-                     sources=dict(Counter(api.SOURCE.findall(text)))) for after, through, active, text in rows]
+                     text_bytes=len(text.encode()), sources=dict(Counter(api.SOURCE.findall(text))))
+                for after, through, active, text in rows]
+
+
+def staged_reflection(root, bot, timeout=0):
+    """Read a candidate in this disposable Bot before it replaces active Observations."""
+    uri = (root / "metheus.sqlite3").as_uri() + "?mode=ro"
+    deadline = time.monotonic() + timeout
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+        while True:
+            row = db.execute("SELECT through_id, text FROM memory_staged_reflections WHERE bot_id = ?",
+                             (UUID(bot).bytes,)).fetchone()
+            if row:
+                return dict(through=row[0], text_sha256=digest(row[1]),
+                            sources=dict(Counter(memory_fixture().SOURCE.findall(row[1]))))
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.01)
 
 
 def wait_prepared(root, bot, timeout=5):

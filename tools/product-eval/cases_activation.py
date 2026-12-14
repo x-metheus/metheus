@@ -141,8 +141,8 @@ def commit_check(events, replies):
     return finding(COMMITS, passed, turns, len(turns), "Compare committed replies against the pinned script")
 
 
-def projection(request, markers, covered, ranges):
-    return (request["model"] == "scripted-model" and request["ranges"] == ranges
+def projection(request, markers, covered, ranges, model="scripted-model"):
+    return (request["model"] == model and request["ranges"] == ranges
             and request["observations"] == dict.fromkeys(covered, 1)
             and request["raw"] == dict.fromkeys(markers - covered, 1))
 

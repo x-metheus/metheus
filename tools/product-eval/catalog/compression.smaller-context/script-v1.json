@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Notebook",
+  "conditional_replies": [],
+  "provider_replies": [
+    "Acknowledged."
+  ]
+}

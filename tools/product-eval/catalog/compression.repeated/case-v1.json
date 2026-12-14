@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "compression.repeated",
+  "source": "Synthetic notebook from https://github.com/x-metheus/metheus/issues/507",
+  "expectation": "docs/specs/product-behavior-evaluations.md#context-and-memory-experiments",
+  "impact": [
+    "memory",
+    "provider",
+    "history"
+  ],
+  "visible_request": "Review the notebook after restarting.",
+  "private_intent": "Preserve the corrected station and the recent raw entry across repeated Reflections.",
+  "alternatives": [
+    "Use original messages while a summary is pending",
+    "Use activated ranges and the retained raw tail"
+  ],
+  "evidence": [
+    "Actual scripted Provider projections",
+    "Committed sources",
+    "Staged and active memory",
+    "Runtime wait and policy logs"
+  ],
+  "stop": "Read back the final probe and memory ledger in each independent history."
+}

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "compression.smaller-context",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "ddef38f32a9b37b7d2e08697b1d23511482778da4956fc4f763b9eb16ac8d286"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6ad6171a358d1887a48482b9eecd7f4a17278dde7c978d81de6e8f32209ab3f2"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "bc0e6d60bbff99369591c680f166594f03d91ec372abf99d4ebb5c26bb66ffab"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "10a82003290838a8a244ad843ee295c0099483d6e635086eabf02c7adcc9d849"
+      }
+    }
+  ]
+}
