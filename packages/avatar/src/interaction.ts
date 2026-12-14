@@ -35,7 +35,7 @@ export function bindPointer(svg: SVGSVGElement, options: AvatarInteraction, redr
         inside = pressed = false;
         return false;
       }
-      if (!inside) return false;
+      if (!inside || !(options.trackPointer || options.hover || (options.press && pressed))) return false;
       if (options.trackPointer) {
         // Aim at the pointer instead of adding its displacement to an ongoing scan.
         pose.gazeX = 3.5 * x * amplitude;

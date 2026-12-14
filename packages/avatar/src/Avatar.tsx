@@ -47,7 +47,8 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   const initial = parts.some(part => part.parent || part.initial) ? createLayout(parts, canvas)() : [];
   const svg = useRef<SVGSVGElement>(null);
   const engine = useRef<ReturnType<typeof mountAvatar> | null>(null);
-  const active = frame || clock ? "activity" : clip ? "clip" : hasInteraction(interaction) ? "pointer" : undefined;
+  const standaloneClip = !frame && !clock && clip;
+  const active = standaloneClip ? "clip" : frame || clock || hasInteraction(interaction) ? "activity" : undefined;
   useLayoutEffect(() => {
     if (!active) return;
     const mounted = mountAvatar(svg.current!, definition, clock);

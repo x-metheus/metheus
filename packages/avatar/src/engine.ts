@@ -73,17 +73,24 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     paint(pose, mode);
   }
 
+  function releasePointer() {
+    pointer?.dispose();
+    pointer = undefined;
+  }
+
   function refresh() {
     stop?.();
     stop = undefined;
-    pointer?.dispose();
-    pointer = undefined;
-    if (disposed || document.hidden || !inView) return;
+    const visible = !disposed && !document.hidden && inView;
+    // A sidebar row can briefly show a still unknown pose while its Conversation connects.
+    // Keep tracking exits during that handoff without animating the protected pose.
+    if (!visible || reduced.matches || (mode === "static" && frame?.pose !== "unknown")) releasePointer();
+    if (!visible) return;
     const now = performance.now();
     draw(now);
     if (reduced.matches || mode === "static" || (playback && now >= playback.end)) return;
     const { interaction } = settings;
-    if (!playback && hasInteraction(interaction)) {
+    if (!pointer && !playback && hasInteraction(interaction)) {
       pointer = bindPointer(svg, interaction, () => {
         // Still avatars and paused recordings have no scheduled frame to pick up the change.
         if (clock ? !clock.playing : !frame) draw(performance.now());
@@ -110,9 +117,11 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
       const trigger = clip && (clip.name !== playback?.cue.name || clip.id !== playback.cue.id);
       if (trigger) playback = playClip(definition, clip, performance.now(), playback);
       const previous = settings?.interaction;
+      const interactionChanged = previous?.trackPointer !== interaction?.trackPointer ||
+        previous?.hover !== interaction?.hover || previous?.press !== interaction?.press;
+      if (interactionChanged) releasePointer();
       const changed = trigger || mode !== nextMode || artwork !== key || settings?.turn !== next.turn ||
-        previous?.trackPointer !== interaction?.trackPointer || previous?.hover !== interaction?.hover ||
-        previous?.press !== interaction?.press;
+        interactionChanged || Boolean(frame) !== Boolean(input);
       const recalculate = settings?.personality !== personality || settings.seed !== seed;
       const movementChanged = recalculate || settings.behavior?.blink !== behavior?.blink ||
         settings.behavior?.gaze !== behavior?.gaze || settings.behavior?.breathing !== behavior?.breathing;
@@ -128,6 +137,8 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
         const at = performance.now() - start;
         if (animation) animation.update(input, at, personality);
         else animation = new Animation(definition, personality, input, move, at);
+      } else {
+        animation = undefined;
       }
       frame = input;
       if (changed) {
@@ -141,7 +152,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     dispose() {
       disposed = true;
       stop?.();
-      pointer?.dispose();
+      releasePointer();
       unsubscribe?.();
       observer.disconnect();
       reduced.removeEventListener("change", refresh);

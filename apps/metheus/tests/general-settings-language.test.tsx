@@ -142,7 +142,8 @@ test("General remembers the avatar motion switch and keeps live poses and picker
       <BotAvatarPicker draft={metheusAvatar} disabled={false} onChange={() => {}} />
     </>);
     const toggle = () => browser.document.querySelector<BrowserElement>('[role="switch"][aria-labelledby="avatar-motion-label"]')!;
-    const avatars = () => [32, 96, 48].map(size => browser.document.querySelector(`svg[width="${size}"]`)!);
+    const cases = [{ size: 32, live: true }, { size: 96, live: true }, { size: 48, live: false }];
+    const avatars = () => cases.map(({ size }) => browser.document.querySelector(`svg[width="${size}"]`)!);
     const artwork = () => avatars().map(svg => svg.innerHTML);
     const checkMotion = async (moving: boolean) => {
       const before = artwork();
@@ -151,7 +152,7 @@ test("General remembers the avatar motion switch and keeps live poses and picker
       }
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
-      artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving && index < 2));
+      artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving && cases[index]!.live));
     };
     await launch("working");
     expect(browser.document.getElementById("avatar-motion-label")?.textContent).toBe("Animate Bot avatars");
