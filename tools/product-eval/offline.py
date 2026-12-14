@@ -1,6 +1,6 @@
 """Disposable loopback fixture for scripted Core cases. Host tools default off."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import tempfile
 import threading
@@ -37,6 +37,8 @@ def session(daemon, record, respond, *, metadata=None, policy=None, observe_requ
 def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
             endpoint=None, workspace=False):
     """Keep the same disposable Home and loopback peer across serial Daemon starts."""
+    if workspace and endpoint is not None:
+        raise ValueError("controlled endpoint does not support host tools")
     if workspace:
         from confined import require
         require("workspace", record)
@@ -66,9 +68,11 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
     def start():
         if stops and not stops[-1]:
             raise RuntimeError("previous Daemon still running")
+        if stops and options:
+            raise RuntimeError("controlled study cannot restart a used Home")
         stops.append(False)
         with api.daemon(cfg, provider.workload, provider, home, observe=observe,
-                        resume=len(stops) > 1, workspace=workspace) as running:
+                        resume=len(stops) > 1, workspace=workspace, **options) as running:
             yield api, *running
 
     def switch(base, key, model):
@@ -77,9 +81,16 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
         api.select_model(base, key, provider, provider.workload, model)
 
     try:
-        with servers as provider, tempfile.TemporaryDirectory(prefix="metheus-core-") as tmp:
-            home = Path(tmp).resolve()
-            yield start, switch
+        with servers as provider:
+            options = {}
+            if hasattr(provider, "process_factory"):
+                options["process_factory"] = provider.process_factory
+                directory = nullcontext(provider.home)
+            else:
+                directory = tempfile.TemporaryDirectory(prefix="metheus-core-")
+            with directory as tmp:
+                home = Path(tmp).resolve()
+                yield start, switch
     finally:
         stopped = bool(stops) and all(stops)
         removed = home is not None and not home.exists()

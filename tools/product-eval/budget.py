@@ -22,6 +22,7 @@ import time
 
 from evidence import digest
 import plan
+import recovery
 import usage
 
 
@@ -32,6 +33,9 @@ _SECOND = 1_000_000_000
 class Refused(ValueError):
     """No authority to start this attempt."""
 
+
+class Exhausted(Refused):
+    """This send exceeds a hard study limit even without pending reservations."""
 
 def _resources(attempts):
     counts = {"requests": len(attempts), "retries": sum(a["retry_of"] is not None for a in attempts),
@@ -61,10 +65,13 @@ class Ledger:
             db.execute("CREATE TABLE study (manifest_sha256 TEXT NOT NULL, started_ns INTEGER NOT NULL)")
             db.execute("INSERT INTO study VALUES (?, ?)", (sha, clock_ns()))
             db.execute("CREATE TABLE attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+            db.execute("CREATE TABLE stop (record TEXT NOT NULL)")
+            db.execute("CREATE TABLE sessions (home TEXT PRIMARY KEY, record TEXT NOT NULL)")
         return cls(path, manifest, clock_ns=clock_ns)
 
     def __init__(self, path, manifest, *, clock_ns=time.monotonic_ns):
         self._clock_ns = clock_ns
+        self.directory = Path(path).resolve().parent
         self._uri = Path(path).resolve().as_uri() + "?mode=rw"
         manifest = deepcopy(manifest)
         self._sha = plan.validate(manifest)
@@ -78,20 +85,28 @@ class Ledger:
             self._started_ns, = db.execute("SELECT started_ns FROM study").fetchone()
 
     @contextmanager
-    def _transaction(self):
-        with closing(sqlite3.connect(self._uri, uri=True)) as db, db:
+    def _transaction(self, *, metered_admission=False):
+        with closing(sqlite3.connect(self._uri, uri=True, timeout=0.3)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT manifest_sha256 FROM study").fetchone() != (self._sha,):
                 raise Refused("study plan mismatch")
-            yield db
+            try:
+                yield db
+            except Exhausted:
+                if metered_admission:
+                    # The rejected reservation made no insertion. Commit the stop
+                    # before a competing endpoint can admit a smaller request.
+                    self._cancel(db, "exhausted")
+                    db.commit()
+                raise
 
     def _snapshot(self, db):
         attempts = [json.loads(row[0]) for row in db.execute("SELECT record FROM attempts ORDER BY rowid")]
         reserved = sum(a["spend_nanos"] for a in attempts if a["status"] in _HELD)
         unresolved = sum(a["spend_nanos"] for a in attempts if a["status"] == "unresolved")
         settled = sum(a["charge_nanos"] for a in attempts if a["status"] == "settled")
-        return {"attempts": attempts, "started_ns": self._started_ns,
-                "reserved_nanos": reserved, "settled_nanos": settled,
+        return {"attempts": attempts, "started_ns": self._started_ns, "stop": self._stop(db),
+                "sessions": self._sessions(db), "reserved_nanos": reserved, "settled_nanos": settled,
                 "unresolved_nanos": unresolved, "resources": _resources(attempts),
                 "currency": self._limits["currency"], "manifest_sha256": self._sha,
                 "remaining_nanos": self._limits["spend_nanos"] - reserved - settled}
@@ -99,6 +114,108 @@ class Ledger:
     def snapshot(self):
         with self._transaction() as db:
             return self._snapshot(db)
+
+    @staticmethod
+    def _stop(db):
+        row = db.execute("SELECT record FROM stop").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def cancel(self, reason="operator"):
+        """Permanently close dispatch for every role. Keep the first cause and all liabilities."""
+        if reason not in {"operator", "timeout", "exhausted", "recovery", "daemon_exit", "evidence", "cleanup", "disconnect"}:
+            raise ValueError("unknown study stop reason")
+        with self._transaction() as db:
+            self._cancel(db, reason)
+
+    def _cancel(self, db, reason):
+        if not self._stop(db):
+            attempts = self._snapshot(db)["attempts"]
+            stop = {"reason": reason, "at_ns": self._clock_ns(),
+                    "pending": [a["attempt_id"] for a in attempts if a["status"] in _HELD]}
+            db.execute("INSERT INTO stop VALUES (?)", (json.dumps(stop),))
+
+    def active(self, trial_id):
+        """Watch the wall-clock caps even if the Daemon is idle between requests."""
+        try:
+            with self._transaction() as db:
+                if self._stop(db):
+                    return False
+                starts = [json.loads(row[0]) for row in db.execute("SELECT record FROM attempts")]
+                first = next((a["reserved_ns"] for a in starts if a["trial_id"] == trial_id), None)
+                now = self._clock_ns()
+                if (self._started_ns <= now < self._started_ns + self._limits["seconds"] * _SECOND
+                        and (first is None or first <= now < first + self._limits["task_seconds"] * _SECOND)):
+                    return True
+            self.cancel("timeout")
+        except (Refused, sqlite3.Error):
+            pass  # Cannot prove this scope still permits work.
+        return False
+
+    @staticmethod
+    def _sessions(db):
+        sessions = [json.loads(row[0]) for row in db.execute("SELECT record FROM sessions ORDER BY rowid")]
+        for row in sessions:
+            if "debug" in row and time.time() >= row["debug"]["expires_at"]:
+                del row["debug"]
+                db.execute("UPDATE sessions SET record = ? WHERE home = ?", (json.dumps(row), row["home"]))
+        return sessions
+
+    def _check_active(self, db):
+        if self._stop(db):
+            raise Refused("study stopped")
+        for row in self._sessions(db):
+            if row["cleanup"] == "reclaimed":
+                continue
+            if row["cleanup"] != "active" or recovery.inspect_home(self.directory, row) != "busy":
+                raise Refused("interrupted session needs recovery")
+
+    @contextmanager
+    def session(self, trial_id):
+        """Register the peer and its Home before starting any child or listener."""
+        with self._transaction() as db:
+            self._check_active(db)
+            row, lease = recovery.claim(self.directory, trial_id)
+            db.execute("INSERT INTO sessions VALUES (?, ?)", (row["home"], json.dumps(row)))
+        try:
+            yield row, lease
+        finally:
+            with self._transaction() as db:
+                lease.close()
+                row["cleanup"] = recovery.inspect_home(self.directory, row, reclaim=True)
+                if row["cleanup"] == "reclaimed":
+                    row["effects"] = "home_removed"
+                db.execute("UPDATE sessions SET record = ? WHERE home = ?", (json.dumps(row), row["home"]))
+            if row["cleanup"] != "reclaimed":
+                self.cancel("cleanup")
+
+    def recover(self):
+        """Close dispatch permanently, keep possible charges, reclaim only idle owned Homes."""
+        self.cancel("recovery")
+        with self._transaction() as db:
+            for row in self._sessions(db):
+                if row["cleanup"] != "reclaimed":
+                    row["cleanup"] = recovery.inspect_home(self.directory, row, reclaim=True)
+                    db.execute("UPDATE sessions SET record = ? WHERE home = ?", (json.dumps(row), row["home"]))
+            for attempt in self._snapshot(db)["attempts"]:
+                if attempt["status"] == "reserved":
+                    attempt["status"] = "unresolved"
+                if attempt.get("evidence") == "pending":
+                    attempt["evidence"] = "missing"
+                db.execute("UPDATE attempts SET record = ? WHERE id = ?", (json.dumps(attempt), attempt["attempt_id"]))
+            return self._snapshot(db)
+
+    @contextmanager
+    def dispatch(self, attempt_id=None):
+        """Serialize the controlled peer's single-use ticket acceptance with revocation."""
+        with self._transaction() as db:
+            self._check_active(db)
+            if attempt_id:
+                attempt = json.loads(db.execute("SELECT record FROM attempts WHERE id = ?", (attempt_id,)).fetchone()[0])
+                if attempt["status"] != "reserved" or "received_ns" in attempt:
+                    raise Refused("inactive ticket")
+                attempt["received_ns"] = self._clock_ns()
+                db.execute("UPDATE attempts SET record = ? WHERE id = ?", (json.dumps(attempt), attempt_id))
+            yield
 
     def route(self, trial_id, role):
         """Return a detached copy of the planned route. This does not admit a request."""
@@ -123,8 +240,9 @@ class Ledger:
             raise Refused("unavailable trial, unplanned role or unknown price")
         if output_tokens > self._arms[arm][role]["output_tokens"]:
             raise Refused("role output_tokens limit")
-        with self._transaction() as db:
+        with self._transaction(metered_admission=request_sha256 is not None) as db:
             state = self._snapshot(db)
+            self._check_active(db)
             if any(a.get("exceeded_bounds") for a in state["attempts"]):
                 raise Refused("confirmed usage exceeded a prior bound")
             previous = {a["attempt_id"]: a for a in state["attempts"]}
@@ -144,29 +262,34 @@ class Ledger:
                 if not parent or parent["trial_id"] != trial_id or parent["role"] != role:
                     raise Refused("retry needs a prior attempt in the same trial and role")
             if state["remaining_nanos"] < spend_nanos:
+                if self._limits["spend_nanos"] - state["settled_nanos"] < spend_nanos:
+                    raise Exhausted("spend_nanos limit")
                 raise Refused("spend_nanos limit")
             record = dict(attempt_id=attempt_id, trial_id=trial_id, role=role, status="reserved",
                           retry_of=retry_of, **bounds)
             if request_sha256 is not None:
-                record["request_sha256"] = request_sha256
+                record.update(request_sha256=request_sha256, evidence="pending")
             costs = _resources([record])
             for key, amount in costs.items():
                 if state["resources"][key] + amount > self._limits[key]:
+                    if key not in {"retries", "concurrency"} and (
+                            key in {"requests", "turns", "tool_calls"} or not state["resources"]["concurrency"]):
+                        raise Exhausted(f"{key} limit")
                     raise Refused(f"{key} limit")
             trial = [a for a in state["attempts"] if a["trial_id"] == trial_id]
             for key in ("turns", "tool_calls"):
                 if sum(a[key] for a in trial) + costs[key] > self._limits["task_" + key]:
-                    raise Refused(f"task_{key} limit")
+                    raise Exhausted(f"task_{key} limit")
             now = self._clock_ns()
             deadline = now + seconds * _SECOND
             started = state["started_ns"]
             if now < (state["attempts"][-1]["reserved_ns"] if previous else started):
                 raise Refused("study clock changed")
             if not seconds or deadline > started + self._limits["seconds"] * _SECOND:
-                raise Refused("seconds limit")
+                raise Exhausted("seconds limit")
             task_start = trial[0]["reserved_ns"] if trial else now
             if deadline > task_start + self._limits["task_seconds"] * _SECOND:
-                raise Refused("task_seconds limit")
+                raise Exhausted("task_seconds limit")
             record.update(reserved_ns=now, deadline_ns=deadline)
             db.execute("INSERT INTO attempts VALUES (?, ?)", (attempt_id, json.dumps(record)))
             return record
@@ -183,6 +306,10 @@ class Ledger:
             yield record
             db.execute("UPDATE attempts SET record = ? WHERE id = ?", (json.dumps(record), attempt_id))
 
+    def note_evidence(self, attempt_id, *, saved):
+        with self._attempt(attempt_id) as record:
+            record["evidence"] = "saved" if saved else "missing"
+
     def mark_unresolved(self, attempt_id):
         """Report a lost response without undoing a concurrent settlement."""
         with self._attempt(attempt_id) as record:
@@ -194,6 +321,8 @@ class Ledger:
         if not isinstance(unsent_proof, str) or not unsent_proof.strip():
             raise ValueError("missing evidence reference")
         with self._attempt(attempt_id) as record:
+            if "received_ns" in record:
+                raise ValueError("controlled peer already received this attempt")
             if record["status"] not in _HELD and record.get("unsent_proof") != unsent_proof:
                 raise ValueError("conflicting disposition")
             record.update(status="released", unsent_proof=unsent_proof)

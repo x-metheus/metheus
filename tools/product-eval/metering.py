@@ -1,8 +1,10 @@
 """A closed, synthetic Responses Provider. No configurable upstream or live mode."""
 
 from contextlib import contextmanager
+from functools import partial
 from http.client import HTTPConnection, HTTPException
 import json
+import os
 import socket
 import threading
 import time
@@ -11,6 +13,7 @@ from uuid import uuid4
 from budget import Refused
 from evidence import digest
 from offline import serving
+import recovery
 from usage import measure_request
 from workload import LIMITS, memory_fixture
 
@@ -26,8 +29,32 @@ def _charge(inputs, outputs):
 
 
 @contextmanager
-def _serve(workload, handle):
+def _serve(workload, handle, lease=None):
     api = memory_fixture()
+    workers = threading.Condition()
+    active = {}
+
+    class Provider(api.Provider):
+        # ThreadingHTTPServer.shutdown only joins the listener. Hold the same
+        # lease as the owner until each accepted connection actually finishes.
+        def process_request(self, request, address):
+            with workers:
+                active[request] = os.dup(lease.fileno()) if lease else None
+            super().process_request(request, address)
+
+        def shutdown_request(self, request):
+            try:
+                super().shutdown_request(request)
+            finally:
+                with workers:
+                    fd = active.pop(request, None)
+                    if fd is not None:
+                        os.close(fd)
+                    workers.notify_all()
+
+        def busy(self):
+            with workers:
+                return not workers.wait_for(lambda: not active, timeout=0.025)
 
     class Handler(api.CompletionHandler):
         def do_POST(self):
@@ -57,10 +84,18 @@ def _serve(workload, handle):
             except (HTTPException, OSError, ValueError):
                 self.close_connection = True
 
-    server = api.Provider(None, workload, "\x00")
+    server = Provider(None, workload, "\x00")
     server.RequestHandlerClass = Handler
-    with serving(server):
-        yield server
+    try:
+        with serving(server):
+            yield server
+    finally:
+        with workers:
+            if not workers.wait_for(lambda: not active, timeout=0.25):
+                for connection in active:
+                    _abort(connection)
+                if not workers.wait_for(lambda: not active, timeout=0.25):
+                    server.stopped = False
 
 
 def _stream(handler):
@@ -91,7 +126,10 @@ class Direct:
 class Meter:
     """Own the private peer and the one Daemon-facing endpoint for a planned trial."""
 
-    def __init__(self, ledger, trial_id, *, seconds=5, role="main", fault=None):
+    def __init__(self, ledger, trial_id, *, seconds=5, role="main", fault=None, debug_until=None):
+        if debug_until is not None and (type(debug_until) is not int or debug_until <= time.time()):
+            raise Refused("debug retention requires a future Unix expiry")
+        self.debug_until = debug_until
         if fault not in (None, "stall", "missing_usage", "drop"):
             raise Refused("unknown peer fault")
         self.fault = fault
@@ -122,9 +160,12 @@ class Meter:
         def peer(handler, data, request, kind):
             with self._lock:
                 ticket = self._tickets.pop(handler.headers.get("Authorization"), None)
-                if not ticket or time.monotonic_ns() >= ticket[0]["deadline_ns"]:
-                    raise Refused("expected active single-use ticket")
-                hold, done = ticket
+            if not ticket:
+                raise Refused("expected active single-use ticket")
+            hold, done = ticket
+            with self.ledger.dispatch(hold["attempt_id"]):
+                if done.is_set() or time.monotonic_ns() >= hold["deadline_ns"]:
+                    raise Refused("expired ticket")
                 self.received_ids.append(hold["attempt_id"])
             if self.observe_wire:
                 self.observe_wire(json.loads(data))
@@ -142,8 +183,29 @@ class Meter:
             phase = "continuation" if request["messages"][-1]["role"] == "tool" else "request"
             self._dispatch(handler, server.server_port, data, hold, record, phase)
 
-        with _serve(self.workload, peer) as server, _serve(self.workload, forward) as provider:
-            yield provider
+        started = time.monotonic_ns()
+        first = len(self.received_ids)
+        with self.ledger.session(self.trial_id) as (row, lease):
+            provider = server = None
+            try:
+                with _serve(self.workload, peer, lease) as server, _serve(self.workload, forward, lease) as provider:
+                    provider.home = self.ledger.directory / row["home"]
+                    provider.process_factory = partial(recovery.daemon_process, self.ledger, row, lease)
+                    try:
+                        yield provider
+                    except KeyboardInterrupt:
+                        self.ledger.cancel()
+                        raise
+                    finally:
+                        if provider.busy() or server.busy():
+                            self.ledger.cancel("cleanup")
+            finally:
+                if provider and server:
+                    provider.stopped = provider.stopped and server.stopped
+                    row["provider_stopped"] = provider.stopped
+                    if self.debug_until is not None and self.debug_until > time.time():
+                        row["debug"] = dict(expires_at=self.debug_until, received_ids=self.received_ids[first:],
+                                            started_ns=started, ended_ns=time.monotonic_ns(), fault=self.fault)
 
     def _dispatch(self, handler, port, data, hold, record, phase):
         attempt = hold["attempt_id"]
@@ -154,7 +216,16 @@ class Meter:
                      dispatch_ns=None, first_frame_ns=None, returned_model=None)
         deadline = hold["deadline_ns"]
         done = threading.Event()
-        timer = None
+        timer = watcher = None
+        canceled = threading.Event()
+
+        def interrupt(sock):
+            while not done.wait(0.025):
+                if not self.ledger.active(self.trial_id):
+                    canceled.set()
+                    _abort(sock)
+                    return
+
         status, outcome = "released", "disconnected"
         client = HTTPConnection("127.0.0.1", port)
         try:
@@ -164,13 +235,18 @@ class Meter:
             # busy stream at the absolute deadline committed by reserve().
             timer = threading.Timer(_remaining(deadline), _abort, (client.sock,))
             timer.start()
+            watcher = threading.Thread(target=interrupt, args=(client.sock,), daemon=True)
+            watcher.start()
             with self._lock:
                 self._tickets[ticket] = hold, done
-            _remaining(deadline)
-            event["dispatch_ns"] = time.monotonic_ns()
-            status = "unresolved"
-            client.request("POST", "/v1/responses", data, {"Authorization": ticket, "Content-Type": "application/json"})
+            with self.ledger.dispatch():
+                _remaining(deadline)
+                event["dispatch_ns"] = time.monotonic_ns()
+                status = "unresolved"
+                client.request("POST", "/v1/responses", data, {"Authorization": ticket, "Content-Type": "application/json"})
             with client.getresponse() as response:
+                if response.status == 403:
+                    outcome = "refused"
                 if response.status != 200 or response.headers.get("X-Attempt-ID") != attempt:
                     raise HTTPException("invalid peer response")
                 handler.connection.settimeout(_remaining(deadline))
@@ -198,6 +274,9 @@ class Meter:
                                 _remaining(deadline)
                             outcome = "completed"
                     handler.wfile.write(line)
+        except Refused:
+            canceled.set()
+            handler.send_error(403)
         except (HTTPException, OSError):
             if event["first_frame_ns"] is None:
                 handler.send_error(504 if time.monotonic_ns() >= deadline else 502)
@@ -205,13 +284,21 @@ class Meter:
             done.set()
             if timer:
                 timer.cancel()
-                timer.join()
+                timer.join(timeout=0.25)
+            if watcher:
+                watcher.join(timeout=0.5)
             client.close()
             with self._lock:
                 self._tickets.pop(ticket, None)
             finished = time.monotonic_ns()
-            if finished >= deadline and outcome != "completed":
+            if canceled.is_set() and outcome != "completed":
+                outcome = "canceled"
+            elif finished >= deadline and outcome != "completed":
                 outcome = "timeout"
+            if outcome == "timeout":
+                self.ledger.cancel("timeout")
+            elif outcome == "disconnected":
+                self.ledger.cancel("disconnect")
             if status == "released":
                 self.ledger.release(attempt, unsent_proof=f"{attempt}: {outcome} before send")
             elif status == "unresolved":
@@ -219,7 +306,13 @@ class Meter:
             measured = measure_request(receipt)
             for field in ("input_tokens", "output_tokens", "currency", "billing", "known_nanos"):
                 event[field] = measured[field]
-            record("process", "attempt", **event, status=status, outcome=outcome, finished_ns=finished)
+            try:
+                record("process", "attempt", **event, status=status, outcome=outcome, finished_ns=finished)
+            except Exception:
+                self.ledger.cancel("evidence")
+                self.ledger.note_evidence(attempt, saved=False)
+            else:
+                self.ledger.note_evidence(attempt, saved=True)
 
 
 def _remaining(deadline):

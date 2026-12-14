@@ -59,8 +59,20 @@ def read_run(directory):
         raise ValueError("unsupported manifest version")
     report_path = directory / "report.json"
     if not report_path.exists():
-        # Interrupted between pinning the plan and finalizing the report.
-        return manifest, [], [], []
+        # Interrupted after pinning. Only complete, flushed lines are observable.
+        # Keep a torn final write on disk and never synthesize a trial or verdict.
+        path = directory / "events.jsonl"
+        events = []
+        if path.exists():
+            with path.open("rb") as stream:
+                for line in stream:
+                    if not line.endswith(b"\n"):
+                        break
+                    event = json.loads(line)
+                    if event.get("seq") != len(events) + 1:
+                        raise ValueError("invalid partial observation sequence")
+                    events.append(event)
+        return manifest, [], [], events
     report = json.loads(report_path.read_bytes())
     if (type(report["version"]) is not int or report["version"] != 1
             or report["manifest_sha256"] != digest(manifest)):

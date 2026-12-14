@@ -370,7 +370,24 @@ def provider_url(provider):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspace=False):
+def _daemon_process(command, env, observe):
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            yield process
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            if observe:
+                observe("daemon_stopped", process.returncode is not None)
+
+
+@contextmanager
+def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspace=False,
+           process_factory=_daemon_process):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
@@ -391,29 +408,19 @@ def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspa
         if workspace:
             config += "http_request_enabled = false\n"
         (daemon_home / "config.toml").write_text(config, encoding="utf-8")
-    with subprocess.Popen([str(cfg.daemon), "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
-        try:
-            # Read the readiness line on a thread to enforce a startup timeout.
-            ready = []
-            reader = threading.Thread(target=lambda: ready.append(process.stdout.readline()), daemon=True)
-            reader.start()
-            reader.join(30)
-            if not ready or not re.fullmatch(r"LISTENING http://127\.0\.0\.1:\d+", ready[0].strip()):
-                raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
-            key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
-            base = ready[0].split()[1]
-            if not resume:
-                select_model(base, key, provider, workload, workload["model"])
-            yield base, key, daemon_home
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-            if observe:
-                observe("daemon_stopped", process.returncode is not None)
+    with process_factory([str(cfg.daemon), "--file-logs"], env, observe) as process:
+        # Read the readiness line on a thread to enforce a startup timeout.
+        ready = []
+        reader = threading.Thread(target=lambda: ready.append(process.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(30)
+        if not ready or not re.fullmatch(r"LISTENING http://127\.0\.0\.1:\d+", ready[0].strip()):
+            raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
+        key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
+        base = ready[0].split()[1]
+        if not resume:
+            select_model(base, key, provider, workload, workload["model"])
+        yield base, key, daemon_home
 
 
 def memory_measurements(root):
