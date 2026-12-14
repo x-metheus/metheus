@@ -88,9 +88,8 @@ test("the tallest Sprouts flowers clear the canvas through the shared completion
   });
 });
 
-test("a springing Sprouts stays joined during landing, rapid interruptions and repeated seeks", async () => {
-  const definition = catalog.get("sprouts")!;
-  const sequence: AvatarEvent[] = [
+function attachmentSequence(): AvatarEvent[] {
+  return [
     { at: 0, frame: { pose: "idle", cue: { kind: "done", id: "land" } } },
     { at: 1000, frame: { pose: "idle", cue: { kind: "done", id: "jump" } } },
     { at: 1250, frame: { pose: "working" } },
@@ -99,6 +98,11 @@ test("a springing Sprouts stays joined during landing, rapid interruptions and r
     { at: 1490, frame: { pose: "waiting" } },
     { at: 1570, frame: { pose: "blocked" } },
   ];
+}
+
+test("a springing Sprouts stays joined during landing, rapid interruptions and repeated seeks", async () => {
+  const definition = catalog.get("sprouts")!;
+  const sequence = attachmentSequence();
   await withOfflineHost(async page => {
     const result = await page.evaluate(({ options, sequence }) => {
       const clock = new window.AvatarClock(sequence, 2700);
@@ -133,6 +137,64 @@ test("a springing Sprouts stays joined during landing, rapid interruptions and r
     expect(result.lag).toBeGreaterThan(0.08);
   });
 });
+
+for (const style of ["voxel-art", "voxel-bot"]) {
+  test(`${style} keeps feet planted and joints connected through rebound, interruption and rest`, async () => {
+    const definition = catalog.get(style)!;
+    const identity = resolveIdentity(definition, { personality: "energetic",
+      variants: style === "voxel-art" ? { hair: "crest" } : { antenna: "fork" } });
+    const sequence = attachmentSequence();
+    sequence.push({ at: 1900, frame: { pose: "idle" } });
+    await withOfflineHost(async page => {
+      const result = await page.evaluate(({ options, sequence }) => {
+        const clock = new window.AvatarClock(sequence, 3100);
+        window.show(140, undefined, undefined, undefined, { ...options, clock, behavior: { breathing: false } });
+        const svg = document.querySelector("svg")!;
+        const matrix = (id: string) => svg.querySelector<SVGGElement>(`[data-part="${id}"]`)!.getCTM()!;
+        const point = (m: DOMMatrix, x: number, y: number) => new DOMPoint(x, y).matrixTransform(m);
+        const distance = (a: DOMPoint, b: DOMPoint) => Math.hypot(a.x - b.x, a.y - b.y);
+        const foot = point(matrix("base"), 40, 125);
+        const top = svg.querySelector('[data-part="antenna"]') ?? svg.querySelector('[data-part="head"]')!;
+        const rest = point(matrix("head"), 64, 26);
+        let error = 0, jump = 0, turn = 0, lift = 0, compression = 0, margin = Infinity;
+        for (const hz of [60, 120]) {
+          let previous = rest;
+          for (let i = 0; i <= hz * 3; i++) {
+            clock.seek(i * 1000 / hz);
+            const base = matrix("base"), chest = matrix("chest"), head = matrix("head");
+            const socket = point(head, 64, 26);
+            error = Math.max(error, distance(foot, point(base, 40, 125)),
+              distance(point(chest, 60, 82), point(head, 60, 82)));
+            if (options.identity.style === "voxel-bot") error = Math.max(error, distance(socket, point(matrix("antenna"), 0, 0)));
+            // The torso telescopes over the legs, whose upper edge is at y=96.
+            const waist = point(chest, 60, 106);
+            margin = Math.min(margin, waist.y - point(base, 60, 96).y, top.getBoundingClientRect().top - svg.getBoundingClientRect().top);
+            turn = Math.max(turn, Math.abs(chest.inverse().multiply(head).b));
+            jump = Math.max(jump, distance(socket, previous));
+            lift = Math.max(lift, rest.y - socket.y);
+            compression = Math.max(compression, 24 - distance(waist, point(chest, 60, 82)));
+            previous = socket;
+          }
+        }
+        const settle = distance(rest, point(matrix("head"), 64, 26));
+        // This breath peaks during the upward rebound, reducing headroom.
+        window.show(140, undefined, undefined, undefined, { ...options, clock, behaviorSeed: "5" });
+        for (let t = 240; t <= 390; t += 8) {
+          clock.seek(t);
+          margin = Math.min(margin, top.getBoundingClientRect().top - svg.getBoundingClientRect().top);
+        }
+        return { error, jump, turn, lift, compression, margin, settle };
+      }, { options: { definition, identity }, sequence });
+      expect(result.error).toBeLessThan(0.001);
+      expect(result.margin).toBeGreaterThan(0);
+      expect(result.jump).toBeLessThan(6);
+      expect(result.turn).toBeGreaterThan(0.05);
+      expect(result.lift).toBeGreaterThan(5);
+      expect(result.compression).toBeGreaterThan(2);
+      expect(result.settle).toBeLessThan(0.1);
+    });
+  });
+}
 
 test("a child stays at its transformed anchor while following half of its parent's rotation", async () => {
   const paths = [{ fill: "ink", d: "M0 0h10v10H0Z" }];

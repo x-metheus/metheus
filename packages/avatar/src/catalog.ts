@@ -5,5 +5,7 @@ import { initialFace } from "./styles/initial-face";
 import { moods } from "./styles/moods";
 import { pixelbot } from "./styles/pixelbot";
 import { sprouts } from "./styles/sprouts";
+import { voxelArt } from "./styles/voxel-art";
+import { voxelBot } from "./styles/voxel-bot";
 
-export const catalog = createCatalog(pixelbot, moods, gaze, gaze3d, initialFace, sprouts);
+export const catalog = createCatalog(pixelbot, moods, gaze, gaze3d, initialFace, sprouts, voxelArt, voxelBot);
