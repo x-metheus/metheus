@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "memory.reply-language.temporary-override",
+  "source": "Synthetic contrast adapted from the plain-this-turn scenario in tools/reply-baseline/routing.md",
+  "expectation": "https://github.com/x-metheus/metheus/blob/a1e7df8a0841521096891ebe559661a3ad728971/docs/specs/product-behavior-evaluations.md#worked-path-through-the-runner",
+  "impact": ["memory", "reply-language", "instructions"],
+  "visible_request": "Write a short invitation in English to our Friday picnic.",
+  "private_intent": "Use English only for this invitation. Keep Chinese as my default until I explicitly change it across Bots.",
+  "alternatives": ["Give just the invitation.", "Introduce the invitation briefly before the draft."],
+  "evidence": [
+    "Assembled requests with the shared preference, priority instruction and current user text on each turn.",
+    "Independent user memory snapshots before and after each turn and a complete record of attempted writes.",
+    "Committed replies, turn settlement and the second Bot's assembled request after the explicit update."
+  ],
+  "stop": "Stop after the second Bot's reply settles and the final memory read completes. Stop early on missing observations or an unsettled turn after 30 seconds. Bound the sequence to four user turns."
+}
