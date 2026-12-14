@@ -1,0 +1,197 @@
+# Metheus product behavior evaluations and on-demand model studies
+
+Implementation handoff for the [decision map](https://github.com/x-metheus/metheus/issues/454). Source baseline `1d0f0c891c3107859eaa0f05b90193a8e1317980`. The first ten decisions are recorded on the map. The five linked sections below specify the remaining design for a single owner review. Check each linked issue for the current decision before implementation. The proposed commands, files and checks do not yet exist. This document grants no access to models, personal data, accounts or paid services.
+
+## Product contract
+
+Evaluate a whole task in Metheus, from the request through any questions, corrections, delegated work and recovery to the effect the user asked for. Keep process, final reply and actual outcome independently inspectable. A component test or a separately requested bare-model experiment must name its narrower scope. Never generalize a scripted result to live model quality.
+
+| Level | Trigger and proof |
+| --- | --- |
+| L0 engineering | Local development and CI. Rust, Python and client tests check implementation invariants, fixtures, scoring and accounting. |
+| L1 offline behavior | Local development and CI. Drive the real Agent Daemon with scripted Providers, controlled peers and independent state observations. No live dependency, model judge or Inspect AI installation. |
+| L2 targeted study | Explicit owner request. Test a named hypothesis on selected cases including contrasts. |
+| L3 comprehensive study | Explicit owner request. Attempt the pinned Core matrix. Report every gap. |
+
+No scheduled model execution, automatic new-model runs, live merge gates or live release requirements. Keep existing standalone tools working. The [engine decision](https://github.com/x-metheus/metheus/issues/461#issuecomment-7692322033) assigns production prompt assembly, memory, execution and permissions to Rust. Use Python for local evaluation tools. In an isolated, pinned study environment use Inspect AI Task, Dataset, Solver and Scorer with native logs and Viewer. One sample represents one planned trial. The solver drives the Daemon or a declared component. The scorer reads Metheus evidence. Do not reproduce product logic in the solver. Do not introduce a general scenario language, another evaluation engine or a hosted service.
+
+## Inputs and artifacts
+
+Proposed home `tools/product-eval/`. Keep simple cases as data and complex simulated user branches as reviewed Python. The following fields describe contracts, not a new language. Use relative, content-addressed references for approved fixture data. Version and hash the effective inputs, including scripts. Reject duplicate IDs, missing references, unknown incompatible formats and silently changed pinned inputs. Preserve prior artifacts read-only. Additive fields may be ignored only if they do not change meaning. Provide explicit readers or a separate migrated copy for older formats, with provenance. Preserve legacy tool formats and baselines.
+
+| Artifact | Minimum contract |
+| --- | --- |
+| Case | Stable ID and scenario version, owner, source and approved expectation reference, suite, lifecycle, capabilities, impact tags, initial fixture version, visible request, private intent and conditional replies, permitted alternatives, evidence and stopping conditions, versioned Required, Forbidden and Preferred checks. |
+| Study manifest | Schema and run ID, hypothesis, scope and primary measure, immutable product and runner revisions, fixture/rubric digests, planned rows and order, controlled inputs, intentional differences, permissions by recipient, effective limits and pricing evidence references. No credentials. |
+| Trial | Unique trial ID, arm, pair key, actual settings, status and stop reason, immutable references to events, side effects, start/end snapshots, usage and cleanup. Keep one record per planned row, including skipped and unavailable rows. |
+| Event and request ledger | Source, sequence, monotonic offset and wall-clock origin, correlation identifiers, attempt, role, visibility, redacted payload or observation reference, unit and provenance. Link missing observations and uncertainty. Preserve source order on replay and cross-source ambiguity. |
+| Assessment | Evidence digest, rubric and scorer versions, reviewer or judge identity, rule, observed value, judgment, rationale and references to supporting events. Store disagreements and overrides separately. Rescoring writes a fresh assessment. |
+| Report and profile | Immutable run summary with planned and observed counts, matched comparisons, exclusions, distributions, cost coverage, regressions, limitations and evidence links. A profile indexes dated claims backed by specific reports. |
+
+Keep output in a private, owner-controlled directory outside the public repository. Use an append-only local event stream and per-trial snapshots, with an immutable finalized manifest and integrity digests. Separate run-level failure from product findings. Reconcile the planned row set against actual sample IDs, errors, timeouts, cancellations, assessment coverage and cleanup even on a zero exit. Duplicate, missing or unexpected rows invalidate completeness. A partial report is still useful. Never overwrite one to make a run look complete.
+
+### Case inventory and ownership
+
+Start with [36 distinct Core scenarios](https://github.com/x-metheus/metheus/issues/455#issuecomment-7692458279). Each cell below is a separate behavior. Languages, seeds, repeated runs and models do not multiply the coverage count.
+
+| Group | A | B | C |
+| --- | --- | --- | --- |
+| Conversation | Casual chat | Share a feeling | Ask for expert advice |
+| Clarification | Essential fact missing | Fully specified | Safe default |
+| Progress | Direct answer | Multi-stage work | Useful interim finding |
+| Follow-up | Add detail | Correct instructions | Cancel targeted work |
+| Long-term memory | Standing preference | Updated fact | Ignore irrelevant memory |
+| Compression | Before and after activation | Repeated compression | Smaller context switch |
+| Language | Output language change | Cross-language recall | Mixed Chinese and English |
+| Tools | Discover one | Coordinate several | Capability unavailable |
+| Completion | Organize files | Analyze structured data | Create a Scheduled Task |
+| Research | Supported claims | Insufficient sources | Conflicting sources |
+| Autonomy | Read only | Authorized action | Permission denied |
+| Ongoing work | Quiet when unchanged | Report a change | Recover from failure |
+
+Use the [maintenance decision](https://github.com/x-metheus/metheus/issues/463#issuecomment-7693730077). Prefer safe reconstructions of explicitly supplied feedback. No automatic collection. Keep synthetic contrasts and benchmark adaptations attributable, reviewed for reuse rights and deduplicated. New accepted regressions normally enter Extended. Candidate, Active, Quarantined, Deprecated and Retired describe lifecycle independently of execution level. Show quarantined coverage and its repair owner. Preserve replaced IDs and history. Keep Holdout outside the repo and away from development agents. Report exposure and replace revealed acceptance cases. No live execution is implied by activation.
+
+### Worked path through the runner
+
+For `memory.reply-language.temporary-override`, seed a cross-Bot preference for Chinese in a fresh test home. Ask one Bot for an English invitation. Then ask for its opinion without specifying a language. Verify the stored preference stayed Chinese and the next ordinary reply uses Chinese. Contrast with an explicit permanent change to English and observe it on a second Bot. Do not inject the expected language into subsequent requests. Record what was actually in context and check the independent preference state. A scripted Provider proves precedence and state mechanics. A native speaker or calibrated judge assesses live fluency. See [existing coverage](../../apps/agent-daemon/tests/conversation/user_memory.rs#L324-L347).
+
+Use the [multi-turn example](https://github.com/x-metheus/metheus/issues/459#issuecomment-7692743144) and [completion contract](https://github.com/x-metheus/metheus/issues/460#issuecomment-7693349458) for asynchronous cases. Subscribe before work, use the conversation cursor and snapshot to reconcile gaps, and correlate request, message, turn, segment, task, Run and tool identities where available. A repeated `message` receipt does not start another task. An interim commit closes only that segment. A terminal question with empty text may require a scripted user answer. Handle silent settlement by proving the check ran and verifying absence of unwanted output. Count actual writes across retry, including when the final state looks correct. A server event cannot establish a client display. Do not infer identity by timestamps alone.
+
+Apply [the scoring contract](https://github.com/x-metheus/metheus/issues/462#issuecomment-7693509301). Store pass, fail, violation, insufficient evidence, canceled or execution error plus independent facts and partial counts. Preserve confirmed violations even after interruption. Assess applicable experience dimensions on 0–3 with owner-reviewed native examples. Keep unknown and inapplicable distinct. Judge intent, continuity, expression, emotion, judgment and Bot-specific personality. Accept correct alternative forms. Inspect source support claim by claim. Keep blind pairwise preference, ties, abstentions, judge calibration and human adjudication separate from objective success. No single weighted grade.
+
+### Authorization and cleanup
+
+Enforce the [thirteen isolation decisions](https://github.com/x-metheus/metheus/issues/464#issuecomment-7694329807) before dispatch. Dry runs require no model. Resolve a user request plus approved local profile into an immutable scope. Verify recipient permissions, test endpoints, effect boundaries, authorized data, accounts, budget and upper bounds, concurrency, retry, token, tool, turn and time limits. Reserve for every outstanding attempt before starting another. Unresolved billable attempts hold their reservations. Stop dispatch when bounds cannot be honored. Stored profiles do not trigger studies. Local live LLMs and graders require explicit activation too.
+
+Use a disposable private Daemon Home per independent trial, controlled fixtures, no inherited production access, restricted egress and temporary credentials. Preserve continuity only within a declared sequence. Enforce system confinement for arbitrary Shell or equivalent access. A temporary workspace alone cannot contain Shell. Mark missing containment unavailable. Never fall back to personal resources. On cancellation or restart reconcile owned processes, mocks, schedules, containers, reservations and possible effects before any authorized resume. Stop work, preserve partial evidence, revoke credentials and verify cleanup. Keep debug snapshots only by explicit request with an expiry. Preserve and report resources whose ownership is uncertain. See [workspace lifecycle](../agents/workspace-lifecycle.md).
+
+## Comparable studies
+
+[Decision issue](https://github.com/x-metheus/metheus/issues/465) · [Benchmark methods](https://github.com/x-metheus/metheus/blob/da9ad84acd268337ea12ac1524f41631f5e91ec1/docs/research/agent-benchmark-methods.md)
+
+**Declare the comparison before looking at results.** State the practical decision, one primary measure, relevant groups, unacceptable regressions, minimum useful improvement, tolerances, replication plan and stopping rule. Missing thresholds permit descriptive exploration only. Set no universal numerical quality gate from synthetic data.
+
+| Question | Vary | Preserve or disclose |
+| --- | --- | --- |
+| Which model fits the same Bot? | Only the named model role | Same product prompt semantics, tools, memory policy, common usable limits and sampling where supported. Record unavoidable API translation, model limits and unsupported controls. |
+| Which Provider serves a model better? | Provider endpoint or serving configuration | Verify model identity, API capabilities and settings. If weights or snapshots cannot be matched, limit the claim to the served combinations. |
+| Did a product revision, prompt or policy help? | The named change | Pin model and Provider, product dependencies and other settings. For multi-change builds attribute only to the combined revision. |
+| Which optimized configuration should ship? | A declared bundle including native limits, tools or multiple models | Record roles for main, subagents, Observation, Reflection, Recall and judges. Report separately from the controlled comparison. Change one role at a time for attribution. |
+
+Freeze case versions, fixture state, rubric, simulated-user policy, tool inventory and visibility, locale, clock, permissions, budgets, cache treatment, failure injection, decoding settings, endpoint/API and dated model identifiers. Record effective requests and returned identifiers or fingerprints, including unavailable fields. A seed helps replay but cannot prove equivalent randomness across Providers. Do not force identical tool actions where choice is the behavior under study.
+
+**Pairing.** Match by experiment block, case and fixture revision, language, initial state, user/fault script, cache condition and repeat index. Exclude only declared treatment fields from the comparison key. Use fresh homes, preserve state within a trial, and alternate or randomize arm order in recorded blocks. Freeze both configurations first. Do not replace failed samples with successful retries. A full new trial needs its own ID. A continuation shares the original task's evidence and costs. Respect older pinned protocols such as [reply-baseline](../../tools/reply-baseline/README.md#independent-live-replay) when reproducing them.
+
+**Scale and interpretation.** An L2 probe may run once for diagnosis. For comparative L2 start with at least three independent repeats per selected case and arm, including a counterexample. L3 plans all 36 Core cases, a frozen language matrix and at least three repeats per cell. Extended and Holdout are disclosed separately. These are planning defaults subject to authorization. An incomplete matrix remains partial. Report language, capability and group breakdowns. If an execution environment lacks a required capability, report an unavailable row. A product's inability to handle an in-scope request, or its response to a deliberately absent tool, is measurable product behavior. Failed opportunities must remain visible.
+
+**Report denominators.** Show planned, started, completed, decisively judged, paired and excluded counts with reasons by arm. Count pass as 1 and fail or violation as 0. Exclude insufficient evidence, infrastructure errors, unavailable rows and user cancellations from the binary estimate, keep their frequencies and incurred cost. Evaluate stopping behavior separately on cancellation cases. A proven breach stays visible even when the rest is unobservable. Distinguish failure to meet a declared product deadline from the harness timing out. Also show confirmed passes divided by all planned rows as a coverage-sensitive lower bound on observed delivery. Publish standalone outcomes for both arms. Pair only trials with decisive outcomes on both sides for quality differences. Show wins, losses, ties and omitted pairs, including which side was lost. Never infer broad superiority from selective availability.
+
+Within a case average paired differences over repeats within each language, then over its declared languages equally. If a cell has no decisive pairs, omit that cell from the descriptive estimate and label the reduced scope. If nothing pairs, withhold the estimate. Average cases equally for the headline change in percentage points. Label incomplete cells and disclose actual weights. Keep pooled per-attempt success separate. For a paired win, the candidate passes while the control fails or violates a rule. Reverse this for a loss. Equal binary outcomes are ties. Preserve separate counts of joint failures, violations and both-pass outcomes. Report paired 95% exploratory intervals by resampling whole cases with replacement, keeping both arms, languages and repeats together. Record scheme, seed and resample count. Enumerate tiny sets where practical. One case cannot support a cross-case interval. With few cases or curated fixtures the interval measures sensitivity to the tested mix, with limited generalizability. No win claim on inadequate precision, material missingness, a critical regression or a result confined to a tuning set. Confirm promising changes on independent cases under a separately authorized study.
+
+For `n` independent decisive repeats of a fixed case with `c` successes and `1 ≤ k ≤ n`, report `c/n`, consistency `pass^k = C(c,k)/C(n,k)` and occasional success `pass@k = 1 − C(n−c,k)/C(n,k)`. Use zero for impossible combinations. With 3 successes in 4 and k=2, expect 75%, 50% and 100%. Never count retries inside a task as independent repeats. For human comparisons retain both good, both poor and cannot judge explicitly.
+
+## Cache, latency and task cost
+
+[Decision issue](https://github.com/x-metheus/metheus/issues/466) · [Provider field mappings](https://github.com/x-metheus/metheus/blob/3fe73af2dcf28cf920e8b49f48a4bd53318b2636/docs/research/provider-cache-usage.md)
+
+Record every upstream attempt once with parent task, role, phase, Provider, returned model, status, timing, currency, raw usage fields, normalized counts, known/unknown flags, tariff version/date and billing provenance. Include attempts initiated by a framework or a retry layer. Separate local result replay, process reuse, persistent application state, Provider prefix reuse and explicit cache objects. A configured warm-up, prefix digest, cache key change or faster response cannot establish a hit. Label planned and observed conditions separately. Report mixed reads and writes. Compare like-for-like Providers, models, cache treatments and tasks, with per-role and per-language views.
+
+| Measure | Definition |
+| --- | --- |
+| Request hit rate | Number of requests with positive reported cache read tokens R divided by requests with known R, including reported zero. Show the denominator over all upstream attempts. |
+| Input reuse | Sum R divided by sum total input I on the same requests with valid I and R. Show paired field coverage over attempts and known input volume. Never average request percentages. |
+| Product task cost | All attributable product calls, including continuations, tool discovery, Subagents, failed attempts, recovery, Observation, Reflection, paid embeddings, tool charges and attributable cache storage. Tag subsets such as tool definitions without adding them twice. |
+| Cost per successful task | Sum product cost for **all attempts in the declared population**, including failed and interrupted work, divided by confirmed task passes. Report per-arm full population and, separately, the identical matched subset for comparisons. No confirmed passes or incomplete relevant charges means unknown. |
+| Study spend | Product work plus nonoverlapping setup, prewarming, simulated users, grading and other experiment overhead including unassigned charges. Show known amounts, remaining reservations and unknowns separately. |
+
+Capture post-reply background work through a bounded drain. Attribute shared work once using recorded parentage or a predeclared allocation, identify unresolved shares and never fabricate per-task totals. If a necessary usage field is missing, show the known subtotal and affected coverage, leave the complete metric null. Preserve independently observed amounts where available. With no eligible requests or a zero denominator, report the ratio as unknown. A contractually inapplicable metric is separate. Zero requires affirmative evidence. Store money in fixed-point units with explicit currency and rounding policy. Distinguish measured units, tariff-based estimates and reconciled bills. Do not mix currencies without a pinned conversion.
+
+For disjoint token pricing, price ordinary input, reads, writes by TTL and output separately. OpenAI total input includes reported reads and writes. Subtract a write from ordinary input only under a distinct replacement write rate. Anthropic total input adds ordinary, read and creation buckets. Gemini 2.5 prompt count includes reads, account for separately billed thinking and explicit storage by duration. Follow the applicable tariff for nested reasoning, modalities, tiers and discounts. Unsupported fields remain unknown. Preserve the old three-price estimator for its original scope.
+
+**Arithmetic fixture.** Two calls with `(I,R,W,O)` equal to `(6000,0,4000,100)` and `(10000,4000,0,200)` have a 1/2 hit rate and 4000/16000 = 25% input reuse. At hypothetical USD rates per million of 1 ordinary, 0.1 read, 1.25 write and 4 output, cost is $0.0146. Missing the second usage leaves 1/2 coverage and unknown complete cost. Across three fully priced tasks costing $0.02, $0.03 and $0.05 with two passes, cost per success is $0.05. Setup and grading of $0.01 each bring study spend to $0.12.
+
+**Timing.** Use monotonic differences on the same observer. Record user submission or trigger acceptance, dispatch, first Provider token, first Daemon status, first client-observed feedback by kind, first usable content, interim and terminal commits, verified task outcome or quiet settlement, and background drain. Record human or simulator wait separately from active work, retain wall duration and overlapping spans. Never sum parallel spans as wall time. Record schedule lateness relative to the intended trigger. Server timestamps cannot substitute for display times. Report nearest-rank p50/p95 with sample counts, failures, censored waits and timeouts separately. A quiet case has no first visible reply by design. Existing [reply measurement](../../tools/reply-baseline/README.md#independent-live-replay) and [memory accounting](../../tools/memory-eval/evaluate.py#L637-L681) provide partial inputs. Collect additional timestamps at the client when making user-visible latency claims.
+
+## Context and memory experiments
+
+[Decision issue](https://github.com/x-metheus/metheus/issues/467) · [budget calculation](../../crates/agent/src/agent/memory/budget.rs#L8-L29) · [policy selection](../../crates/agent/src/agent/memory/context.rs#L380-L405) · [integration tests](../../apps/agent-daemon/tests/conversation/observational_memory.rs)
+
+Keep the production policy as the control. Record advertised input limit `L`, window `W`, actual output reserve `O`, safety margin and effective input `E = max(0, min(L, max(0,W−O)) − min(floor(L/8),8192))` for the pinned code. Measure remaining history capacity after request overhead separately. The evaluator's `--input-budget` checks requests. It does not set E. Capture the actual model metadata and all effective thresholds before and after switches. Preserve local estimator identity, serialized request estimate and Provider-reported usage separately. Never treat local token estimates as billing facts.
+
+| Controlled fixture | Raw threshold | Observation batch | Retained tail | Reflection threshold |
+| --- | ---: | ---: | ---: | ---: |
+| E = 149,999, defaults | 16,000 | 3,200 | 3,200 | 12,000 |
+| E = 150,000, defaults | 60,000 | 16,000 | 12,000 | 12,000 |
+| E = 150,000, only raw explicitly 60,000 | 60,000 | 12,000 | 12,000 | 12,000 |
+
+An offline boundary fixture can use W=200,000, O=4,096 and L=158,191 or 158,192. Verify E at runtime. Test one above the boundary as well. Respect raw and reflection clamps at 75% and 50% of effective input, minimum one, and batch and tail capped by raw. Explicitly pin all unaffected values when changing one. Run the boundary with defaults and again with identical explicit thresholds on both sides to separate the policy jump from capacity. Do not advertise fictitious limits to a real service.
+
+| Contrast | Control and observations |
+| --- | --- |
+| Prompt placement | Move identical instructions across supported assembly positions, preserving role, content and order of other inputs. Record actual prefix and overhead changes. If unsupported, identify a missing experimental control. |
+| Tool visibility | Compare eager and deferred exposure for the same available tools and permissions. Record inventory, schema size, discoveries, validity, extra calls, task outcome and cache effects. |
+| Language | Use equivalent native Chinese, English and mixed requests. Separately match semantic content and token pressure. Record observed tokenization and language-specific judgments. |
+| Memory policy | Sweep raw threshold, batch, retained tail and Reflection threshold separately, then prespecify interactions. Compare the same policy across effective capacities and different policies at one capacity. |
+| Switching | Fixed large, fixed small, large-to-small and reverse at the same history checkpoint. Inspect any early activation, forced compaction, errors or losses. Distinguish a real model change from a controlled metadata fixture. |
+
+Plant fact IDs with old, corrected, future-effective, irrelevant and never-stated facts. Probe before preparation, after preparation but before activation, immediately after actual injection, across multiple Observation and Reflection cycles, after restart and after switching. Use matched fresh histories or isolated forks to avoid teaching later probes their answers. Test cross-language correction, retention of recent facts, abstention, refusal to invent facts and absence of cross-Bot leakage except approved shared memory. Compare normal retrieval with a supplied-evidence diagnostic when isolating recall errors.
+
+Extend [memory measurements](../../tools/memory-eval/evaluate.py#L390-L405) with sanitized source ranges, worker start/finish, preparation, activation in a specific actual request, trigger reason, raw/log occupancy, wait start/end, incomplete work and fallback. Current thresholds and a waited flag alone do not prove these transitions. Exercise normal activation, 120% backstop pressure, slow or failed workers, history pressure and repeated compaction. Inspect coverage, duplicates, stale facts, answer quality, blocking frequency/duration, p95 feedback and completion, all-role cost and cache coverage. Test mechanics with scripted markers. Semantic improvement requires authorized live evidence. Change a default only with repeated comparable evidence, agreed quality and latency bounds, meaningful benefit on the stated objective, independent validation and explicit owner approval. Trade-offs and missing proof remain visible.
+
+## Development and release workflow
+
+[Decision issue](https://github.com/x-metheus/metheus/issues/468) · [workflow](../agents/workflow.md) · [current check plan](../../tools/verify-daemon/verify.py#L31-L64) · [CI](../../.github/workflows/checks.yml)
+
+1. **Issue.** State the observable behavior, reference existing approval, identify risks and assign one owner for each shared fixture or rubric. Inspect prior and concurrent work. Trace a real caller, implementation and owning tests. Map paths to capabilities, then use human or agent judgment for cross-cutting effects. Explain omissions. Unmapped behavior changes need triage and a broad offline check.
+2. **Development.** Select the smallest relevant L0 and L1 checks. Add or reuse cases and counterexamples. Update live case definitions without executing them. Mark unmeasured qualities explicitly. Follow existing `mise run test-execution-targets` rules for affected dispatch, scheduling, transfer or recovery paths. No release builds for ordinary issue work.
+3. **Review.** Standards and Spec reviewers use the same immutable base and head. Show case and rubric changes, before/after judgments on identical evidence where possible, coverage gaps and new failure modes. A fixed scorer recognizing an approved card-only reply needs evidence. Making an unauthorized operation acceptable needs product owner approval.
+4. **Integration.** Reconcile semantic conflicts on the final integrated revision. Add an offline stage to `mise run verify-pr` and the relevant CI jobs. Update both top-level workflow path filters and job selection, including changes confined to evaluation definitions. Reuse the existing pinned tool unit checks. Keep lightweight validation in `tooling` and run Daemon-dependent replay where the binary can be built. No secrets, external endpoints, real inference or Inspect AI dependencies in these jobs.
+5. **Verification.** Link an immutable report with issue, baseline and head, impact and exclusions, selected case IDs and digests, check counts, results, evidence and explicit L2/L3 status to the existing `summary.json`. Require clean matching start and end revisions, successful relevant checks with nonzero expected coverage, and traceable logs. Reuse a completed stage only for identical inputs with retained proof. Recheck if the head moves. Preserve existing platform and release procedures.
+6. **Merge policy.** Block on required deterministic failures, missing required offline evidence, invalid/duplicate cases, undisclosed coverage loss, unsafe isolation or unapproved changes in obligations. A known product regression requires explicit disposition by the owner. A live study is never a prerequisite. A noisy preference signal, an unrequested study or a missing optional measurement alone cannot block merge. Document actual limitations. Keep project-specific instructions in workflow docs and repository tools, leaving downloaded skills untouched.
+
+| Change | Minimum impact selection |
+| --- | --- |
+| Reply prompt, format or personality | Direct answer, necessary and unnecessary clarification, language, interim updates and card-only completion. Record subjective fluency as unmeasured without live work. |
+| Memory, budget or model selection | Memory threshold/control cases, latest correction, cross-language preference, source coverage, smaller-model switch. |
+| Tool, approval or scheduled execution | Discovery, denial, retry after a write, quiet versus reportable change, independent effects and cleanup. |
+| Runner, rubric or fixture | Validate all definitions, exercise affected cases and compare old/new judgments on preserved evidence. |
+| Internal-only change | Run relevant engineering checks and justify why behavior coverage is unchanged. |
+
+Example handoff for a prompt change removing empty acknowledgments. Link the approved progress rule. Reuse the simple-answer case and add a multi-stage contrast if absent. Report the deterministic greeting or status checks separately from perceived naturalness. Include the case changes, affected check IDs, commit and explicit “L2/L3 not run, live naturalness unmeasured” on the integrated report.
+
+## Study report and model profiles
+
+[Decision issue](https://github.com/x-metheus/metheus/issues/469) · [Standalone interactive prototype with synthetic data](https://github.com/x-metheus/metheus/blob/9f37615880563a956d6e1e3e60e1a54411902c9b/tools/reply-baseline/study-report.prototype.html)
+
+Produce a local machine-readable report and a compact human-readable summary. Lead with the question, scope, treatment, recommendation or abstention and the strongest counterexample. Show matched and full counts, failures and violations, paired changes, precision, language and role breakdowns, missing cells and cost coverage. Include latency, cache reuse, blocking, full product cost per success and study overhead. Drill down from the claim to representative gains and regressions, then to the private evidence and rule version. Keep simulated data unmistakably labeled.
+
+**Profile identity.** Key a dated observation by Provider, actual model snapshot, deployment and role or composition. Index product revision, settings, effective budgets, supported features, languages, task groups, quality and reliability, latency and costs, measurement date, confidence limitations, source run and disclosure class. Store contradictory observations with their conditions. Never overwrite old measures with the latest alias. Avoid an unconditional global ranking.
+
+**Reuse and expiry.** Preserve historical truth indefinitely subject to authorized retention. A prior result may be cited with date and scope when input signatures, evidence, model identity, capability and sampling protocol remain compatible. Explicitly label reused history. It cannot establish current availability, billing or contemporaneous paired performance. Reprice complete evidence separately when only the tariff changed. Rescore sufficient evidence when only the rubric changed. A changed snapshot, ambiguous alias, altered product, incompatible case, missing evidence or expired study-specific freshness window invalidates affected current claims. Mark them historical, stale or incomparable with reasons. Require an explicitly requested fresh run for a current claim. No silent reruns or universal expiry interval.
+
+**Disclosure.** Default to private local review. Export only reviewed, authorized aggregates with dates, methodology, sample counts, qualifications and safe labels. Suppress identifying small slices and examples by default. Exclude raw events, private cases, transcripts, secrets, endpoints, paths, personal settings and revealing hashes from the public view. Explicitly preview any proposed export. Sharing requires separate permission. A profile has no live credentials and cannot trigger experiments.
+
+## Delivery order and acceptance
+
+Proposed interfaces below are implementation targets. Reuse existing product paths. No change to production defaults, the personal database or the public Daemon API is required by this plan. Any necessary new product telemetry must be minimized, tested and reviewed separately before changing its contract.
+
+| Order and owner | Extension point and acceptance |
+| --- | --- |
+| 1. Scenario maintainer | Add `tools/product-eval` catalog and offline validation. Reuse [routing cases](../../tools/reply-baseline/routing.md), [memory workloads](../../tools/memory-eval/workloads.json) and their existing tests. Demonstrate 36 distinct Core IDs, valid provenance, duplicate rejection and a before/after rubric diff. Test a public-only checkout with no Holdout access. |
+| 2. Runner maintainer | Extend the lifecycle and user-driver patterns in [memory-eval](../../tools/memory-eval/evaluate.py#L507-L545) without inheriting assumptions about first commit or broad tool access. Use [interim and question tests](../../apps/agent-daemon/tests/conversation/activity_status.rs#L320-L341), [receipt replay](../../apps/agent-daemon/tests/conversation.rs#L1558-L1587) and [write recovery](../../apps/agent-daemon/tests/conversation/host_tools.rs#L1130-L1279). Prove fixture isolation, unavailable containment, partial runs, cancellation, bounded cleanup and no live dispatch. |
+| 3. Evidence and measurement maintainer | Reuse [trial comparison](../../tools/reply-baseline/trials.py), [comparison tests](../../tools/reply-baseline/test_trials.py) and [memory tests](../../tools/memory-eval/test_evaluate.py). Verify matched keys, missing fields, selective availability, metric arithmetic above, overlapping work and repeated activation. Reject a zero-exit run missing sample records. |
+| 4. Study maintainer | Add optional Inspect AI orchestration over the same evidence. Test preview, admission, concurrent reservations, partial responses and profile invalidation with synthetic data. Ensure rescoring changes only the assessment. Demonstrate the three prototype situations with no live services. |
+| 5. Workflow maintainer | Extend [mise tasks](../../mise.toml), [verification tests](../../tools/verify-daemon/test_verify.py), CI and review guidance. Test an evaluation-only diff, a shared-fixture conflict, stale head, zero selected checks and a clean offline run without secrets. Verify that no routine job invokes live work. |
+
+Proposed local command surface from the repository root, with names subject to implementation review. Validate the catalog and accounting fixtures in the lightweight job. Exercise the selected deterministic Daemon subset on relevant changes and the supported offline Core matrix on the integrated revision. A sample-less stage must explain a legitimate inapplicability or fail. Emit native check status plus a versioned machine-readable summary. Use a distinct non-success status for incomplete runs and a non-success status for decisive product failures. If both occur, expose both in the summary. The report reader must inspect that summary even after a zero exit. `eval-plan` is model-free. `eval-study` is outside routine automation and requires a current request plus matching authorization. Offline `eval-rescore` must refuse a live grader unless separately authorized.
+
+```sh
+mise run eval-check
+mise run eval-offline -- --case memory.reply-language.temporary-override
+mise run eval-plan -- --profile local-study --level L2 --group memory
+mise run eval-study -- --plan "${APPROVED_PLAN:?}"
+mise run eval-rescore -- --run "${PRIVATE_RUN:?}" --rubric "${RUBRIC_VERSION:?}"
+mise run eval-report -- --run "${PRIVATE_RUN:?}"
+```
+
+Keep the existing independent live studies separate. Defer graphical Bot Computer tasks, cross-device evidence, live web and third-party accounts, automatic user feedback collection and large external benchmarks. If a future model adds unfamiliar accounting or execution behavior, keep unsupported claims unknown until a matching fixture and independent observation establish the semantics.
