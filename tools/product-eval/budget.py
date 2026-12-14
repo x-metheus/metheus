@@ -122,7 +122,8 @@ class Ledger:
 
     def cancel(self, reason="operator"):
         """Permanently close dispatch for every role. Keep the first cause and all liabilities."""
-        if reason not in {"operator", "timeout", "exhausted", "recovery", "daemon_exit", "evidence", "cleanup", "disconnect"}:
+        if reason not in {"operator", "timeout", "exhausted", "recovery", "daemon_exit", "evidence", "cleanup",
+                          "disconnect", "completed"}:
             raise ValueError("unknown study stop reason")
         with self._transaction() as db:
             self._cancel(db, reason)

@@ -1,0 +1,332 @@
+"""Explicit activation of frozen synthetic studies. Only the controlled loopback peer is supported."""
+
+import argparse
+import contextlib
+from copy import deepcopy
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import uuid4
+
+import budget
+import cases_conversation
+import evidence
+import inspect_adapter
+import metering
+import plan
+import runner
+import study_report
+from workload import HERE, file_digest
+
+
+def revision():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
+
+
+def example_profile():
+    """Model-free example for the current checkout. Review before approving."""
+    profile = json.loads((HERE / "fixtures/study.json").read_bytes())
+    arm = profile["arms"][0]
+    arm["product_revision"] = revision()
+    profile.update(run_id="conversation-" + uuid4().hex, runner_revision=arm["product_revision"],
+                   mode="diagnostic", question="Does the scripted exchange survive a metered product turn?",
+                   goal="Observe the scripted reply and durable history", counterexample=None,
+                   cases=["conversation.casual-chat"], languages=["en"], repeats=1, differences=[],
+                   capabilities=["chat"], arms=[arm])
+    profile["controls"].update(block="conversation", memory="product-default", clock="system", tools=[])
+    profile["recipients"]["simulator"]["data"] = ["synthetic-messages"]
+    profile["needs"]["tools"] = "none"
+    return profile
+
+
+def authorize(profile):
+    """A matching request cannot enable functionality outside the controlled fixture."""
+    if profile["scope"] != "product":
+        raise budget.Refused("component and bare-model studies cannot dispatch as product evidence")
+    if profile["needs"] != dict(setup="fresh private Daemon Home per trial", tools="none", grader="offline rubric"):
+        raise budget.Refused("unsupported setup, tool or grading requirement")
+    controls = profile["controls"]
+    expected = dict(initial_state="fresh-home", memory="product-default", cache="unprimed", clock="system",
+                    prompt="product-default", visibility="product-default", tools=[])
+    if (set(profile["capabilities"]) - {"chat"} or any(controls[k] != v for k, v in expected.items())
+            or controls["user"] not in ("scripted", "model")
+            or controls["fault_script"] not in ("none", "missing_usage", "drop", "stall")):
+        raise budget.Refused("unsupported capability, containment or treatment")
+    limits = profile["limits"]
+    if limits["currency"] != "USD" or any(limits[k] is None for k in plan.LIMITS):
+        raise budget.Refused("unknown currency or resource bound")
+    current = revision()
+    recipients = profile["recipients"]
+    permissions = {"main": (["synthetic-messages"], ["test-home-writes"])}
+    if controls["user"] == "model":
+        permissions["user"] = (["synthetic-intent"], [])
+    used = set()
+    for arm in profile["arms"]:
+        if profile["runner_revision"] != current or arm["product_revision"] != current:
+            raise budget.Refused("expected current runner and product revisions")
+        if arm["roles"].keys() != permissions.keys():
+            raise budget.Refused("unsupported model roles")
+        for role, settings in arm["roles"].items():
+            used.add(settings["recipient"])
+            recipient = recipients[settings["recipient"]]
+            metering.validate_route(settings, recipient)
+            if settings["temperature"] != 1:
+                raise budget.Refused("only default synthetic sampling is supported")
+            if (recipient["data"], recipient["effects"]) != permissions[role]:
+                raise budget.Refused("unsupported recipient permissions")
+    if used != recipients.keys():
+        raise budget.Refused("unassigned recipient")
+
+
+def unavailable(row):
+    """Check actual executor support independently of claimed profile capabilities."""
+    if row["unavailable"]:
+        return row["unavailable"]
+    if row["case_id"] not in cases_conversation.CASES:
+        return ["no controlled executor"]
+    language = "zh" if row["case_id"] == "conversation.feeling" else "en"
+    return [] if row["language"] == language else ["missing reviewed language variant"]
+
+
+@dataclass(frozen=True)
+class StudyRow:
+    run_id: str
+    planned: dict
+    pins: dict
+    study_sha256: str
+    inputs: dict
+    daemon_sha256: str
+    ledger: budget.Ledger
+    controls: dict
+
+    def reconcile_stop(self, trial):
+        stop = self.ledger.snapshot()["stop"]
+        if stop:
+            trial["stop"] = stop
+            trial["status"] = "canceled" if stop["reason"] == "operator" else "error"
+
+    def execute(self, module, packet, daemon, record, trial):
+        if module is not cases_conversation:
+            raise runner.Unavailable("no controlled executor")
+        intent = packet.case["private_intent"]
+
+        def endpoint(role, fault=None):
+            meter = metering.Meter(self.ledger, self.planned["trial_id"], role=role, fault=fault)
+            settings, _ = self.ledger.route(meter.trial_id, role)
+
+            def observe(wire):
+                record("process", "boundary", role=role, recipient=settings["recipient"],
+                       intent_present=intent in json.dumps(wire, ensure_ascii=False),
+                       model=wire["model"], output_tokens=wire["max_output_tokens"],
+                       temperature=wire.get("temperature"))
+
+            meter.observe_wire = observe
+            return meter
+
+        user_text = None
+        if self.controls["user"] == "model":
+            user_text = metering.simulated_text(endpoint("user"), intent, packet.bot_input()["text"], record)
+            if self.ledger.snapshot()["reserved_nanos"]:
+                raise budget.Refused("unresolved simulated user charge")
+        fault = self.controls["fault_script"]
+        main = endpoint("main", None if fault == "none" else fault)
+        module.execute(packet, daemon, record, trial, endpoint=main, user_text=user_text)
+
+
+def _result(out, row, activation):
+    _, manifest, trial, score, events = runner.original_assessment(out / row["trial_id"])
+    if (manifest["study_sha256"] != activation["study_sha256"] or manifest["planned"] != [row]
+            or manifest["inputs"]["daemon"] != activation["daemon_sha256"]):
+        raise ValueError("wrong study bundle")
+    return trial, score, manifest, events
+
+
+def _finalize(out, manifest, activation, state):
+    trials, assessments, rows = [], [], []
+    bundles, events = {}, {}
+    for row in manifest["planned"]:
+        key = row["trial_id"]
+        result = dict(trial_id=key, status="undispatched", verdict=None)
+        if reasons := activation["unavailable"].get(key):
+            result.update(status="unavailable", reasons=reasons)
+        elif (out / key).exists():
+            try:
+                trial, score, bundles[key], events[key] = _result(out, row, activation)
+            except (KeyError, OSError, TypeError, ValueError):
+                result.update(status="incomplete")
+                if not (out / key / "report.json").exists() and (out / key / "manifest.json").exists():
+                    _, _, _, events[key] = evidence.read_run(out / key)
+            else:
+                trials.append(trial)
+                assessments.append(score)
+                result.update(status=trial["status"], verdict=score["verdict"])
+        rows.append(result)
+    if activation["inspect"]:
+        try:
+            native, = (out / "logs").glob("*.json")
+            log = json.loads(native.read_bytes())
+        except (OSError, ValueError):
+            log = {}
+        summary = inspect_adapter.reconcile_log(manifest, log, trials, assessments)
+    else:
+        summary = evidence.reconcile(manifest, trials, assessments)
+    received = [a["attempt_id"] for a in state["attempts"] if "received_ns" in a]
+    recorded = {e["attempt_id"] for stream in events.values() for e in stream if e["kind"] == "attempt"}
+    missing = [a["attempt_id"] for a in state["attempts"]
+               if a.get("evidence") != "saved" or a["attempt_id"] not in recorded]
+    summary.update(version=1, synthetic=True, scope=manifest["profile"]["scope"], rows=rows,
+                   received=received, missing_attempt_evidence=missing,
+                   unmeasured=["live model behavior", "live prices"], **{k: state[k] for k in
+                   ("stop", "settled_nanos", "reserved_nanos", "unresolved_nanos", "resources")})
+    summary["complete"] &= (state["stop"]["reason"] == "completed" and not state["reserved_nanos"] and not missing
+                            and all(s["cleanup"] == "reclaimed" for s in state["sessions"]))
+    receipts = [event["receipt"] for stream in events.values() for event in stream
+                if event["kind"] == "attempt" and event["status"] == "settled"]
+    if not (out / "study.json").exists():
+        study_report.save_inputs(out, manifest, trials, assessments, receipts, ledger=state, events=events,
+                                 trial_manifests=bundles, synthetic=True, summary=summary)
+    if not (out / "summary.json").exists():
+        evidence.save(out / "summary.json", summary)
+    return summary
+
+
+def recover(out):
+    """Close dispatch and reconcile a private interrupted study. Never rerun a trial."""
+    evidence.check_output(out)
+    activation = json.loads((out / "activation.json").read_bytes())
+    manifest = plan.load_plan(out / "plan.json", expected_sha256=activation["study_sha256"])
+    state = budget.Ledger(out / "study.db", manifest).recover()
+    return _finalize(out, manifest, activation, state)
+
+
+def _inspect(manifest, out, dispatch, assess):
+    # Inspect discovers user settings and ancestor .env files when imported.
+    logs = out / "logs"
+    logs.mkdir(mode=0o700)
+    previous = dict(os.environ)
+    try:
+        with tempfile.TemporaryDirectory() as home, contextlib.chdir(home):
+            os.environ.clear()
+            os.environ.update(HOME=home, PATH=os.defpath)
+            Path(home, ".env").touch()
+            inspect_adapter.evaluate(manifest, logs, dispatch, assess)
+    finally:
+        os.environ.clear()
+        os.environ.update(previous)
+        for native in logs.glob("*.json"):
+            native.chmod(0o400)
+
+
+def run(manifest, *, approved, request_sha256, expires_at, daemon, daemon_sha256, out, use_inspect=False):
+    manifest = deepcopy(manifest)
+    profile = manifest["profile"]
+    if not request_sha256 or request_sha256 != plan.validate(manifest):
+        raise budget.Refused("current request must match the frozen plan")
+    if evidence.digest(profile) != evidence.digest(approved):
+        raise budget.Refused("expected the approved effective profile")
+    if type(expires_at) is not int or expires_at <= time.time():
+        raise budget.Refused("expected a current activation")
+    authorize(profile)
+    daemon = daemon.resolve()
+    if (sys.platform != "linux" or not daemon.is_file() or not os.access(daemon, os.X_OK)
+            or file_digest(daemon) != daemon_sha256):
+        raise budget.Refused("expected a pinned Linux fixture Daemon")
+    inputs = {"product-eval/" + name: file_digest(HERE / name) for name in
+              ("study.py", "plan.py", "budget.py", "recovery.py", "metering.py", "inspect_adapter.py")}
+    if time.time() + profile["limits"]["seconds"] >= expires_at:
+        raise budget.Refused("activation must cover the study duration")
+    out = out.resolve()
+    evidence.check_output(out)
+    out.mkdir(mode=0o700)
+    evidence.save(out / "plan.json", manifest)
+    gaps = {row["trial_id"]: reasons for row in manifest["planned"] if (reasons := unavailable(row))}
+    activation = dict(study_sha256=request_sha256, daemon_sha256=daemon_sha256, expires_at=expires_at,
+                      unavailable=gaps, inputs=inputs, inspect=use_inspect)
+    evidence.save(out / "activation.json", activation)
+    ledger = budget.Ledger.create(out / "study.db", manifest)
+
+    ordered = iter(manifest["planned"])
+
+    def dispatch(row):
+        if row != next(ordered, None):
+            ledger.cancel("evidence")
+            raise budget.Refused("expected each frozen row once in plan order")
+        key = row["trial_id"]
+        if key in gaps or not ledger.active(key):
+            return
+        pins = manifest["cases"][row["case_id"]]["pins"]
+        context = StudyRow(manifest["run_id"], row, pins, request_sha256, inputs, daemon_sha256, ledger,
+                           profile["controls"])
+        runner.run(row["case_id"], pins["revision"], daemon, out / key, study_row=context)
+        trial, _, _, _ = _result(out, row, activation)
+        if trial["status"] != "completed" or trial["cleanup"] != "verified" or ledger.snapshot()["reserved_nanos"]:
+            ledger.cancel("evidence")
+
+    def assess(row):
+        if not (out / row["trial_id"] / "report.json").exists():
+            return None
+        return _result(out, row, activation)[1]
+
+    try:
+        if time.time() + profile["limits"]["seconds"] >= expires_at:
+            ledger.cancel("timeout")
+        elif use_inspect:
+            _inspect(deepcopy(manifest), out, dispatch, assess)
+        else:
+            for row in manifest["planned"]:
+                dispatch(row)
+        ledger.cancel("completed" if next(ordered, None) is None else "evidence")
+    except KeyboardInterrupt:
+        ledger.cancel()
+    except Exception as error:
+        ledger.cancel("evidence")
+        evidence.save(out / "interrupted.json", {"error": type(error).__name__})
+    finally:
+        state = ledger.recover()
+    return _finalize(out, manifest, activation, state)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--plan", type=Path)
+    action.add_argument("--example-profile", type=Path, help="create a model-free synthetic example")
+    action.add_argument("--recover", type=Path, help="stop and reconcile only")
+    parser.add_argument("--profile", type=Path, help="separately approved effective profile")
+    parser.add_argument("--request-sha256", help="plan digest from the current explicit request")
+    parser.add_argument("--expires-at", type=int, help="activation expiry in Unix seconds")
+    parser.add_argument("--daemon-sha256", help="authorized fixture executable digest")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--inspect", action="store_true", help="use the optional pinned Inspect adapter")
+    args = parser.parse_args()
+    if args.example_profile:
+        evidence.check_output(args.example_profile)
+        evidence.save(args.example_profile, example_profile())
+        return 0
+    if args.recover:
+        summary = recover(args.recover)
+    else:
+        if not all((args.profile, args.request_sha256, args.expires_at, args.daemon_sha256, args.out)):
+            parser.error("activation requires --profile, --request-sha256, --expires-at, --daemon-sha256 and --out")
+        manifest = plan.load_plan(args.plan, expected_sha256=args.request_sha256)
+        summary = run(manifest, approved=plan.read_json(args.profile), request_sha256=args.request_sha256,
+                      expires_at=args.expires_at, daemon=runner.default_daemon(), daemon_sha256=args.daemon_sha256,
+                      out=args.out, use_inspect=args.inspect)
+    print(json.dumps(summary))
+    return 2 if not summary["complete"] else int(summary["failed"])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except budget.Refused as error:
+        print(f"Study refused ({error})", file=sys.stderr)
+        sys.exit(2)
+    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"Study refused or unreadable ({type(error).__name__})", file=sys.stderr)
+        sys.exit(2)

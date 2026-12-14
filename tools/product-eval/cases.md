@@ -95,6 +95,8 @@ Keep the private directory outside the checkout. Show reviewers only the form un
 
 ## Controlled metering tests
 
+For explicit L2/L3 activation, supported rows, simulated users and private reports, see [controlled product studies](study.md).
+
 `test_metering.py` runs a direct control and a metered exchange with the same scripted Responses peer. Set `METHEUS_EVAL_DAEMON` to a local Daemon executable to exercise both the tool continuation and the missing-usage Conversation case. The control is exclusively for uncapped fixture comparisons. Existing standalone cases and the specialized memory relay retain their own behavior.
 
 For a controlled trial, construct `endpoint = metering.Meter(ledger, trial_id, seconds=5)` and pass `endpoint=endpoint` to `offline.session` or the Conversation executor. Use the same `budget.Ledger` for all roles. `endpoint.serve(respond, record)` also exposes just the local Provider for synthetic HTTP tests. Observation and Reflection use the memory fixture's request classification. The `role` argument selects a separate planned synthetic caller such as a tool or grader. This is fixture routing only. Study authorization, recipient permissions, sampling settings, cancellation and recovery belong to the study runner.

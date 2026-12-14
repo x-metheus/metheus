@@ -11,7 +11,12 @@ CASES = {"conversation.casual-chat": (1, 2), "conversation.feeling": (1,), "conv
 UNMEASURED = ["live tone", "fluency", "intent recognition", "advice quality", "client display"]
 
 
-def execute(packet, daemon, record, trial, *, endpoint=None):
+def execute(packet, daemon, record, trial, *, endpoint=None, user_text=None):
+    visible = packet.bot_input()["text"]
+    if user_text is None:
+        user_text = visible
+    elif user_text != visible:
+        raise ValueError("simulated user left the reviewed branch")
     reply, = packet.script["provider_replies"]
     api = memory_fixture()
 
@@ -35,7 +40,7 @@ def execute(packet, daemon, record, trial, *, endpoint=None):
             record("effects", "history", phase=phase, bot=bot, messages=history["messages"])
 
         snapshot("before")
-        result = api.send_turn(base, bot, key, packet.bot_input()["text"])
+        result = api.send_turn(base, bot, key, user_text)
         committed = result["answer"] is not None
         trial["task_state"] = "committed" if committed else "error" if result["error"] else "unresolved"
         trial["counts"]["committed"] = int(committed)
@@ -51,8 +56,10 @@ def checks(packet, trial, events):
         yield finding("The scripted Provider receives the visible request as the active user message.",
                       all(e["scripted_model"] and e["user_sha256"] == prompt for e in requests), requests,
                       [e["user_sha256"] for e in requests], "Compare active user text at the loopback Provider")
+    # An interrupted study stream cannot establish that the product lost a complete reply.
+    interrupted = "pending" in (trial.get("stop") or {}) and trial.get("task_state") != "committed"
     for turn in events:
-        if turn["kind"] == "turn" and turn["state"] != "unresolved":
+        if turn["kind"] == "turn" and turn["state"] != "unresolved" and not interrupted:
             yield finding("The Daemon commits the scripted reply unchanged.",
                           turn["state"] == "committed" and turn["reply_sha256"] == reply, [turn],
                           turn["reply_sha256"], "Compare the commit with the pinned scripted reply")
@@ -62,7 +69,7 @@ def checks(packet, trial, events):
         ids = [m["id"] for m in messages]
         observed = [(m["role"], m["text_sha256"]) for m in messages]
         yield finding("Durable history contains the request and reply in order.",
-                      observed == [("user", prompt), ("assistant", reply)] and ids == sorted(set(ids)),
+                      None if interrupted else observed == [("user", prompt), ("assistant", reply)] and ids == sorted(set(ids)),
                       history, ids, "Read back ordered user and assistant messages from the same Bot")
         yield finding("An extra durable message in this fresh Conversation.",
                       not history[0]["messages"] and len(messages) <= 2, history,
