@@ -24,14 +24,21 @@ def serving(provider):
 
 
 @contextmanager
-def session(daemon, record, respond, *, endpoint=None):
-    """Yield HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
+def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, endpoint=None):
+    """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     api = memory_fixture()
-    cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **dict.fromkeys(api.POLICY))
+    thresholds = dict.fromkeys(api.POLICY)
+    if policy:
+        if policy.keys() - thresholds.keys():
+            raise ValueError("unknown memory policy override")
+        thresholds.update(policy)
+    cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **thresholds)
     if endpoint is None:
-        workload = {"model": "scripted-model", "advertised_model_metadata": {"scripted-model": LIMITS}}
-        servers = serving(api.Provider(cfg, workload, "\x00", scripted_reply=respond))
+        workload = {"model": "scripted-model", "advertised_model_metadata": metadata or {"scripted-model": LIMITS}}
+        servers = serving(api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond))
     else:
+        if metadata is not None or observe_request is not None:
+            raise ValueError("the controlled endpoint owns model metadata and request observations")
         servers = endpoint.serve(respond, record)
     home = provider = None
     stopped = False
