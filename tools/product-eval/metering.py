@@ -268,6 +268,8 @@ class Meter:
                 self._tickets[ticket] = hold, done
             with self.ledger.dispatch():
                 _remaining(deadline)
+                if hold["role"] == "main":
+                    record("process", "dispatch", attempt_id=attempt)
                 event["dispatch_ns"] = time.monotonic_ns()
                 status = "unresolved"
                 client.request("POST", "/v1/responses", data, {"Authorization": ticket, "Content-Type": "application/json"})
@@ -279,12 +281,16 @@ class Meter:
                 handler.connection.settimeout(_remaining(deadline))
                 _stream(handler)
                 handler.end_headers()
+                first_text = True
                 for line in response:
                     handler.connection.settimeout(_remaining(deadline))
                     if line.startswith(b"data: "):
                         if event["first_frame_ns"] is None:
                             event["first_frame_ns"] = time.monotonic_ns()
                         frame = json.loads(line[6:])
+                        if first_text and frame["type"] == "response.output_text.delta" and frame.get("delta"):
+                            first_text = False
+                            record("process", "provider_first_token", role=hold["role"], attempt_id=attempt)
                         if frame["type"] == "response.completed":
                             result = frame["response"]
                             # A controlled metadata switch changes the advertised label only.

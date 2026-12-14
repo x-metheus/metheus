@@ -37,9 +37,15 @@ The [opt-in request contrasts](contrasts.md) add language and user instruction p
 
 The [opt-in memory studies](study_memory.md) have a separate recipient policy and support matrix. They admit scripted Observation and Reflection only for the reviewed notebook controls.
 
+## Timing the controlled trials
+
+Each measured trial uses the collector's monotonic clock from the first product submission through the observed outcome. The optional simulated user runs before that interval. Conversation ends at durable history readback. A language or placement contrast includes all its turns through the final memory snapshot. A notebook sample spans the first setup message, every history, restart and probe, through final reconciliation and cleanup. Compare these different workloads separately. Dispatch marks the first main request to the controlled peer. The first text delta marks Provider output. Neither establishes client display. Inspect counts and missing milestones alongside full-arm and paired p50 and p95 values.
+
 ## Interruption and recovery
 
 Use Ctrl-C or [cancel through the shared ledger](cases.md#stop-and-inspect-a-controlled-study). Missing usage retains the reservation and stops subsequent work even when the committed product result passes. After a crash, use the original checkout and private run directory. Recovery closes dispatch, reconciles the ledger and reads flushed evidence without invoking the Daemon. Busy or uncertain resources need separate investigation. The first saved report remains immutable. Repeat recovery to check outstanding ownership or liabilities.
+
+A recorded session, attempt or flushed event confirms that a trial started even when its final report is missing. Such trials remain unfinalized and unjudged. The report keeps their known charges. `reconciliation.progress` distinguishes these from undispatched rows and gives the stop reason when available. `missing` and `missing_assessments` still list absent artifacts. A missing report alone proves neither execution nor cancellation.
 
 ```sh
 mise run eval-study -- --recover "$work/run"

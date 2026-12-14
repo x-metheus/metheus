@@ -121,12 +121,16 @@ def execute(packet, daemon, record, trial, *, endpoint=None, observe_capacity=No
                 with api.post(base + "/bots", {"name": name}, key) as response:
                     bots[name] = json.load(response)["id"]
             snapshot(root, record, turn, "before")
+            if endpoint is not None:
+                record("process", "submit", turn=turn, bot=name)
             replies = settle(api, base, key, bots[name], text)
             record("reply", "turn", turn=turn, bot=name, bot_id=bots[name], commits=replies)
             if turn:
                 trial["counts"]["committed"] += 1
             snapshot(root, record, turn, "after")
         trial["task_state"] = "committed"
+        if endpoint is not None:
+            record("effects", "outcome_verified", turn=turn)
         if observe_capacity is not None:
             observe_capacity(root, len(plan))
 

@@ -102,6 +102,15 @@ class Acceptance(unittest.TestCase):
             return run, summary, None
         report = study_report.read(run)
         self.assertEqual(report["manifest"], manifest)
+        if name in ("core", "actor", "memory", "language"):
+            for population in [report["full"], *(link["matched"] for link in report["comparisons"])]:
+                for arm in population.values():
+                    metrics = arm["timing"]["metrics"]
+                    self.assertGreater(arm["completed"], 0)
+                    for key in ("completion", "dispatch"):
+                        self.assertEqual(metrics[key]["count"], arm["completed"])
+                        self.assertGreater(metrics[key]["p95_ms"], 0)
+                    self.assertEqual(metrics["first_feedback"]["count"], 0)
         self.assertEqual(report["study"]["total_nanos"], None if not attempts or summary["unresolved_nanos"] else settled)
         self.assertEqual(report["requests"].keys(), attempts.keys())
         missing = {row["trial_id"] for row in summary["rows"] if row["status"] in ("unavailable", "undispatched")}

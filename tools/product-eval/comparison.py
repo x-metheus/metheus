@@ -184,7 +184,8 @@ def _check_slots(planned):
         seen.add((row["arm"], cell))
 
 
-def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_manifests=None, legacy_gaps=None):
+def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_manifests=None, legacy_gaps=None,
+            progress=None):
     """Summarize each arm independently before selecting matched populations.
 
     Accept current plan.prepare manifests and v1 replay records. Preserve saved
@@ -212,6 +213,10 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_man
             raise ValueError("use frozen availability from the plan")
         unavailable = {**legacy_gaps, **unavailable}
     evidence.classify_unavailable(reconciliation, unavailable)
+    progress = progress or {}
+    if progress.keys() - set(reconciliation["missing"]):
+        raise ValueError("recovery state conflicts with the frozen trial inventory")
+    reconciliation["progress"] = progress
     trial_manifests = trial_manifests or {}
     if trial_manifests.keys() - observed.keys():
         raise ValueError("unexpected trial manifest")
@@ -236,13 +241,17 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_man
         if score.get("goal", planned["goal"]) != planned["goal"]:
             raise ValueError(f"assessment goal differs from plan: {key}")
         status = trial.get("status")
-        reason = ", ".join(unavailable[key]) if key in unavailable else _exclusion(planned, trial, score)
+        started = status not in NOT_STARTED
+        if key in progress:
+            started, reason = progress[key]["started"], progress[key]["reason"]
+        else:
+            reason = ", ".join(unavailable[key]) if key in unavailable else _exclusion(planned, trial, score)
         unpaired = None if trial.get("pair_key") == planned["pair_key"] else "pair key mismatch"
         if trial and unpaired:
             reconciliation["complete"] = False
             reconciliation.setdefault("plan_mismatch", []).append(key)
         case = manifest.get("cases", {}).get(planned["case_id"], {})
-        arms[planned["arm"]].append({**planned, "case": case, "status": status, "started": status not in NOT_STARTED,
+        arms[planned["arm"]].append({**planned, "case": case, "status": status, "started": started,
                                      "rubric": score.get("rubric"), "scorer": score.get("scorer"),
                                      "verdict": None if reason else score["verdict"],
                                      "reason": reason, "unpaired": unpaired})
@@ -253,4 +262,5 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_man
     return {"version": 1, "run_id": manifest["run_id"], "manifest_sha256": source,
             "synthetic": manifest.get("synthetic"), "reconciliation": reconciliation,
             "drift": plan.drift(manifest) if "profile" in manifest else [],
+            "started_trial_ids": [row["trial_id"] for rows in arms.values() for row in rows if row["started"]],
             "full": full, "comparisons": [_comparison(arms, a, b, seed) for a, b in links]}

@@ -45,12 +45,16 @@ def execute(packet, daemon, record, trial, *, endpoint=None, user_text=None):
             record("effects", "history", phase=phase, bot=bot, messages=history["messages"])
 
         snapshot("before")
+        if endpoint is not None:
+            record("process", "submit", bot=bot)
         result = api.send_turn(base, bot, key, user_text)
         committed = result["answer"] is not None
         trial["task_state"] = "committed" if committed else "error" if result["error"] else "unresolved"
         trial["counts"]["committed"] = int(committed)
         record("reply", "turn", bot=bot, state=trial["task_state"], reply_sha256=digest(result["answer"]))
         snapshot("after")
+        if endpoint is not None and committed:
+            record("effects", "outcome_verified", bot=bot)
 
 
 def checks(packet, trial, events):

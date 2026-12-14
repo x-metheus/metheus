@@ -127,7 +127,7 @@ def run(case_id, revision, daemon, out, *, study_row=None):
         if plan["case_id"] != case_id or study_row.pins != packet.pins:
             raise ValueError("study row and case pins must agree")
     scheduled_runs = getattr(module, "SCHEDULED_RUNS", {}).get(case_id)
-    timed = getattr(module, "TIMED", False) or scheduled_runs
+    timed = study_row is not None or getattr(module, "TIMED", False) or scheduled_runs
     inputs = input_digests(module, file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None)
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "pins": packet.pins, "inputs": inputs,
                 "origin": datetime.now(timezone.utc).isoformat(), "unmeasured": module.UNMEASURED}

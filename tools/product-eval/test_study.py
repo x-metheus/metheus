@@ -69,6 +69,13 @@ class Study(unittest.TestCase):
         self.assertEqual(score["rubric"], packet.pins["rubric"])
         self.assertEqual(score["verdict"], "pass")
         self.assertEqual(trial["cleanup"], "verified")
+        replay = runner.report(bundle)["timing"]
+        self.assertEqual(study_report.read(self.out)["full"]["A"]["timing"], replay)
+        metrics = replay["metrics"]
+        self.assertGreater(metrics["dispatch"]["p50_ms"], 0)
+        self.assertGreaterEqual(metrics["completion"]["p95_ms"], metrics["dispatch"]["p50_ms"])
+        self.assertEqual(metrics["provider_first_token"]["count"], 1)
+        self.assertIsNone(metrics["first_feedback"]["p50_ms"])
         attempt, = [event for event in events if event["kind"] == "attempt"]
         self.assertEqual(attempt["role"], "main")
         self.assertEqual(attempt["status"], "settled")
@@ -156,6 +163,21 @@ class Study(unittest.TestCase):
         user = report["overhead"]["by_role"]["user"]["total_nanos"]
         self.assertGreater(user, 0)
         self.assertEqual(report["study"]["total_nanos"], report["full"]["A"]["cost"]["total_nanos"] + user)
+        # Simulate a stop after both receipts but before finalization, on a disposable run.
+        key = sample["trial"]["trial_id"]
+        for path in (self.out / key / "report.json", self.out / "study.json", self.out / "summary.json"):
+            path.unlink()
+        recovered = study.recover(self.out)
+        self.assertEqual(recovered["rows"][0]["status"], "incomplete")
+        partial = study_report.read(self.out)
+        arm = partial["full"]["A"]
+        self.assertEqual((arm["started"], arm["completed"], arm["decisive"]), (1, 0, 0))
+        self.assertEqual(partial["started_trial_ids"], [key])
+        self.assertIsNone(arm["verdicts"][key])
+        self.assertIn("unfinalized", arm["excluded"][key])
+        self.assertEqual(partial["study"]["total_nanos"], report["study"]["total_nanos"])
+        self.assertEqual(partial["study"]["attempts"], 2)
+        self.assertFalse(partial["complete"])
 
     @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
     def test_cancellation_keeps_inflight_charge_and_recovery_never_replays(self):
@@ -180,6 +202,9 @@ class Study(unittest.TestCase):
         self.assertEqual(summary["rows"][1]["status"], "undispatched")
         self.assertGreater(summary["unresolved_nanos"], 0)
         self.assertEqual(summary["resources"]["requests"], 1)
+        arm = study_report.read(self.out)["full"]["A"]
+        self.assertEqual(arm["started"], 1)
+        self.assertEqual(arm["excluded"][summary["rows"][1]["trial_id"]], "undispatched: operator")
         before = (self.out / "study.json").read_bytes()
         self.assertEqual(study.recover(self.out), summary)
         self.assertEqual(before, (self.out / "study.json").read_bytes())
@@ -206,6 +231,9 @@ class Study(unittest.TestCase):
         self.assertEqual(summary["stop"]["reason"], "exhausted")
         self.assertEqual(summary["resources"]["requests"], 0)
         self.assertEqual(summary["rows"][1]["status"], "undispatched")
+        arm = study_report.read(self.out)["full"]["A"]
+        self.assertEqual(arm["started"], 1)
+        self.assertEqual(arm["excluded"][summary["rows"][1]["trial_id"]], "undispatched: exhausted")
 
     @unittest.skipUnless(LINUX_DAEMON and os.getenv("INSPECT_TEST_DAEMON"), "opt-in pinned Inspect environment")
     def test_optional_native_solver_uses_the_same_meter_and_saved_verdict(self):

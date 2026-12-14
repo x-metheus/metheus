@@ -190,7 +190,7 @@ def _checked(receipts, run, currency):
 
 
 def summarize(manifest, trials, assessments, receipts=(), *, ledger=None, currency=None,
-              links=None, seed=0, k=2, allocations=None, trial_manifests=None, legacy_gaps=None):
+              links=None, seed=0, k=2, allocations=None, trial_manifests=None, legacy_gaps=None, progress=None):
     """Add task, full and matched arm costs to comparison.compare, retaining its quality results.
 
     Supply one usage.py receipt per attempt, keeping an empty usage/bill row for
@@ -201,7 +201,7 @@ def summarize(manifest, trials, assessments, receipts=(), *, ledger=None, curren
     to its predeclared positive integer weight. Omit unresolved weights entirely.
     """
     report = comparison.compare(manifest, trials, assessments, links=links, seed=seed, k=k,
-                                trial_manifests=trial_manifests, legacy_gaps=legacy_gaps)
+                                trial_manifests=trial_manifests, legacy_gaps=legacy_gaps, progress=progress)
     planned = manifest.get("profile", {}).get("limits", {}).get("currency")
     currency = currency or planned or "USD"
     if planned and currency != planned:
@@ -211,7 +211,6 @@ def summarize(manifest, trials, assessments, receipts=(), *, ledger=None, curren
             raise ValueError("ledger does not match the study")
         receipts = _ledger_receipts(manifest, ledger, receipts)
     report["goals"] = {row["trial_id"]: row["goal"] for row in manifest["planned"]}
-    report["started_trial_ids"] = [t["trial_id"] for t in trials if t.get("status") not in comparison.NOT_STARTED]
     report["requests"] = usage.measure_requests(_checked(receipts, report["run_id"], currency), currency=currency)
     report["allocations"] = allocations or {}
     _populate(report, currency)

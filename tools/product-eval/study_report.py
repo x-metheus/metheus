@@ -84,6 +84,26 @@ def _summary_flags(manifest, summary):
     return summary["complete"], summary["failed"]
 
 
+def unfinished(rows, stop, ledger, events, observed):
+    """Classify missing final reports without manufacturing trials or verdicts."""
+    started = {key for key, stream in events.items() if stream}
+    if ledger:
+        started.update(row["trial_id"] for row in ledger.get("sessions", []))
+        started.update(row["trial_id"] for row in ledger["attempts"])
+    reason = (stop or {}).get("reason")
+    progress = {key: "unfinalized" for key in started.difference(observed)}
+    for row in rows:
+        key = row["trial_id"]
+        if key in observed or key in progress:
+            continue
+        if row["status"] == "incomplete":
+            progress[key] = "incomplete evidence"
+        elif row["status"] == "undispatched" and reason and reason != "completed":
+            progress[key] = "undispatched"
+    suffix = f": {reason}" if reason and reason != "completed" else ""
+    return {key: {"started": key in started, "reason": state + suffix} for key, state in progress.items()}
+
+
 def build(manifest, trials, assessments, receipts=(), *, events=None, observations=None,
           current=None, summary=None, interrupted=False, synthetic=False, trial_manifests=None, **options):
     """Extend accounting.summarize without changing its full and matched populations."""
@@ -99,7 +119,11 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
         # activation outcomes, never the executors installed on the reader.
         options["legacy_gaps"] = {row["trial_id"]: row["reasons"] for row in summary.get("rows", [])
                                   if row["status"] == "unavailable" and row.get("reasons")}
-    report = accounting.summarize(manifest, trials, checked, receipts, trial_manifests=trial_manifests, **options)
+    ledger = options.get("ledger")
+    stop = (ledger or {}).get("stop") or (summary or {}).get("stop")
+    progress = unfinished((summary or {}).get("rows", []), stop, ledger, events, observed)
+    report = accounting.summarize(manifest, trials, checked, receipts, trial_manifests=trial_manifests,
+                                  progress=progress, **options)
     report["evidence_gaps"] = gaps
     samples = {}
     for row in manifest["planned"]:

@@ -126,6 +126,8 @@ def history(packet, daemon, record, trial, scenario, probe, count, *, controlled
                 if first == 1:
                     with api.post(base + "/bots", {"name": packet.fixture["bots"][1]}, key) as response:
                         other = json.load(response)["id"]
+                    if controlled and not trial["counts"]["committed"]:
+                        record("process", "submit", bot=other)
                     send(api, base, key, other, "OMFIX-U-900 " + VALUES["private"], trial, record)
                     bot = create_bot(packet, api, base, key)
                 else:

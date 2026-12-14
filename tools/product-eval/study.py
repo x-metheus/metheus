@@ -116,7 +116,11 @@ class StudyRow:
 
     def execute(self, module, packet, daemon, record, trial):
         if "memory_policy" in self.planned:
-            return study_memory.execute(self, module, packet, daemon, record, trial)
+            study_memory.execute(self, module, packet, daemon, record, trial)
+            # A memory sample spans every independent history, including restarts.
+            if trial["task_state"] == "committed":
+                record("effects", "outcome_verified", histories_complete=True)
+            return
         contrast = module is cases_memory and contrasts.supported(self.planned)
         if module is not cases_conversation and not contrast:
             raise runner.Unavailable("no controlled executor")
@@ -189,6 +193,12 @@ def _finalize(out, manifest, activation, state):
     else:
         summary = evidence.reconcile(manifest, trials, assessments)
     evidence.classify_unavailable(summary, activation["unavailable"])
+    progress = study_report.unfinished(rows, state["stop"], state, events, bundles)
+    for result in rows:
+        if partial := progress.get(result["trial_id"]):
+            if partial["started"]:
+                result["status"] = "incomplete"
+            result.update(partial)
     received = [a["attempt_id"] for a in state["attempts"] if "received_ns" in a]
     recorded = {e["attempt_id"] for stream in events.values() for e in stream if e["kind"] == "attempt"}
     missing = [a["attempt_id"] for a in state["attempts"]

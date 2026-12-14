@@ -183,7 +183,7 @@ meter = metering.Meter(ledger, sys.argv[2])
 def crash(*_):
     print(meter.received_ids[0], flush=True)
     os._exit(23)
-with meter.serve(crash, print) as provider:
+with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.stderr)) as provider:
     (provider.home / '.metheus').mkdir()
     (provider.home / '.metheus' / 'settings-token').write_text('test-only')
     send(provider)
