@@ -20,7 +20,7 @@ Metheus is a Tauri desktop app paired with a standalone Rust Agent Daemon that r
 | [crates/credential-redaction](crates/credential-redaction) | Output redaction for credential-bearing tool calls |
 | [crates/private-fs](crates/private-fs) | Private filesystem primitives for approved shell executions |
 | [crates/logging](crates/logging) | Shared log output for the App and Agent Daemon |
-| [tools](tools) | Release scripts, CI planning, repository invariant checks, Rig boundary checks, and memory evals |
+| [tools](tools) | Release scripts, repository invariant checks, Rig boundary checks, and memory evals |
 
 ## Quick start
 

@@ -1,0 +1,41 @@
+name: docs-and-tools
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '*.md'
+      - '.agents/skills/**'
+      - 'skills-lock.json'
+      - 'tools/**'
+      - 'deploy/**'
+      - 'crates/protocol/src/lib.rs'
+      - 'mise.toml'
+      - '.github/workflows/ci-docs-tools.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-docs-tools-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  docs-and-tools:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-release-${{ hashFiles('tools/release/bun.lock') }}
+          restore-keys: bun-release-
+      - run: python3 -B tools/repo-invariants/check.py --group static
+      - run: python3 -B -m unittest discover -s tools/reply-baseline -p 'test_*.py'
+      - run: python3 -B -m unittest discover -s tools/memory-eval -p 'test_*.py'
+      - run: python3 -B -m unittest discover -s tools/verify-daemon -p 'test_*.py'
+      - run: python3 -B -m py_compile tools/bot-screen-probe/*.py
+      - run: bun --cwd=tools/release install --frozen-lockfile
+      - run: bun --cwd=tools/release run typecheck
+      - run: bun test
+        working-directory: tools/release

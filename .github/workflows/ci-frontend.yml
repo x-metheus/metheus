@@ -1,0 +1,33 @@
+name: frontend
+on:
+  pull_request:
+    paths:
+      - 'apps/metheus/**'
+      - '!apps/metheus/src-tauri/**'
+      - 'packages/avatar/**'
+      - 'apps/metheus-avatars/**'
+      - '.github/workflows/ci-frontend.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-frontend-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-desktop-${{ hashFiles('apps/metheus/bun.lock') }}
+          restore-keys: bun-desktop-
+      - run: python3 -B tools/repo-invariants/check.py --group static
+      - run: bun --cwd=apps/metheus install --frozen-lockfile
+      - run: bun --cwd=apps/metheus run typecheck
+      - run: bun test
+        working-directory: apps/metheus
