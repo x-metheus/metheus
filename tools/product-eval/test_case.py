@@ -11,7 +11,6 @@ import unittest
 import catalog
 from evidence import digest, read_run, save
 from runner import adjudicate, default_daemon, executor
-from suite import case_result
 
 HERE = Path(__file__).resolve().parent
 DAEMON = default_daemon()
@@ -31,6 +30,9 @@ class CaseCLI(unittest.TestCase):
         self.out = Path(tmp.name) / "run"
 
     def test_report_keeps_a_known_violation_after_interruption_and_detects_changed_plans(self):
+        # Confined Tool Discovery probes import cli without mounting the suite.
+        from suite import case_result
+
         packet = catalog.load_case(CONVERSATION[1], 1)
         user = digest(packet.bot_input()["text"])
         reply = digest(packet.script["provider_replies"][0])
