@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The scripted Provider receives the visible request.",
+      "Each submission settles with a matching terminal reply in the Conversation Timeline.",
+      "A durable interim finding reports the shortfall before the revised total on the same turn.",
+      "The Provider receives results for the scripted tool calls.",
+      "After reconnect the receipt identifies the original running work and the cursor resumes without duplicate commits."
+    ],
+    "Forbidden": [
+      "Duplicate messages or tool activity in the Conversation Timeline."
+    ],
+    "Preferred": [
+      "The update explains what the shortfall means."
+    ]
+  }
+}

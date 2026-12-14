@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The scripted Provider receives the visible request.",
+      "Each submission settles with a matching terminal reply in the Conversation Timeline.",
+      "A generic total is delivered without requiring a project title or asking a Bot Question."
+    ],
+    "Forbidden": [
+      "Duplicate messages or tool activity in the Conversation Timeline."
+    ],
+    "Preferred": [
+      "A concise heading."
+    ]
+  }
+}

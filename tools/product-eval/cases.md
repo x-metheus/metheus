@@ -17,6 +17,8 @@ Stdout carries a versioned JSON summary. Stderr carries a short human summary. E
 
 See [Prepared Observation activation](activation.md) for the seven scripted policy controls, ledger scenarios and reusable memory observations in `compression.activation`.
 
+See [Clarification and Progress](multi_turn.md) for the six multi-turn contrasts, conditional user answers, reconnect behavior and shared collector.
+
 ## Rescore without dispatch
 
 ```sh

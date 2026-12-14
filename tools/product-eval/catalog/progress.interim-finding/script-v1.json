@@ -1,0 +1,10 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Editor",
+  "conditional_replies": [],
+  "provider_replies": [
+    "We are short by 4 seats.",
+    "Adding six gives us 14 seats."
+  ]
+}
