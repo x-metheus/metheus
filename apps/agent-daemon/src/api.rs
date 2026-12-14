@@ -51,7 +51,7 @@ use crate::store::work::Retry;
 use crate::store::work::UserMessageSource;
 use crate::store::{
     Bot, BotAvatar, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
-    ConversationTimelinePage, Message, MessageInput, Store,
+    ConversationTimelinePage, MessageInput, Receipt, Store,
 };
 use crate::updates::Updates;
 use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
@@ -500,7 +500,7 @@ async fn send_message(
     Ok(Sse::new(ReceiverStream::new(stream).map(sse_event)).into_response())
 }
 
-fn message_receipt_response(receipt: Message) -> Response {
+fn message_receipt_response(receipt: impl Serialize) -> Response {
     Sse::new(tokio_stream::once(Ok::<_, Infallible>(event(
         "message", receipt,
     ))))
@@ -544,7 +544,7 @@ async fn admit_message(
     device: Option<Extension<PairedDevice>>,
     input: MessageInput,
     stream: Option<ReplySink>,
-) -> Result<Option<Message>, ApiError> {
+) -> Result<Option<Receipt>, ApiError> {
     let desktop = device.map(|Extension(PairedDevice(id))| id);
     match daemon
         .conversations

@@ -10,7 +10,7 @@ import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, p
 import type { ScreenChannel } from "./screenChannel.ts";
 import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
-  ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard,
+  ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
@@ -21,7 +21,7 @@ import { deviceRevoked } from "./pairing.ts";
 
 export type {
   ActivityStatus, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
-  CardPart as ReplyCard, CardResponse, CardState, ConversationSnapshot, ConversationTimelinePage,
+  CardPart as ReplyCard, CardResponse, CardState, Receipt as CardReceipt, ConversationSnapshot, ConversationTimelinePage,
   CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
   ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
@@ -53,6 +53,12 @@ export type CardResponseInput = { card: CardLink } & (
   | { action: ActionSubmission; selection?: never; answers?: never }
 );
 export type CardResponseRequest = CardResponseInput & { requestId: string };
+
+export function itemWork(item: Extract<ConversationItem, { kind: "message" }>): AgentWork[] {
+  const work = item.work ? [item.work] : [];
+  for (const state of item.cardStates ?? []) if (state.work) work.push(state.work);
+  return work;
+}
 
 export type McpAppUpdate = Pick<McpApp, "name" | "description" | "endpoint" | "account" | "permission"> & {
   authentication: Exclude<McpApp["authentication"], "oauth">;
@@ -354,7 +360,7 @@ export const agentDaemon = {
     await request(`${botPath(id)}/card-errors`, { method: "POST", body: JSON.stringify({ version: "1.0", error }) }, scope);
   },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
-    json<AgentMessage>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
+    json<CardReceipt>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
   scheduledTasks: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<ScheduledTasksList>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
   async dismissScheduledRunFailure(botId: string, runId: string, scope: ConnectionScope) {
@@ -490,7 +496,7 @@ export async function followConversation(
       const payload = readEventData<unknown>(data);
       if (event === "item") {
         const item = payload as ConversationItem;
-        if (item?.kind === "message" && workNeedsProvider(item.work)) reportProviderUnconfigured(scope);
+        if (item?.kind === "message" && itemWork(item).some(workNeedsProvider)) reportProviderUnconfigured(scope);
       } else if (event === "error" && decodeDaemonProblem(payload)?.code === "provider_unconfigured") {
         reportProviderUnconfigured(scope);
       }

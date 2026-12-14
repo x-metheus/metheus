@@ -27,10 +27,6 @@ function key(cardId: string, groupId?: string, itemKey?: string) {
   return groupId === undefined ? cardId : JSON.stringify([cardId, groupId, itemKey]);
 }
 
-export function isQuestionResponse(response: CardResponse | undefined) {
-  return response !== undefined && !("actionName" in response.botAuthored);
-}
-
 function responseKey({ card, selection }: CardResponse, rule?: Rule) {
   if (!("groupId" in selection)) return key(card.cardId);
   return key(card.cardId, selection.groupId, scope(rule, selection.itemKey));
@@ -192,7 +188,7 @@ export function cardSelector(feed: ConversationFeed, messages: AgentMessage[]) {
       if (stored !== undefined) return stored;
       return skip && latestText > messageId ? "skipped" : "pending";
     }
-    if (card.kind === "question") return { card, messageId, outcome: outcome() };
+    if (card.kind === "question") return { card, messageId, outcome: outcome(), work: saved?.[0]?.work };
     if (card.kind === "withdrawn") return { card, messageId, outcome: undefined };
     const rejected = [...feed.cardResponseFeedback.values()].filter(({ input }) =>
       input.card.messageId === messageId && input.card.cardId === card.id);

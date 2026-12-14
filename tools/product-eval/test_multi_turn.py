@@ -1,5 +1,6 @@
 """Offline interactions through the public case CLI and saved evidence reader."""
 
+from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
@@ -76,6 +77,16 @@ class Interactions(unittest.TestCase):
         answer, = [e for e in events if e["kind"] == "submit" and e.get("card")]
         self.assertLess(question["seq"], answer["seq"])
         self.assertEqual(answer["card"], {"cardId": card["id"], "messageId": question["message"]["id"]})
+        before, after = [e for e in events if e.get("phase") == "after"]
+        self.assertEqual(after["messages"], before["messages"] + [dict(final["message"], work=None)])
+        receipt, = [e for e in events if e["kind"] == "receipt"]
+        self.assertNotIn("message", receipt)
+        state, = after["question_states"]
+        self.assertEqual(state["card"], answer["card"])
+        self.assertEqual(state["outcome"], receipt["response"])
+        self.assertEqual(state["outcome"]["answers"], {"title": digest("Bluebird")})
+        self.assertEqual(state["work"], {"messageId": receipt["message_id"], "status": "completed"})
+        self.assertNotIn(receipt["message_id"], [m["id"] for m in after["messages"]])
         requests = [e for e in events if e["kind"] == "request"]
         self.assertTrue(all(e["seq"] > answer["seq"] or not e["title_visible"] for e in requests))
         self.assertTrue(requests[-1]["title_visible"])
@@ -90,6 +101,60 @@ class Interactions(unittest.TestCase):
                 e["messages"] = [m for m in e["messages"] if m["id"] != interim["message"]["id"]]
         self.assertEqual(assess(case_id, trial, alternative)["verdict"], "pass")
         self.assertEqual(trial["task_state"], "completed")
+
+    def test_answer_requires_the_original_question_receipt_and_matching_completed_work(self):
+        case_id = "clarification.missing-fact"
+        trial, events = self.run_case(case_id)
+        _, pending, before, after = [e for e in events if e["kind"] == "snapshot"]
+        receipt, = [e for e in events if e["kind"] == "receipt"]
+        completed = [e for e in events if e["kind"] == "work"][-1]
+        state, = after["question_states"]
+        for target, change in [
+            (pending["question_states"][0]["card"], {"messageId": -1}),
+            (before["question_states"][0], {"outcome": "skipped"}),
+            (state["card"], {"messageId": -1}),
+            (state["outcome"]["card"], {"cardId": "other"}),
+            (state["outcome"], {"answers": {}}),
+            (state["outcome"], {"answers": {"title": digest("Other heading")}}),
+            (state["work"], {"messageId": -1}),
+            (state["work"], {"status": "failed"}),
+            (receipt, {"message_id": -1}),
+            (receipt, {"request_id": "another request"}),
+            (receipt["response"], {"answers": {}}),
+            (completed, {"message_id": -1}),
+            (completed, {"bot": "other"}),
+            (completed, {"cursor": pending["cursor"]}),
+        ]:
+            with self.subTest(target=target, change=change):
+                modified, row = deepcopy((events, target))
+                row.update(change)
+                self.assertNotEqual(assess(case_id, trial, modified)["verdict"], "pass")
+        for missing in (receipt, completed):
+            self.assertNotEqual(assess(case_id, trial, [e for e in events if e != missing])["verdict"], "pass")
+
+    def test_only_historical_evidence_can_confirm_a_question_with_a_user_message(self):
+        case_id = "clarification.missing-fact"
+        trial, events = self.run_case(case_id)
+        snapshots = [e for e in events if e["kind"] == "snapshot"]
+        submit, = [e for e in events if e["kind"] == "submit" and e["card"]]
+        receipt, = [e for e in events if e["kind"] == "receipt"]
+        # Even a duplicate with the correct answer and work ID is a Timeline violation.
+        message = dict(receipt["response"], role="user", id=receipt["message_id"], text_sha256=digest(""),
+                       facts=[], cards=[])
+        after = snapshots[-1]
+        after["messages"].insert(-1, dict(message, work=after["question_states"][0]["work"]))
+        self.assertEqual(assess(case_id, trial, events)["verdict"], "violation")
+        # Reconstruct the previous writer's message receipt and unscoped work events.
+        del receipt["response"], receipt["message_id"]
+        receipt["message"] = message
+        for event in events:
+            if event["kind"] == "work":
+                event.pop("card", None)
+        for snapshot in snapshots:
+            del snapshot["question_states"]
+        self.assertEqual(assess(case_id, trial, events)["verdict"], "violation")
+        del submit["answers"]
+        self.assertEqual(assess(case_id, trial, events)["verdict"], "pass")
 
     def test_reconnect_after_interim_replays_one_receipt_and_follows_the_original_work(self):
         trial, events = self.run_case("progress.interim-finding")

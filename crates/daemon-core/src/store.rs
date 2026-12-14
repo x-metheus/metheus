@@ -149,7 +149,7 @@ impl Message {
         })
     }
 
-    pub(crate) fn from_card_response(id: i64, response: CardResponse) -> Self {
+    fn from_action(id: i64, response: CardResponse) -> Self {
         Self {
             id,
             role: Role::User,
@@ -283,12 +283,39 @@ pub enum MessageInput {
     Card(CardSubmission),
 }
 
+/// Only text and composed card actions have their own chat message.
+#[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(untagged)]
+pub enum Receipt {
+    Message(Message),
+    Question {
+        #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+        id: i64,
+        #[serde(rename = "cardResponse")]
+        card_response: CardResponse,
+    },
+}
+
+impl Receipt {
+    pub(crate) fn from_card_response(id: i64, response: CardResponse) -> Self {
+        if response.group_id().is_none() {
+            Self::Question {
+                id,
+                card_response: response,
+            }
+        } else {
+            Self::Message(Message::from_action(id, response))
+        }
+    }
+}
+
 pub enum Admission {
     BotNotFound,
     AttachmentNotFound,
     Unconfigured,
     CardRejected(CardRejection),
-    Replay(Message),
+    Replay(Receipt),
     Accepted {
         history: Option<Box<RestoredConversation>>,
         message_id: i64,
@@ -712,7 +739,7 @@ impl Store {
                     }
                 };
                 if let Some(receipt) = receipt {
-                    return Ok(Admission::Replay(receipt));
+                    return Ok(Admission::Replay(Receipt::Message(receipt)));
                 }
                 let history = match history {
                     History::Restore => {
@@ -762,14 +789,24 @@ impl Store {
                     };
                     attachments.push(attachment);
                 }
-                let message_id = insert_message(&transaction, bot, Role::User, &text)?;
+                let question = card.as_ref().is_some_and(|(_, resolved, _, _)| {
+                    resolved.response.group_id().is_none()
+                });
+                let message_id = if question {
+                    // The inbox needs a durable input ID for ordered delivery and retries.
+                    // A question answer belongs to the original card, never a new chat message.
+                    insert_input(&transaction, bot, QUESTION_INPUT, "")?
+                } else {
+                    let id = insert_message(&transaction, bot, Role::User, &text)?;
+                    timeline::insert_message(&transaction, bot, id, false)?;
+                    id
+                };
                 if let Some(request_id) = request_id {
                     transaction.execute(
                         "INSERT INTO message_requests (message_id, bot_id, request_id) VALUES (?1, ?2, ?3)",
                         params![message_id, bot.as_bytes(), request_id.as_bytes()],
                     )?;
                 }
-                timeline::insert_message(&transaction, bot, message_id, false)?;
                 for (position, attachment) in attachments.iter().enumerate() {
                     attachments::associate(
                         &transaction,
@@ -793,14 +830,13 @@ impl Store {
                         ],
                     )?;
                     timeline::answer_card(&transaction, bot, &resolved, message_id)?;
-                    let message = Message::from_card_response(message_id, resolved.response);
-                    events::append(
-                        &transaction,
-                        bot,
-                        "message",
-                        serde_json::to_string(&message)?,
-                    )?;
-                    message.card_response
+                    if question {
+                        Some(resolved.response)
+                    } else {
+                        let message = Message::from_action(message_id, resolved.response);
+                        events::append(&transaction, bot, "message", serde_json::to_string(&message)?)?;
+                        message.card_response
+                    }
                 } else {
                     timeline::skip_cards(&transaction, bot)?;
                     None
@@ -1225,11 +1261,23 @@ fn insert_message(
     role: Role,
     text: &str,
 ) -> rusqlite::Result<i64> {
+    insert_input(connection, bot, role as i64, text)
+}
+
+// Internal inbox entry, deliberately outside the public chat Role enum (schema v18).
+const QUESTION_INPUT: i64 = 2;
+
+fn insert_input(
+    connection: &Connection,
+    bot: Uuid,
+    kind: i64,
+    text: &str,
+) -> rusqlite::Result<i64> {
     connection.query_row(
         "INSERT INTO messages (id, bot_id, role, text)
          VALUES ((SELECT high_water + 1 FROM message_order WHERE one = 1), ?1, ?2, ?3)
          RETURNING id",
-        params![bot.as_bytes().as_slice(), role as i64, text],
+        params![bot.as_bytes().as_slice(), kind, text],
         |row| row.get(0),
     )
 }

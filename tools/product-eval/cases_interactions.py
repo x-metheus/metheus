@@ -136,7 +136,7 @@ def checks(packet, trial, events):
         ids = [m["id"] for m in history[-1]["messages"]]
         clean = (not any(e["other"] for e in history) and len(ids) == len(set(ids))
                  and all(m["role"] in ("user", "assistant") for e in history for m in e["messages"])
-                 and all(sum(m["role"] == "user" for m in t.messages) <= 1 for t in windows))
+                 and all(sum(m["role"] == "user" for m in t.messages) <= int(t.expects_user_message) for t in windows))
         if not clean or (windows and history[-1] == windows[-1].after):
             yield finding(forbidden[0], clean, history, ids, "Check durable entries independently of transient activity")
     if packet.pins["id"] in (MISSING, STAGES, INTERIM):
@@ -163,11 +163,10 @@ def checks(packet, trial, events):
     if missing:
         first, second = windows
         card = first.pending("title")
-        valid = (card is not None and second.submission["card"] == card and bool(second.messages)
-                 and second.messages[0]["card"] == card
-                 and second.messages[0]["answers"] == {"title": digest(packet.script["conditional_replies"][0]["text"])}
-                 and card["cardId"] not in second.after["pending"] and {"project_title", "12"} <= set(final["facts"]))
-        yield finding(required[2], valid, history + commits + [second.submission], final["facts"],
+        valid = (second.answered(card, "title", packet.script["conditional_replies"][0]["text"])
+                 and {"project_title", "12"} <= set(final["facts"]))
+        evidence = history + commits + [second.submission] if second.expects_user_message else lifecycle
+        yield finding(required[2], valid, evidence, final["facts"],
                       "Bind the answer to the committed question before checking the heading")
     elif packet.pins["id"] in (FULL, DEFAULT):
         valid = ("12" in final["facts"] and ("project_title" in final["facts"]) == (packet.pins["id"] == FULL)

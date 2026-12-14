@@ -1,5 +1,5 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -16,7 +16,6 @@ import { MessageScroller, MessageScrollerButton, MessageScrollerContent, Message
 import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
-import { isQuestionResponse } from "../lib/conversationCards.ts";
 import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -73,7 +72,8 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const { pending, waitingForUser, targetAnchor, turnError } = session;
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
-    if (part.kind !== "message" || part.message.id !== retryMessage) return false;
+    if (part.kind !== "message" || (part.message.id !== retryMessage &&
+      !part.cards?.some(card => card.work?.messageId === retryMessage))) return false;
     const work = session.work.get(retryMessage);
     return work !== undefined && getWorkNoticeProblem(work) !== undefined;
   });
@@ -109,15 +109,19 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           <ConversationMessage message={message} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
           }}>
-            {part.cards?.map(({ card, messageId, outcome, decisions }) => {
+            {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
               const controls = { reload: session.reloadConversation, respond: session.respondToCard };
               if (card.kind !== "question") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} scope={scope} botId={bot.id}
                 decisions={decisions} disabled={session.composerDisabled}
                 reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
               const submission = session.cardSubmissions.get(card.id);
-              if (outcome !== undefined) return <BotQuestionCard key={card.id} question={{ card, messageId, outcome }}
-                disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
-                feedback={session.cardResponseFeedback.get(card.id)} {...controls} />;
+              if (outcome !== undefined) return <Fragment key={card.id}>
+                <BotQuestionCard question={{ card, messageId, outcome }}
+                  disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
+                  feedback={session.cardResponseFeedback.get(card.id)} {...controls} />
+                {questionWork && <WorkNotice work={questionWork} disabled={connection !== "connected"}
+                  retry={() => void session.retry(questionWork.messageId)} />}
+              </Fragment>;
             })}
             {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
           </ConversationMessage>
@@ -269,7 +273,6 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   const { role, text } = message;
   const fromUser = role === "user";
   const response = "cardResponse" in message ? message.cardResponse : undefined;
-  if (isQuestionResponse(response)) return children;
   const align = fromUser ? "end" : "start";
   const attachments = attachmentContext && "id" in message && message.attachments?.length
     ? { ...attachmentContext, message } : undefined;

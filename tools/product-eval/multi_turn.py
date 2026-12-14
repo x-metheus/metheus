@@ -10,6 +10,40 @@ from uuid import uuid4
 from evidence import digest
 
 
+
+def card_response(response):
+    return {"card": response.get("card"),
+            "answers": {k: digest(v.get("text") if isinstance(v, dict) else None)
+                        for k, v in response.get("enteredValues", {}).items()}}
+
+
+def question_states(item):
+    message = item.get("message", {})
+    questions = {c["id"] for c in message.get("cards", []) if c["kind"] == "question"}
+    for state in item.get("cardStates", []):
+        if state["cardId"] in questions:
+            outcome = state["outcome"]
+            yield {"card": {"messageId": message["id"], "cardId": state["cardId"]},
+                   "outcome": card_response(outcome) if isinstance(outcome, dict) else outcome,
+                   "work": work_state(state)}
+
+
+def question_state(snapshot, card):
+    states = [s for s in snapshot.get("question_states", []) if s["card"] == card]
+    if len(states) == 1:
+        return states[0]
+
+
+def pending_question(snapshot, card):
+    return (card["cardId"] in snapshot["pending"] and question_state(snapshot, card) ==
+            {"card": card, "outcome": "pending", "work": None})
+
+
+def work_state(item):
+    if work := item.get("work"):
+        return {k: work[k] for k in ("messageId", "status")}
+
+
 def frames(stream):
     """Read the Daemon's single-line JSON SSE frames. Transient frames have no cursor."""
     name = cursor = None
@@ -50,11 +84,55 @@ class Turn:
     def settled(self):
         if not self.terminal or not self.messages:
             return False
-        user, *replies = self.messages
         commits = self.commits
+        if self.expects_user_message:
+            user, *replies = self.messages
+            completed = self._completed_work(user)
+        else:
+            replies = self.messages
+            completed = self._completed_answer()
         return (self.before["bot"] == self.after["bot"] == self.submission["bot"]
-                and self._completed_work(user) and self._ordered_segments(commits)
+                and completed and self._ordered_segments(commits)
                 and replies == [dict(c["message"], work=None) for c in commits])
+
+    @property
+    def expects_user_message(self):
+        if not self.submission.get("card"):
+            return True
+        # Only the historical collector captured a question as a full message receipt and Timeline row.
+        if ("answers" in self.submission or "question_states" in self.before or "question_states" in self.after
+                or not self.messages):
+            return False
+        receipts = [e for e in self.observed if e["kind"] == "receipt"]
+        message = {k: v for k, v in self.messages[0].items() if k != "work"}
+        return len(receipts) == 1 and receipts[0].get("message") == message
+
+    def _completed_answer(self):
+        card = self.submission["card"]
+        receipts = [e for e in self.observed if e["kind"] == "receipt"]
+        work = [e for e in self.observed if e["kind"] == "work"]
+        if len(receipts) != 1 or not work or not self.submission.get("answers"):
+            return False
+        receipt, = receipts
+        message_id = receipt.get("message_id")
+        response = {"card": card, "answers": self.submission["answers"]}
+        completed = {"messageId": message_id, "status": "completed"}
+        return (pending_question(self.before, card) and card["cardId"] not in self.after["pending"]
+                and receipt.get("request_id") == self.submission["request_id"] and receipt.get("response") == response
+                and type(message_id) is int and message_id > 0 and all(m["id"] != message_id for m in self.after["messages"])
+                and self.after["messages"] == self.before["messages"] + self.messages
+                and question_state(self.after, card) == {"card": card, "outcome": response, "work": completed}
+                and all(e.get("message_id") == message_id and e.get("card") == card
+                        and e.get("bot") == self.submission["bot"] and e.get("cursor") is not None
+                        and self.before["cursor"] < e["cursor"] <= self.after["cursor"] for e in work)
+                and work[-1].get("status") == "completed")
+
+    def answered(self, card, question_id, text):
+        """Match a scripted answer to the settled submission for a specific pending question."""
+        if not card or self.submission["card"] != card or not self.settled:
+            return False
+        source = self.messages[0] if self.expects_user_message else self.submission
+        return source.get("answers") == {question_id: digest(text)} and card["cardId"] not in self.after["pending"]
 
     def _completed_work(self, user):
         receipts = [e for e in self.observed if e["kind"] == "receipt"]
@@ -90,9 +168,13 @@ class Turn:
         if self.settled:
             message = self.terminal["message"]
             for card in message["cards"]:
-                if (card["kind"] == "question" and card["questions"] == [question_id]
-                        and card["id"] in self.after["pending"]):
-                    return {"messageId": message["id"], "cardId": card["id"]}
+                if card["kind"] == "question" and card["questions"] == [question_id]:
+                    link = {"messageId": message["id"], "cardId": card["id"]}
+                    if pending_question(self.after, link):
+                        return link
+                    if ("question_states" not in self.before and "question_states" not in self.after
+                            and card["id"] in self.after["pending"]):
+                        return link
 
 
 def turns(events):
@@ -124,10 +206,8 @@ class Conversation:
     def message(self, data):
         text = data["text"]
         cards = [self._card(c) for c in data.get("cards", [])]
-        response = data.get("cardResponse", {})
         return {"id": data["id"], "role": data["role"], "text_sha256": digest(text),
-                "facts": self.facts(text), "cards": cards, "card": response.get("card"),
-                "answers": {k: digest(v.get("text")) for k, v in response.get("enteredValues", {}).items()}}
+                "facts": self.facts(text), "cards": cards, **card_response(data.get("cardResponse", {}))}
 
     def _card(self, card):
         facts = []
@@ -147,28 +227,24 @@ class Conversation:
             path = f"{self.path}/timeline?before={items[0]['position']}&limit=30"
             older = self.api.get_json(self.base, path, self.key)
             items = older["items"] + items
-        messages = []
-        for item in items:
-            if item["kind"] == "message":
-                work = item.get("work")
-                if work:
-                    work = {k: work[k] for k in ("messageId", "status")}
-                messages.append(dict(self.message(item["message"]), work=work))
+        messages = [dict(self.message(item["message"]), work=work_state(item))
+                    for item in items if item["kind"] == "message"]
         pending = [s["cardId"] for item in items for s in item.get("cardStates", []) if s["outcome"] == "pending"]
         return self.record("effects", "snapshot", bot=self.bot, phase=phase, cursor=int(page["cursor"]),
                            messages=messages, pending=pending,
+                           question_states=[s for item in items for s in question_states(item)],
                            other=[item["kind"] for item in items if item["kind"] != "message"])
 
     @contextmanager
-    def subscribe(self, after):
+    def subscribe(self, after, *, card=None):
         """Open before dispatch. Consumers can also follow work they initiate independently."""
         req = Request(self.base + self.path + "/events", headers={
             "Authorization": f"Bearer {self.key}", "Last-Event-ID": str(after)})
         with self.api.HTTP.open(req, timeout=10) as stream:
             self.record("process", "subscribe", bot=self.bot, after=after)
-            yield self._events(stream, after)
+            yield self._events(stream, after, card)
 
-    def _events(self, stream, after):
+    def _events(self, stream, after, card):
         for cursor, name, data in frames(stream):
             if cursor is not None:
                 if cursor <= after:
@@ -182,6 +258,11 @@ class Conversation:
             if name == "item" and "work" in data:
                 yield self.record("process", "work", bot=self.bot, cursor=cursor,
                                   message_id=data["work"]["messageId"], status=data["work"]["status"], **fields)
+            elif name == "item" and card:
+                for state in question_states(data):
+                    if state["card"] == card and (work := state["work"]):
+                        yield self.record("process", "work", bot=self.bot, cursor=cursor, card=card,
+                                          message_id=work["messageId"], status=work["status"], **fields)
             elif name == "item" and self.on_approval and "approval" in data:
                 yield self.on_approval(data["approval"], cursor)
             elif name == "committed":
@@ -216,14 +297,20 @@ class Conversation:
         url = self.base + self.path + "/" + endpoint
         payload = dict(body, requestId=request_id)
         observed = []
-        with self.subscribe(before["cursor"]) as events:
+        card = body.get("card")
+        fields = {"answers": {a["questionId"]: digest(a["text"]) for a in body["answers"]}} if card else {}
+        with self.subscribe(before["cursor"], card=card) as events:
             submission = self.record("process", "submit", bot=self.bot, request_id=request_id,
-                                     text_sha256=digest(body.get("text")), card=body.get("card"))
+                                     text_sha256=digest(body.get("text")), card=card, **fields)
             self.record("process", "dispatch", bot=self.bot, request_id=request_id)
             with self.api.post(url, payload, self.key, timeout=10) as response:
                 if endpoint == "card-responses":
-                    receipt = self.record("process", "receipt", request_id=request_id,
-                                          message=self.message(json.load(response)))
+                    data = json.load(response)
+                    if "role" in data:
+                        receipt = self.record("process", "receipt", request_id=request_id, message=self.message(data))
+                    else:
+                        receipt = self.record("process", "receipt", request_id=request_id, message_id=data["id"],
+                                              response=card_response(data["cardResponse"]))
                     observed.append(receipt)
                 stopped = self._follow(events, observed, on_replay is not None)
         if not stopped:
@@ -238,7 +325,7 @@ class Conversation:
                             observed.append(self.record("process", "receipt", request_id=request_id,
                                                         message=self.message(data)))
                             on_replay()
-            with self.subscribe(cursor) as resumed:
+            with self.subscribe(cursor, card=card) as resumed:
                 if not self._follow(resumed, observed, False):
                     self.record("process", "wait_interrupted", scope="conversation", bot=self.bot)
         if retry_failed and observed and observed[-1].get("status") == "failed":

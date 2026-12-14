@@ -133,19 +133,68 @@ async fn v13_pending_card_and_new_computer_help_share_the_timeline() -> anyhow::
     drop(store);
 
     let mut db = Connection::open(&path)?;
-    assert_eq!(pragma::<i32>(&db, "user_version"), 17);
+    assert_eq!(pragma::<i32>(&db, "user_version"), 18);
     let fresh = super::open_in_memory()?;
     assert_eq!(schema(&db), schema(&fresh));
     let before = fs::read(&path)?;
     assert!(matches!(
         initialize(&mut db, Some(&path), &MIGRATIONS[..13]),
         Err(OpenError::SchemaTooNew {
-            found_version: 17,
+            found_version: 18,
             supported_version: 13
         })
     ));
     drop(db);
     assert_eq!(fs::read(&path)?, before);
+    Ok(())
+}
+
+#[test]
+fn upgrading_v17_moves_question_work_to_the_card_and_removes_only_its_chat_output()
+-> anyhow::Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db, None, &MIGRATIONS[..17])?;
+    db.execute_batch(r#"
+        INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
+        INSERT INTO messages VALUES (1, zeroblob(16), 1, 'Choose'), (2, zeroblob(16), 0, ''), (3, zeroblob(16), 0, '');
+        INSERT INTO message_cards VALUES (1, '[]');
+        INSERT INTO card_responses (message_id, bot_id, request_id, response) VALUES
+            (2, zeroblob(16), randomblob(16), '{}'), (3, zeroblob(16), randomblob(16), '{}');
+        INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable, response_id)
+            VALUES (1, randomblob(16), '', '', 1, 0, 2), (1, randomblob(16), 'deploy', '', 0, 0, 3);
+        INSERT INTO conversation_work (message_id, status) VALUES (2, 'interrupted'), (3, 'completed');
+        INSERT INTO conversation_timeline (bot_id, kind, message_id, settled) VALUES
+            (zeroblob(16), 'message', 1, 1), (zeroblob(16), 'message', 2, 0), (zeroblob(16), 'message', 3, 1);
+        INSERT INTO conversation_events (bot_id, name, data) VALUES
+            (zeroblob(16), 'message', '{"id":2}'), (zeroblob(16), 'item', '{"message":{"id":2}}'),
+            (zeroblob(16), 'item', '{"message":{"id":1}}'), (zeroblob(16), 'message', '{"id":3}');
+    "#)?;
+    initialize(&mut db, None, MIGRATIONS)?;
+    let ids = |sql| db.query_row(sql, [], |row| row.get::<_, String>(0));
+    assert_eq!(
+        ids("SELECT group_concat(message_id ORDER BY position) FROM conversation_timeline")?,
+        "1,3"
+    );
+    assert_eq!(
+        ids("SELECT group_concat(id ORDER BY id) FROM conversation_messages")?,
+        "1,3"
+    );
+    assert_eq!(
+        ids("SELECT group_concat(id ORDER BY id) FROM conversation_events")?,
+        "3,4"
+    );
+    assert_eq!(
+        ids("SELECT group_concat(message_id) FROM conversation_timeline WHERE settled = 0")?,
+        "1"
+    );
+    assert_eq!(
+        ids("SELECT status FROM conversation_work WHERE message_id = 2")?,
+        "interrupted"
+    );
+    assert_eq!(
+        ids("SELECT group_concat(response_id ORDER BY response_id) FROM card_requests")?,
+        "2,3"
+    );
     Ok(())
 }
 
