@@ -10,10 +10,11 @@ import unittest
 
 import catalog
 from evidence import digest, read_run, save
-from runner import adjudicate, executor
+from runner import adjudicate, default_daemon, executor
+from suite import case_result
 
 HERE = Path(__file__).resolve().parent
-DAEMON = Path(os.environ.get("METHEUS_EVAL_DAEMON", HERE.parents[1] / "target/debug/metheus-agent-daemon"))
+DAEMON = default_daemon()
 CONVERSATION = ("conversation.casual-chat", "conversation.feeling", "conversation.expert-advice")
 
 
@@ -46,7 +47,7 @@ class CaseCLI(unittest.TestCase):
                 directory = self.out.with_name(f"{status}-{changed}")
                 directory.mkdir(mode=0o700)
                 manifest = {"version": 1, "pins": packet.pins, "run_id": "controlled", "planned": [plan],
-                            "unmeasured": executor(packet).UNMEASURED}
+                            "inputs": {}, "unmeasured": executor(packet).UNMEASURED}
                 save(directory / "manifest.json", manifest)
                 (directory / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
                 trial = {**plan, "run_id": "controlled", "status": status, "cleanup": "verified",
@@ -62,6 +63,10 @@ class CaseCLI(unittest.TestCase):
                 self.assertEqual(summary["verdicts"], ["violation"])
                 self.assertTrue(summary["failed"])
                 self.assertIs(summary["complete"], code == 1)
+                offline = case_result(directory)
+                self.assertTrue(offline["failed"])
+                self.assertIs(offline["complete"], code == 1)
+                self.assertEqual((offline["checks"], offline["failed_checks"]), (4, 2))
 
     def test_missing_daemon_preserves_an_unavailable_row_and_replay_checks_actual_coverage(self):
         result = cli("run", "--case", CONVERSATION[1], "--daemon", self.out.parent / "absent", "--out", self.out)
