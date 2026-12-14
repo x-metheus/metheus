@@ -60,9 +60,18 @@ export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: n
     const node = svg.children[index]!;
     const morphs = part.paths.flatMap((path, i) =>
       "d" in path && path.frown ? [expressionPath(node.children[i]!, path.d, path.frown)] : []);
+    let transform: string | undefined;
     return [(pose?: Pose, mode: MotionMode = "full") => {
-      if (pose) node.setAttribute("transform", partTransform(part, pose, mode, canvas / 100));
-      else node.removeAttribute("transform");
+      const next = pose && partTransform(part, pose, mode, canvas / 100);
+      if (next !== transform) {
+        if (next) node.setAttribute("transform", next);
+        else node.removeAttribute("transform");
+        transform = next;
+      }
+      if (part.motion?.fade) {
+        if (pose && pose.opacity !== 1) node.setAttribute("opacity", String(pose.opacity));
+        else node.removeAttribute("opacity");
+      }
       for (const morph of morphs) morph(pose && mode !== "body-only" ? pose.smile * (1 - pose.jaw) : 1);
     }];
   });

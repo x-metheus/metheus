@@ -33,6 +33,7 @@ test("entrance springs back to still, replays, and yields to focus without reset
   const working = await character();
   expect(await mark()).toBe(still);
   await play("Entrance");
+  await expect(logo).toBeInViewport();
   await page.clock.runFor(128);
   const pressed = await mark();
   expect(pressed).not.toBe(still);
@@ -43,7 +44,8 @@ test("entrance springs back to still, replays, and yields to focus without reset
     const bounds = svg.getBoundingClientRect();
     const body = svg.querySelector('path[fill="currentColor"]') as SVGPathElement;
     const transform = body.getScreenCTM()!;
-    for (let i = 0; i < body.getTotalLength(); i += 2) {
+    const length = body.getTotalLength();
+    for (let i = 0; i < length; i += 2) {
       const { x, y } = body.getPointAtLength(i).matrixTransform(transform);
       if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return false;
     }
@@ -64,4 +66,39 @@ test("entrance springs back to still, replays, and yields to focus without reset
   await page.clock.runFor(320);
   expect(await mark()).toBe(still);
   expect(Number(await timeline.getAttribute("aria-valuenow"))).toBeGreaterThan(1600);
+});
+
+test("only the flame pulses while connecting and still or reduced motion restores the mark", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.goto("/");
+  const brand = page.getByRole("region", { name: "Metheus logo" });
+  const logo = brand.locator("svg");
+  const mark = () => logo.evaluate(node => node.innerHTML);
+  const still = await mark();
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:10Z"));
+  const bounds = () => logo.evaluate(svg => [...svg.querySelectorAll("path, circle")].map(shape => shape.getBoundingClientRect().toJSON()));
+  const before = await bounds();
+  await brand.getByRole("button", { name: "Connecting" }).click();
+  await expect(logo).toBeInViewport();
+  await page.clock.runFor(1200);
+  const opacities = () => logo.evaluate(svg => [...svg.querySelectorAll("path, circle")].map(shape => {
+    let opacity = 1;
+    for (let part: Element | null = shape; part && part !== svg; part = part.parentElement) {
+      opacity *= Number(getComputedStyle(part).opacity);
+    }
+    return opacity;
+  }));
+  await expect.poll(opacities).toEqual([expect.closeTo(0.56, 2), 1, 1]);
+  expect(await bounds()).toEqual(before);
+  await page.getByRole("combobox", { name: "State", exact: true }).selectOption("replying");
+  await page.clock.runFor(2400);
+  expect(await opacities()).toEqual([expect.closeTo(0.56, 2), 1, 1]);
+  await brand.getByRole("button", { name: "Still" }).click();
+  expect(await mark()).toBe(still);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const name of ["Connecting", "Entrance", "Focus"]) {
+    await brand.getByRole("button", { name }).click();
+    await page.clock.runFor(240);
+    expect(await mark()).toBe(still);
+  }
 });

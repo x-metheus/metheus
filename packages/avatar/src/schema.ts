@@ -18,9 +18,11 @@ const state = expression.extend({
 // A clip starts and ends at rest. Intermediate poses use the same units as states.
 const clip = z.strictObject({
   duration: z.number().positive(),
+  repeat: z.boolean().optional(),
   keyframes: z.array(z.strictObject({
     at: z.number().positive(),
-    pose: state.pick({ lean: true, lift: true, scale: true, stretch: true, gazeX: true, gazeY: true }),
+    pose: state.pick({ lean: true, lift: true, scale: true, stretch: true, gazeX: true, gazeY: true })
+      .extend({ opacity: z.number().min(0).max(1).optional() }),
   })).min(1),
 });
 
@@ -74,6 +76,7 @@ export const definitionSchema = z.strictObject({
     motion: z.strictObject({
       role: z.enum(["eye", "mouth", "body"]),
       body: z.number().optional(), gaze: z.number().optional(),
+      fade: z.boolean().optional(),
     }).optional(),
     pivot: z.tuple([z.number(), z.number()]),
     paths: z.array(path).min(1),
