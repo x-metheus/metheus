@@ -16,6 +16,7 @@ from uuid import uuid4
 import budget
 import cases_conversation
 import evidence
+import grader
 import inspect_adapter
 import metering
 import plan
@@ -43,6 +44,11 @@ def example_profile():
     profile["recipients"]["simulator"]["data"] = ["synthetic-messages"]
     profile["needs"]["tools"] = "none"
     return profile
+
+
+def grader_profile(reviews, *, version="grader-v1"):
+    """Preview a separate study of already saved synthetic evidence."""
+    return grader.profile(example_profile(), grader.snapshots(reviews), version)
 
 
 def authorize(profile):
@@ -219,6 +225,8 @@ def recover(out):
     activation = json.loads((out / "activation.json").read_bytes())
     manifest = plan.load_plan(out / "plan.json", expected_sha256=activation["study_sha256"])
     state = budget.Ledger(out / "study.db", manifest).recover()
+    if plan.is_grading(manifest["profile"]):
+        return grader.report(out, manifest, state)
     return _finalize(out, manifest, activation, state)
 
 
@@ -240,7 +248,8 @@ def _inspect(manifest, out, dispatch, assess):
             native.chmod(0o400)
 
 
-def run(manifest, *, approved, request_sha256, expires_at, daemon, daemon_sha256, out, use_inspect=False):
+def run(manifest, *, approved, request_sha256, expires_at, out, daemon=None, daemon_sha256=None,
+        use_inspect=False, reviews=()):
     manifest = deepcopy(manifest)
     profile = manifest["profile"]
     if not request_sha256 or request_sha256 != plan.validate(manifest):
@@ -249,11 +258,19 @@ def run(manifest, *, approved, request_sha256, expires_at, daemon, daemon_sha256
         raise budget.Refused("expected the approved effective profile")
     if type(expires_at) is not int or expires_at <= time.time():
         raise budget.Refused("expected a current activation")
-    authorize(profile)
-    daemon = daemon.resolve()
-    if (sys.platform != "linux" or not daemon.is_file() or not os.access(daemon, os.X_OK)
-            or file_digest(daemon) != daemon_sha256):
-        raise budget.Refused("expected a pinned Linux fixture Daemon")
+    grading = plan.is_grading(profile)
+    if grading:
+        if sys.platform != "linux" or use_inspect or daemon_sha256 is not None or daemon is not None:
+            raise budget.Refused("grading requires a separate Linux activation without Inspect or a Daemon")
+        references = grader.authorize(profile, example_profile(), reviews)
+    else:
+        if reviews or daemon is None:
+            raise budget.Refused("expected a product activation without reviews")
+        authorize(profile)
+        daemon = daemon.resolve()
+        if (sys.platform != "linux" or not daemon.is_file() or not os.access(daemon, os.X_OK)
+                or file_digest(daemon) != daemon_sha256):
+            raise budget.Refused("expected a pinned Linux fixture Daemon")
     inputs = {"product-eval/" + name: file_digest(HERE / name) for name in
               ("study.py", "plan.py", "budget.py", "recovery.py", "metering.py", "inspect_adapter.py")}
     if "memory_policy" in profile["arms"][0]:
@@ -264,11 +281,18 @@ def run(manifest, *, approved, request_sha256, expires_at, daemon, daemon_sha256
     evidence.check_output(out)
     out.mkdir(mode=0o700)
     evidence.save(out / "plan.json", manifest)
-    gaps = {row["trial_id"]: reasons for row in manifest["planned"] if (reasons := unavailable(row))}
+    if grading:
+        evidence.save(out / "reviews.json", references)
+        inputs.update({"product-eval/" + name: file_digest(HERE / name) for name in
+                       ("grader.py", "review.py", "review_examples.py", "review_rubric.py")})
+    gaps = {} if grading else {row["trial_id"]: reasons for row in manifest["planned"] if (reasons := unavailable(row))}
     activation = dict(study_sha256=request_sha256, daemon_sha256=daemon_sha256, expires_at=expires_at,
                       unavailable=gaps, inputs=inputs, inspect=use_inspect)
     evidence.save(out / "activation.json", activation)
     ledger = budget.Ledger.create(out / "study.db", manifest)
+
+    if grading:
+        return grader.dispatch(manifest, references, ledger, out, expires_at)
 
     ordered = iter(manifest["planned"])
 
@@ -321,22 +345,29 @@ def main():
     parser.add_argument("--request-sha256", help="plan digest from the current explicit request")
     parser.add_argument("--expires-at", type=int, help="activation expiry in Unix seconds")
     parser.add_argument("--daemon-sha256", help="authorized fixture executable digest")
+    parser.add_argument("--review", action="append", type=Path, default=[], help="saved synthetic review directory")
+    parser.add_argument("--grader-version", choices=grader.PROMPTS, help="grader for a new example profile")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--inspect", action="store_true", help="use the optional pinned Inspect adapter")
     args = parser.parse_args()
+    if args.grader_version and not (args.example_profile and args.review):
+        parser.error("--grader-version requires --example-profile with --review")
     if args.example_profile:
         evidence.check_output(args.example_profile)
-        evidence.save(args.example_profile, example_profile())
+        profile = (grader_profile(args.review, version=args.grader_version or "grader-v1")
+                   if args.review else example_profile())
+        evidence.save(args.example_profile, profile)
         return 0
     if args.recover:
         summary = recover(args.recover)
     else:
-        if not all((args.profile, args.request_sha256, args.expires_at, args.daemon_sha256, args.out)):
-            parser.error("activation requires --profile, --request-sha256, --expires-at, --daemon-sha256 and --out")
+        if not all((args.profile, args.request_sha256, args.expires_at, args.daemon_sha256 or args.review, args.out)):
+            parser.error("activation requires --profile, --request-sha256, --expires-at, --out "
+                         "and --daemon-sha256 or --review")
         manifest = plan.load_plan(args.plan, expected_sha256=args.request_sha256)
         summary = run(manifest, approved=plan.read_json(args.profile), request_sha256=args.request_sha256,
-                      expires_at=args.expires_at, daemon=runner.default_daemon(), daemon_sha256=args.daemon_sha256,
-                      out=args.out, use_inspect=args.inspect)
+                      expires_at=args.expires_at, daemon=None if args.review else runner.default_daemon(),
+                      daemon_sha256=args.daemon_sha256, reviews=args.review, out=args.out, use_inspect=args.inspect)
     print(json.dumps(summary))
     return 2 if not summary["complete"] else int(summary["failed"])
 
