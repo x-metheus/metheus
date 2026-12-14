@@ -160,9 +160,11 @@ class Conversation:
                 if cursor <= after:
                     continue
                 after = cursor
+            if name == "scheduled_tasks":
+                yield self.record("process", name, bot=self.bot, cursor=cursor)
             if not isinstance(data, dict):
                 continue
-            fields = {k: data[k] for k in ("turnId", "segment", "taskId", "runId", "replyEntryId") if k in data}
+            fields = {k: data[k] for k in ("turnId", "segment", "taskId", "runId", "replyEntryId", "background") if k in data}
             if name == "item" and "work" in data:
                 yield self.record("process", "work", bot=self.bot, cursor=cursor,
                                   message_id=data["work"]["messageId"], status=data["work"]["status"], **fields)

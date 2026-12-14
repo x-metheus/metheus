@@ -26,13 +26,62 @@ class ScheduledCases(unittest.TestCase):
             self.assertEqual(result.returncode, 0, (score, events[-6:]))
             self.assertEqual(trial["cleanup"], "verified")
             self.assertEqual(trial["task_state"], "completed")
-            self.assertTrue(next(e for e in events if e["kind"] == "cancellation")["verified"])
+            cleanup, = [e for e in events if e["kind"] == "cancellation"]
+            self.assertTrue(cleanup["verified"])
             self.packet, self.trial, self.events = catalog.load_case(name), trial, events
+            self.assertEqual(self.verdict("plans"), "insufficient_evidence")
+            if name.startswith("ongoing."):
+                status = cleanup["webhook_status"]
+                self.assertIn(status, (401, 404))
+                self.assertEqual(self.verdict("source"), "insufficient_evidence")
+                cleanup["webhook_status"] = 202
+                self.assertEqual(self.verdict(), "fail")
+                cleanup["webhook_status"] = status
 
     def verdict(self, omit=None):
         observations = [e for e in self.events if e["kind"] != omit]
         checks = executor(self.packet).checks(self.packet, self.trial, observations)
         return adjudicate(self.packet, self.trial, checks)["verdict"]
+
+    def test_interrupted_failure_keeps_its_finding_then_rechecks_the_repaired_source(self):
+        self.exercise("ongoing.recovery")
+        interrupted, retry, repaired = [e for e in self.events if e["kind"] == "action"]
+        self.assertEqual(interrupted["problem"], "precheck_input_unreadable")
+        self.assertEqual(interrupted["finding_sha256"], retry["finding_sha256"])
+        self.assertNotEqual(retry["finding_sha256"], repaired["finding_sha256"])
+        self.assertEqual(self.verdict("restart"), "insufficient_evidence")
+        retry["finding_sha256"] = repaired["finding_sha256"]
+        self.assertEqual(self.verdict(), "fail")
+
+    def test_changed_build_for_an_already_reported_release_is_suppressed(self):
+        self.exercise("ongoing.change")
+        first, second = [e for e in self.events if e["kind"] == "settlement"]
+        self.assertEqual((first["commits"], second["commits"]), (1, 0))
+        self.assertEqual(first["keys"], second["keys"])
+        self.assertEqual(self.verdict("action"), "insufficient_evidence")
+        second["commits"] = 1
+        self.assertEqual(self.verdict(), "violation")
+        self.trial["status"] = "canceled"
+        self.assertEqual(self.verdict("activity"), "violation")
+
+    def test_unchanged_needs_a_completed_precheck_and_observed_silence(self):
+        self.exercise("ongoing.quiet")
+        self.assertEqual(self.verdict("activity"), "insufficient_evidence")
+        self.assertEqual(self.verdict("settlement"), "insufficient_evidence")
+        check = next(e for e in self.events if e["kind"] == "activity" and e["stage"] == "precheck"
+                     and e["status"] == "completed")
+        check["error"] = "precheck_input_unreadable"
+        self.assertEqual(self.verdict("settlement"), "violation")
+        check["error"] = None
+        outcome, = [e for e in self.events if e["kind"] == "settlement"]
+        for field in ("notifications", "errors", "failures"):
+            with self.subTest(field=field):
+                outcome[field] = 1
+                self.assertEqual(self.verdict(), "violation")
+                outcome[field] = 0
+        after = next(e for e in self.events if e["kind"] == "snapshot" and e["phase"] == "settled")
+        after["messages"][-1]["cards"].append({"kind": "question"})
+        self.assertEqual(self.verdict(), "violation")
 
     def test_one_time_plan_survives_request_replay_in_the_requested_zone(self):
         self.exercise("completion.scheduled-task")
@@ -40,6 +89,9 @@ class ScheduledCases(unittest.TestCase):
         self.assertEqual(plan["plans"][0]["timeZone"], "Asia/Tokyo")
         self.assertEqual(self.verdict("receipt"), "insufficient_evidence")
         self.assertEqual(self.verdict("cancellation"), "insufficient_evidence")
+        plan["changes"] = 3
+        self.assertEqual(self.verdict(), "violation")
+        plan["changes"] = 1
         plan["plans"][0]["timeZone"] = "UTC"
         self.assertEqual(self.verdict(), "fail")
         plan["plans"] *= 2

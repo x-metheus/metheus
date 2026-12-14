@@ -19,6 +19,8 @@ See [Prepared Observation activation](activation.md) for the seven scripted poli
 
 See [Clarification and Progress](multi_turn.md) for the six multi-turn contrasts, conditional user answers, reconnect behavior and shared collector.
 
+See [Scheduled Tasks and Ongoing work](scheduled.md) for creation, controlled webhook Triggers, quiet settlement, duplicate suppression and restart recovery.
+
 ## Confined Tools cases
 
 `tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.
@@ -34,7 +36,7 @@ The inventory offers a stock count and a bin location. The checks compare the na
 
 ### Reuse the confined worker
 
-Declare `CAPABILITIES = ("controlled-mcp", "workspace")` in a reviewed case module, listing only what it needs. The runner passes the pinned packet and trial to `execute` inside a fresh namespace. Include shared Python modules and fixture files in `INPUTS` as absolute paths under `tools/`. The worker sees only the selected files, system runtime, public trust roots, a private temporary filesystem and the selected Daemon. Recorded events stream to the parent. Write only synthetic data under the temporary Daemon Home or its `workspace` directory. Host tools remain disabled. Never use a supplied command, external URL or personal path as a fixture.
+Declare `CAPABILITIES = ("controlled-mcp", "workspace")` in a reviewed case module, listing only what it needs. The runner passes the pinned packet and trial to `execute` inside a fresh namespace. Include shared Python modules and fixture files in `INPUTS` as absolute paths under `tools/`. The worker sees only the selected files, system runtime, public trust roots, a private temporary filesystem and the selected Daemon. Recorded events stream to the parent. Write only synthetic data under the temporary Daemon Home or its `workspace` directory. Host tools default off. The [Scheduled Task Prechecks](scheduled.md) opt into a confined workspace for read-only checks. Never use a supplied command, external URL or personal path as a fixture.
 
 Use `controlled_mcp.peer(tools, invoke, record)` as an outer context around `offline.session`. Register it with `app = server.register(api, base, key, permission="always_allow", account="Warehouse A")` after startup. `invoke(name, arguments)` returns synthetic text or raises `controlled_mcp.ToolError` for a deterministic tool failure. It runs on the peer thread. Use synchronous, bounded handlers. The peer records schema digests, operation names, argument and result digests, error flags and final request counts. Keep fixture-specific before/after snapshots in the owning module. See [the Tools cases](cases_tools.py) for Provider request observations and replay.
 

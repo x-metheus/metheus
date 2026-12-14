@@ -359,6 +359,8 @@ def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspa
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
+    if workspace:
+        env["RUST_LOG"] += ",metheus_daemon_core::logging=debug"
     if not workload.get("advertised_model_metadata"):
         env["OPENAI_BASE_URL"] = provider_url(provider)
     if cfg.recall_model:

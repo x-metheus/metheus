@@ -1,0 +1,11 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Planner",
+  "conditional_replies": [],
+  "provider_replies": [
+    "The release watcher is ready.",
+    "I could not read release.json.",
+    "Version 2.0 is out."
+  ]
+}
