@@ -1,5 +1,5 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -33,7 +33,8 @@ import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
-import { TimelineItem } from "./TimelineItem.tsx";
+import { useMotionLevel } from "../lib/MotionProvider.tsx";
+import { ActivityFade, TimelineItem } from "./TimelineItem.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
@@ -212,7 +213,23 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
   const { end: scrolledAway } = useMessageScrollerScrollable();
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && !providerMissing && !workNeedsProvider(work)));
-  const showActivity = working && !waitingForUser;
+  const label = working && !waitingForUser ? activityLabel(locale, session.activityStatus) : null;
+  const kind = label ? session.activityStatus?.kind : undefined;
+  const canFade = useMotionLevel() !== "off" && !scrolledAway && connection === "connected";
+  const [activity, setActivity] = useState<{
+    label: string | null; kind: typeof kind; previous?: string; replyId?: number;
+  }>({ label, kind });
+  const finishFade = useCallback(() => setActivity(({ label, kind }) => ({ label, kind })), []);
+  if (activity.label !== label || activity.kind !== kind || (activity.previous && !canFade)) {
+    // Only an item in this render can take over the last visible indicator. Keep
+    // the exit inside that reply so the scroller never registers an extra row.
+    const reply = canFade && !working && activity.label
+      ? timeline.find(part => part.liveArrival && part.kind === "message" && part.message.role === "assistant") : undefined;
+    setActivity({ label, kind,
+      ...(canFade && activity.label && (label || reply) && { previous: activity.label }),
+      ...(reply?.kind === "message" && { replyId: reply.message.id }),
+    });
+  }
 
   function renderPart(part: (typeof timeline)[number]) {
     const live = Boolean(part.liveArrival && !scrolledAway);
@@ -241,7 +258,7 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
       case "message": {
         const { message } = part;
         const work = session.work.get(message.id);
-        return <TimelineItem key={message.id} messageId={String(message.id)} live={live}>
+        return <TimelineItem key={message.id} messageId={String(message.id)} live={live} className="relative">
           <ConversationMessage message={message} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
           }}>
@@ -261,6 +278,10 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
             })}
             {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
           </ConversationMessage>
+          {activity.replyId === message.id && <ActivityFade onFinish={finishFade} previous={<Marker render={<span />}>
+            <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
+            <MarkerContent>{activity.previous}</MarkerContent>
+          </Marker>} />}
         </TimelineItem>;
       }
     }
@@ -268,10 +289,14 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
 
   return <>
     {timeline.map(renderPart)}
-    {showActivity && <MessageScrollerItem messageId="activity-status">
+    {label && <MessageScrollerItem messageId="activity-status">
       <Marker role="status">
         <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
-        <MarkerContent className="motion-full:shimmer">{activityLabel(locale, session.activityStatus)}</MarkerContent>
+        <MarkerContent className="relative">
+          <ActivityFade key={JSON.stringify([kind, label])} previous={activity.previous} onFinish={finishFade}>
+            {label}
+          </ActivityFade>
+        </MarkerContent>
       </Marker>
     </MessageScrollerItem>}
     {pending.map(renderPart)}

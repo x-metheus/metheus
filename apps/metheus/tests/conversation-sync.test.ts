@@ -43,6 +43,7 @@ import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
+import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
@@ -884,21 +885,24 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 }
 
-type Entrance = { node: HTMLElement; frames: Keyframe[]; timing: KeyframeAnimationOptions; cancelled: boolean };
+type Entrance = {
+  node: HTMLElement; frames: Keyframe[]; timing: KeyframeAnimationOptions; cancelled: boolean; onfinish?: () => void;
+};
 
 async function withConversationRows(run: (open: OpenConversation, effects: Entrance[], viewport: () => HTMLElement) => Promise<void>) {
   const effects: Entrance[] = [];
   let viewport!: HTMLElement;
-  const client = new QueryClient();
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: "static" } } });
+  client.setQueryData(daemonQueries.vault(daemonScope).queryKey, []);
   await withConversationSession(async open => {
     const previousElement = globalThis.HTMLElement;
     globalThis.HTMLElement = window.HTMLElement;
     const prototype = window.HTMLElement.prototype;
     const original = Object.getOwnPropertyDescriptor(prototype, "animate");
     Object.defineProperty(prototype, "animate", { configurable: true, value(this: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptions) {
-      const effect = { node: this, frames, timing, cancelled: false };
+      const effect = { node: this, frames, timing, cancelled: false, cancel() { this.cancelled = true; } };
       effects.push(effect);
-      return { cancel() { effect.cancelled = true; } };
+      return effect;
     } });
     try {
       await run(open, effects, () => viewport);
@@ -944,6 +948,78 @@ test("live replies stagger inner content at Full, fade at Reduced and stop at Of
   });
 });
 
+test("Activity Status crossfades phrases, kinds and clears, then hands off to a batched final reply", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive, gestures } = await open(messageSnapshot([]));
+    const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
+    const turnId = "review";
+    const status = () => viewport().querySelector('[role="status"]');
+    await receive(work("22", "running"));
+    expect(status()?.textContent).toBe("Working…");
+    const text = "Checking the draft";
+    for (const kind of ["reading", "searching"] as const) {
+      effects.length = 0;
+      await receive({ event: "activity_status", data: { turnId, kind, text } });
+      expect(status()?.textContent).toContain(text);
+      expect(effects.map(effect => effect.frames)).toContainEqual([{ opacity: 0 }, { opacity: 1 }]);
+      const exit = effects.find(effect => effect.frames[0]?.opacity === 1);
+      expect(exit?.frames).toEqual([{ opacity: 1 }, { opacity: 0 }]);
+      await act(async () => exit!.onfinish!());
+      expect(status()?.textContent).toBe(text);
+    }
+    await receive({ event: "activity_status", data: { turnId, text: null } });
+    expect(status()?.textContent).toContain("Working…");
+    await receive({ id: "23", event: "committed", data: { turnId, segment: 0 } }, { id: "24", event: "settled", data: { turnId } });
+    expect(status()).not.toBeNull();
+    expect(gestures).toEqual([]);
+    effects.length = 0;
+    await receive(messageFrame("25", "2", reply), work("26", "completed"));
+    expect(status()).toBeNull();
+    expect(viewport().querySelector('[data-message-id="activity-status"]')).toBeNull();
+    const exit = effects.find(effect => effect.frames[0]?.opacity === 1);
+    expect(exit?.node.textContent).toBe("Working…");
+    expect(exit?.node.getAttribute("aria-hidden")).toBe("true");
+    expect(exit?.node.closest('[data-message-id]')?.getAttribute("data-message-id")).toBe("9");
+    expect(effects.some(effect => effect.node.textContent === reply.text)).toBe(true);
+    expect(gestures).toEqual(["done"]);
+    await act(async () => setMotion("off"));
+    expect(viewport().textContent).not.toContain("Working…");
+  });
+});
+
+test("separate Interim Reply and empty completion keep Activity Status tied to work", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive, gestures } = await open(messageSnapshot([user]));
+    const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
+    await receive(work("22", "running"));
+    await receive(messageFrame("23", "2", reply));
+    expect(effects[0]?.node.textContent).toBe(reply.text);
+    expect(viewport().textContent).toContain("Working…");
+    await receive({ id: "24", event: "committed", data: { background: true } });
+    expect(viewport().textContent).toContain("Working…");
+    expect(gestures).toEqual([]);
+    await receive(work("25", "completed"));
+    expect(viewport().textContent).not.toContain("Working…");
+    expect(effects).toHaveLength(1);
+    expect(gestures).toEqual(["done"]);
+  });
+});
+
+test("unavailable animations leave final content and a failure ends Activity Status immediately", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    Object.defineProperty(window.HTMLElement.prototype, "animate", { configurable: true, value: undefined });
+    const { receive, gestures } = await open(messageSnapshot([]));
+    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+    await receive({ event: "activity_status", data: { turnId: "draft", text: "Reading the draft" } });
+    expect(viewport().textContent).toContain(user.text);
+    expect(viewport().querySelector('[role="status"]')?.textContent).toBe("Reading the draft");
+    await receive(messageFrame("23", "1", user, { messageId: user.id, status: "failed" }));
+    expect(viewport().textContent).not.toContain("Reading the draft");
+    expect(effects).toHaveLength(0);
+    expect(gestures).toEqual([]);
+  });
+});
+
 test("scrolled-away arrivals stay still when returning to the end", async () => {
   await withConversationRows(async (open, effects, viewport) => {
     const { receive } = await open(messageSnapshot([user]));
@@ -969,6 +1045,62 @@ test("scrolled-away arrivals stay still when returning to the end", async () => 
     expect(effects).toHaveLength(1);
     expect(effects[0]?.node.textContent).toBe(plain.text);
   });
+});
+
+test("a live Credential Request delivered immediately after catch-up enters only once", async () => {
+  await withConversationRows(async (open, effects) => {
+    const credentialRequest: CredentialRequest = {
+      id: "capture", bot: bot.id, status: "pending", kind: "custom", persistence: "vault",
+      label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+    };
+    const item = { kind: "credential_request", position: "1", settled: false, credentialRequest } as const;
+    const { receive } = await open(messageSnapshot([]), {
+      follow: async (_, _cursor, signal, connected, deliver) => {
+        connected();
+        deliver({ event: "caught_up", data: null });
+        deliver(itemFrame("22", item));
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    expect(effects).toHaveLength(1);
+    await receive(itemFrame("23", { ...item, settled: true, credentialRequest: { ...credentialRequest, status: "declined" } }));
+    expect(effects).toHaveLength(1);
+  });
+});
+
+test("following the end survives a live reply, status removal and late measurement", async () => {
+  const original = globalThis.ResizeObserver;
+  let measure!: () => void;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly resize: () => void) {}
+    observe(node: HTMLElement) { if (node.getAttribute("role") === "log") measure = this.resize; }
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  try {
+    await withConversationRows(async (open, _effects, viewport) => {
+      const { receive } = await open(messageSnapshot([user]));
+      const view = viewport();
+      Object.defineProperty(view, "clientHeight", { value: 200 });
+      const resize = async (height: number) => {
+        Object.defineProperty(view, "scrollHeight", { configurable: true, value: height });
+        await act(async () => {
+          measure();
+          await new Promise(resolve => window.requestAnimationFrame(resolve));
+        });
+        expect(view.scrollTop).toBe(height - 200);
+      };
+      await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+      await resize(400);
+      await receive(messageFrame("23", "2", reply));
+      await resize(1200);
+      await receive(messageFrame("24", "1", user, { messageId: user.id, status: "completed" }));
+      await resize(1150);
+      await resize(1600);
+    });
+  } finally {
+    if (original) globalThis.ResizeObserver = original;
+    else Reflect.deleteProperty(globalThis, "ResizeObserver");
+  }
 });
 
 test("only first live Timeline deliveries enter, including batched work and settlement", async () => {

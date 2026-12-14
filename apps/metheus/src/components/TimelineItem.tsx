@@ -1,9 +1,39 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { MessageScrollerItem } from "@/components/ui/message-scroller";
 import { useMotionLevel } from "../lib/MotionProvider.tsx";
 import { motionTokens } from "../lib/motionTokens.ts";
 
 const LiveArrival = createContext(false);
+
+/** Only the replacement participates in layout or accessibility. */
+export function ActivityFade({ previous, children, onFinish }: {
+  previous: ReactNode; children?: ReactNode; onFinish: () => void;
+}) {
+  const outgoing = useRef<HTMLSpanElement>(null);
+  const incoming = useRef<HTMLSpanElement>(null);
+  const fading = Boolean(previous);
+  useLayoutEffect(() => {
+    const node = outgoing.current;
+    if (!node) return;
+    if (typeof node.animate !== "function") {
+      onFinish();
+      return;
+    }
+    const duration = motionTokens.duration.fast * 1000;
+    const exit = node.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration, easing: `cubic-bezier(${motionTokens.ease.exit})`, fill: "forwards",
+    });
+    const enter = incoming.current?.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration, easing: `cubic-bezier(${motionTokens.ease.enter})`,
+    });
+    exit.onfinish = onFinish;
+    return () => { exit.onfinish = null; exit.cancel(); enter?.cancel(); };
+  }, [fading, onFinish]);
+  return <>
+    {children && <span ref={incoming} className="block motion-full:shimmer">{children}</span>}
+    {fading && <span ref={outgoing} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">{previous}</span>}
+  </>;
+}
 
 /** True for the initial live render, including Bot Card surfaces installed before first paint. */
 export function useLiveArrival() {
