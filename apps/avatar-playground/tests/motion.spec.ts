@@ -1,5 +1,31 @@
 import { expect, test } from "@playwright/test";
 
+test("Sprouts keeps its shape and readable still expressions in both themes at every desktop size", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const select = (name: string) => page.getByRole("combobox", { name, exact: true });
+  await button("Sprouts").click();
+  const small = page.getByRole("img", { name: "Sprouts at 16 px" });
+  for (const axis of ["Pot", "Leaves", "Flowers"]) {
+    const images = new Set<string>();
+    for (const choice of await select(axis).getByRole("option").allTextContents()) {
+      await select(axis).selectOption({ label: choice });
+      images.add((await small.screenshot()).toString("base64"));
+    }
+    expect(images.size).toBeGreaterThanOrEqual(3);
+  }
+  const sizes = [16, 24, 32, 48, 96].map(size => page.getByRole("img", { name: `Sprouts at ${size} px` }));
+  for (const theme of ["Light", "Dark"]) {
+    await button(theme).click();
+    await select("State").selectOption("waiting");
+    const waiting = await Promise.all(sizes.map(icon => icon.screenshot()));
+    await select("State").selectOption("attention");
+    for (const [i, icon] of sizes.entries()) expect(await icon.screenshot()).not.toEqual(waiting[i]);
+    await expect(select("Flowers")).toHaveValue("tulips");
+  }
+});
+
 test("inspection follows the visible Sprouts joints without changing playback or the comparison", async ({ page }) => {
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });

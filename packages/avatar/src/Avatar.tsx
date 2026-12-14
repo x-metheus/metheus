@@ -33,7 +33,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       .map(path => small && path.compact
         ? { ...path, d: path.compact, stroke: undefined, frown: path.compactFrown } : path),
   }));
-  const initial = createLayout(parts, canvas)();
+  const initial = parts.some(part => part.parent || part.initial) ? createLayout(parts, canvas)() : [];
   const svg = useRef<SVGSVGElement>(null);
   const engine = useRef<ReturnType<typeof mountAvatar> | null>(null);
   const active = !!(frame || clock);

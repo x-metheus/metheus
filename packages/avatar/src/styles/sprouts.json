@@ -17,7 +17,7 @@
       "waiting": { "gazeX": -5.5, "lean": -9, "eyes": 0.81 },
       "attention": { "scale": 1.07, "eyes": 1.65, "jaw": 0.65 },
       "blocked": { "lean": 7, "eyes": 0.7, "stretch": 0.88 },
-      "sleeping": { "eyes": 0.24, "lean": -7 },
+      "sleeping": { "eyes": 0.42, "lean": -7 },
       "unknown": { "scale": 0.86, "eyes": 0.75 }
     }
   },
@@ -40,7 +40,7 @@
   },
   "parts": [
     {
-      "id": "pot", "pivot": [50, 86], "motion": { "role": "body", "body": 0.84 },
+      "id": "pot", "pivot": [50, 86], "motion": { "role": "body", "body": 0.68 },
       "anchors": { "rim": [50, 46], "left": [40, 59], "right": [60, 59], "mouth": [50, 67] },
       "paths": [
         { "when": { "pot": "tapered" }, "fill": "shade", "d": "M26 46H74L69 86H31Z", "compact": "M20 46H80L74 89H26Z" },

@@ -72,8 +72,8 @@ export function Preview() {
   const [clock] = useState(() => new AvatarClock(workSequence, 9000));
   const [mode, setMode] = useState<MotionMode>("full");
   const [inspection, setInspection] = useState<Inspection>();
-  const active = inspection && definition.parts.some(part => part.id === inspection.isolate)
-    ? inspection : inspection && { ...inspection, isolate: "" };
+  const active = inspection?.isolate && !definition.parts.some(part => part.id === inspection.isolate)
+    ? { ...inspection, isolate: "" } : inspection;
   return (
     <main className="flex min-w-0 flex-col gap-3 bg-muted/40 p-3 md:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -88,7 +88,7 @@ export function Preview() {
             {controls.visible && <div className="relative">
               <Avatar definition={definition} identity={identity}
                 clock={clock} mode={mode} behaviorSeed="preview" label={`${definition.name} preview`} size={controls.size} />
-              {active && <Guides clock={clock} value={active} mode={mode} />}
+              {active && (active.isolate || active.guides.length > 0) && <Guides clock={clock} value={active} mode={mode} />}
             </div>}
           </div>
         </section>

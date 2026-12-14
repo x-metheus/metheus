@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { avatarStates, loadDefinition, resolveIdentity, type AvatarEvent } from "../src";
+import { avatarStates, loadDefinition, resolveIdentity, workSequence, type AvatarEvent } from "../src";
 import { catalog } from "../src/catalog";
 import { withOfflineHost } from "./offline";
 
@@ -39,6 +39,31 @@ test("Sprouts keeps the same legible face across palettes, sizes and reduced-mot
     expect(results.attention).toBeGreaterThan(0.9);
     expect(results.waiting).toBeLessThan(0.55);
     expect(results.poses).toBe(avatarStates.length);
+  });
+});
+
+test("the tallest Sprouts flowers clear the canvas through the shared completion and landing", async () => {
+  const definition = catalog.get("sprouts")!;
+  const identity = resolveIdentity(definition, { variants: { pot: "footed", flowers: "daisies" } });
+  await withOfflineHost(async page => {
+    const margins = await page.evaluate(({ options, workSequence }) => {
+      const clock = new window.AvatarClock(workSequence, 9000);
+      return [16, 96].map(size => {
+        window.show(size, undefined, undefined, undefined, { ...options, clock, behaviorSeed: "preview" });
+        const svg = document.querySelector("svg")!;
+        const canvas = svg.getBoundingClientRect();
+        const top = svg.querySelector('[data-part="right-flower"]')!;
+        const pot = svg.querySelector('[data-part="pot"]')!;
+        let margin = Infinity;
+        for (let t = 7000; t <= 7800; t += 8) {
+          clock.seek(t);
+          margin = Math.min(margin, top.getBoundingClientRect().top - canvas.top,
+            canvas.bottom - pot.getBoundingClientRect().bottom);
+        }
+        return margin;
+      });
+    }, { options: { definition, identity }, workSequence });
+    expect(Math.min(...margins)).toBeGreaterThan(0);
   });
 });
 

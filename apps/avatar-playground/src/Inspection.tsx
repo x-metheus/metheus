@@ -75,10 +75,10 @@ export function Guides({ clock, value, mode }: { clock: AvatarClock; value: Insp
         ...p, parent: points.find(parent => parent.id === p.parentId)?.pivot,
       })));
     }
-    measure();
-    const unsubscribe = clock.subscribe(measure);
+    if (value.guides.length) measure();
+    const unsubscribe = value.guides.length ? clock.subscribe(measure) : undefined;
     return () => {
-      unsubscribe();
+      unsubscribe?.();
       for (const [, node] of hidden) node.removeAttribute("visibility");
     };
   }, [clock, value, parts, mode, identity, controls.size]);
