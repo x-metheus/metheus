@@ -1,6 +1,6 @@
 """Disposable loopback fixture for scripted Core cases. Host tools stay disabled."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import tempfile
 import threading
@@ -49,10 +49,17 @@ def session(daemon, record, respond, *, metadata=None, policy=None, observe_requ
             stopped = value
 
     try:
-        with servers as provider, tempfile.TemporaryDirectory(prefix="metheus-core-") as tmp:
-            home = Path(tmp).resolve()
-            with api.daemon(cfg, provider.workload, provider, home, observe=observe) as (base, key, root):
-                yield api, base, key, root
+        with servers as provider:
+            options = {}
+            if hasattr(provider, "process_factory"):
+                options["process_factory"] = provider.process_factory
+                directory = nullcontext(provider.home)
+            else:
+                directory = tempfile.TemporaryDirectory(prefix="metheus-core-")
+            with directory as tmp:
+                home = Path(tmp).resolve()
+                with api.daemon(cfg, provider.workload, provider, home, observe=observe, **options) as (base, key, root):
+                    yield api, base, key, root
     finally:
         removed = home is not None and not home.exists()
         closed = provider is not None and provider.stopped

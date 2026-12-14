@@ -5,13 +5,17 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 import budget
 import catalog
+import evidence
 import metering
 import offline
 import plan
@@ -131,6 +135,177 @@ class Metering(unittest.TestCase):
         self.assertEqual([e["retry_of"] for e in self.events if e["kind"] == "attempt"],
                          [None, received[0], None, None, None])
 
+    @unittest.skipUnless(sys.platform == "linux" and DAEMON.is_file(), "requires the Linux fixture Daemon")
+    def test_operator_revokes_running_daemon_and_disposes_private_state(self):
+        meter = self.start()
+        with offline.session(DAEMON, self.record, self.respond, endpoint=meter) as (api, base, key, root):
+            self.assertEqual(root.parent.parent, self.path.parent)
+            self.assertTrue((root / "settings-token").is_file())
+            # The controlled profile confines all fixture state to the disposable Home.
+            (root / "test-account").write_text("synthetic")
+            (root / "scheduled-work").write_text("pending")
+            operator = budget.Ledger(self.path, self.manifest)
+            self.assertEqual(operator.recover()["sessions"][0]["cleanup"], "busy")
+            self.assertTrue(root.exists())
+            with self.assertRaises(OSError):
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    api.get_json(base, "/bots", key)
+                    time.sleep(0.02)
+        self.assertFalse(root.parent.exists())
+        self.assertTrue(self.events[-1]["verified"])
+        row, = self.ledger.snapshot()["sessions"]
+        self.assertEqual(row["cleanup"], "reclaimed")
+        self.assertEqual(row["daemon"], "stopped")
+        self.assertEqual(row["effects"], "home_removed")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux fixture process")
+    def test_early_daemon_exit_revokes_dispatch_and_is_reaped(self):
+        meter = self.start()
+        with self.assertRaisesRegex(RuntimeError, "loopback"):
+            with offline.session(Path("/bin/false"), self.record, self.respond, endpoint=meter):
+                self.fail("failed startup")
+        state = self.ledger.snapshot()
+        self.assertEqual(state["stop"]["reason"], "daemon_exit")
+        self.assertEqual(state["sessions"][0]["daemon"], "unexpected_exit")
+        self.assertTrue(self.events[-1]["verified"])
+        self.assertEqual(set(self.path.parent.iterdir()), {self.path})
+
+    def test_crash_at_peer_preserves_partial_evidence_and_never_reopens_dispatch(self):
+        self.start(concurrency=2)
+        child = subprocess.run([sys.executable, "-B", "-c", """
+import json, os, sys
+from pathlib import Path
+import budget, metering
+from test_metering import send
+ledger = budget.Ledger(sys.argv[1], json.load(sys.stdin))
+meter = metering.Meter(ledger, sys.argv[2])
+def crash(*_):
+    print(meter.received_ids[0], flush=True)
+    os._exit(23)
+with meter.serve(crash, print) as provider:
+    (provider.home / '.metheus').mkdir()
+    (provider.home / '.metheus' / 'settings-token').write_text('test-only')
+    send(provider)
+""", self.path, self.trial], cwd=HERE, input=json.dumps(self.manifest), text=True,
+                               capture_output=True, timeout=10)
+        self.assertEqual(child.returncode, 23, child.stderr)
+        reopened = budget.Ledger(self.path, self.manifest)
+        retry = metering.Meter(reopened, self.trial)
+        with self.assertRaises(budget.Refused):
+            with retry.serve(self.respond, self.record) as provider:
+                send(provider, dict(REQUEST, instructions="changed"))
+        self.assertFalse(retry.received_ids)
+        unrelated = self.path.parent / "other"
+        unrelated.mkdir()
+        state = reopened.recover()
+        hold, = state["attempts"]
+        self.assertEqual(hold["attempt_id"], child.stdout.strip())
+        self.assertEqual(hold["status"], "unresolved")
+        self.assertEqual(hold["evidence"], "missing")
+        self.assertTrue(hold["received_ns"])
+        self.assertEqual(state["unresolved_nanos"], hold["spend_nanos"])
+        resource, = state["sessions"]
+        self.assertEqual(resource["cleanup"], "reclaimed")
+        self.assertEqual(resource["effects"], "unknown")
+        self.assertEqual(set(self.path.parent.iterdir()), {self.path, unrelated})
+        self.assertEqual(reopened.recover(), state)
+        with self.assertRaises(budget.Refused):
+            with retry.serve(self.respond, self.record):
+                self.fail("recovery must not renew authority")
+
+    def test_debug_snapshot_has_an_expiry_and_cannot_keep_the_peer_or_home_alive(self):
+        self.start()
+        with patch("time.time", return_value=100):
+            for invalid in (True, "never", 100, -1, float("inf")):
+                with self.subTest(invalid=invalid), self.assertRaises(budget.Refused):
+                    metering.Meter(self.ledger, self.trial, debug_until=invalid)
+            meter = metering.Meter(self.ledger, self.trial, debug_until=101)
+            with meter.serve(self.respond, self.record) as provider:
+                self.assertEqual(send(provider)[0], 200)
+                self.ledger.cancel()
+            self.assertTrue(provider.stopped)
+            self.assertFalse(provider.home.exists())
+            retained = self.ledger.snapshot()["sessions"][0]["debug"]
+            self.assertEqual(retained["expires_at"], 101)
+            self.assertEqual(retained["received_ids"], meter.received_ids)
+            self.assertNotIn("downstream-only", json.dumps(retained))
+        with patch("time.time", return_value=101):
+            self.assertNotIn("debug", budget.Ledger(self.path, self.manifest).recover()["sessions"][0])
+
+    def test_unrecognized_home_is_preserved_and_recorded_as_a_cleanup_gap(self):
+        meter = self.start()
+        with meter.serve(self.respond, self.record) as provider:
+            owned = provider.home.rename(self.path.parent / "relocated")
+            provider.home.mkdir()
+            other = provider.home / "unrelated"
+            other.write_text("keep")
+        state = self.ledger.recover()
+        self.assertEqual(state["sessions"][0]["cleanup"], "unknown")
+        self.assertEqual(state["stop"]["reason"], "cleanup")
+        self.assertEqual(other.read_text(), "keep")
+        self.assertTrue(owned.is_dir())
+
+    def test_shutdown_is_bounded_and_reports_an_uncooperative_peer(self):
+        meter = self.start()
+        started, unblock, returned = threading.Event(), threading.Event(), threading.Event()
+
+        def blocked(request, kind):
+            started.set()
+            unblock.wait(5)
+            returned.set()
+            return self.respond(request, kind)
+
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                with meter.serve(blocked, self.record) as provider:
+                    pending = pool.submit(send, provider)
+                    self.assertTrue(started.wait(2))
+                    before = time.monotonic()
+                self.assertLess(time.monotonic() - before, 2)
+                self.assertFalse(provider.stopped)
+                self.assertTrue(pending.done())
+                state = self.ledger.snapshot()
+                self.assertEqual(state["stop"]["reason"], "cleanup")
+                self.assertEqual(state["sessions"][0]["cleanup"], "busy")
+                self.assertGreater(state["unresolved_nanos"], 0)
+            finally:
+                unblock.set()
+                returned.wait(2)
+        until = time.monotonic() + 2
+        while self.ledger.recover()["sessions"][0]["cleanup"] == "busy" and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertEqual(self.ledger.snapshot()["sessions"][0]["cleanup"], "reclaimed")
+
+    def test_operator_stops_foreground_and_observation_across_workers(self):
+        for arm in self.profile["arms"]:
+            arm["roles"]["observation"] = dict(arm["roles"]["main"], temperature=1)
+        self.start(concurrency=3)
+        meter = metering.Meter(self.ledger, self.trial, fault="stall")
+        both = threading.Event()
+
+        def respond(request, kind):
+            if len(meter.received_ids) == 2:
+                both.set()
+            return self.respond(request, kind)
+
+        operator = budget.Ledger(self.path, self.manifest)
+        worker = dict(REQUEST, instructions="Summarize the committed Conversation history")
+        with meter.serve(respond, self.record) as provider, ThreadPoolExecutor(2) as pool:
+            pending = [pool.submit(send, provider, req) for req in (REQUEST, worker)]
+            self.assertTrue(both.wait(2))
+            operator.cancel()
+            for result in pending:
+                result.result(timeout=2)
+            self.assertEqual(send(provider, dict(REQUEST, instructions="changed"))[0], 403)
+        state = operator.snapshot()
+        self.assertEqual(state["stop"]["reason"], "operator")
+        self.assertCountEqual(state["stop"]["pending"], meter.received_ids)
+        self.assertCountEqual([a["role"] for a in state["attempts"]], ["main", "observation"])
+        self.assertEqual(state["unresolved_nanos"], state["reserved_nanos"])
+        self.assertGreater(state["reserved_nanos"], 0)
+        self.assertEqual([e["outcome"] for e in self.events if e["kind"] == "attempt"], ["canceled"] * 2)
+
     def test_expired_committed_deadline_releases_only_before_send(self):
         self.start()
         # Simulate a delay between committing the hold and returning it to the caller.
@@ -156,6 +331,39 @@ class Metering(unittest.TestCase):
         event, = [e for e in self.events if e["kind"] == "attempt"]
         self.assertEqual(event["outcome"], "timeout")
         self.assertLess(event["finished_ns"] - hold["deadline_ns"], 500_000_000)
+        self.assertEqual(self.ledger.snapshot()["stop"]["reason"], "timeout")
+
+    def test_interrupted_trial_can_inspect_flushed_events_without_inventing_a_result(self):
+        self.start()
+        out = self.path.parent / "trial"
+        out.mkdir()
+        evidence.save(out / "manifest.json", {"version": 1, "run_id": self.manifest["run_id"],
+                                              "planned": self.manifest["planned"][:1]})
+        observed = {"seq": 1, "channel": "effects", "kind": "history", "phase": "before"}
+        with evidence.private_output(out / "events.jsonl") as stream:
+            print(json.dumps(observed), file=stream)
+            stream.write('{"seq": 2, "channel":')
+        manifest, trials, scores, events = evidence.read_run(out)
+        self.assertEqual(events, [observed])
+        self.assertFalse(trials or scores)
+        self.assertFalse(evidence.reconcile(manifest, trials, scores)["complete"])
+
+    def test_failed_event_write_keeps_the_bill_and_stops_further_dispatch(self):
+        meter = self.start()
+
+        def fail(channel, kind, **fields):
+            if kind == "attempt":
+                raise OSError("private write failed")
+            return self.record(channel, kind, **fields)
+
+        with meter.serve(self.respond, fail) as provider:
+            self.assertEqual(send(provider)[0], 200)
+            self.assertEqual(send(provider, dict(REQUEST, instructions="another task"))[0], 403)
+        state = budget.Ledger(self.path, self.manifest).snapshot()
+        self.assertEqual(state["stop"]["reason"], "evidence")
+        self.assertGreater(state["settled_nanos"], 0)
+        self.assertEqual(state["attempts"][0]["evidence"], "missing")
+        self.assertEqual(len(meter.received_ids), 1)
 
     @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
     def test_missing_usage_retains_hold_and_independent_core_verdict(self):
@@ -184,6 +392,7 @@ class Metering(unittest.TestCase):
         with meter.serve(self.respond, self.record) as provider:
             self.assertEqual(send(provider), (502, []))
             self.assertEqual(send(provider), (403, []))
+            self.assertEqual(send(provider, dict(REQUEST, instructions="different task")), (403, []))
         hold, = self.ledger.snapshot()["attempts"]
         self.assertEqual(meter.received_ids, [hold["attempt_id"]])
         self.assertEqual(hold["status"], "unresolved")
@@ -243,6 +452,14 @@ class Metering(unittest.TestCase):
             self.assertEqual(send(provider, dict(REQUEST, max_output_tokens=64)), (502, []))
             self.assertEqual(send(provider), (502, []))
         self.assertEqual([h["status"] for h in self.ledger.snapshot()["attempts"]], ["unresolved"] * 2)
+
+    def test_exhaustion_revokes_even_a_smaller_followup_that_would_fit(self):
+        meter = self.start(spend_nanos=120_000)
+        with meter.serve(self.respond, self.record) as provider:
+            self.assertEqual(send(provider, dict(REQUEST, max_output_tokens=100))[0], 403)
+            self.assertEqual(send(provider)[0], 403)
+        self.assertFalse(meter.received_ids)
+        self.assertEqual(self.ledger.snapshot()["stop"]["reason"], "exhausted")
 
     def test_one_stream_one_committed_hold_and_one_peer_bill(self):
         meter = self.start(requests=1)
