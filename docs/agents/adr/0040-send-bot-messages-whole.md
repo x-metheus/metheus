@@ -10,7 +10,7 @@ A **Bot** should read like a person in a chat: concise, and sending each message
 
 Rig 0.47.1's ECS kernel always dispatches model calls as `EffectKind::Completion { stream: true }`, with no option to change this. Its handlers may still answer with a whole `Reply::Outcome`, which the kernel accepts as a finished stream (`Reply::into_stream`). Metheus therefore wraps the handler once, where it builds every provider connection, and requests `stream: false`. This covers **Bot** turns, **Subagents**, **Scheduled Task** **Runs**, and memory and summary calls alike.
 
-Reply text reaches clients only as committed messages. Each **Interim Reply** still commits when its model step is accepted, and appears whole. **Activity Status** and the **Bot Avatar** are the only signs of work before a message appears. Provisional reply fragments, their snapshot copy, discards, and settlement leave the daemon, the protocol, and the client.
+Reply text reaches clients only as committed messages. Each **Interim Reply** still commits when its model step is accepted, and appears whole. **Activity Status** and the **Bot Avatar** are the only signs of work before a message appears. Provisional reply fragments, discards, and settlement leave the daemon and the client. The protocol drops their fields and events once a release raises the minimum versions under ADR 0029.
 
 ## Considered Options
 
