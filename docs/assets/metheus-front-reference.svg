@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Metheus Front Avatar</title>
+  <rect width="1024" height="1024" fill="#FFFFFF"/>
+  <!-- Unified sculpted head and sweeping flame crest -->
+  <path fill="#000000" d="
+    M 512,860
+    C 340,860 232,754 232,608
+    C 232,510 284,434 358,396
+    C 338,360 344,310 388,274
+    C 432,238 452,190 422,138
+    C 510,148 594,206 626,282
+    C 640,316 636,354 618,384
+    C 720,418 792,500 792,608
+    C 792,754 684,860 512,860
+    Z
+  "/>
+  <!-- Clean, harmonious vermilion inner flame -->
+  <path fill="#FF3301" d="
+    M 476,464
+    C 430,428 420,374 448,328
+    C 470,292 508,266 520,218
+    C 550,250 562,292 548,328
+    C 564,316 576,298 580,276
+    C 598,316 584,366 544,392
+    C 512,414 488,434 476,464
+    Z
+  "/>
+  <!-- Minimalist twin round eyes -->
+  <circle cx="404" cy="630" r="45" fill="#FFFFFF"/>
+  <circle cx="620" cy="630" r="45" fill="#FFFFFF"/>
+</svg>

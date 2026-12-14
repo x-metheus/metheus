@@ -5,6 +5,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { BotAvatar } from "../src/components/BotAvatar.tsx";
+import { BotAvatarPicker } from "../src/components/BotAvatarPicker.tsx";
 import { CredentialRequestCard } from "../src/components/CredentialRequestCard.tsx";
 import { ProblemDisplay } from "../src/components/ProblemDisplay.tsx";
 import { BotPermissions } from "../src/components/settings/BotPermissions.tsx";
@@ -24,6 +26,7 @@ import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
 import { daemonQueries } from "../src/lib/daemonQueries.ts";
+import { avatarColors, metheusAvatar } from "./helpers/bot-avatar.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { waitForText } from "./helpers/waitForText.ts";
@@ -55,6 +58,7 @@ async function withDesktop(
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData, File: browser.File,
     MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
@@ -116,6 +120,48 @@ test("General applies a chosen language immediately and remembers it on the next
     await chooseLanguage(browser, "システム");
     expect(browser.document.documentElement.lang).toBe("zh-Hans");
     expect(browser.document.body.textContent).toContain("界面语言");
+  });
+});
+
+test("General remembers the avatar motion switch and keeps live poses and picker previews still", async () => {
+  await withDesktop(async (browser, start) => {
+    // Happy DOM has no layout. Deliver the browser's initial visibility report for each avatar.
+    globalThis.IntersectionObserver = class extends IntersectionObserver {
+      constructor(private callback: IntersectionObserverCallback) { super(callback); }
+      override observe(target: Element) {
+        queueMicrotask(() => this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this));
+      }
+    };
+    const launch = (pose: "working" | "attention") => start(["en"], <>
+      <BotAvatar botId="bot" avatar={metheusAvatar} size={32} frame={{ pose }} />
+      <BotAvatarPicker draft={metheusAvatar} disabled={false} onChange={() => {}} />
+    </>);
+    const toggle = () => browser.document.querySelector<BrowserElement>('[role="switch"][aria-labelledby="avatar-motion-label"]')!;
+    const artwork = () => [32, 96].map(size => browser.document.querySelector(`svg[width="${size}"]`)!.innerHTML);
+    const checkMotion = async (moving: boolean) => {
+      const before = artwork();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving));
+    };
+    await launch("working");
+    expect(browser.document.getElementById("avatar-motion-label")?.textContent).toBe("Animate Bot avatars");
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await checkMotion(true);
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(browser.localStorage.getItem("metheus.animateBotAvatars")).toBe("false");
+    await checkMotion(false);
+    const [working] = artwork();
+    await launch("attention");
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(artwork()[0]).not.toBe(working);
+    await checkMotion(false);
+    await act(async () => toggle().click());
+    await checkMotion(true);
+    browser.happyDOM.settings.device.prefersReducedMotion = "reduce";
+    await launch("working");
+    await checkMotion(false);
   });
 });
 
@@ -326,7 +372,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
 
 test("Conversation translates attachment, Activity Status, and card controls while preserving their content", async () => {
   await withDesktop(async (browser, start) => {
-    const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
+    const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true, avatar: metheusAvatar };
     const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, revision: 1,
       responses: [{ componentId: "confirm", groupId: "schedule", fieldIds: ["when", "deadline"], blocking: true, lifetime: "single_use" }], messages: [
       { version: "1.0", createSurface: { surfaceId: "date_card", catalogId: "https://metheus.app/bot-card/v1" } },
@@ -358,7 +404,9 @@ test("Conversation translates attachment, Activity Status, and card controls whi
 
     await chooseLanguage(browser, "日本語");
     expect(document.querySelector('button[aria-label="draft.txt を表示"]') !== null).toBe(true);
-    expect(document.querySelector('[data-slot="marker"][role="status"]')?.textContent).toContain("処理中…");
+    const status = document.querySelector('[data-slot="marker"][role="status"]')!;
+    expect(status.textContent).toBe("処理中…");
+    expect(avatarColors(status.querySelector('[data-slot="marker-icon"]')!, 16)).toContain(metheusAvatar.colors.flame);
     expect(document.querySelector('form[aria-label="Bot の質問"]')?.textContent).toContain("Any notes?（任意）");
     expect(document.body.textContent).toContain("Looks good to me.");
     expect(document.querySelector('[aria-label="Schedule proofing"] button')?.textContent).toBe("Confirm proofing");
@@ -822,9 +870,9 @@ test("the Credential Vault formats the last-used date in the Display Language", 
   }, <CredentialVault scope={scope} />);
 });
 
-test("the workspace reflects the shared Scheduled Tasks panel state", async () => {
-  const { setTasksOpen } = await import("../src/lib/appUiStore.ts");
-  const bot = { id: "planner", name: "Planner", duties: null };
+test("the workspace keeps the same Bot Avatar in the sidebar, header and Scheduled Tasks drawer across themes", async () => {
+  const { setAppearanceMode, setTasksOpen } = await import("../src/lib/appUiStore.ts");
+  const bot = { id: "planner", name: "Planner", duties: null, avatar: metheusAvatar };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
     "/health": daemonHealth,
@@ -837,11 +885,29 @@ test("the workspace reflects the shared Scheduled Tasks panel state", async () =
     await start(["en"]);
     const toggle = await waitForSettingsElement(browser, 'button[aria-label="Bot Screen and Scheduled Tasks"]');
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => setAppearanceMode("light"));
+    const header = toggle.closest("header")!;
+    const colors = avatarColors(header, 32);
+    expect(colors).toContain(metheusAvatar.colors.flame);
+    const selected = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
+    expect(avatarColors(selected, 52)).toEqual(colors);
     await act(async () => setTasksOpen(true));
-    await waitForSettingsElement(browser, "#scheduled-tasks");
+    const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
+    expect(avatarColors(drawer, 48)).toEqual(colors);
+    expect(drawer.querySelector("[data-part][transform]")).toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => setAppearanceMode("dark"));
+    expect(browser.document.documentElement.style.colorScheme).toBe("dark");
+    expect(avatarColors(header, 32)).toEqual(colors);
+    expect(avatarColors(drawer, 48)).toEqual(colors);
+    const sidebar = browser.document.querySelector<BrowserButton>('button[aria-label="Toggle Sidebar"]')!;
+    await act(async () => sidebar.click());
+    expect(avatarColors(selected, 16)).toEqual(colors);
     await act(async () => (toggle as BrowserElement).click());
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+    await start(["en"]);
+    const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
+    expect(avatarColors(restored, 52)).toEqual(colors);
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 

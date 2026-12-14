@@ -1,0 +1,54 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--foreground);
+  --color-primary-foreground: var(--background);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--ring);
+  --color-destructive: oklch(0.577 0.245 27.325);
+}
+
+:root {
+  --background: white;
+  --foreground: var(--color-neutral-900);
+  --muted: var(--color-neutral-100);
+  --muted-foreground: var(--color-neutral-600);
+  --border: var(--color-neutral-200);
+  --ring: var(--color-neutral-500);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: var(--color-neutral-950);
+  --foreground: var(--color-neutral-50);
+  --muted: var(--color-neutral-800);
+  --muted-foreground: var(--color-neutral-400);
+  --border: var(--color-neutral-700);
+  --ring: var(--color-neutral-300);
+}
+
+@layer base {
+  * { @apply border-border; }
+}
+
+[data-background="Light"], [data-background="Grayscale"] { background-color: white; }
+[data-background="Grayscale"] svg[role="img"] { filter: grayscale(1); }
+[data-background="Dark"] { background-color: #171717; }
+[data-background="Checkerboard"] {
+  background-color: white;
+  background-image: conic-gradient(#f3f3f3 25%, transparent 0 50%, #f3f3f3 0 75%, transparent 0);
+  background-size: 24px 24px;
+}

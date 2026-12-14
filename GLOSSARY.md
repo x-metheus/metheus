@@ -8,6 +8,26 @@ Metheus lets people work with persistent assistants on a local or remote Agent D
 
 A named personal assistant with an ongoing job and one continuous **Conversation**. The user can change its job in chat.
 
+**Bot Avatar**
+
+The visual identity of a **Bot**. Its expressions and movements communicate what the **Bot** is doing and when it needs the user’s attention.
+
+**Avatar Style**
+
+A family of **Bot Avatars** with a shared visual design and characteristic movements. Two cats with different ears and fur colors can share one **Avatar Style**.
+
+**Avatar Variant**
+
+One of the alternative forms of a particular part within an **Avatar Style**, such as round or pointed ears.
+
+**Avatar Palette**
+
+A coordinated set of colors for the parts of a **Bot Avatar**, including its background when present.
+
+**Avatar Personality**
+
+The characteristic way a **Bot Avatar** moves, such as how often it blinks or how energetically it responds. It is independent of the **Bot**’s duties and the meaning of its current activity.
+
 **Agent**
 
 The executor for a **Bot** that handles its messages and coordinates its ongoing work.

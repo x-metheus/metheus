@@ -349,11 +349,16 @@ async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
     let device: Value = accepted.error_for_status().unwrap().json().await.unwrap();
     let token = device["token"].as_str().unwrap();
     let id = device["device"]["id"].as_str().unwrap();
+    let avatar = json!({
+        "style": "metheus", "seed": "preview", "palette": "brand",
+        "colors": {"ink": "#000000", "light": "#FFFFFF", "flame": "#FF3301"},
+        "variants": {}, "personality": "calm"
+    });
     let created: Value = client
         .post(&bots)
         .bearer_auth(token)
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-        .json(&json!({"name":"Fixture Bot"}))
+        .json(&json!({"name":"Fixture Bot", "avatar": avatar}))
         .send()
         .await
         .unwrap()
@@ -362,6 +367,7 @@ async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
         .json()
         .await
         .unwrap();
+    assert_eq!(created["avatar"], avatar);
     for (field, invalid_value, code) in [
         ("mode", json!("unknown"), "permission_mode_invalid"),
         ("alwaysAsk", json!(["   "]), "permission_rules_invalid"),

@@ -189,6 +189,37 @@ async fn credential_requests_sync_across_paired_clients() {
     let mut second_sync = owning_chat.sync().await;
     let _other_conversation = other_chat.events(0).await;
     let mut owner_events = owning_chat.events(0).await;
+    let edit_avatar = async |personality: &str| {
+        let response = second_client
+            .patch(owning_chat.url(""))
+            .bearer_auth(&second_token)
+            .json(&json!({"avatar": {
+                "style": "metheus", "seed": "preview", "palette": "brand",
+                "colors": {"ink": "#000000", "light": "#FFFFFF", "flame": "#FF3301"},
+                "variants": {}, "personality": personality
+            }}))
+            .send()
+            .await
+            .unwrap();
+        settings_json(response, StatusCode::OK).await
+    };
+    let listed_profile = async || {
+        let response = first_client
+            .get(format!("{}/bots", daemon.url))
+            .bearer_auth(&first_token)
+            .send()
+            .await
+            .unwrap();
+        let list = settings_json(response, StatusCode::OK).await;
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|bot| bot["id"] == owning_chat.bot)
+            .unwrap()
+            .clone()
+    };
+    let edited = edit_avatar("calm").await;
+    assert_eq!(owner_events.until("bot").await, edited);
     let _reply = owning_chat.send("Set up a credential for reports.").await;
     let mut input = login();
     input["allowed_hosts"] = json!(["https://API.example.test:443"]);
@@ -213,7 +244,9 @@ async fn credential_requests_sync_across_paired_clients() {
     );
 
     for sync in [&mut first_sync, &mut second_sync] {
-        // The first frame after caught_up is live, even with committed history.
+        // Both desktops see a live invalidation, even with a different Bot open.
+        assert_eq!(sync.expect("bot_profile_changed").await, owning_chat.bot);
+        assert_eq!(sync.cursor, None);
         assert_eq!(sync.expect(EVENT).await, pending);
         let notice = sync.expect("device_notification").await;
         assert_eq!(notice["kind"], "credential_request_required");
@@ -222,9 +255,16 @@ async fn credential_requests_sync_across_paired_clients() {
         assert_eq!(notice["botName"], owner["name"]);
         assert_eq!(sync.cursor, None);
     }
+    assert_eq!(listed_profile().await, edited);
     assert_eq!(other_chat.pending().await, json!([]));
     drop(first_sync);
+    let offline_edit = edit_avatar("playful").await;
+    assert_eq!(
+        second_sync.expect("bot_profile_changed").await,
+        owning_chat.bot
+    );
     let mut first_sync = other_chat.sync().await;
+    assert_eq!(listed_profile().await, offline_edit);
     let first_owner_chat = Chat {
         bot: owning_chat.bot,
         ..other_chat

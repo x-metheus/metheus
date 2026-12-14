@@ -4,7 +4,7 @@ import { XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentDaemon, DaemonError, type ScheduledRunFailure, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, type AgentBot, type ScheduledRunFailure, type ScheduledTask, type ScheduleRecurrence, type WebhookSetup } from "../lib/agentDaemon.ts";
 import { openSettings } from "../lib/appUiStore.ts";
 import { daemonQueries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
@@ -14,12 +14,14 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemControls, problemFromError, renderProblem } from "../lib/problems.ts";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { BotScreen } from "./BotScreen.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function ScheduledTasks({ scope, botId, close }: {
+export function ScheduledTasks({ scope, botId, avatar, close }: {
   scope: ConnectionScope;
   botId: string;
+  avatar?: AgentBot["avatar"];
   close: () => void;
 }) {
   const { locale } = useDisplayLanguage();
@@ -52,7 +54,8 @@ export function ScheduledTasks({ scope, botId, close }: {
   return <aside id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
     <div className="flex items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
-      <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
+      <BotAvatar botId={botId} avatar={avatar} size={48} />
+      <h2 className="min-w-0 flex-1 wrap-break-word text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
       <Button variant="ghost" size="icon-sm" aria-label={translate(locale, "botScreen.close")} onClick={close}><XIcon /></Button>
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-3 sm:p-4">

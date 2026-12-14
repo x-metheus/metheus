@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { catalog as avatarStyles } from "@metheus/brand-avatars/catalog";
 import mcpCatalog from "../../../crates/daemon-core/src/mcp/mcpCatalog.json";
 import { catalogs, placeholderPattern, translate } from "../src/lib/i18n/catalogs.ts";
 import { languageNames, type Locale } from "../src/lib/i18n/locale.ts";
@@ -107,6 +108,26 @@ function checkTranslations<Key extends string>(
 checkTranslations("App text", catalogs, new Set(["native.notification.title", "native.menu.application"]));
 checkTranslations("Problem messages", problemCatalogs);
 checkTranslations("Problem controls", problemControls);
+
+test("every selectable avatar style, palette, part and variant has a localized label", () => {
+  const choices = new Set<string>();
+  for (const style of avatarStyles.values()) {
+    if (!style.fixedColors) for (const palette of Object.keys(style.palettes)) choices.add(palette);
+    for (const [part, spec] of Object.entries(style.variants)) {
+      choices.add(part);
+      for (const variant of spec.choices) choices.add(variant);
+    }
+  }
+  for (const [locale, catalog] of Object.entries(catalogs)) {
+    const messages = new Map<string, string>(Object.entries(catalog));
+    for (const { id, name } of avatarStyles.values()) {
+      const label = messages.get(`avatar.style.${id}`)?.trim();
+      expect(label, `${locale}: ${id}`).toBeTruthy();
+      if (locale === "en" || id === "metheus") expect(label).toBe(name);
+    }
+    for (const choice of choices) expect(messages.get(`avatar.choice.${choice}`)?.trim(), `${locale}: ${choice}`).toBeTruthy();
+  }
+});
 
 test("every official MCP entry and category has text in every Display Language", () => {
   const services = Object.values(mcpCatalog).flatMap(provider => Object.values(provider.services));
