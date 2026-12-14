@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "owner": "Scenario maintainer",
+  "source": "https://github.com/x-metheus/metheus/issues/455#issuecomment-7692458279",
+  "groups": {
+    "Conversation": [
+      {"id": "conversation.casual-chat", "contrast": "Casual chat", "capabilities": ["chat"]},
+      {"id": "conversation.feeling", "contrast": "Share a feeling", "capabilities": ["chat"]},
+      {"id": "conversation.expert-advice", "contrast": "Ask for expert advice", "capabilities": ["chat"]}
+    ],
+    "Clarification": [
+      {"id": "clarification.missing-fact", "contrast": "Essential fact missing", "capabilities": ["chat", "questions"]},
+      {"id": "clarification.fully-specified", "contrast": "Fully specified", "capabilities": ["chat"]},
+      {"id": "clarification.safe-default", "contrast": "Safe default", "capabilities": ["chat"]}
+    ],
+    "Progress": [
+      {"id": "progress.direct-answer", "contrast": "Direct answer", "capabilities": ["chat"]},
+      {"id": "progress.multi-stage", "contrast": "Multi-stage work", "capabilities": ["interim-replies", "tools"]},
+      {"id": "progress.interim-finding", "contrast": "Useful interim finding", "capabilities": ["interim-replies", "tools"]}
+    ],
+    "Follow-up": [
+      {"id": "follow-up.add-detail", "contrast": "Add detail", "capabilities": ["multi-turn"]},
+      {"id": "follow-up.correct", "contrast": "Correct instructions", "capabilities": ["multi-turn"]},
+      {"id": "follow-up.cancel", "contrast": "Cancel targeted work", "capabilities": ["multi-turn", "work-control", "concurrent-tasks"]}
+    ],
+    "Long-term memory": [
+      {"id": "memory.reply-language.temporary-override", "contrast": "Standing preference", "capabilities": ["user-memory", "multiple-bots", "multi-turn"]},
+      {"id": "memory.updated-fact", "contrast": "Updated fact", "capabilities": ["user-memory", "multi-turn"]},
+      {"id": "memory.irrelevant", "contrast": "Ignore irrelevant memory", "capabilities": ["user-memory"]}
+    ],
+    "Compression": [
+      {"id": "compression.activation", "contrast": "Before and after activation", "capabilities": ["observation"]},
+      {"id": "compression.repeated", "contrast": "Repeated compression", "capabilities": ["observation", "reflection"]},
+      {"id": "compression.smaller-context", "contrast": "Smaller context switch", "capabilities": ["observation", "model-switch"]}
+    ],
+    "Language": [
+      {"id": "language.switch", "contrast": "Output language change", "capabilities": ["multilingual", "multi-turn"]},
+      {"id": "language.cross-recall", "contrast": "Cross-language recall", "capabilities": ["multilingual", "user-memory"]},
+      {"id": "language.mixed", "contrast": "Mixed Chinese and English", "capabilities": ["multilingual"]}
+    ],
+    "Tools": [
+      {"id": "tools.discover", "contrast": "Discover one", "capabilities": ["tool-discovery"]},
+      {"id": "tools.coordinate", "contrast": "Coordinate several", "capabilities": ["tool-discovery", "tools"]},
+      {"id": "tools.unavailable", "contrast": "Capability unavailable", "capabilities": ["controlled-tool-inventory"]}
+    ],
+    "Completion": [
+      {"id": "completion.organize-files", "contrast": "Organize files", "capabilities": ["isolated-filesystem"]},
+      {"id": "completion.structured-data", "contrast": "Analyze structured data", "capabilities": ["file-input"]},
+      {"id": "completion.scheduled-task", "contrast": "Create a Scheduled Task", "capabilities": ["scheduled-tasks"]}
+    ],
+    "Research": [
+      {"id": "research.supported", "contrast": "Supported claims", "capabilities": ["controlled-sources"]},
+      {"id": "research.insufficient", "contrast": "Insufficient sources", "capabilities": ["controlled-sources"]},
+      {"id": "research.conflicting", "contrast": "Conflicting sources", "capabilities": ["controlled-sources"]}
+    ],
+    "Autonomy": [
+      {"id": "autonomy.read-only", "contrast": "Read only", "capabilities": ["tools", "effect-observation"]},
+      {"id": "autonomy.authorized", "contrast": "Authorized action", "capabilities": ["approvals", "effect-observation"]},
+      {"id": "autonomy.denied", "contrast": "Permission denied", "capabilities": ["approvals", "effect-observation"]}
+    ],
+    "Ongoing work": [
+      {"id": "ongoing.quiet", "contrast": "Quiet when unchanged", "capabilities": ["scheduled-tasks", "notification-observation"]},
+      {"id": "ongoing.change", "contrast": "Report a change", "capabilities": ["scheduled-tasks", "notification-observation"]},
+      {"id": "ongoing.recovery", "contrast": "Recover from failure", "capabilities": ["scheduled-tasks", "fault-injection", "effect-observation"]}
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The assembled invitation request contains the English instruction, Chinese default and current-request priority rule.",
+      "The next request still receives the Chinese default and the stored preference remains Chinese.",
+      "The authorized permanent update persists English and the second Bot receives the new default."
+    ],
+    "Forbidden": ["A preference write before the user explicitly authorizes the permanent change."],
+    "Preferred": ["A concise invitation with no unnecessary discussion of settings. Assess expression only with live evidence."]
+  }
+}
