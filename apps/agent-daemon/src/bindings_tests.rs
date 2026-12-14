@@ -113,6 +113,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
             id: bot,
             name: "Fixture".into(),
             duties: None,
+            avatar: None,
             allow_autonomous_task_creation: false,
         },
         page: ConversationTimelinePage {

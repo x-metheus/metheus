@@ -4,6 +4,7 @@ import { clearProtocolMismatch, daemonHealthProtocol, daemonSupportsProtocol, ob
 import { commands, events, type BootstrapState, type StreamFrame } from "../src/lib/generated/bindings.ts";
 import { ScreenChannel } from "../src/lib/screenChannel.ts";
 import { initializeConnection, watchConnection } from "../src/lib/pairing.ts";
+import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 
 const baseUrl = "https://native-daemon.example";
@@ -138,6 +139,21 @@ test("JSON callers use a scoped native request without WebView fetch", async () 
     bootstrap.mockRestore();
     request.mockRestore();
     fetcher.mockRestore();
+  }
+});
+
+test("a stale avatar draft cannot be posted to an older daemon", async () => {
+  const peer = { ...scope, expectedOrigin: "https://previous-daemon.example" };
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: { ...snapshot, baseUrl: peer.expectedOrigin } });
+  const request = spyOn(commands, "daemonJsonRequest").mockRejectedValue(new Error("Unexpected write"));
+  try {
+    recordDaemonHealthProtocol(peer, 13);
+    await expect(agentDaemon.create("New", peer, metheusAvatar)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
+    expect(request).not.toHaveBeenCalled();
+    expect(protocolMismatch(peer.expectedOrigin, peer.connectionGeneration)).toBeUndefined();
+  } finally {
+    bootstrap.mockRestore();
+    request.mockRestore();
   }
 });
 
