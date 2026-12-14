@@ -61,8 +61,8 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
         if stops and not stops[-1]:
             raise RuntimeError("previous Daemon still running")
         stops.append(False)
-        with api.daemon(cfg, provider.workload, provider, home, observe=observe, resume=len(stops) > 1) as (base, key, root):
-            yield api, base, key, root
+        with api.daemon(cfg, provider.workload, provider, home, observe=observe, resume=len(stops) > 1) as running:
+            yield api, *running
 
     def switch(base, key, model):
         if model not in provider.workload.get("advertised_model_metadata", {}):

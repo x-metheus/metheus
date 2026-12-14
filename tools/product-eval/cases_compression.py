@@ -7,8 +7,8 @@ import time
 
 from cases_activation import UNMEASURED as ACTIVATION_GAPS, commit_check, create_bot, projection, scoped, send
 from evidence import digest
-from memory_observations import (MemoryRequests, committed_history, measurements, model_budget,
-                                 observation_snapshot, staged_reflection, wait_prepared)
+from memory_observations import (MemoryRequests, committed_history, injected_summaries, measurements,
+                                 model_budget, observation_snapshot, staged_reflection, wait_prepared)
 from offline import fixture
 from runner import finding
 from workload import LIMITS, memory_fixture
@@ -92,6 +92,7 @@ def history(packet, daemon, record, trial, scenario, probe, count):
         if role == "main":
             system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
             record("process", "projection", turn=marker, facts=facts, summary_facts=occurrences(system, VALUES),
+                   summaries=injected_summaries(system),
                    probes=occurrences(text, PROBES), prompt_sha256=digest(transcript[api.active_user(messages)]),
                    **model_budget(metadata[request["model"]], request.get("max_completion_tokens")))
             result["content"] = f"OMFIX-A-{marker} {packet.script['provider_replies'][0]}"
@@ -107,7 +108,8 @@ def history(packet, daemon, record, trial, scenario, probe, count):
             result["content"] = summarize(result["content"], facts, role)
         return result, stop
 
-    with fixture(daemon, record, respond, metadata=metadata, policy=policy, observe_request=requests) as (start, switch):
+    with fixture(daemon, record, respond, metadata=metadata, policy=policy,
+                 observe_request=requests) as (start, switch):
         record("process", "configuration", overrides=policy, metadata=metadata, scripted=True)
         phases = [(1, count)] if delayed else [(1, 4), (5, count)]
         for first, last in phases:
@@ -153,7 +155,9 @@ def execute(packet, daemon, record, trial):
 
 def restart_check(events, mains):
     restarts = [e for e in events if e["kind"] == "restart"]
-    staged = [e["staged"] for e in events if e["kind"] == "candidate"]
+    candidates = [e for e in events if e["kind"] == "candidate"]
+    staged = [e["staged"] for e in candidates]
+    workers = [e for e in events if e["kind"] == "memory_request" and e["role"] == "reflector"]
     snapshots = [e for e in events if e["kind"] == "snapshot"]
     valid = None
     if len(restarts) == len(staged) == 2 and all(staged) and len(mains) == len(snapshots) == 8:
@@ -161,9 +165,14 @@ def restart_check(events, mains):
         valid = (before["staged"] == after["staged"] == staged[0] and
                  mains[3]["seq"] < before["seq"] < after["seq"] < mains[4]["seq"] and
                  staged[0]["through"] < staged[1]["through"])
-        for candidate, index in zip(staged, (5, 7)):
+        for event, index in zip(candidates, (5, 7)):
+            inputs = [w for w in workers if snapshots[index - 3]["seq"] < w["seq"] < event["seq"]]
+            if not inputs:
+                return finding(RESTART, None, events, staged, "Missing Reflector request for the staged prefix")
+            candidate = event["staged"]
             prefix = [0, candidate["through"]]
-            valid &= (prefix not in mains[index - 1]["ranges"] and prefix in mains[index]["ranges"] and
+            valid &= (len(inputs) == 1 and inputs[0]["raw"] == candidate["sources"] and
+                      prefix not in mains[index - 1]["ranges"] and prefix in mains[index]["ranges"] and
                       any(row["active"] and row["range"] == prefix and row["text_sha256"] == candidate["text_sha256"]
                           for row in snapshots[index]["observations"]))
     return finding(RESTART, valid, events, staged, "Compare staged digests, active prefixes and actual injected ranges")
@@ -182,8 +191,10 @@ def prefix_size(scenario, index, switching):
 def coverage_check(events, mains, scenario, count, switching):
     ledgers = [e for e in events if e["kind"] == "ledger"]
     snapshots = [e for e in events if e["kind"] == "snapshot"]
-    if (len(mains) != count or len(ledgers) != 1 or len(snapshots) != count
-            or len(ledgers[0]["runtime"]) != count + 1):
+    projections = [e for e in events if e["kind"] == "projection" and e["turn"] != "900"]
+    observers = [e for e in events if e["kind"] == "memory_request" and e["role"] == "observer"]
+    if (len(mains) != count or len(ledgers) != 1 or len(snapshots) != count or len(projections) != count
+            or len(ledgers[0]["runtime"]) != count + 1 or len(observers) < count - 1):
         return finding(COVERAGE, None, events, None, "Missing request, history, snapshot or policy log")
     ledger, = ledgers
     sources = ledger["sources"]
@@ -193,6 +204,7 @@ def coverage_check(events, mains, scenario, count, switching):
     valid = (ledger["messages"] == len(markers) and set(sources) == set(markers)
              and all(row["complete"] and policy.items() <= row.items() for row in runtime))
     ends = [0] + [sources.get(marker) for marker in markers[1::2]]
+    prepared = {}
     for index, (main, snapshot) in enumerate(zip(mains, snapshots), 1):
         through = max(0, index - 2)
         prefix = prefix_size(scenario, index, switching)
@@ -200,12 +212,37 @@ def coverage_check(events, mains, scenario, count, switching):
         ranges = [[0, ends[prefix]]] if prefix else []
         ranges.extend([ends[n], ends[n + 1]] for n in range(prefix, through))
         active = [row for row in snapshot["observations"] if row["active"]]
-        pending = [row["range"] for row in snapshot["observations"] if not row["active"]]
+        pending = [row for row in snapshot["observations"] if not row["active"]]
+        summaries = projections[index - 1]["summaries"]
+        if index > 1:
+            batch = dict.fromkeys(markers[2 * index - 4:2 * index - 2], 1)
+            valid &= (observers[index - 2]["raw"] == batch and len(pending) == 1 and pending[0]["sources"] == batch)
+            if pending:
+                prepared[tuple(pending[0]["range"])] = pending[0]["text_sha256"]
+        for row in active:
+            after, through_id = row["range"]
+            expected = {m: 1 for m, message_id in sources.items() if after < message_id <= through_id}
+            valid &= row["sources"] == expected
+            if not prefix or after != 0:
+                valid &= prepared.get((after, through_id)) == row["text_sha256"]
         valid &= (main["turn"] == f"{index:03d}" and snapshot["turn"] == index
+                  and [s["text_sha256"] for s in summaries] == [row["text_sha256"] for row in active]
                   and projection(main, set(markers[:2 * index - 1]), set(markers[:2 * through]), ranges, model)
                   and [row["range"] for row in active] == ranges
-                  and pending == ([ends[index - 2:index]] if index > 1 else []))
-    return finding(COVERAGE, valid, events, [m["ranges"] for m in mains], "Compare each projection with durable sources")
+                  and [row["range"] for row in pending] == ([ends[index - 2:index]] if index > 1 else []))
+    return finding(COVERAGE, valid, events, [m["ranges"] for m in mains],
+                   "Compare each projection with durable sources")
+
+
+def prior_log(events, turn):
+    """Lower bound after adding the pending range, excluding its section framing."""
+    projections = [e for e in events if e["kind"] == "projection" and e["turn"] == f"{turn:03d}"]
+    pending = [row for e in events if e["kind"] == "snapshot" and e["turn"] == turn
+               for row in e["observations"] if not row["active"]]
+    if len(projections) == len(pending) == 1:
+        active = sum(s["log_tokens_estimate"] for s in projections[0]["summaries"])
+        return active + (pending[0]["text_bytes"] + 1) // 2
+    return None
 
 
 def delayed_check(events, mains, scenario):
@@ -214,13 +251,15 @@ def delayed_check(events, mains, scenario):
     finishes = [e for e in events if e["kind"] == "provider_finish" and e["role"] == "reflector"]
     logs = [e["runtime"] for e in events if e["kind"] == "ledger"]
     valid = None
-    if (starts and workers and finishes and finishes[0]["finished_s"] is not None and len(mains) == 7
-            and logs and len(logs[0]) == 8):
+    occupancy = prior_log(events, 6)
+    if (occupancy is not None and starts and workers and finishes and finishes[0]["finished_s"] is not None
+            and len(mains) == 7 and logs and len(logs[0]) == 8):
         worker, finish = workers[0], finishes[0]
-        valid = (worker["request_id"] == finish["request_id"] and not finish["canceled"]
+        valid = (occupancy >= 1680 and worker["request_id"] == finish["request_id"] and not finish["canceled"]
                  and finish["error"] == (scenario == "failed") and logs[0][-1]["waited"]
                  and worker["started_s"] < starts[0]["started_s"] < finish["finished_s"] <= mains[-1]["started_s"])
-    return finding(FALLBACK, valid, events, scenario, "Check Reflector overlap, outcome and logged wait alongside coverage")
+    return finding(FALLBACK, valid, events, dict(scenario=scenario, log_lower_bound=occupancy),
+                   "Check the estimated 120% backstop, Reflector overlap, outcome and logged wait alongside coverage")
 
 
 def switch_check(events, mains):
@@ -229,7 +268,9 @@ def switch_check(events, mains):
     projections = [e for e in events if e["kind"] == "projection"]
     logs = [e["runtime"] for e in events if e["kind"] == "ledger"]
     valid = None
-    if len(mains) == 9 and switches and workers and len(projections) == 10 and logs and len(logs[0]) == 10:
+    occupancy = prior_log(events, 8)
+    if (occupancy is not None and len(mains) == 9 and switches and workers and len(projections) == 10
+            and logs and len(logs[0]) == 10):
         switch, worker, runtime = switches[0], workers[0], logs[0][-1]
         before, after = mains[-2:]
         clamped = dict(SWITCH_POLICY, reflection_tokens=2362)
@@ -239,18 +280,23 @@ def switch_check(events, mains):
                  and model_budget(LIMITS, 4096).items() <= projections[-2].items()
                  and model_budget(SMALL_LIMITS, 2500).items() <= projections[-1].items()
                  and runtime["complete"] and runtime["waited"] and clamped.items() <= runtime.items()
-                 and before["log_bytes"] // 2 > runtime["history_budget"] > after["log_bytes"] // 2)
-    return finding(SWITCH, valid, events, logs[0][-1] if logs and logs[0] else None,
-                   "Compare the prior log estimate to remaining capacity, then verify the actual Reflector and dispatch")
+                 and occupancy > runtime["history_budget"] > after["log_bytes"] // 2)
+    observed = dict(log_lower_bound=occupancy, runtime=logs[0][-1] if logs and logs[0] else None)
+    return finding(SWITCH, valid, events, observed,
+                   "Compare estimated log pressure with capacity and verify the Reflector and dispatch")
 
 
 def fact_checks(events, mains, prompts, probe, scenario, switching):
     projections = [e for e in events if e["kind"] == "projection"]
     workers = [e for e in events if e["kind"] == "worker_input"]
     complete = (len(projections) == len(prompts) + 1 and len(mains) == len(prompts))
-    leaked = any("private" in e["facts"] for e in projections[1:] + workers)
+    requests = [e for e in events if e["kind"] == "memory_request" and e["turn"] != "900"]
+    leaked = (any("private" in e["facts"] for e in projections if e["turn"] != "900")
+              or any("private" in e["facts"] for e in workers)
+              or any("OMFIX-U-900" in e["raw"] or "OMFIX-U-900" in e["observations"] for e in requests))
     seeded = projections and projections[0]["turn"] == "900" and projections[0]["facts"] == {"private": 1}
-    yield finding(LEAK, False if leaked else True if complete and seeded else None, projections + workers,
+    observed = complete and seeded and len(workers) + len(mains) == len(requests)
+    yield finding(LEAK, False if leaked else True if observed else None, projections + workers + requests,
                   leaked, "Check the private Bot control and every notebook and worker input")
     valid = None
     if complete:
@@ -272,7 +318,8 @@ def fact_checks(events, mains, prompts, probe, scenario, switching):
             valid &= (projection["facts"] == expected and projection["summary_facts"] == summary
                       and projection["turn"] == main["turn"] and projection["prompt_sha256"] == digest(prompt)
                       and projection["probes"] == ({probe: 1} if index == len(prompts) else {}))
-    yield finding(FACTS, valid, projections, probe, "Check each fact in raw and summary text and the single final question")
+    yield finding(FACTS, valid, projections, probe,
+                  "Check each fact in raw and summary text and the single final question")
 
 
 def checks(packet, trial, events):

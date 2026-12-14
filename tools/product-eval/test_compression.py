@@ -1,10 +1,9 @@
 """Repeated compression through the offline case CLI and its saved evidence."""
 
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
-
-from copy import deepcopy
 
 import catalog
 from evidence import read_run
@@ -61,6 +60,19 @@ class RepeatedTest(unittest.TestCase):
             self.assertLessEqual(finish["finished_s"], final["started_s"])
         packet = catalog.load_case(REPEATED)
         final["raw"]["OMFIX-U-001"] = 1
+        self.assertEqual(adjudicate(packet, trial, executor(packet).checks(packet, trial, events))["verdict"], "fail")
+
+    def test_replay_requires_worker_and_source_evidence(self):
+        _, (trial,), _, events = read_run(self.out)
+        packet = catalog.load_case(REPEATED)
+        worker = next(e for e in events if e.get("scenario") == "known" and e["kind"] == "memory_request"
+                      and e["role"] == "reflector")
+        missing = [e for e in events if e is not worker]
+        verdict = adjudicate(packet, trial, executor(packet).checks(packet, trial, missing))["verdict"]
+        self.assertEqual(verdict, "insufficient_evidence")
+        snapshot = next(e for e in events if e.get("scenario") == "known" and e["kind"] == "snapshot"
+                        and e["turn"] == 2)
+        snapshot["observations"][0]["sources"] = {}
         self.assertEqual(adjudicate(packet, trial, executor(packet).checks(packet, trial, events))["verdict"], "fail")
 
     def test_staged_reflection_survives_restart_and_is_later_replaced_again(self):
