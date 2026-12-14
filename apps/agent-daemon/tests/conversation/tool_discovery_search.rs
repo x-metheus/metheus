@@ -45,6 +45,26 @@ pub(super) async fn load_native(
 }
 
 #[tokio::test]
+async fn exact_choice_and_a2ui_aliases_load_the_corresponding_reply_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let db = dir.path().join("search/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    for (query, expected) in [("选择卡", "ask_question"), ("a2ui卡片", "show_card")] {
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), query).await);
+        let call = provider.next().await;
+        assert!(tool_definition(&call, expected).is_none());
+        let (next, result) = search(&mut provider, call, expected, json!({"query":query})).await;
+        assert_eq!(result["status"], "loaded", "{query}");
+        assert!(tool_definition(&next, expected).is_some());
+        chat_reply(next, &mut stream, "OK").await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn labeled_queries_find_the_eligible_builtin_in_the_first_five() {
     let dir = tempfile::tempdir().unwrap();
     let client = http_client();

@@ -21,6 +21,8 @@ pub(super) const SCHEDULED_TASKS: &[Case] = &[
 pub(super) const CONVERSATION: &[Case] = &[
     ("en_card", "Please display a card", "show_card"),
     ("zh_card", "请展示卡片", "show_card"),
+    ("en_a2ui", "Show an A2UI card", "show_card"),
+    ("zh_a2ui", "a2ui卡片", "show_card"),
     (
         "en_components",
         "Show the card reference",
@@ -35,6 +37,8 @@ pub(super) const CONVERSATION: &[Case] = &[
         "ask_question",
     ),
     ("zh_question", "向用户提问", "ask_question"),
+    ("en_choice_card", "Use a choice card", "ask_question"),
+    ("zh_choice_card", "你为什么不用选择卡？", "ask_question"),
     ("en_save", "Save a preference", "remember_user_memory"),
     ("zh_save", "请记住偏好", "remember_user_memory"),
     (

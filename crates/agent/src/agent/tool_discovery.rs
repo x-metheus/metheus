@@ -299,7 +299,10 @@ impl Visibility {
         match selected {
             Selection::NoMatch => query.target.as_deref()
                 .and_then(|target| mcp::index_status(target, &entries))
-                .unwrap_or_else(|| json!({"status":"no_match", "hint":"Try another name or remove a selector."})),
+                .unwrap_or_else(|| json!({
+                    "status":"no_match",
+                    "hint":"Try another name or remove a selector. For a known built-in, retry with only query set to its exact name."
+                })),
             Selection::Reply(reply) => reply,
             Selection::McpSummaries(reply) => {
                 let Some((directory, call)) = lookup else { return changed() };
