@@ -31,7 +31,7 @@ use crate::store::work::{
     Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
 };
 use crate::store::{
-    ActiveExecution, Admission, CardRejection, History, Message, MessageInput, Reply, ReplySegment,
+    ActiveExecution, Admission, CardRejection, History, MessageInput, Receipt, Reply, ReplySegment,
     Store, TurnEvent,
 };
 use crate::stream_event::StreamEvent;
@@ -55,7 +55,7 @@ pub enum WebhookOutcome {
 
 /// Outcome of admitting a user message or Card Response into a Conversation.
 pub enum MessageOutcome {
-    Accepted(Option<Message>),
+    Accepted(Option<Receipt>),
     BotNotFound,
     AttachmentNotFound,
     Unconfigured,
@@ -876,7 +876,7 @@ pub async fn run(
                     }) => {
                         ctx.recall.history_changed();
                         let receipt = card_response.as_ref().map(|response| {
-                            Message::from_card_response(message_id, response.clone())
+                            Receipt::from_card_response(message_id, response.clone())
                         });
                         ctx.runtime
                             .submit(RuntimeCommand::Message(TurnRequest {

@@ -173,6 +173,13 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(include_str!("schema/v18_question_inputs.sql"))?;
+            Ok(())
+        },
+        disable_foreign_keys: true,
+    },
 ];
 
 #[derive(Debug)]

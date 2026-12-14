@@ -69,11 +69,19 @@ const selection = {
   card: { messageId: question.id, cardId: card.id },
   selection: { questionId: "tone", optionId: "formal" },
 };
-const answer: AgentMessage = {
-  id: 11, role: "user", text: "Internal Card Response representation",
+const answer: AgentMessage = { id: 11, role: "user", text: "Internal Card Response representation" };
+const confirmation = {
+  id: 11,
   cardResponse: { ...selection, enteredValues: {}, botAuthored: { prompt: card.question.prompt, optionLabel: "Formal" } },
 };
 const plain: AgentMessage = { id: 12, role: "user", text: "Actually, just check the spelling." };
+
+function answeredItem(status = "completed", message = question, receipt: { id: number; cardResponse: CardResponse } = confirmation) {
+  return {
+    kind: "message", message, position: "1", settled: status === "completed",
+    cardStates: [{ cardId: receipt.cardResponse.card.cardId, outcome: receipt.cardResponse, work: { messageId: receipt.id, status } }],
+  } satisfies ConversationItem;
+}
 
 function messageSnapshot(messages: AgentMessage[], cursor = "21"): ConversationSnapshot {
   return {
@@ -307,9 +315,9 @@ test.each([
 
 test("a Bot Question selection is confirmed only on the original card", () => {
   const feed = createConversationFeed();
-  reconcileConversationSnapshot(feed, messageSnapshot([question, answer]));
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), items: [answeredItem()] });
   const markup = conversationMarkup(feed);
-  expect(selectOrderedMessages(feed)).toEqual([question, answer]);
+  expect(selectOrderedMessages(feed)).toEqual([question]);
   expect(selectConversationTimeline(feed)).toHaveLength(1);
   expect(markup.match(/>Formal</g)).toHaveLength(1);
   expect(markup).not.toContain('aria-label="User message"');
@@ -332,13 +340,13 @@ test("a committed Bot Question can be answered or skipped by the next user input
   expect(skipped).toMatch(/<button\b[^>]*\bdisabled=""[^>]*>Formal<\/button>/);
 
   // The response committed before the plain message, even though it arrived later.
-  applyConversationFrame(feed, messageFrame("22", "3", answer, { messageId: answer.id, status: "queued" }));
-  applyConversationFrame(feed, messageFrame("23", "3", answer, { messageId: answer.id, status: "interrupted" }));
+  applyConversationFrame(feed, itemFrame("22", answeredItem("queued")));
+  applyConversationFrame(feed, itemFrame("23", answeredItem("interrupted")));
   const answered = conversationMarkup(feed);
   expect(answered.match(/>Formal</g)).toHaveLength(1);
   expect(answered.match(/aria-label="User message"/g)).toHaveLength(1);
   expect(answered).not.toContain("Casual");
-  expect(answered).not.toContain(answer.text);
+  expect(feed.work.get(confirmation.id)?.status).toBe("interrupted");
   expect(answered).toContain(enProblemControls.retry);
   expect(answered).toContain(enProblems.turn_daemon_interrupted);
 });
@@ -348,7 +356,7 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
   reconcileConversationSnapshot(feed, messageSnapshot([question]));
   const receipt = Promise.withResolvers<AgentMessage>();
   const submitting = submitCardResponse(feed, selection, () => receipt.promise);
-  const deliver = () => applyConversationFrame(feed, messageFrame("22", "2", answer));
+  const deliver = () => applyConversationFrame(feed, itemFrame("22", answeredItem()));
 
   if (order === "before") deliver();
   receipt.reject(new TypeError("Connection lost"));
@@ -357,11 +365,32 @@ test.each(["before", "after"])("a per-Bot Card Response item reconciles a submis
 
   expect(feed.cardSubmissions.size).toBe(0);
   expect(feed.failure).toBe("");
-  expect(selectOrderedMessages(feed)).toEqual([question, answer]);
+  expect(selectOrderedMessages(feed)).toEqual([question]);
   const rendered = conversationMarkup(feed);
   expect(rendered).toContain(">Formal<");
   expect(rendered).not.toContain("Skipped");
-  expect(rendered).not.toContain(answer.text);
+  expect(rendered).not.toContain('aria-label="User message"');
+});
+
+test("a late question receipt preserves the interrupted work on an earlier card", async () => {
+  const feed = createConversationFeed();
+  const followUp = { ...reply, id: 12 };
+  const snapshot = messageSnapshot([followUp]);
+  snapshot.items[0]!.position = "2";
+  const older = { kind: "message", message: question, position: "1", settled: false } as const;
+  reconcileConversationSnapshot(feed, { ...snapshot, hasEarlier: true, unsettled: [older] });
+  const receipt = Promise.withResolvers<typeof confirmation>();
+  const submitting = submitCardResponse(feed, selection, () => receipt.promise);
+  expect(feed.cardSubmissions.size).toBe(1);
+  applyConversationFrame(feed, itemFrame("22", answeredItem("interrupted")));
+  receipt.resolve(confirmation);
+  await submitting;
+  expect(selectOrderedMessages(feed)).toEqual([question, followUp]);
+  expect(conversationMarkup(feed)).toContain(enProblemControls.retry);
+  expect(conversationMarkup(feed).match(/>Formal</g)).toHaveLength(1);
+  applyConversationFrame(feed, itemFrame("23", answeredItem("completed")));
+  expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+  expect(conversationMarkup(feed)).not.toContain(enProblemControls.retry);
 });
 
 test("only unanswered blocking questions appear as outstanding beyond the loaded page", () => {
@@ -375,10 +404,10 @@ test("only unanswered blocking questions appear as outstanding beyond the loaded
   expect(conversationMarkup(feed)).toContain(card.question.prompt);
   expect(conversationMarkup(feed)).not.toContain(optional.question.prompt);
   applyConversationFrame(feed, itemFrame("22", { ...older, settled: true, cardStates: [
-    { cardId: optional.id, outcome: "pending" }, { cardId: card.id, outcome: answer.cardResponse! },
+    { cardId: optional.id, outcome: "pending" }, { cardId: card.id, outcome: confirmation.cardResponse },
   ] }));
   expect(selectConversationTimeline(feed, "pending")).toEqual([]);
-  reconcileConversationSnapshot(feed, messageSnapshot([grouped, answer]));
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), items: [answeredItem("completed", grouped)] });
   expect(conversationMarkup(feed)).toContain(optional.question.prompt);
   expect(conversationMarkup(feed)).not.toContain("Skipped");
 });
@@ -388,7 +417,7 @@ test("independent questions keep their own retries, feedback and accepted answer
   const second = { ...card, id: "second", question: { ...card.question, prompt: "How should I sign off?" } };
   const grouped = { ...question, cards: [card, second] };
   reconcileConversationSnapshot(feed, messageSnapshot([grouped]));
-  const firstReceipt = Promise.withResolvers<AgentMessage>();
+  const firstReceipt = Promise.withResolvers<typeof confirmation>();
   const first = submitCardResponse(feed, selection, () => firstReceipt.promise);
   const other = { ...selection, card: { ...selection.card, cardId: second.id } };
   const requests: string[] = [];
@@ -397,18 +426,20 @@ test("independent questions keep their own retries, feedback and accepted answer
     throw new TypeError("Lost acknowledgement");
   });
   expect(requests).toHaveLength(1);
-  firstReceipt.resolve(answer);
+  firstReceipt.resolve(confirmation);
   await first;
-  applyConversationFrame(feed, messageFrame("22", "2", answer));
+  applyConversationFrame(feed, itemFrame("22", answeredItem("running", grouped)));
   expect(conversationMarkup(feed)).toContain("Retry Formal");
-  const accepted = { ...answer, id: 12, cardResponse: { ...answer.cardResponse!, card: other.card,
+  const accepted = { id: 12, cardResponse: { ...confirmation.cardResponse, card: other.card,
     botAuthored: { prompt: second.question.prompt, optionLabel: "Formal" } } };
   await submitCardResponse(feed, other, async request => {
     requests.push(request.requestId);
     return accepted;
   });
   expect(requests).toEqual([requests[0]!, requests[0]!]);
-  reconcileConversationSnapshot(feed, messageSnapshot([grouped, answer, accepted]));
+  const item = answeredItem("completed", grouped);
+  item.cardStates.push(...answeredItem("completed", grouped, accepted).cardStates);
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), items: [item] });
   const markup = conversationMarkup(feed);
   expect(markup).not.toContain("Skipped");
   expect(markup).not.toContain("Casual");
@@ -491,7 +522,7 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
   const lost = Promise.withResolvers<Response>();
   const fetcher = spyOn(globalThis, "fetch");
   fetcher.mockReturnValueOnce(lost.promise);
-  fetcher.mockResolvedValueOnce(Response.json(answer, { status: 202 }));
+  fetcher.mockResolvedValueOnce(Response.json(confirmation, { status: 202 }));
 
   const browser = new Window();
   const element = browser.document.createElement("div");
@@ -532,8 +563,9 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     expect(requests[0]).toEqual({ ...selection, requestId: expect.stringMatching(/^[a-f\d-]{36}$/) });
     expect(requests[1]).toEqual(requests[0]);
     expect(conversationMarkup(feed).match(/>Formal</g)).toHaveLength(1);
-    applyConversationFrame(feed, messageFrame("22", "2", answer));
-    expect(selectOrderedMessages(feed)).toEqual([question, answer]);
+    expect(selectOrderedMessages(feed)).toEqual([question]);
+    applyConversationFrame(feed, itemFrame("22", answeredItem()));
+    expect(selectOrderedMessages(feed)).toEqual([question]);
     expect(conversationMarkup(feed).match(/>Formal</g)).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
@@ -574,8 +606,8 @@ test("a Bot Question form validates answers, filters options, and collapses when
   } satisfies BotQuestion;
   const formQuestion: AgentMessage = { ...question, cards: [form] };
   const link = { messageId: formQuestion.id, cardId: form.id };
-  const formResponse: AgentMessage = {
-    ...answer, cardResponse: {
+  const formResponse: { id: number; cardResponse: CardResponse } = {
+    id: 11, cardResponse: {
       card: link,
       selection: [
         { questionId: "draft", optionIds: [] },
@@ -700,7 +732,7 @@ test("a Bot Question form validates answers, filters options, and collapses when
     expect(container.textContent).toContain("Print");
     expect(container.textContent).not.toContain("First draft");
     expect(container.textContent).not.toContain("PDF");
-    applyConversationFrame(feed, messageFrame("21", "2", formResponse));
+    applyConversationFrame(feed, itemFrame("21", answeredItem("completed", formQuestion, formResponse)));
     expect(selectConversationTimeline(feed)).toHaveLength(1);
     expect(conversationMarkup(feed).match(/>Release notes</g)).toHaveLength(1);
   } finally {
@@ -1032,6 +1064,24 @@ test("a retry can clear a failure while a sibling is still working without celeb
   });
 });
 
+test("question work drives activity and retries without a user message", async () => {
+  await withConversationSession(async open => {
+    const retries: number[] = [];
+    const { receive, session } = await open(messageSnapshot([question]), { retry: async (_, id) => { retries.push(id); } });
+    await receive(itemFrame("22", answeredItem("running")));
+    expect(session().avatar.pose).toBe("working");
+    await receive(itemFrame("23", answeredItem("interrupted")));
+    expect(session().avatar.pose).toBe("blocked");
+    const part = session().timeline[0];
+    if (part?.kind !== "message") throw new Error("Missing question");
+    await act(async () => session().retry(part.cards![0]!.work!.messageId));
+    expect(retries).toEqual([confirmation.id]);
+    await receive(itemFrame("24", answeredItem("queued")), itemFrame("25", answeredItem("completed")));
+    expect(session().avatar.pose).toBe("idle");
+    expect(visibleMessages(session())).toEqual([question]);
+  });
+});
+
 test("the Avatar never backfills done after a pending question closes or provisional text settles", async () => {
   await withConversationSession(async open => {
     const { receive, gestures } = await open(messageSnapshot([]));
@@ -1039,7 +1089,7 @@ test("the Avatar never backfills done after a pending question closes or provisi
     await receive(messageFrame("23", "2", question));
     await receive(
       messageFrame("24", "1", user, { messageId: user.id, status: "completed" }),
-      messageFrame("25", "3", answer),
+      itemFrame("25", { ...answeredItem(), position: "2" }),
     );
     await receive(messageFrame("26", "4", plain, { messageId: plain.id, status: "running" }));
     await receive({ event: "fragment", data: { turnId: "reply", segment: 1, text: "Partial" } });
