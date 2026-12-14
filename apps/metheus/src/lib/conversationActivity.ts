@@ -77,7 +77,7 @@ export class ConversationActivity {
   }
 
   pose(attention: boolean, providerMissing = false): AvatarState {
-    const { work, provisional, error } = this.feed;
+    const { work, error } = this.feed;
     let running = false, waiting = false, queued = false, missing = false, unknown = false;
     for (const item of work.values()) {
       switch (item.status) {
@@ -93,7 +93,6 @@ export class ConversationActivity {
     }
     if (unknown && !running && !waiting && !queued && !missing) return "unknown";
     if (attention) return "attention";
-    if ([...provisional.values()].some(reply => reply.text.trim())) return "replying";
     if (running) return "working";
     if (waiting) return "waiting";
     if (queued) return "queued";

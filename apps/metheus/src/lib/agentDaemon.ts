@@ -14,7 +14,7 @@ import type {
   ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
-  ReplyFragment, ReplySegment, ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
+  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
@@ -463,12 +463,10 @@ export const agentDaemon = {
 };
 
 type DurableConversationFrame = { id: string; event: string; data: unknown };
-type ReplyFragmentFrame = { id?: never; event: "fragment" | "fragment_snapshot"; data: ReplyFragment };
-type DiscardedFragmentFrame = { id?: never; event: "fragment_discarded"; data: ReplySegment };
 type ActivityStatusFrame = { id?: never; event: "activity_status"; data: ActivityStatusUpdate | null };
 type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; data: boolean };
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
-export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
+export type ConversationFrame = DurableConversationFrame
   | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame
   | { id?: never; event: "caught_up"; data: null };
 export type ConversationSyncFrame =
@@ -504,10 +502,6 @@ export async function followConversation(
       cursor = id;
     } else if (event === "caught_up") {
       received({ event, data: null });
-    } else if (event === "fragment" || event === "fragment_snapshot") {
-      received({ event, data: readEventData<ReplyFragment>(data) });
-    } else if (event === "fragment_discarded") {
-      received({ event, data: readEventData<DiscardedFragmentFrame["data"]>(data) });
     } else if (event === "activity_status") {
       received({ event, data: readEventData<ActivityStatusFrame["data"]>(data) });
     } else if (event === "native_desktop_consent") {

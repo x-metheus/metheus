@@ -42,6 +42,7 @@ import { connectionState, disconnectService, initializeConnection, pairService }
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
+import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
@@ -136,6 +137,24 @@ test.each([
   expect(blocked).not.toContain("data-part=");
 });
 
+test("a legacy Conversation Snapshot shows only committed messages", () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, conversationSnapshot);
+  const markup = conversationMarkup(feed);
+  expect(markup).toContain("One question");
+  expect(markup).not.toContain("Draft reply");
+});
+
+test("an empty Conversation moves from loading to the start prompt even with a legacy draft", () => {
+  const feed = createConversationFeed();
+  expect(conversationMarkup(feed)).toContain("Loading Conversation…");
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
+  const markup = conversationMarkup(feed);
+  expect(markup).toContain("Start a Conversation with Proofreader");
+  expect(markup).not.toContain("Loading Conversation…");
+  expect(markup).not.toContain("Draft reply");
+});
+
 test("Activity Status hides during each kind of user input and restores the waiting phrase", () => {
   const feed = createConversationFeed();
   const activityStatus = { turnId: "root-turn", text: "Checking the report totals" };
@@ -151,7 +170,7 @@ test("Activity Status hides during each kind of user input and restores the wait
   applyConversationFrame(feed, { event: "native_desktop_consent", data: false });
   const visible = conversationMarkup(feed);
   expect(visible.match(/Checking the report totals/g)).toHaveLength(1);
-  expect(visible.indexOf(phrase)).toBeGreaterThan(visible.indexOf("A provisional reply"));
+  expect(visible).not.toContain("A provisional reply");
   expect(visible).toContain('data-slot="marker-icon"');
   expect(visible).toContain("data-part=");
 
@@ -190,6 +209,7 @@ test("Activity Status hides during each kind of user input and restores the wait
 test.each([
   ["interrupted", { code: "turn_daemon_interrupted", message: "Operator diagnostic" }],
   ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }],
+  ["failed", { code: "turn_stream_truncated", message: "Operator diagnostic" }],
 ] as const)("a Turn with %s work renders the same retry notice live, after reopening, and on an older page", async (status, problem) => {
   const feed = createConversationFeed();
   const explanation = enProblems[problem.code];
@@ -207,6 +227,7 @@ test.each([
   };
 
   applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first", messageId: user.id } });
+  expect(feed.cursor).toBe("19");
   assertNotice();
   applyConversationFrame(feed, itemFrame("20", failed));
   assertNotice();
@@ -267,7 +288,7 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
   ));
   try {
     await followConversation(bot.id, feed.cursor, new AbortController().signal, () => {}, frame => applyConversationFrame(feed, frame), daemonScope);
-    expect(feed.provisional.size).toBe(0);
+    expect(conversationMarkup(feed)).not.toContain("Partial reply");
     expect(feed.cursor).toBe(snapshot.cursor);
     reconcileConversationSnapshot(feed, snapshot);
     const markup = conversationMarkup(feed);
@@ -838,24 +859,18 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 }
 
-test("the Bot Avatar follows visible work through an Interim Reply without restarting on text or stale fragments", async () => {
+test("the Bot Avatar follows work through an Interim Reply and ignores legacy snapshot text", async () => {
   await withConversationSession(async open => {
-    const { receive, session, gestures } = await open(messageSnapshot([]));
+    const { receive, session, gestures } = await open({ ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
     const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
     expect(session().avatar).toEqual({ pose: "idle" });
     await receive(work("22", "queued"));
     expect(session().avatar).toEqual({ pose: "queued" });
     await receive(work("23", "running"));
     expect(session().avatar).toEqual({ pose: "working" });
-    const fragment = { turnId: "draft", segment: 0, text: "Checking" };
-    await receive({ event: "fragment", data: fragment });
-    const replying = session().avatar;
-    expect(replying).toEqual({ pose: "replying" });
-    await receive({ event: "fragment", data: { ...fragment, text: " the totals" } });
-    expect(session().avatar).toBe(replying);
+    const working = session().avatar;
     await receive({ id: "24", event: "committed", data: { turnId: "draft", segment: 0, interim: true } });
-    await receive({ event: "fragment", data: fragment });
-    expect(session().avatar).toEqual({ pose: "working" });
+    expect(session().avatar).toBe(working);
     await receive(work("25", "waiting"));
     await receive({ event: "activity_status", data: { turnId: "draft", text: "Searching for approvals" } });
     expect(session().avatar).toEqual({ pose: "waiting" });
@@ -956,13 +971,12 @@ test.each(["timeline", "pending"] as const)("the Avatar distinguishes blocking d
     snapshot.items[0]!.position = "3";
     snapshot.unsettled.push(item);
   } else snapshot.items.push(item);
-  snapshot.provisional.push({ turnId: "draft", segment: 0, text: "Still replying" });
   await withConversationSession(async open => {
     const { receive, session } = await open(snapshot);
     expect(session().avatar.pose).toBe("attention");
     expect(session().waitingForUser).toBe(false);
     await receive(messageFrame("22", "2", { ...question, cards: [{ ...card, blocking: false }] }));
-    expect(session().avatar.pose).toBe("replying");
+    expect(session().avatar.pose).toBe("idle");
     const message = { ...question, cards: [actions] };
     await receive(messageFrame("23", "2", message));
     expect(session().avatar.pose).toBe("attention");
@@ -970,7 +984,7 @@ test.each(["timeline", "pending"] as const)("the Avatar distinguishes blocking d
       { cardId: surfaceId, groupId: "release", outcome: "skipped" },
       { cardId: surfaceId, groupId: "monitor", outcome: "pending" },
     ] }));
-    expect(session().avatar.pose).toBe("replying");
+    expect(session().avatar.pose).toBe("idle");
   });
 });
 
@@ -1082,7 +1096,7 @@ test("question work drives activity and retries without a user message", async (
   });
 });
 
-test("the Avatar never backfills done after a pending question closes or provisional text settles", async () => {
+test("the Avatar never backfills done after a pending question closes", async () => {
   await withConversationSession(async open => {
     const { receive, gestures } = await open(messageSnapshot([]));
     await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
@@ -1091,12 +1105,7 @@ test("the Avatar never backfills done after a pending question closes or provisi
       messageFrame("24", "1", user, { messageId: user.id, status: "completed" }),
       itemFrame("25", { ...answeredItem(), position: "2" }),
     );
-    await receive(messageFrame("26", "4", plain, { messageId: plain.id, status: "running" }));
-    await receive({ event: "fragment", data: { turnId: "reply", segment: 1, text: "Partial" } });
-    await receive(
-      messageFrame("27", "4", plain, { messageId: plain.id, status: "completed" }),
-      { id: "28", event: "settled", data: { turnId: "reply" } },
-    );
+    await receive({ id: "26", event: "settled", data: { turnId: "reply" } });
     expect(gestures).toEqual([]);
   });
 });
@@ -1107,7 +1116,7 @@ test("changing connection generation or Bot forgets live batches and ignores the
     await first.receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     const scope = { ...daemonScope, connectionGeneration: "1" };
     const next = await open(messageSnapshot([]), { scope });
-    await first.receive({ event: "fragment", data: { turnId: "old", segment: 0, text: "Late" } });
+    await first.receive(messageFrame("23", "1", user, { messageId: user.id, status: "running" }));
     expect(next.session().avatar.pose).toBe("idle");
     await next.receive(messageFrame("23", "1", user, { messageId: user.id, status: "completed" }));
     await next.receive(messageFrame("24", "2", plain, { messageId: plain.id, status: "queued" }));
@@ -1160,7 +1169,7 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
     await act(async () => reconnected.promise);
     expect(session().connection).toBe("connected");
     expect(session().connectionProblem).toBeUndefined();
-    await act(async () => stale({ event: "fragment", data: { turnId: "old", segment: 0, text: "Late" } }));
+    await act(async () => stale(messageFrame("22", "1", user, { messageId: user.id, status: "completed" })));
     expect(session().avatar.pose).toBe("working");
     await receive(messageFrame("22", "1", user, { messageId: user.id, status: "completed" }));
     expect(session().avatar.pose).toBe("idle");
@@ -1168,24 +1177,35 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
   });
 });
 
-test("a fragment snapshot replaces stale provisional text before live fragments append", async () => {
-  const turnId = "00000000-0000-4000-8000-000000000002";
+test("legacy fragments are ignored during replay and live delivery, and the committed reply appears once", async () => {
   const feed = createConversationFeed();
-  reconcileConversationSnapshot(feed, {
-    ...messageSnapshot([user]),
-    provisional: [{ turnId, segment: 3, text: "The quick" }],
-  });
-  const restoreNative = installNativeFixture({
-    protocol, baseUrl: "https://daemon.example",
-  });
-  const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, segment: 3, text })}\n\n`;
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([user]), provisional: conversationSnapshot.provisional });
+  const { turnId, segment } = conversationSnapshot.provisional[0]!;
+  const legacy = { turnId, segment };
+  const sse = (event: string, data: unknown, id?: string) =>
+    `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const item = sse("item", { kind: "message", position: "2", settled: true, message: reply }, "23");
+  const restoreNative = installNativeFixture({ protocol, baseUrl: "https://daemon.example" });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
-    sse("fragment_snapshot", "The quick fox") + sse("fragment", " jumps"),
+    sse("fragment_snapshot", { ...legacy, text: "Partial" }) + sse("caught_up", null) +
+    sse("fragment", { ...legacy, text: " text" }) + sse("fragment_discarded", legacy) +
+    sse("committed", { ...reply, ...legacy }, "22") + item + item +
+    sse("fragment", { ...legacy, text: "Late text" }) + sse("settled", { turnId }, "24"),
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
-    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame), daemonScope);
-    expect([...feed.provisional.values()]).toEqual([{ turnId, segment: 3, text: "The quick fox jumps" }]);
+    const delivered: [event: string, cursor: string, replies: number][] = [];
+    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => {
+      applyConversationFrame(feed, frame);
+      const markup = conversationMarkup(feed);
+      expect(markup).not.toContain("Draft reply");
+      expect(markup).not.toContain("Partial");
+      expect(markup).not.toContain("Late text");
+      delivered.push([frame.event, feed.cursor, markup.split(reply.text).length - 1]);
+    }, daemonScope);
+    expect(delivered).toEqual([
+      ["caught_up", "21", 0], ["committed", "22", 0], ["item", "23", 1], ["settled", "24", 1],
+    ]);
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -1222,65 +1242,18 @@ test("the live stream refreshes Activity Status and ignores an earlier turn's cl
   }
 });
 
-test.each(["committed", "error", "settled"])("%s clears only its Turn and drops late fragments", async event => {
-  const turnId = "00000000-0000-4000-8000-000000000002";
-  const otherId = "00000000-0000-4000-8000-000000000003";
-  await withConversationSession(async open => {
-    const { session, receive } = await open({
-      ...messageSnapshot([user]),
-      provisional: [{ turnId, segment: 0, text: "First partial reply" }],
-    });
-    expect([...session().provisional.values()]).toEqual(["First partial reply"]);
-
-    await receive({ event: "fragment", data: { turnId, segment: 0, text: " continues" } });
-    await receive({ event: "fragment", data: { turnId: otherId, segment: 0, text: "Second partial reply" } });
-    expect([...session().provisional.values()]).toEqual(["First partial reply continues", "Second partial reply"]);
-
-    if (event === "committed") {
-      await receive({ id: "22", event, data: { ...reply, turnId } });
-      expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      await receive(messageFrame("23", "2", reply));
-      expect(session().timeline).toContainEqual({ kind: "message", message: reply });
-    } else {
-      const problem = event === "error" ? { code: "turn_stream_truncated", message: "Reply failed" } : undefined;
-      const data = { turnId, ...problem };
-      await receive({ id: "22", event, data });
-      expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      if (problem) expect(session().turnError?.problem).toMatchObject(problem);
-      else expect(session().turnError).toBeUndefined();
-    }
-    await receive({ event: "fragment_snapshot", data: { turnId, segment: 0, text: "Late snapshot" } });
-    await receive({ event: "fragment", data: { turnId, segment: 1, text: "Late text" } });
-    expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-  });
-});
-
-test("an interim commit closes its segment while a later segment and another Turn keep streaming", () => {
+test("only a foreground commit clears an unsaved Turn notice", () => {
   const feed = createConversationFeed();
-  const turnId = "active";
-  const provisionalText = () => [...feed.provisional.values()].map(reply => reply.text);
-  reconcileConversationSnapshot(feed, {
-    ...messageSnapshot([user]),
-    provisional: [{ turnId, segment: 0, text: "Checking the draft" }],
-  });
-  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: "Found" } });
-  applyConversationFrame(feed, { event: "fragment", data: { turnId: "other", segment: 0, text: "Other reply" } });
-  applyConversationFrame(feed, { id: "22", event: "committed", data: { turnId, segment: 0, interim: true } });
-  expect(feed.settledTurns.has(turnId)).toBe(false);
-  expect(provisionalText()).toEqual(["Found", "Other reply"]);
-  applyConversationFrame(feed, messageFrame("23", "2", { ...reply, text: "Checking the draft" }));
-  expect(selectOrderedMessages(feed).map(message => message.text)).toEqual([user.text, "Checking the draft"]);
-
-  const discarded = { turnId, segment: 1 };
-  applyConversationFrame(feed, { event: "fragment_discarded", data: discarded });
-  expect(applyConversationFrame(feed, { event: "fragment_snapshot", data: { ...discarded, text: "Stale status" } })).toBe(false);
-  expect(applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 0, text: "Late text" } })).toBe(false);
-  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: " a typo" } });
-  expect(provisionalText()).toEqual(["Found a typo", "Other reply"]);
-
-  applyConversationFrame(feed, { id: "24", event: "settled", data: { turnId } });
-  expect(feed.settledTurns.has(turnId)).toBe(true);
-  expect(provisionalText()).toEqual(["Other reply"]);
+  reconcileConversationSnapshot(feed, messageSnapshot([user]));
+  applyConversationFrame(feed, { event: "error", data: { code: "turn_result_unsaved", message: "Diagnostic" } });
+  applyConversationFrame(feed, { id: "22", event: "committed", data: { turnId: "other", background: true } });
+  expect(feed.cursor).toBe("22");
+  expect(conversationMarkup(feed)).toContain(enProblems.turn_result_unsaved);
+  applyConversationFrame(feed, { id: "23", event: "settled", data: { turnId: "other" } });
+  expect(feed.cursor).toBe("23");
+  expect(conversationMarkup(feed)).toContain(enProblems.turn_result_unsaved);
+  applyConversationFrame(feed, { id: "24", event: "committed", data: { turnId: "current" } });
+  expect(conversationMarkup(feed)).not.toContain(enProblems.turn_result_unsaved);
 });
 
 const day = 24 * 60 * 60 * 1000;
