@@ -1,0 +1,30 @@
+name: agent-daemon-image
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - 'deploy/agent-daemon/**'
+      - 'apps/bot-screen-executor/chromium-policy.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-daemon-image-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  agent-daemon-image:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cleanup() { docker image rm -f metheus:smoke >/dev/null 2>&1 || true; }
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          trap cleanup EXIT
+          docker build --label metheus.ephemeral=true -f deploy/agent-daemon/Dockerfile -t metheus:smoke .
+          bash deploy/agent-daemon/smoke.sh metheus:smoke

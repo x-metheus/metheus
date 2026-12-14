@@ -6,7 +6,7 @@ The [default catalog](../../../../crates/daemon-core/src/cards/bot-card-v1.json)
 
 ## Reproducing the #367 acceptance checks
 
-Run from the repository root after installing the locked dependencies. The Conversation tests use temporary databases, paired test clients and a scripted Provider. [CI](../../../../.github/workflows/checks.yml) runs both suites as part of `bun test` in `apps/metheus` and the daemon's `conversation` test binary. The focused local command omits the Recall ML engine.
+Run from the repository root after installing the locked dependencies. The Conversation tests use temporary databases, paired test clients and a scripted Provider. CI ([frontend](../../../../.github/workflows/ci-frontend.yml) and [rust](../../../../.github/workflows/ci-rust.yml)) runs both suites as part of `bun test` in `apps/metheus` and the daemon's `conversation` test binary. The focused local command omits the Recall ML engine.
 
 ```sh
 (cd apps/metheus && bun run typecheck && bun test tests/a2ui tests/conversation-sync.test.ts)
