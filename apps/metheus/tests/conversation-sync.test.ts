@@ -11,7 +11,8 @@ import renderError from "../../agent-daemon/tests/fixtures/bot-card-error.json";
 import renameProject from "../../agent-daemon/tests/fixtures/bot-card-action.json";
 import extension from "../../../crates/daemon-core/src/cards/metheus-v1.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
-import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
+import { MessageScrollerContent, MessageScrollerProvider, MessageScrollerViewport } from "../src/components/ui/message-scroller.tsx";
+import { AgentConversationView, BotQuestionCard, ConversationMessage, ConversationRows } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
@@ -818,7 +819,7 @@ type OpenConversation = (snapshot: WireConversationSnapshot, options?: SessionOp
   scrollEarlier: () => Promise<void>;
 }>;
 
-async function withConversationSession(run: (open: OpenConversation) => Promise<void>) {
+async function withConversationSession(run: (open: OpenConversation) => Promise<void>, render?: (session: Session) => ReactNode) {
   const browser = new Window();
   const container = browser.document.createElement("div") as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -843,7 +844,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
     current = useConversationSession(botId, feed, { scope, transport, cache, onMissing: unexpected, target, onBotChanged });
     const { avatar } = current;
     useLayoutEffect(() => { if (avatar.cue) gestures.push(avatar.cue.kind); }, [avatar]);
-    return null;
+    return render?.(current) ?? null;
   }
 
   try {
@@ -882,6 +883,93 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
     await browser.happyDOM.abort();
   }
 }
+
+type Entrance = { node: HTMLElement; frames: Keyframe[]; timing: KeyframeAnimationOptions; cancelled: boolean };
+
+async function withConversationRows(run: (open: OpenConversation, effects: Entrance[], viewport: () => HTMLElement) => Promise<void>) {
+  const effects: Entrance[] = [];
+  let viewport!: HTMLElement;
+  const client = new QueryClient();
+  await withConversationSession(async open => {
+    const previousElement = globalThis.HTMLElement;
+    globalThis.HTMLElement = window.HTMLElement;
+    const prototype = window.HTMLElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, "animate");
+    Object.defineProperty(prototype, "animate", { configurable: true, value(this: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+      const effect = { node: this, frames, timing, cancelled: false };
+      effects.push(effect);
+      return { cancel() { effect.cancelled = true; } };
+    } });
+    try {
+      await run(open, effects, () => viewport);
+    } finally {
+      globalThis.HTMLElement = previousElement;
+      if (original) Object.defineProperty(prototype, "animate", original);
+      else Reflect.deleteProperty(prototype, "animate");
+      await act(async () => setMotion("full"));
+      client.clear();
+    }
+  }, session => inEnglish(createElement(QueryClientProvider, { client }, createElement(MotionProvider, {
+    children: createElement(MessageScrollerProvider, { autoScroll: true }, createElement(MessageScrollerViewport, {
+      ref: node => { if (node) viewport = node; },
+    }, createElement(MessageScrollerContent, {}, createElement(ConversationRows, { session, bot, scope: daemonScope })))),
+  }))));
+}
+
+test("live replies stagger inner content at Full, fade at Reduced and stop at Off", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive } = await open(messageSnapshot([user]));
+    expect(effects).toHaveLength(0);
+    await receive(messageFrame("22", "2", { ...question, text: reply.text }));
+    const row = viewport().querySelector('[data-message-id="10"]')!;
+    expect(row.className).toContain("[content-visibility:auto]");
+    expect(effects).toHaveLength(2);
+    expect(effects[0]!.node.textContent).toContain(reply.text);
+    expect(effects[1]!.node.textContent).toContain(card.question.prompt);
+    expect(effects[1]!.timing.delay).toBeGreaterThan(Number(effects[0]!.timing.delay));
+    for (const { node, frames } of effects) {
+      expect(row.contains(node) && row !== node).toBe(true);
+      expect(frames[0]?.opacity).toBe(0);
+      expect(frames[0]?.transform).toContain("translateY");
+    }
+    await act(async () => setMotion("reduced"));
+    expect(effects.every(effect => effect.cancelled)).toBe(true);
+    await receive(messageFrame("23", "3", plain));
+    expect(effects.at(-1)?.frames).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+    await act(async () => setMotion("off"));
+    expect(effects.at(-1)?.cancelled).toBe(true);
+    await receive(messageFrame("24", "4", reply));
+    await act(async () => setMotion("full"));
+    expect(effects).toHaveLength(3);
+  });
+});
+
+test("scrolled-away arrivals stay still when returning to the end", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive } = await open(messageSnapshot([user]));
+    const view = viewport();
+    const row = view.querySelector<HTMLElement>('[data-message-id="5"]')!;
+    Object.defineProperty(view, "clientHeight", { value: 200 });
+    row.getBoundingClientRect = () => new window.DOMRect(0, -view.scrollTop, 400, 800);
+    await act(async () => {
+      view.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: -300 }));
+      view.scrollTop = 300;
+      view.dispatchEvent(new window.Event("scroll"));
+    });
+    expect(view.dataset.scrollable).toContain("end");
+    await receive(messageFrame("22", "2", reply));
+    expect(view.scrollTop).toBe(300);
+    await act(async () => {
+      view.scrollTop = 600;
+      view.dispatchEvent(new window.Event("scroll"));
+    });
+    expect(view.dataset.scrollable).not.toContain("end");
+    expect(effects).toHaveLength(0);
+    await receive(messageFrame("23", "3", plain));
+    expect(effects).toHaveLength(1);
+    expect(effects[0]?.node.textContent).toBe(plain.text);
+  });
+});
 
 test("only first live Timeline deliveries enter, including batched work and settlement", async () => {
   await withConversationSession(async open => {
