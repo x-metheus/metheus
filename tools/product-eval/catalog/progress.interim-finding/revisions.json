@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "progress.interim-finding",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "0f64096a9ab255928b1e51bd75f68fb8e74b0ffbc5ebb5dd467977f6e439c623"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "59a5162f952353aa85fd813a40fc96fd87011b124f26a8e352154aa54d80da4c"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "964605dd90cc4732491215bd9261f799b58f51a74199a2d1674e82a574d4c54a"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "8d7b906e9e9cee519e35cb1299b8886b9006801d83c81b0d338181f7ea40c5b9"
+      }
+    }
+  ]
+}
