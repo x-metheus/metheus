@@ -5,11 +5,13 @@ import type { AgentBot } from "../lib/agentDaemon.ts";
 import { useAppUi } from "../lib/appUiStore.ts";
 
 const defaultStyle = catalog.get("pixelbot")!;
+export const botAvatarInteraction = { trackPointer: true, hover: true, press: true } as const;
 
 type BotAvatarProps = Pick<AvatarProps, "size" | "detail"> & {
   botId: string;
   avatar?: AgentBot["avatar"];
   frame?: AvatarFrame | undefined;
+  interactive?: boolean;
 };
 
 export function botAppearance(botId: string, avatar: AgentBot["avatar"]) {
@@ -29,10 +31,10 @@ export function useBotAvatarMotion() {
   return useAppUi(state => state.animateBotAvatars) ? "full" : "static";
 }
 
-/** Decorative and still unless the host supplies a live Conversation frame. */
-export const BotAvatar = memo(function BotAvatar({ botId, avatar, frame, ...display }: BotAvatarProps) {
+/** Only a live Conversation frame drives continuous motion. */
+export const BotAvatar = memo(function BotAvatar({ botId, avatar, frame, interactive, ...display }: BotAvatarProps) {
   const motion = useBotAvatarMotion();
   const appearance = useMemo(() => botAppearance(botId, avatar), [botId, avatar]);
   return <Avatar {...appearance} {...display} {...(frame && { frame })}
-    mode={frame?.pose === "unknown" ? "static" : motion} />;
+    {...(interactive && { interaction: botAvatarInteraction })} mode={frame?.pose === "unknown" ? "static" : motion} />;
 });

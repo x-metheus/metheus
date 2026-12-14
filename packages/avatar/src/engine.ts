@@ -4,8 +4,8 @@ import type { AvatarClock } from "./clock";
 import { playClip, type ClipCue, type Playback } from "./clip";
 import type { AvatarDefinition, AvatarPart } from "./definition";
 import type { AvatarFrame, MotionMode } from "./frame";
-import { target, type Pose } from "./motion";
-import { bindPointer, type AvatarInteraction } from "./interaction";
+import { rest, target, type Pose } from "./motion";
+import { bindPointer, hasInteraction, type AvatarInteraction } from "./interaction";
 import { createPainter } from "./paint";
 import { onFrame } from "./scheduler";
 
@@ -50,7 +50,13 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
       return;
     }
     const input = clock?.frame ?? frame;
-    if (!input) return;
+    if (!input) {
+      // Unselected avatars return to their original artwork as soon as the pointer leaves.
+      const pose = { ...rest, mouthOpacity: 0 };
+      if (pointer?.apply(pose, "idle", settings.personality.amplitude)) paint(pose, mode);
+      else paint();
+      return;
+    }
     if (reduced.matches || mode === "static") {
       const still = clock ? clock.present(input) : input;
       if (stillFrame?.pose !== still.pose || stillFrame.emotion !== still.emotion) {
@@ -67,23 +73,31 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     paint(pose, mode);
   }
 
+  function releasePointer() {
+    pointer?.dispose();
+    pointer = undefined;
+  }
+
   function refresh() {
     stop?.();
     stop = undefined;
-    pointer?.dispose();
-    pointer = undefined;
-    if (disposed || document.hidden || !inView) return;
+    const visible = !disposed && !document.hidden && inView;
+    // A sidebar row can briefly show a still unknown pose while its Conversation connects.
+    // Keep tracking exits during that handoff without animating the protected pose.
+    if (!visible || reduced.matches || (mode === "static" && frame?.pose !== "unknown")) releasePointer();
+    if (!visible) return;
     const now = performance.now();
     draw(now);
     if (reduced.matches || mode === "static" || (playback && now >= playback.end)) return;
     const { interaction } = settings;
-    if (!playback && (interaction?.trackPointer || interaction?.hover || interaction?.press)) {
+    if (!pointer && !playback && hasInteraction(interaction)) {
       pointer = bindPointer(svg, interaction, () => {
-        // A paused recording has no scheduled frame to pick up the pointer change.
-        if (clock && !clock.playing) draw(performance.now());
+        // Still avatars and paused recordings have no scheduled frame to pick up the change.
+        if (clock ? !clock.playing : !frame) draw(performance.now());
       });
     }
-    stop = clock ? clock.observe() : onFrame(draw);
+    if (clock) stop = clock.observe();
+    else if (frame || playback) stop = onFrame(draw);
   }
 
   const observer = new IntersectionObserver(entries => {
@@ -103,9 +117,11 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
       const trigger = clip && (clip.name !== playback?.cue.name || clip.id !== playback.cue.id);
       if (trigger) playback = playClip(definition, clip, performance.now(), playback);
       const previous = settings?.interaction;
+      const interactionChanged = previous?.trackPointer !== interaction?.trackPointer ||
+        previous?.hover !== interaction?.hover || previous?.press !== interaction?.press;
+      if (interactionChanged) releasePointer();
       const changed = trigger || mode !== nextMode || artwork !== key || settings?.turn !== next.turn ||
-        previous?.trackPointer !== interaction?.trackPointer || previous?.hover !== interaction?.hover ||
-        previous?.press !== interaction?.press;
+        interactionChanged || Boolean(frame) !== Boolean(input);
       const recalculate = settings?.personality !== personality || settings.seed !== seed;
       const movementChanged = recalculate || settings.behavior?.blink !== behavior?.blink ||
         settings.behavior?.gaze !== behavior?.gaze || settings.behavior?.breathing !== behavior?.breathing;
@@ -121,6 +137,8 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
         const at = performance.now() - start;
         if (animation) animation.update(input, at, personality);
         else animation = new Animation(definition, personality, input, move, at);
+      } else {
+        animation = undefined;
       }
       frame = input;
       if (changed) {
@@ -134,7 +152,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     dispose() {
       disposed = true;
       stop?.();
-      pointer?.dispose();
+      releasePointer();
       unsubscribe?.();
       observer.disconnect();
       reduced.removeEventListener("change", refresh);

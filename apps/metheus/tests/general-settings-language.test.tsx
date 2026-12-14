@@ -123,26 +123,36 @@ test("General applies a chosen language immediately and remembers it on the next
   });
 });
 
+// Happy DOM has no layout. Deliver the browser's initial visibility report for each avatar.
+function showAvatars() {
+  globalThis.IntersectionObserver = class extends IntersectionObserver {
+    constructor(private callback: IntersectionObserverCallback) { super(callback); }
+    override observe(target: Element) {
+      queueMicrotask(() => this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this));
+    }
+  };
+}
+
 test("General remembers the avatar motion switch and keeps live poses and picker previews still", async () => {
   await withDesktop(async (browser, start) => {
-    // Happy DOM has no layout. Deliver the browser's initial visibility report for each avatar.
-    globalThis.IntersectionObserver = class extends IntersectionObserver {
-      constructor(private callback: IntersectionObserverCallback) { super(callback); }
-      override observe(target: Element) {
-        queueMicrotask(() => this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this));
-      }
-    };
+    showAvatars();
     const launch = (pose: "working" | "attention") => start(["en"], <>
-      <BotAvatar botId="bot" avatar={metheusAvatar} size={32} frame={{ pose }} />
+      <BotAvatar botId="bot" avatar={metheusAvatar} size={32} frame={{ pose }} interactive />
+      <BotAvatar botId="other" avatar={metheusAvatar} size={48} interactive />
       <BotAvatarPicker draft={metheusAvatar} disabled={false} onChange={() => {}} />
     </>);
     const toggle = () => browser.document.querySelector<BrowserElement>('[role="switch"][aria-labelledby="avatar-motion-label"]')!;
-    const artwork = () => [32, 96].map(size => browser.document.querySelector(`svg[width="${size}"]`)!.innerHTML);
+    const cases = [{ size: 32, live: true }, { size: 96, live: true }, { size: 48, live: false }];
+    const avatars = () => cases.map(({ size }) => browser.document.querySelector(`svg[width="${size}"]`)!);
+    const artwork = () => avatars().map(svg => svg.innerHTML);
     const checkMotion = async (moving: boolean) => {
       const before = artwork();
+      if (!moving) {
+        for (const svg of avatars()) svg.dispatchEvent(new browser.PointerEvent("pointerdown"));
+      }
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
-      artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving));
+      artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving && cases[index]!.live));
     };
     await launch("working");
     expect(browser.document.getElementById("avatar-motion-label")?.textContent).toBe("Animate Bot avatars");
@@ -868,6 +878,51 @@ test("the Credential Vault formats the last-used date in the Display Language", 
     expect(browser.document.querySelector("h2")?.textContent).toBe("認証情報保管庫");
     expect(browser.document.body.textContent).toContain("Work account");
   }, <CredentialVault scope={scope} />);
+});
+
+test("sidebar, header and picker avatars react locally to hovering, tracking and pressing", async () => {
+  const bot = { ...planner, avatar: metheusAvatar };
+  const other = { ...bot, id: "writer", name: "Writer" };
+  const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
+  await withSettingsResponses({
+    "/health": daemonHealth,
+    "/bots": [bot, other],
+    "/bots/planner": { ...plannerConversation, bot, work: [], items: [] },
+    "/bots/planner/events": openEventStream,
+    "/conversations/events": openEventStream,
+    "/bots/planner/credential-requests": [],
+    "/settings": configuredSettings,
+  }, async (browser, start) => {
+    showAvatars();
+    // Sample the same animation time so blinking and breathing cannot satisfy the assertions.
+    let time: number | undefined;
+    const request = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = callback => request(now => callback(time ?? now));
+    initializeConnection(await daemonBootstrap());
+    await start(["en"], <BotAvatarPicker draft={metheusAvatar} disabled={false} onChange={() => {}} />);
+    await waitForSettingsElement(browser, 'textarea[aria-label="Message"]:not([disabled])');
+    time = performance.now() + 500;
+    await new Promise(requestAnimationFrame);
+    for (const selector of ['nav [aria-label="Planner"]', 'nav [aria-label="Writer"]', 'header', '[role="img"]']) {
+      const svg = browser.document.querySelector(`${selector} [data-part]`)!.closest("svg")!;
+      const size = Number(svg.getAttribute("width"));
+      svg.getBoundingClientRect = () => new browser.DOMRect(0, 0, size, size);
+      const fire = async (type: string, x = size / 2) => {
+        svg.dispatchEvent(new browser.PointerEvent(type, { pointerType: "mouse", clientX: x, clientY: size / 2 }));
+        await new Promise(requestAnimationFrame);
+        return svg.innerHTML;
+      };
+      const before = svg.innerHTML;
+      const hover = await fire("pointerenter");
+      expect(hover, selector).not.toBe(before);
+      const left = await fire("pointermove", 2);
+      const right = await fire("pointermove", size - 2);
+      expect(right, selector).not.toBe(left);
+      expect(await fire("pointerdown", size - 2), selector).not.toBe(right);
+      expect(await fire("pointerup", size - 2), selector).toBe(right);
+      expect(await fire("pointerleave"), selector).toBe(before);
+    }
+  }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 
 test("the workspace keeps the same Bot Avatar in the sidebar, header and Scheduled Tasks drawer across themes", async () => {

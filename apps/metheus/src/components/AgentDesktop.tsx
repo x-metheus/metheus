@@ -377,7 +377,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-4 sm:px-6">
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
-          <BotAvatar key={bot.id} botId={bot.id} avatar={bot.avatar} size={32} frame={avatarFrame} />
+          <BotAvatar key={bot.id} botId={bot.id} avatar={bot.avatar} size={32} frame={avatarFrame} interactive />
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "botScreen.drawer")} title={translate(locale, "botScreen.drawer")}
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
@@ -509,8 +509,8 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
                   onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
                   {request
                     ? <span className="flex shrink-0 items-center justify-center" style={{ width: avatarSize, height: avatarSize }}><CircleAlertIcon /></span>
-                    : <BotAvatar botId={bot.id} avatar={bot.avatar} size={avatarSize}
-                    frame={bot.id === selected ? avatarFrame : undefined} />}<span className="group-data-[collapsible=icon]:hidden">{bot.name}</span>
+                    : <BotAvatar botId={bot.id} avatar={bot.avatar} size={avatarSize} interactive
+                      frame={bot.id === selected ? avatarFrame : undefined} />}<span className="group-data-[collapsible=icon]:hidden">{bot.name}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>;
             })}</SidebarMenu>
