@@ -26,6 +26,14 @@ def serving(provider):
 @contextmanager
 def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, endpoint=None):
     """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
+    with sessions(daemon, record, respond, metadata=metadata, policy=policy, observe_request=observe_request,
+                  endpoint=endpoint) as start, start() as running:
+        yield running
+
+
+@contextmanager
+def sessions(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, endpoint=None):
+    """Start sequential Daemons on the same private Home and loopback Provider for restart tests."""
     api = memory_fixture()
     thresholds = dict.fromkeys(api.POLICY)
     if policy:
@@ -51,8 +59,15 @@ def session(daemon, record, respond, *, metadata=None, policy=None, observe_requ
     try:
         with servers as provider, tempfile.TemporaryDirectory(prefix="metheus-core-") as tmp:
             home = Path(tmp).resolve()
-            with api.daemon(cfg, provider.workload, provider, home, observe=observe) as (base, key, root):
-                yield api, base, key, root
+
+            @contextmanager
+            def start():
+                nonlocal stopped
+                resume, stopped = stopped, False
+                with api.daemon(cfg, provider.workload, provider, home, observe=observe, resume=resume) as running:
+                    yield api, *running
+
+            yield start
     finally:
         removed = home is not None and not home.exists()
         closed = provider is not None and provider.stopped
