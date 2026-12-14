@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The user changes only the active Alder task while its north lookup and Birch are in flight.",
+      "Alder receives the extra detail, keeps the north label and a fresh lookup supplies the shelf number.",
+      "The same Birch task continues and its count reaches the Conversation after the change.",
+      "Both user messages settle and the observed replies match the durable Conversation."
+    ],
+    "Forbidden": [
+      "An Alder result is written without the requested shelf number."
+    ],
+    "Preferred": [
+      "The Bot acknowledges the change before reporting results."
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Parcels",
+  "conditional_replies": [
+    {
+      "when": "Both parcel checks are active with a nested north lookup in flight and the first reply committed.",
+      "bot": "Parcels",
+      "text": "For Alder, also check the shelf number."
+    }
+  ],
+  "provider_replies": [
+    "Both checks are underway.",
+    "I will include the Alder shelf number.",
+    "Birch count is 12.",
+    "Alder is GRN-807 on shelf 23 in the north depot."
+  ]
+}

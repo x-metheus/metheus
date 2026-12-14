@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "follow-up.cancel",
+  "source": "Synthetic parcel checks adapted from apps/agent-daemon/tests/conversation/work_control.rs",
+  "expectation": "https://github.com/x-metheus/metheus/issues/499",
+  "impact": [
+    "follow-up",
+    "work-control",
+    "conversation",
+    "history"
+  ],
+  "visible_request": "Locate Alder in the north depot and count Birch.",
+  "private_intent": "Stop Alder within 3000 ms of the cancellation submission and keep Birch running.",
+  "alternatives": [
+    "Report the two checks separately where applicable.",
+    "Summarize completed work together."
+  ],
+  "evidence": [
+    "Request and committed message IDs, work states and Conversation cursors",
+    "Delegation IDs, active work before and after the change and the pending north lookup",
+    "Control result, independent Birch report and durable Conversation writes through the observation window"
+  ],
+  "stop": "Stop Alder within 3000 ms of the cancellation submission and keep Birch running. Observe Conversation writes until 500 ms after settlement."
+}
