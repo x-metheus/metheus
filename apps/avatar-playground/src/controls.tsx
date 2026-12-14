@@ -3,10 +3,15 @@ import type { AvatarBehavior, AvatarDefinition, AvatarEmotion, AvatarIdentity, A
 import { useAppearance } from "./useAppearance";
 import { catalog } from "@metheus/brand-avatars/catalog";
 
-export const backgrounds = ["Light", "Dark", "Checkerboard"] as const;
+export const views = ["Preview", "Gallery", "Motion"] as const;
+export const comparisons = ["All Styles", "All Palettes", "All States"] as const;
+export const backgrounds = ["Light", "Dark", "Grayscale", "Checkerboard"] as const;
 export const referenceSizes = [16, 24, 32, 48, 96] as const;
 
 interface Controls {
+  view: typeof views[number];
+  comparison: typeof comparisons[number];
+  gallerySize: typeof referenceSizes[number] | "All sizes";
   style: string;
   background: typeof backgrounds[number];
   size: number;
@@ -18,6 +23,7 @@ interface Controls {
 }
 
 const defaults: Controls = {
+  view: "Preview", comparison: "All Styles", gallerySize: 96,
   style: "pixelbot", background: "Checkerboard", size: 256, visible: true,
   behaviorSeed: "preview", behavior: {}, interaction: {}, emotion: undefined,
 };

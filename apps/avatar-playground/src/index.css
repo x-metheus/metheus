@@ -44,7 +44,8 @@
   * { @apply border-border; }
 }
 
-[data-background="Light"] { background-color: white; }
+[data-background="Light"], [data-background="Grayscale"] { background-color: white; }
+[data-background="Grayscale"] svg[role="img"] { filter: grayscale(1); }
 [data-background="Dark"] { background-color: #171717; }
 [data-background="Checkerboard"] {
   background-color: white;
