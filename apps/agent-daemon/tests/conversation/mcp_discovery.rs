@@ -520,6 +520,12 @@ async fn discovers_only_the_selected_connection_and_reuses_its_legacy_session() 
             2,
         ),
         (
+            "untargeted_load",
+            json!({"query":"find_item", "intent":"load"}),
+            "summaries",
+            2,
+        ),
+        (
             "again",
             json!({"query":"change_item", "target":saved["id"], "intent":"discover"}),
             "summaries",

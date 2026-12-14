@@ -133,8 +133,23 @@ impl Candidate<'_> {
 }
 
 impl Search {
-    pub(super) fn targeted(&self) -> bool {
-        !self.summaries_only && self.intent.is_some()
+    // A model can explicitly discover or load a built-in. Only MCP selectors
+    // require connection resolution and restrict results to that peer's tools.
+    pub(super) fn targets_mcp(&self) -> bool {
+        !self.summaries_only
+            && self.intent.is_some()
+            && match self.source {
+                Some(Source::Builtin) => false,
+                Some(Source::Mcp) => true,
+                None => {
+                    self.account.is_some()
+                        || self
+                            .target
+                            .as_deref()
+                            .and_then(super::mcp::selector_owner)
+                            .is_some()
+                }
+            }
     }
 
     pub(super) fn select<'a>(
@@ -143,9 +158,11 @@ impl Search {
         history: &History,
     ) -> Selection<'a> {
         let query = self.query.trim().to_lowercase();
+        let targets_mcp = self.targets_mcp();
+        let discover = matches!(self.intent, Some(Intent::Discover));
         let mut matches: Vec<_> = eligible
             .filter(|c| self.source.is_none_or(|s| s == c.source))
-            .filter(|c| !self.targeted() || c.mcp.is_some_and(super::mcp::Entry::is_tool))
+            .filter(|c| !targets_mcp || c.mcp.is_some_and(super::mcp::Entry::is_tool))
             .filter(|c| {
                 self.target
                     .as_deref()
@@ -162,18 +179,15 @@ impl Search {
             matches.retain(|(kind, _)| *kind == Match::Name);
         }
         if !self.summaries_only
+            && !discover
             && let [(kind, candidate)] = matches.as_slice()
-            && (candidate.source == Source::Builtin || matches!(self.intent, Some(Intent::Load)))
+            && (candidate.source == Source::Builtin || targets_mcp)
             && (matches!(kind, Match::Name | Match::Capability)
                 || self.target.as_deref() == Some(candidate.target))
         {
             return Selection::Load(*candidate);
         }
-        let status = if self.summaries_only
-            || matches!(self.intent, Some(Intent::Discover))
-            || query.is_empty()
-            || matches.len() == 1
-        {
+        let status = if self.summaries_only || discover || query.is_empty() || matches.len() == 1 {
             "summaries"
         } else {
             "ambiguous"

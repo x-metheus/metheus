@@ -65,6 +65,60 @@ async fn exact_choice_and_a2ui_aliases_load_the_corresponding_reply_tool() {
 }
 
 #[tokio::test]
+async fn explicit_discovery_and_load_of_reply_tools_work_without_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let db = dir.path().join("search/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "内置选择卡呢？").await);
+    let call = provider.next().await;
+    let (mut call, result) = search(
+        &mut provider,
+        call,
+        "browse",
+        json!({"query":"ask_question","intent":"discover"}),
+    )
+    .await;
+    assert_eq!(result["status"], "summaries");
+    assert_eq!(result["candidates"][0]["target"], "ask_question");
+    for (name, args) in [
+        (
+            "ask_question",
+            json!({"query":"ask_question","source":"builtin","intent":"load"}),
+        ),
+        ("show_card", json!({"query":"show_card","intent":"load"})),
+        (
+            "card_components",
+            json!({"query":"card_components","target":"card_components","intent":"load"}),
+        ),
+    ] {
+        assert!(tool_definition(&call, name).is_none());
+        let (next, result) = search(&mut provider, call, name, args).await;
+        assert_eq!(result["status"], "loaded", "{name}");
+        assert!(tool_definition(&next, name).is_some());
+        call = next;
+    }
+    call.tools(&[(
+        "choose",
+        "ask_question",
+        json!({"questions":[{
+            "id":"color", "kind":"single", "prompt":"选一个颜色", "options":[
+                {"id":"blue","label":"深蓝"}, {"id":"orange","label":"暖橙"}
+            ]
+        }]}),
+    )])
+    .await;
+    provider.next().await.finish().await;
+    let reply = stream.until("committed").await;
+    let question = &reply["cards"][0]["question"];
+    assert_eq!(question["id"], "color");
+    assert_eq!(question["options"][0]["label"], "深蓝");
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn labeled_queries_find_the_eligible_builtin_in_the_first_five() {
     let dir = tempfile::tempdir().unwrap();
     let client = http_client();
