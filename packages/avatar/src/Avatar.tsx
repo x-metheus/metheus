@@ -28,7 +28,8 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   clock, clip, behaviorSeed, mode = "full" }: AvatarProps) {
   const small = detail === "compact" || (detail === "auto" && size !== undefined && size <= 24);
   const { canvas, origin = [0, 0] } = definition;
-  const { colors, variants } = identity;
+  const { variants } = identity;
+  const colors = definition.fixedColors ? definition.palettes[identity.palette]! : identity.colors;
   const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
   const parts = definition.parts.map(part => ({
     ...part,
@@ -48,16 +49,19 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       mounted.dispose();
     };
   }, [active, definition, clock, behaviorSeed]);
-  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts, active === "clip" ? clip : undefined); });
+  const turn = !small && size !== undefined && size >= (definition.motion?.turnAtSize ?? Infinity);
+  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts, turn, active === "clip" ? clip : undefined); });
   return (
     <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`${origin[0]} ${origin[1]} ${canvas} ${canvas}`}
       className={className} width={size} height={size} style={size === undefined ? undefined : { width: size, height: size }} role={label ? "img" : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}>
       {parts.map(part => (
-        <g key={part.id} data-part={part.id}>
+        <g key={part.id} data-part={part.id} opacity={part.motion?.temporary ? 0 : undefined}>
           {part.paths.map((path, index) => {
             const key = `${artwork}-${index}`;
-            const paint = { fill: colors[path.fill], stroke: path.stroke && colors[path.stroke] };
+            const { fill, darkFill, stroke } = path;
+            const paint = { fill: darkFill ? `light-dark(${colors[fill]}, ${colors[darkFill]})` : colors[fill],
+              stroke: stroke && colors[stroke] };
             return "circle" in path ? <circle key={key} {...path.circle} {...paint} />
               : <path key={key} d={path.d} {...paint} strokeLinejoin="round" />;
           })}

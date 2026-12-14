@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Avatar } from "@metheus/avatar";
-import { catalog } from "@metheus/avatar/catalog";
+import { catalog } from "@metheus/brand-avatars/catalog";
 import { Check, ChevronRight, ScanFace } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ControlsProvider, useControls } from "./controls";

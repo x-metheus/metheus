@@ -70,7 +70,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
     const paths = part.paths.map(path => {
       if (path.when) checkCondition(path.when, part.id);
       for (const [name, colors] of Object.entries(palettes)) {
-        for (const key of [path.fill, path.stroke]) {
+        for (const key of [path.fill, path.darkFill, path.stroke]) {
           if (key && !Object.hasOwn(colors, key)) errors.push(`${part.id} needs ${name}.${key}`);
         }
       }
@@ -85,13 +85,13 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
           const commands = SVGPathData.parse(geometry);
           if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
         }
-        const { fill, stroke, when, compact, frown, compactFrown } = path;
+        const { fill, darkFill, stroke, when, compact, frown, compactFrown } = path;
         if (frown) morphPaths(d, frown);
         if (compactFrown) {
           if (!compact) throw new Error("compactFrown requires a compact path");
           morphPaths(compact, compactFrown);
         }
-        return { fill, stroke, when, compact, frown, compactFrown, d };
+        return { fill, darkFill, stroke, when, compact, frown, compactFrown, d };
       } catch (error) {
         throw new DefinitionError([`${part.id} (${file}) invalid SVG path. ${error}`]);
       }

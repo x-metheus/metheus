@@ -57,7 +57,8 @@ export function Inspector() {
               <dt className="flex items-center gap-2">
                 <span className="relative size-6 rounded-lg border focus-within:ring-2 focus-within:ring-ring"
                   style={{ backgroundColor: color }}>
-                  <Input type="color" aria-label={`${label(name)} color`} value={color} title={`Edit ${label(name)}`}
+                  <Input type="color" aria-label={`${label(name)} color`} value={color} disabled={definition.fixedColors}
+                    title={definition.fixedColors ? "Fixed color" : `Edit ${label(name)}`}
                     className="absolute inset-0 size-full cursor-pointer opacity-0"
                     onChange={event => appearance.select({ ...identity, colors: { ...identity.colors, [name]: event.target.value } })} />
                 </span>{label(name)}
