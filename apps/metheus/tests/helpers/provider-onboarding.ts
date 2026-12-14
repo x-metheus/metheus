@@ -64,7 +64,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const discoveries: unknown[] = [];
   const edits: BotUpdate[] = [];
   const bots: AgentBot[] = customize ? [{ ...otherBot, id: "sample" }]
-    : scenario === "skip" || avatars || scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" ? [otherBot, notifiedBot]
+    : scenario === "skip" || avatars || scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-settings" ? [otherBot, notifiedBot]
     : providerRemoval || scenario === "provider-refetch-error" ? [otherBot] : [];
   const request = {
     id: "capture", bot: notifiedBot.id, status: "pending", kind: "custom", persistence: "vault",
@@ -168,6 +168,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (path.endsWith("/scheduled-tasks")) return reply({ plans: [], failures: [] });
         if (path.endsWith("/capabilities")) return reply({ botComputer: "unsupported" });
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
+        if (bot && method === "DELETE") {
+          bots.splice(bots.indexOf(bot), 1);
+          return reply(null);
+        }
         if (bot && method === "PATCH") {
           const patch: BotUpdate = JSON.parse(body!);
           edits.push(patch);
@@ -251,13 +255,21 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     return element("#scheduled-tasks");
   }
 
-  async function editBot() {
+  async function editAvatar() {
     await openDrawer();
-    await click(customize ? "Bot 操作" : "Bot actions");
-    const edit = await until(() => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-      .find(item => item.textContent.trim() === (customize ? "編輯 Bot" : "Edit Bot")), "Edit Bot");
-    await act(async () => edit.click());
-    return element('[role="dialog"]:has(#bot-name)');
+    await click(customize ? "編輯頭像" : "Edit avatar");
+    assertInline();
+    return element("#avatar-editor");
+  }
+  async function renameBot() {
+    const button = await element("#scheduled-tasks h1 button");
+    await act(async () => button.dispatchEvent(new browser.MouseEvent("dblclick", { bubbles: true, detail: 2 })));
+    assertInline();
+    return element("#drawer-bot-name");
+  }
+  async function nameKey(key: string, isComposing = false) {
+    const input = await element("#drawer-bot-name");
+    await act(async () => input.dispatchEvent(new browser.KeyboardEvent("keydown", { key, isComposing, bubbles: true, cancelable: true })));
   }
   async function choose(selector: string, label: string) {
     const trigger = await element(selector) as HTMLButtonElement;
@@ -463,17 +475,17 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-avatar-parts": {
-      const dialog = await editBot();
-      assert.ok(dialog.textContent.includes("配色"));
-      assert.ok(dialog.textContent.includes("動作風格"));
-      assert.ok(!dialog.textContent.includes("眼睛"));
-      await choose("#avatar-palette", "冰藍");
-      const colors = avatarColors(dialog, 96);
-      await choose("#avatar-personality", "活潑");
-      assert.deepEqual(avatarColors(dialog, 96), colors);
+      const editor = await editAvatar();
+      assert.ok(editor.textContent.includes("配色"));
+      assert.ok(editor.textContent.includes("動作風格"));
+      assert.ok(!editor.textContent.includes("眼睛"));
+      await choose("#drawer-avatar-palette", "冰藍");
+      const colors = avatarColors(editor, 96);
+      await choose("#drawer-avatar-personality", "活潑");
+      assert.deepEqual(avatarColors(editor, 96), colors);
       await click("自訂細節");
-      assert.ok(dialog.textContent.includes("眼睛"));
-      const eyes = await element("#avatar-eyes") as HTMLButtonElement;
+      assert.ok(editor.textContent.includes("眼睛"));
+      const eyes = await element("#drawer-avatar-eyes") as HTMLButtonElement;
       await act(async () => {
         eyes.focus();
         eyes.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
@@ -483,26 +495,26 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         .find(item => item.textContent === "方塊"), "square eyes");
       await act(async () => blocks.click());
       // Stripes conflict with the seeded grin. Keep the explicit eyes and let the resolver pick a compatible mouth.
-      await choose("#avatar-cheeks", "條紋");
-      await choose("#avatar-style", "Metheus");
-      assert.ok(!dialog.querySelector("#avatar-palette, #avatar-eyes"));
-      assert.ok(!dialog.textContent.includes("自訂細節"));
-      assert.ok(dialog.textContent.includes("活潑"));
-      await choose("#avatar-style", "貓咪");
-      assert.ok(dialog.querySelector('[role="img"][aria-label="貓咪 頭像預覽"]'));
-      await choose("#avatar-style", "像素 Bot");
+      await choose("#drawer-avatar-cheeks", "條紋");
+      await choose("#drawer-avatar-style", "Metheus");
+      assert.ok(!editor.querySelector("#drawer-avatar-palette, #drawer-avatar-eyes"));
+      assert.ok(!editor.textContent.includes("自訂細節"));
+      assert.ok(editor.textContent.includes("活潑"));
+      await choose("#drawer-avatar-style", "貓咪");
+      assert.ok(editor.querySelector('[role="img"][aria-label="貓咪 頭像預覽"]'));
+      await choose("#drawer-avatar-style", "像素 Bot");
       await click("儲存變更");
-      await until(() => !document.querySelector("#bot-name"), "successful customization");
+      await until(() => !document.querySelector("#avatar-editor"), "successful customization");
       assert.deepEqual(edits, [{ avatar: {
         style: "pixelbot", seed: "sample", palette: "ice", personality: "playful",
         colors: { panel: "#162c50", light: "#a7ecff", rim: "#25568c", accent: "#71b5ff" },
         variants: { eyes: "block", mouth: "smile", cheeks: "bars" },
       } }]);
-      await editBot();
+      await editAvatar();
       await click("自訂細節");
-      await choose("#avatar-mouth", "咧嘴笑");
+      await choose("#drawer-avatar-mouth", "咧嘴笑");
       // A new mouth can displace incompatible cheek stripes, never the previously saved eyes.
-      assert.equal((await element("#avatar-eyes")).textContent, "方塊");
+      assert.equal((await element("#drawer-avatar-eyes")).textContent, "方塊");
       break;
     }
     case "bot-avatar-drawer": {
@@ -516,11 +528,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await choose("#drawer-avatar-style", "Metheus");
       const preview = avatarColors(editor, 96);
       assert.notDeepEqual(preview, original);
-      assert.deepEqual(avatarColors(drawer, 48), preview);
+      assert.deepEqual(avatarColors(drawer, 80), preview);
       assert.deepEqual(avatarColors(selected, 52), original);
       await click("Cancel");
       assert.ok(!drawer.querySelector("#avatar-editor"));
-      assert.deepEqual(avatarColors(drawer, 48), original);
+      assert.deepEqual(avatarColors(drawer, 80), original);
       assert.deepEqual(edits, []);
       await click("Edit avatar");
       await choose("#drawer-avatar-style", "Metheus");
@@ -529,13 +541,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(drawer.querySelector('button[aria-label="Edit avatar"][disabled]'));
       await act(async () => writeResponse.resolve());
       await until(() => drawer.textContent.includes("Could not reach the Agent Daemon."), "failed avatar update");
-      assert.deepEqual(avatarColors(drawer, 48), preview);
+      assert.deepEqual(avatarColors(drawer, 80), preview);
       assert.deepEqual(avatarColors(selected, 52), original);
       assert.deepEqual(edits, [{ avatar: { ...metheusAvatar, seed: otherBot.id } }]);
       await click("Try again");
       await until(() => !drawer.querySelector("#avatar-editor"), "successful avatar update");
       assert.deepEqual(edits[1], edits[0]);
-      assert.deepEqual(avatarColors(drawer, 48), preview);
+      assert.deepEqual(avatarColors(drawer, 80), preview);
       assert.deepEqual(avatarColors(selected, 52), preview);
       await click("Edit avatar");
       await choose("#drawer-avatar-style", "Pixelbot");
@@ -544,59 +556,98 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(!(await openDrawer()).querySelector("#avatar-editor"));
       await click("Edit avatar");
       await click("Notification Bot");
-      await element('#scheduled-tasks h1[title="Notification Bot"]');
+      await element('h1[title="Notification Bot"]');
+      assert.ok(!document.querySelector("#scheduled-tasks"));
+      await openDrawer();
       assert.ok(!document.querySelector("#avatar-editor"));
       break;
     }
     case "bot-avatar-edit": {
       const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
       const drawer = await openDrawer();
-      const original = avatarColors(drawer, 48);
-      const first = await editBot();
-      assert.deepEqual(avatarColors(first, 96), original);
-      await choose("#avatar-style", "Metheus");
-      await click("Cancel");
-      assert.equal(edits.length, 0);
-      assert.deepEqual(avatarColors(drawer, 48), original);
-      const dialog = await editBot();
+      const original = avatarColors(drawer, 80);
+      const editor = await editAvatar();
       await click("Customize details");
-      await choose("#avatar-cheeks", "Stripes");
-      const mouth = await element("#avatar-mouth") as HTMLButtonElement;
+      await choose("#drawer-avatar-cheeks", "Stripes");
+      const mouth = await element("#drawer-avatar-mouth") as HTMLButtonElement;
       await act(async () => mouth.click());
       const grin = await until(() => [...document.querySelectorAll('[role="option"]')]
         .find(item => item.textContent === "Grin"), "conflicting mouth");
       assert.equal(grin.getAttribute("aria-disabled"), "true");
       await act(async () => mouth.click());
-      assert.deepEqual(avatarColors(dialog, 96), original);
-      await choose("#avatar-style", "Metheus");
-      const preview = avatarColors(dialog, 96);
-      await click("Save changes");
-      await until(() => dialog.textContent.includes("Could not reach the Agent Daemon."), "failed edit");
-      assert.deepEqual(avatarColors(dialog, 96), preview);
-      assert.deepEqual(avatarColors(selected, 52), original);
-      assert.deepEqual(edits, [{ avatar: { ...metheusAvatar, seed: otherBot.id } }]);
-      await click("Save changes");
-      await until(() => !document.querySelector("#bot-name"), "successful edit");
-      assert.deepEqual(edits[1], edits[0]);
-      assert.deepEqual(avatarColors(selected, 52), preview);
-      assert.deepEqual(avatarColors(drawer, 48), preview);
-      assert.equal(selected.getAttribute("aria-current"), "page");
-      assert.deepEqual(avatarColors(await editBot(), 96), preview);
-      await choose("#avatar-style", "Pixelbot");
-      await choose("#avatar-style", "Metheus");
-      // A second client saves a different appearance while this dialog still has the old draft.
-      bots[0] = otherBot;
+      assert.deepEqual(avatarColors(editor, 96), original);
+      await click("Cancel");
+      await renameBot();
+      await fill("#drawer-bot-name", "Discard me");
+      await nameKey("Enter", true);
+      await nameKey("Escape");
+      assert.ok(drawer.querySelector('h1[title="Other Bot"]'));
+      assert.equal(edits.length, 0);
+      const input = await renameBot();
+      assert.equal(document.activeElement, input);
+      await fill("#drawer-bot-name", "   ");
+      await nameKey("Enter");
+      await element('#drawer-bot-name[aria-invalid="true"]');
+      assert.equal(edits.length, 0);
+      await fill("#drawer-bot-name", "  Renamed Bot  ");
+      // A second client saves a different appearance during the rename.
+      bots[0] = { ...otherBot, avatar: metheusAvatar };
       const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
       await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
-        kind: "event", id: "1", event: "bot", data: JSON.stringify(otherBot),
+        kind: "event", id: "1", event: "bot", data: JSON.stringify(bots[0]),
       } }));
-      await until(() => !avatarColors(drawer, 48).includes(metheusAvatar.colors.flame), "live avatar update");
-      assert.deepEqual(avatarColors(drawer, 48), original);
-      await fill("#bot-name", "Renamed Bot");
-      await click("Save changes");
+      await until(() => avatarColors(drawer, 80).includes(metheusAvatar.colors.flame), "live avatar update");
+      await nameKey("Enter");
+      await until(() => drawer.textContent.includes("Could not reach the Agent Daemon."), "failed rename");
+      assert.equal(selected.getAttribute("aria-label"), "Other Bot");
+      await click("Try again");
       await element('nav [aria-current="page"][aria-label="Renamed Bot"]');
-      assert.deepEqual(edits[2], { name: "Renamed Bot" });
-      assert.deepEqual(avatarColors(drawer, 48), original);
+      assert.deepEqual(edits, [{ name: "Renamed Bot" }, { name: "Renamed Bot" }]);
+      assert.ok(avatarColors(drawer, 80).includes(metheusAvatar.colors.flame));
+      const untouched = await renameBot() as HTMLInputElement;
+      bots[0] = { ...otherBot, name: "Remote name", avatar: metheusAvatar };
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 2, payload: {
+        kind: "event", id: "2", event: "bot", data: JSON.stringify(bots[0]),
+      } }));
+      await element('nav [aria-current="page"][aria-label="Remote name"]');
+      await act(async () => untouched.blur());
+      await element('#scheduled-tasks h1[title="Remote name"]');
+      assert.equal(edits.length, 2);
+      break;
+    }
+    case "bot-settings": {
+      const drawer = await openDrawer();
+      const tabs = [...drawer.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+      assert.deepEqual(tabs.map(tab => tab.textContent), ["Overview", "Settings"]);
+      function checkOverview() {
+        assert.equal(tabs[0]!.getAttribute("aria-selected"), "true");
+        assert.ok(drawer.querySelector("#scheduled-tasks-title"));
+        assert.equal(drawer.querySelector("#bot-autonomous-tasks"), null);
+        assert.ok(!drawer.textContent.includes("Delete Bot"));
+      }
+      checkOverview();
+      await act(async () => tabs[1]!.click());
+      assert.equal(drawer.querySelector("#scheduled-tasks-title"), null);
+      const settings = drawer.querySelector('[role="tabpanel"]')!;
+      assert.ok(settings.querySelector("#bot-autonomous-tasks"));
+      assert.equal(settings.lastElementChild?.textContent.trim(), "Delete Bot");
+      await act(async () => tabs[0]!.click());
+      checkOverview();
+      await act(async () => tabs[1]!.click());
+      const toggle = await element("#bot-autonomous-tasks") as HTMLButtonElement;
+      assert.equal(toggle.getAttribute("aria-checked"), "false");
+      await act(async () => toggle.click());
+      await until(() => toggle.getAttribute("aria-checked") === "true", "saved task allowance");
+      assert.deepEqual(edits, [{ allowAutonomousTaskCreation: true }]);
+      await click("Delete Bot");
+      await element('[role="alertdialog"]');
+      await click("Cancel");
+      assert.equal(bots.length, 2);
+      assert.ok(document.querySelector("#bot-autonomous-tasks"));
+      await click("Delete Bot");
+      await click("Delete Bot permanently");
+      await until(() => !document.querySelector("#scheduled-tasks"), "closed deleted Bot drawer");
+      assert.deepEqual(bots, [notifiedBot]);
       break;
     }
     case "bot-avatar-retry": {
@@ -646,11 +697,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(!drawer.textContent.includes("Save changes"));
       await click("Cancel");
       assert.deepEqual(edits, []);
-      const edit = await editBot();
-      assert.ok(!edit.querySelector("#avatar-style, [data-part]"));
-      assert.match(edit.textContent, /Update the Agent Daemon/);
-      await fill("#bot-name", "Name only");
-      await click("Save changes");
+      const input = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "Name only");
+      await act(async () => input.blur());
       await element('nav [aria-current="page"][aria-label="Name only"]');
       assert.deepEqual(edits, [{ name: "Name only" }]);
       break;
