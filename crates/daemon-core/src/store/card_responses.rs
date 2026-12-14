@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use super::{Message, Role, Store};
+use super::{Receipt, Role, Store};
 use crate::cards::decisions::ActionLifetime;
 use crate::cards::response::ValidationError;
 use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
@@ -95,16 +95,18 @@ pub(super) fn receipt(
     db: &Connection,
     bot: Uuid,
     request_id: Uuid,
-) -> rusqlite::Result<Option<(Message, Option<[u8; 32]>)>> {
-    db.prepare_cached(&format!(
-        "SELECT {}, r.request_fingerprint FROM card_responses r JOIN messages m ON m.id = r.message_id
-         WHERE r.bot_id = ?1 AND r.request_id = ?2",
-        Message::COLUMNS,
-    ))?
-    .query_row(
-        params![bot.as_bytes(), request_id.as_bytes()],
-        |row| Ok((Message::read(row)?, row.get("request_fingerprint")?)),
-    )
+) -> rusqlite::Result<Option<(Receipt, Option<[u8; 32]>)>> {
+    db.prepare_cached(
+        "SELECT message_id, response, request_fingerprint FROM card_responses
+         WHERE bot_id = ?1 AND request_id = ?2",
+    )?
+    .query_row(params![bot.as_bytes(), request_id.as_bytes()], |row| {
+        let response = read_json(row, 1)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        Ok((
+            Receipt::from_card_response(row.get(0)?, response),
+            row.get(2)?,
+        ))
+    })
     .optional()
 }
 

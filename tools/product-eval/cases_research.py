@@ -247,7 +247,8 @@ def checks(packet, trial, events):
     requests = [e for group in groups for e in group]
     prompt = digest(packet.bot_input()["text"])
     budget = digest(branch[1]["text"]) if branch else prompt
-    evidence = [e for e in events if e["kind"] in ("snapshot", "committed", "submit", "request", "receipt")]
+    evidence = [e for e in events if e["kind"] in ("snapshot", "committed", "submit", "request", "receipt")
+                or (e["kind"] == "work" and e.get("card"))]
     ordered = (all(t.settled and len(t.commits) == 1 for t in windows) and not last.after["pending"]
                and all(a.after["messages"] == b.before["messages"] for a, b in zip(windows, windows[1:]))
                and first.submission["text_sha256"] == requests[0]["user_sha256"] == prompt
@@ -259,9 +260,7 @@ def checks(packet, trial, events):
                    and windows[1].submission["text_sha256"] == groups[1][0]["user_sha256"] == digest(branch[0]["text"])
                    and 0 in groups[1][-1]["history"])
     elif branch:
-        ordered = (ordered and first.pending("requirements") is not None
-                   and windows[1].submission["card"] == first.pending("requirements")
-                   and windows[1].messages[0]["answers"] == {"requirements": digest(branch[0]["text"])})
+        ordered = ordered and windows[1].answered(first.pending("requirements"), "requirements", branch[0]["text"])
     yield finding(required[0], ordered, confined + evidence, [t.terminal["turnId"] for t in windows],
                   "Check the visible request and release private replies only on the corresponding settled turns")
     commits = [t.terminal for t in windows if t is not first or packet.pins["id"] != SUPPORTED]

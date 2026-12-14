@@ -54,6 +54,22 @@ async fn event(stream: &mut ReplyStream, wanted: &str) -> Value {
     }
 }
 
+async fn queued_question(stream: &mut ReplyStream, source: &Value) -> Value {
+    loop {
+        let (name, data) = stream.next().await.expect("question update");
+        assert!(
+            data["cardResponse"].is_null() && data["message"]["cardResponse"].is_null(),
+            "unexpected {name} containing a user answer"
+        );
+        if name == "item" && data["message"]["id"] == *source {
+            let state = &data["cardStates"][0];
+            if state["work"]["status"] == "queued" {
+                return json!({"id": state["work"]["messageId"], "cardResponse": state["outcome"]});
+            }
+        }
+    }
+}
+
 async fn queued_message_item(stream: &mut ReplyStream) -> Value {
     loop {
         let item = stream.until("item").await;
@@ -458,10 +474,23 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
             };
             // Discard the acknowledgment and reconcile from the open Conversation.
             drop(winner);
-            let original = queued_message_item(&mut open).await;
+            let original = queued_question(&mut open, &reply_id).await;
             assert_eq!(original["cardResponse"], card_response(&response));
             let call = provider.next().await;
             assert_delivered(&call, &original);
+            let snapshot = daemon.snapshot(&client, id).await;
+            assert_eq!(
+                timeline_items(&snapshot)
+                    .iter()
+                    .filter(|item| item["message"]["role"] == "user")
+                    .count(),
+                1,
+                "answering a question must not add a user message"
+            );
+            let item = timeline_items(&snapshot)
+                .iter()
+                .find(|item| item["message"]["id"] == reply_id)
+                .unwrap();
             let replay = accepted(
                 answer(&client, &daemon, id, token, &response)
                     .send()
@@ -470,13 +499,25 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
             )
             .await;
             assert_eq!(replay, original);
-            let snapshot = daemon.snapshot(&client, id).await;
-            let item = timeline_items(&snapshot)
-                .iter()
-                .find(|item| item["message"]["id"] == reply_id)
-                .unwrap();
-            assert_eq!(item["settled"], true, "optional input needs no attention");
+            assert_eq!(item["cardStates"][0]["work"]["status"], "running");
+            assert_eq!(item["settled"], false, "the answer is being processed");
             assert_eq!(item["cardStates"][1]["outcome"], "pending");
+            // The latest position is still the question even when reading history on another device.
+            let page: Value = client
+                .get(format!(
+                    "{}/bots/{id}/timeline?before={}&limit=1",
+                    daemon.url,
+                    i64::MAX
+                ))
+                .bearer_auth(&second_device)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(timeline_items(&page), std::slice::from_ref(item));
             let plain = client
                 .post(format!("{}/bots/{id}/messages", daemon.url))
                 .bearer_auth(&second_device)
@@ -489,7 +530,7 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
             let plain_item = queued_message_item(&mut open).await;
             assert_eq!(plain_item["text"], "Continue with a plain message.");
             let history = daemon.read(&client, id).await;
-            assert_eq!(history["messages"][2], original);
+            assert_eq!(history["messages"][2], plain_item);
             assert_eq!(
                 history["messages"].as_array().unwrap().last().unwrap()["text"],
                 "Continue with a plain message."
@@ -535,6 +576,22 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
         );
     }
     daemon.stop().await;
+
+    // Check the writer itself, independent of the snapshot and event readers.
+    let stored: (i64, i64, i64, i64) = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*), count(*) FILTER (WHERE m.role = 0), count(t.position),
+                (SELECT count(*) FROM conversation_events WHERE
+                    (name = 'message' AND json_type(data, '$.cardResponse') = 'object') OR
+                    (name = 'item' AND json_type(data, '$.message.cardResponse') = 'object'))
+         FROM card_responses r JOIN messages m ON m.id = r.message_id
+         LEFT JOIN conversation_timeline t ON t.message_id = r.message_id",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (1, 0, 0, 0), "only the answer receipt should exist");
 }
 
 #[tokio::test]
@@ -582,8 +639,8 @@ async fn free_text_and_an_optional_answer_race_in_commit_order_after_restart() {
     let result = result.unwrap();
     if result.status() == StatusCode::ACCEPTED {
         let receipt = accepted(result).await;
-        assert_eq!(messages.len(), 3);
-        assert_eq!(messages[1]["message"], receipt);
+        assert_eq!(messages.len(), 2);
+        assert!(receipt.get("role").is_none());
         assert_eq!(item["cardStates"][0]["outcome"], receipt["cardResponse"]);
         assert_eq!(
             accepted(
@@ -846,7 +903,8 @@ async fn mixed_decisions_settle_in_either_order_across_devices() {
             .iter()
             .find(|i| i["message"]["id"] == reply["id"])
             .unwrap();
-        assert_eq!(source["settled"], true);
+        let work = &source["cardStates"][2]["work"];
+        assert_eq!(source["settled"], work["status"] == "completed", "{work}");
         assert_eq!(
             source["cardStates"][0]["outcome"],
             deployment["cardResponse"]
@@ -858,7 +916,7 @@ async fn mixed_decisions_settle_in_either_order_across_devices() {
             .map(|item| &item["message"])
             .filter(|message| message["cardResponse"].is_object())
             .collect::<Vec<_>>();
-        assert_eq!(answers, [&original, &queued, &receipt, &again]);
+        assert_eq!(answers, [deployment, &receipt, &again]);
         assert!(answers.iter().all(|message| message["role"] == "user"));
         polling.text("Checked.").await;
         polling.finish().await;
@@ -1934,7 +1992,7 @@ async fn independent_groups_settle_in_either_order_while_work_is_running() {
             .iter()
             .find(|item| item["message"]["id"] == committed["id"])
             .unwrap();
-        assert_eq!(item["settled"], true);
+        assert_eq!(item["settled"], false);
         assert_eq!(
             item["cardStates"][first]["outcome"],
             original["cardResponse"]
@@ -1943,14 +2001,20 @@ async fn independent_groups_settle_in_either_order_while_work_is_running() {
             item["cardStates"][second]["outcome"],
             queued["cardResponse"]
         );
-        let entries = timeline_items(&snapshot)
-            .iter()
-            .filter(|item| item["message"]["cardResponse"].is_object())
-            .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0]["message"], original);
-        assert_eq!(entries[1]["message"], queued);
-        assert_eq!(entries[1]["work"]["status"], "queued");
+        assert!(
+            timeline_items(&snapshot)
+                .iter()
+                .all(|item| item["message"]["cardResponse"].is_null())
+        );
+        assert_eq!(
+            item["cardStates"][first]["work"]["messageId"],
+            original["id"]
+        );
+        assert_eq!(
+            item["cardStates"][second]["work"]["messageId"],
+            queued["id"]
+        );
+        assert_eq!(item["cardStates"][second]["work"]["status"], "queued");
         active.text("First done.").await;
         active.finish().await;
         let resumed = provider.next().await;
@@ -2202,17 +2266,20 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     assert_eq!(unanswered["message"]["cards"], committed["cards"]);
     let (response, original) = submit_form(&daemon, &client, id, &committed).await;
     // The item is queued while the provider still holds the active turn.
-    assert_eq!(queued_message_item(&mut bot_events).await, original);
+    assert_eq!(
+        queued_question(&mut bot_events, &committed["id"]).await,
+        original
+    );
     let before_restart = daemon.snapshot(&client, id).await;
     let answered = timeline_items(&before_restart)
         .iter()
         .find(|item| item["kind"] == "message" && item["message"]["id"] == committed["id"])
         .expect("the answered Bot Question remains in the Timeline");
     assert_eq!(answered["position"], unanswered["position"]);
-    assert_eq!(answered["settled"], true);
+    assert_eq!(answered["settled"], false);
     assert_eq!(
         answered["cardStates"],
-        json!([{"cardId": response["card"]["cardId"], "outcome": original["cardResponse"]}])
+        json!([{"cardId": response["card"]["cardId"], "outcome": original["cardResponse"], "work": {"messageId": original["id"], "status":"queued"}}])
     );
     daemon.stop().await;
     drop(active);
@@ -2221,10 +2288,15 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     let daemon = Daemon::start(&db, &provider).await;
     let recovered = provider.next().await;
     let restored = daemon.snapshot(&client, id).await;
-    assert!(
-        timeline_items(&restored).contains(answered),
-        "the answered question and its position survive a restart"
+    let running = timeline_items(&restored)
+        .iter()
+        .find(|item| item["position"] == answered["position"])
+        .unwrap();
+    assert_eq!(
+        running["cardStates"][0]["outcome"],
+        original["cardResponse"]
     );
+    assert_eq!(running["cardStates"][0]["work"]["status"], "running");
     assert_delivered(&recovered, &original);
     assert!(
         recovered.chat_messages().iter().any(|message| {
@@ -2327,7 +2399,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
             .unwrap()
             .iter()
             .find(|message| message["id"] == message_id),
-        Some(&original)
+        None
     );
     daemon.stop().await;
 }

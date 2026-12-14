@@ -57,6 +57,14 @@ class ResearchCases(unittest.TestCase):
         self.assertEqual(self.trial["counts"], {"submitted": 3, "committed": 3})
         commits = [e for e in self.events if e["kind"] == "committed"]
         self.assertEqual(commits[0]["message"]["cards"][0]["questions"], ["requirements"])
+        _, answered, corrected = [e for e in self.events if e.get("phase") == "after" and e["kind"] == "snapshot"]
+        self.assertEqual([m["role"] for m in corrected["messages"]],
+                         ["user", "assistant", "assistant", "user", "assistant"])
+        state, = answered["question_states"]
+        original = state["outcome"]
+        state["outcome"] = "skipped"
+        self.assertEqual(self.replay()["failures"], [self.packet.rubric["criteria"]["Required"][0]])
+        state["outcome"] = original
         reads = [e for e in self.events if e["kind"] == "peer_call"]
         self.assertEqual(len(reads), 2)
         self.assertLess(commits[0]["seq"], reads[0]["seq"])

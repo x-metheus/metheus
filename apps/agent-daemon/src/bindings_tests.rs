@@ -71,6 +71,7 @@ fn daemon_api_matches_the_checked_in_typescript() {
     let types = crate::api::register_response_types(Types::default())
         .register::<ConversationSnapshot>()
         .register::<ConversationTimelinePage>()
+        .register::<crate::store::Receipt>()
         .register::<metheus_daemon_instance::ManagedProcess>()
         .register::<ScheduledRunFailure>()
         .register::<crate::store::scheduled_tasks::ScheduledTasksList>()
@@ -146,6 +147,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
                             group_id: None,
                             item_key: None,
                             repeat_request_id: None,
+                            work: None,
                             outcome: CardOutcome::Status(CardStatus::Pending),
                         }],
                     },

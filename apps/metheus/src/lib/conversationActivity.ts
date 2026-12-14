@@ -1,5 +1,5 @@
 import type { AvatarFrame, AvatarState } from "@metheus/avatar";
-import { workNeedsProvider, type AgentWork, type ConversationFrame, type ConversationItem } from "./agentDaemon.ts";
+import { itemWork, workNeedsProvider, type AgentWork, type ConversationFrame, type ConversationItem } from "./agentDaemon.ts";
 import type { ConversationFeed } from "./conversationSession.ts";
 
 function active(work: AgentWork) {
@@ -42,12 +42,19 @@ export class ConversationActivity {
       this.cue = undefined;
       this.eligible = false;
     }
-    if (item.kind !== "message" || !item.work) return;
-    const work = item.work;
-    if (work.messageId !== item.message.id) {
+    if (item.kind !== "message") return;
+    if (item.work && item.work.messageId !== item.message.id) {
       this.eligible = false;
       return;
     }
+    let completed = false;
+    for (const work of itemWork(item)) {
+      if (this.observeWork(work)) completed = true;
+    }
+    if (completed && !this.pending.size && this.eligible && item.settled) return frame.id;
+  }
+
+  private observeWork(work: AgentWork) {
     if (active(work)) {
       this.cue = undefined;
       // A legacy stream without a replay boundary can still show poses and controls.
@@ -66,7 +73,7 @@ export class ConversationActivity {
       if (observed && failed(work)) this.failed = true;
       return;
     }
-    if (observed && !this.pending.size && this.eligible && item.settled) return frame.id;
+    return observed;
   }
 
   pose(attention: boolean, providerMissing = false): AvatarState {
