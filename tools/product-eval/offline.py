@@ -10,12 +10,17 @@ from workload import LIMITS, memory_fixture
 
 
 @contextmanager
-def session(daemon, record, respond):
+def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None):
     """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     api = memory_fixture()
-    cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **dict.fromkeys(api.POLICY))
-    workload = {"model": "scripted-model", "advertised_model_metadata": {"scripted-model": LIMITS}}
-    provider = api.Provider(cfg, workload, "\x00", scripted_reply=respond)
+    thresholds = dict.fromkeys(api.POLICY)
+    if policy:
+        if policy.keys() - thresholds.keys():
+            raise ValueError("unknown memory policy override")
+        thresholds.update(policy)
+    cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **thresholds)
+    workload = {"model": "scripted-model", "advertised_model_metadata": metadata or {"scripted-model": LIMITS}}
+    provider = api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond)
     thread = threading.Thread(target=provider.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     home = None

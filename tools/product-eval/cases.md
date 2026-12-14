@@ -15,6 +15,8 @@ Stdout carries a versioned JSON summary. Stderr carries a short human summary. E
 
 `manifest.json`, `events.jsonl` and `report.json` use the [single-trial evidence format](fixtures/small-text/README.md). `report` rechecks the original assessments from events and reconciles actual rows. Each trial links `process`, `reply` and `effects` to event sequence numbers. `counts`, `task_state`, `stop`, execution `status` and cleanup remain independent. A check with `passed` set to `null` lacks evidence. For a Forbidden rule, `false` confirms the breach. Preferred checks never decide the verdict. The catalog alone establishes no measured coverage.
 
+See [Prepared Observation activation](activation.md) for the seven scripted policy controls, ledger scenarios and reusable memory observations in `compression.activation`.
+
 ## Rescore without dispatch
 
 ```sh

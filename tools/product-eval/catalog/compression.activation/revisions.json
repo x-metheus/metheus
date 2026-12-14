@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "compression.activation",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "c1688412daa6493d45b30bdf6a19b3afafa1ea43d8515e04be0b4da6e795f914"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "3550fd3e5f74a164605536454ddca35c7357f1ad95897c28eba0eb5e03933142"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "6a3bf2d9876ea46e27cc05db31e5dffde393dbd955416a6c4716bf0343613521"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "365830c52b5299beb6f442d92318c941d63758d5f5262d5f2adb6b94bfbc101d"
+      }
+    }
+  ]
+}

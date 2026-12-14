@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Ledger",
+  "conditional_replies": [],
+  "provider_replies": [
+    "Recorded."
+  ]
+}
