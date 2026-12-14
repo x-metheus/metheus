@@ -229,6 +229,10 @@ def responses_frames(model, delta, finish, usage):
     yield {"type": f"response.{status}", "response": response}
 
 
+# Scripted Responses fixtures may interrupt the stream before the output item completes.
+TRUNCATE_STREAM = object()
+
+
 class Provider(ThreadingHTTPServer):
     def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None, observe_stream=None):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
@@ -337,6 +341,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
                     if first and frame.get("delta") and self.server.observe_stream:
                         self.server.observe_stream("first_token", call)
                         first = False
+                    if finish is TRUNCATE_STREAM and frame["type"] == "response.output_text.delta":
+                        return
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

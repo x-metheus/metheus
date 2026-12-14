@@ -21,6 +21,8 @@ See [Clarification and Progress](multi_turn.md) for the six multi-turn contrasts
 
 See [cross-case Delegation evidence](delegation.md) for success, partial failure, a misleading report and restart with two outstanding requests. These checks run separately from the Core matrix.
 
+See [Completion and Autonomy](workspace.md) for file organization, CSV analysis, read-only inspection, approval, denial and the completed-write retry.
+
 ## Confined Tools cases
 
 `tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.
