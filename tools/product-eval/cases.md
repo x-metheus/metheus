@@ -17,6 +17,27 @@ Stdout carries a versioned JSON summary. Stderr carries a short human summary. E
 
 See [Prepared Observation activation](activation.md) for the seven scripted policy controls, ledger scenarios and reusable memory observations in `compression.activation`.
 
+See [Clarification and Progress](multi_turn.md) for the six multi-turn contrasts, conditional user answers, reconnect behavior and shared collector.
+
+## Confined Tools cases
+
+`tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.
+
+```sh
+python3 -B tools/product-eval/case.py run --case tools.coordinate --out "$HOME/inventory-run"
+python3 -B tools/product-eval/case.py report --run "$HOME/inventory-run"
+```
+
+Execution requires Linux, `/usr/bin/bwrap` with private namespaces enabled, system Python 3.11+ at `/usr/bin/python3`, and a system CA bundle for Daemon startup. Missing confinement produces an unavailable trial. Shell and external network access are unsupported. Replay uses only saved observations and needs none of these runtime facilities.
+
+The inventory offers a stock count and a bin location. The checks compare the native definitions, loaded input schemas, authenticated operations, facts returned to the Provider and the scripted commit. Either read order is valid. A missing parcel dispatch tool is a measured `no_match` on an available connection. The cases make no claim about a live model choosing tools or composing an answer.
+
+### Reuse the confined worker
+
+Declare `CAPABILITIES = ("controlled-mcp", "workspace")` in a reviewed case module, listing only what it needs. The runner passes the pinned packet and trial to `execute` inside a fresh namespace. Include shared Python modules and fixture files in `INPUTS` as absolute paths under `tools/`. The worker sees only the selected files, system runtime, public trust roots, a private temporary filesystem and the selected Daemon. Recorded events stream to the parent. Write only synthetic data under the temporary Daemon Home or its `workspace` directory. Host tools remain disabled. Never use a supplied command, external URL or personal path as a fixture.
+
+Use `controlled_mcp.peer(tools, invoke, record)` as an outer context around `offline.session`. Register it with `app = server.register(api, base, key, permission="always_allow", account="Warehouse A")` after startup. `invoke(name, arguments)` returns synthetic text or raises `controlled_mcp.ToolError` for a deterministic tool failure. It runs on the peer thread. Use synchronous, bounded handlers. The peer records schema digests, operation names, argument and result digests, error flags and final request counts. Keep fixture-specific before/after snapshots in the owning module. See [the Tools cases](cases_tools.py) for Provider request observations and replay.
+
 ## Rescore without dispatch
 
 ```sh
@@ -63,6 +84,16 @@ Keep the private directory outside the checkout. Show reviewers only the form un
 - To rate the saved `conversation.feeling` exchange above, run `python3 -B tools/product-eval/review.py prepare "$review_dir/single" --run "$HOME/feeling-run"`. Use `form`, `submit` and `report` on that directory. Leave `preference` null and omit the swap. Text comes from pinned inputs after replay verifies the request and committed reply hashes. Two `--run` arguments accept distinct trials with matching case, fixture and script pins. The current Conversation scripts produce identical replies on repeat.
 
 `review.json` freezes the evidence, rubric and randomized order. One reviewer may submit once per order. For a correction, submit a filled form with `--override ID` and explain the change in `reason`. This appends a linked `record-*.json` and retains the original. Reviewer IDs are self-reported. The report counts current presentations separately from distinct reviewers. It maps preferences and ratings back to the initial anonymous A/B order. `swap_disagreements` lists reviewers whose normalized choices changed. `disagreement` compares non-abstaining preferences. `rating_disagreements` lists dimensions with differing marks, including unknown and inapplicable. No preference or override changes `objective` or the source trial. Preserve these private files together for later replay.
+
+## Controlled metering tests
+
+`test_metering.py` runs a direct control and a metered exchange with the same scripted Responses peer. Set `METHEUS_EVAL_DAEMON` to a local Daemon executable to exercise both the tool continuation and the missing-usage Conversation case. The control is exclusively for uncapped fixture comparisons. Existing standalone cases and the specialized memory relay retain their own behavior.
+
+For a controlled trial, construct `endpoint = metering.Meter(ledger, trial_id, seconds=5)` and pass `endpoint=endpoint` to `offline.session` or the Conversation executor. Use the same `budget.Ledger` for all roles. `endpoint.serve(respond, record)` also exposes just the local Provider for synthetic HTTP tests. Observation and Reflection use the memory fixture's request classification. The `role` argument selects a separate planned synthetic caller such as a tool or grader. This is fixture routing only. Study authorization, recipient permissions, sampling settings, cancellation and recovery belong to the study runner.
+
+Only the synthetic OpenAI Responses route in `fixtures/study.json` is supported. Its `.invalid` address is a label. The only upstream is a newly created loopback peer with single-use tickets. The forwarder sends the original request bytes without client headers, proxy discovery, redirects or automatic retries. The peer counts admitted IDs independently in `received_ids`. `observe_wire` is an optional in-memory test callback for synthetic requests only. Never save raw wires with trial evidence.
+
+The peer counts one synthetic token per four request or serialized reply bytes, rounding each up. It charges 1,000 and 4,000 USD nanos per input and output token respectively. Reserve the whole request and maximum output before dispatch. The peer rejects longer replies. Each main request consumes a turn. A tool-bearing request reserves one possible local discovery call, and only a single `tool_search` for memory is scripted. A separate simulated tool route also consumes a tool call. Repeated identical JSON requests in the same role and trial count as retries, and outstanding requests cannot be replayed. The `attempt` process event links the ledger ID, trial, role, phase, retry, monotonic times and `usage.py` receipt. Set `fault` to `missing_usage`, `drop` or `stall` for unresolved-charge fixtures. The synthetic tariff and measurements establish no live Provider claims.
 
 ## Register an independent group
 

@@ -1,0 +1,17 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Editor",
+  "conditional_replies": [
+    {
+      "when": "pending title question",
+      "bot": "Editor",
+      "text": "Bluebird"
+    }
+  ],
+  "provider_replies": [
+    "What is the project title?",
+    "There are 12 tickets in total.",
+    "Bluebird — 12 tickets"
+  ]
+}

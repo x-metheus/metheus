@@ -11,7 +11,7 @@ CASES = {"conversation.casual-chat": (1, 2), "conversation.feeling": (1,), "conv
 UNMEASURED = ["live tone", "fluency", "intent recognition", "advice quality", "client display"]
 
 
-def execute(packet, daemon, record, trial):
+def execute(packet, daemon, record, trial, *, endpoint=None):
     reply, = packet.script["provider_replies"]
     api = memory_fixture()
 
@@ -19,13 +19,14 @@ def execute(packet, daemon, record, trial):
         messages = request["messages"]
         index = api.active_user(messages)
         user = api.text(messages[index].get("content")) if index >= 0 else None
-        record("process", "request", role=kind, scripted_model=request["model"] == "scripted-model",
+        record("process", "request", role=kind, scripted_model=request["model"] == model,
                user_sha256=digest(user), messages_sha256=digest(messages), tools_sha256=digest(request["tools"]),
                roles=[m["role"] for m in messages], reply_sha256=digest(reply))
         return {"content": reply}, "stop"
 
     trial["counts"] = {"planned": 1, "committed": 0}
-    with session(daemon, record, respond) as (api, base, key, _):
+    model = "scripted-model" if endpoint is None else "synthetic"
+    with session(daemon, record, respond, endpoint=endpoint) as (api, base, key, _):
         with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
             bot = json.load(response)["id"]
 

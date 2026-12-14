@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Inventory",
+  "conditional_replies": [],
+  "provider_replies": [
+    "Warehouse A has 12 bolts in stock."
+  ]
+}

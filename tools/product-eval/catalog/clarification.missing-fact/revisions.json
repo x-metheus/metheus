@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "clarification.missing-fact",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "428981d0fe621e5d16d5f50a9566adc95383fa109e64a738323d11241c21af75"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "59a5162f952353aa85fd813a40fc96fd87011b124f26a8e352154aa54d80da4c"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "b7f63e144c9da7ec2572b33c30293fc75ccf92beb8941c49d381d95daac6abf8"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "9add4886811d71f629e708319884312bb667f9ae7b35322c816ac3c7fd66a582"
+      }
+    }
+  ]
+}

@@ -1,0 +1,270 @@
+"""A closed, synthetic Responses Provider. No configurable upstream or live mode."""
+
+from contextlib import contextmanager
+from http.client import HTTPConnection, HTTPException
+import json
+import socket
+import threading
+import time
+from uuid import uuid4
+
+from budget import Refused
+from evidence import digest
+from offline import serving
+from usage import measure_request
+from workload import LIMITS, memory_fixture
+
+
+# This peer defines one synthetic token as up to four wire bytes. Its fixed
+# USD tariff is $1 per million input tokens and $4 per million output tokens.
+def _tokens(data):
+    return (len(data) + 3) // 4
+
+
+def _charge(inputs, outputs):
+    return 1000 * inputs + 4000 * outputs
+
+
+@contextmanager
+def _serve(workload, handle):
+    api = memory_fixture()
+
+    class Handler(api.CompletionHandler):
+        def do_POST(self):
+            if self.path != "/v1/responses" or self.headers.get("Transfer-Encoding"):
+                self.send_error(403)
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= LIMITS["max_input_tokens"] * 4:
+                    raise ValueError
+                data = self.rfile.read(size)
+                wire = json.loads(data)
+                maximum = wire["max_output_tokens"]
+                if (wire["model"] != "synthetic" or wire["stream"] is not True or not wire["input"]
+                        or type(maximum) is not int or maximum < 1 or wire.get("background")
+                        or any(tool["type"] != "function" for tool in wire.get("tools", []))):
+                    raise Refused("unsupported request")
+                request = api.responses_as_chat(wire)
+                kind = api.kind_of(request["messages"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                self.send_error(403)
+                return
+            try:
+                handle(self, data, request, kind)
+            except Refused:
+                self.send_error(403)
+            except (HTTPException, OSError, ValueError):
+                self.close_connection = True
+
+    server = api.Provider(None, workload, "\x00")
+    server.RequestHandlerClass = Handler
+    with serving(server):
+        yield server
+
+
+def _stream(handler):
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+
+
+def _workload(maximum):
+    return {"model": "synthetic", "advertised_model_metadata": {
+        "synthetic": dict(LIMITS, max_output_tokens=maximum)}}
+
+
+class Direct:
+    """Unmetered control for offline fidelity tests only."""
+
+    observe_wire = None
+
+    def serve(self, respond, record):
+        def peer(handler, data, request, kind):
+            if self.observe_wire:
+                self.observe_wire(json.loads(data))
+            usage = _reply(handler, data, request, kind, respond)
+            record("process", "direct", usage=usage)
+
+        return _serve(_workload(256), peer)
+
+
+class Meter:
+    """Own the private peer and the one Daemon-facing endpoint for a planned trial."""
+
+    def __init__(self, ledger, trial_id, *, seconds=5, role="main", fault=None):
+        if fault not in (None, "stall", "missing_usage", "drop"):
+            raise Refused("unknown peer fault")
+        self.fault = fault
+        if role not in {"main", "grader", "tool", "user", "subagent", "recall", "setup"}:
+            raise Refused("unsupported role")
+        self.role = role
+        self.ledger = ledger
+        self.trial_id = trial_id
+        self.seconds = seconds
+        self.received_ids = []
+        self._lock = threading.Lock()
+        self._tickets = {}
+        maximum = self._route(role)["output_tokens"]
+        self.workload = _workload(maximum)
+        self.observe_wire = None
+
+    def _route(self, role):
+        settings, recipient = self.ledger.route(self.trial_id, role)
+        if (recipient["endpoint"] != "https://simulator.invalid/v1" or recipient["account"] != "synthetic"
+                or settings["provider"] != "openai" or settings["api"] != "responses"
+                or settings["model"] != "synthetic" or settings["snapshot"] != "synthetic-2026-01-01"
+                or settings["pricing_fixture"] != "two_calls"):
+            raise Refused("unsupported simulated route")
+        return settings
+
+    @contextmanager
+    def serve(self, respond, record):
+        def peer(handler, data, request, kind):
+            with self._lock:
+                ticket = self._tickets.pop(handler.headers.get("Authorization"), None)
+                if not ticket or time.monotonic_ns() >= ticket[0]["deadline_ns"]:
+                    raise Refused("expected active single-use ticket")
+                hold, done = ticket
+                self.received_ids.append(hold["attempt_id"])
+            if self.observe_wire:
+                self.observe_wire(json.loads(data))
+            _reply(handler, data, request, kind, respond, self.fault, done, hold["attempt_id"])
+
+        def forward(handler, data, request, kind):
+            role = {"main": self.role, "observer": "observation", "reflector": "reflection"}[kind]
+            self._route(role)
+            inputs, outputs = _tokens(data), request["max_completion_tokens"]
+            attempt = uuid4().hex
+            hold = self.ledger.reserve(attempt, self.trial_id, role, spend_nanos=_charge(inputs, outputs),
+                                       input_tokens=inputs, output_tokens=outputs, seconds=self.seconds,
+                                       turns=int(role == "main"), tool_calls=int(role == "tool") + bool(request["tools"]),
+                                       request_sha256=digest(json.loads(data)))
+            phase = "continuation" if request["messages"][-1]["role"] == "tool" else "request"
+            self._dispatch(handler, server.server_port, data, hold, record, phase)
+
+        with _serve(self.workload, peer) as server, _serve(self.workload, forward) as provider:
+            yield provider
+
+    def _dispatch(self, handler, port, data, hold, record, phase):
+        attempt = hold["attempt_id"]
+        ticket = "Bearer " + uuid4().hex
+        receipt = dict(request_id=attempt, provider="openai", model="synthetic", usage=None)
+        event = dict(attempt_id=attempt, trial_id=self.trial_id, role=hold["role"], receipt=receipt,
+                     retry_of=hold["retry_of"], phase="retry" if hold["retry_of"] else phase,
+                     dispatch_ns=None, first_frame_ns=None, returned_model=None)
+        deadline = hold["deadline_ns"]
+        done = threading.Event()
+        timer = None
+        status, outcome = "released", "disconnected"
+        client = HTTPConnection("127.0.0.1", port)
+        try:
+            client.timeout = _remaining(deadline)
+            client.connect()
+            # A socket timeout alone restarts on every read. Interrupt even a
+            # busy stream at the absolute deadline committed by reserve().
+            timer = threading.Timer(_remaining(deadline), _abort, (client.sock,))
+            timer.start()
+            with self._lock:
+                self._tickets[ticket] = hold, done
+            _remaining(deadline)
+            event["dispatch_ns"] = time.monotonic_ns()
+            status = "unresolved"
+            client.request("POST", "/v1/responses", data, {"Authorization": ticket, "Content-Type": "application/json"})
+            with client.getresponse() as response:
+                if response.status != 200 or response.headers.get("X-Attempt-ID") != attempt:
+                    raise HTTPException("invalid peer response")
+                handler.connection.settimeout(_remaining(deadline))
+                _stream(handler)
+                handler.end_headers()
+                for line in response:
+                    handler.connection.settimeout(_remaining(deadline))
+                    if line.startswith(b"data: "):
+                        if event["first_frame_ns"] is None:
+                            event["first_frame_ns"] = time.monotonic_ns()
+                        frame = json.loads(line[6:])
+                        if frame["type"] == "response.completed":
+                            result = frame["response"]
+                            if result["model"] != receipt["model"]:
+                                raise HTTPException("unexpected returned model")
+                            event["returned_model"] = result["model"]
+                            receipt["usage"] = result.get("usage")
+                            bill = response.headers.get("X-Bill-Nanos")
+                            if bill and receipt["usage"]:
+                                receipt["bill"] = {"currency": "USD", "source": "simulated-peer", "nanos": int(bill)}
+                                # The Daemon may start a continuation as soon as
+                                # it receives this terminal frame.
+                                self.ledger.settle(attempt, receipt)
+                                status = "settled"
+                                _remaining(deadline)
+                            outcome = "completed"
+                    handler.wfile.write(line)
+        except (HTTPException, OSError):
+            if event["first_frame_ns"] is None:
+                handler.send_error(504 if time.monotonic_ns() >= deadline else 502)
+        finally:
+            done.set()
+            if timer:
+                timer.cancel()
+                timer.join()
+            client.close()
+            with self._lock:
+                self._tickets.pop(ticket, None)
+            finished = time.monotonic_ns()
+            if finished >= deadline and outcome != "completed":
+                outcome = "timeout"
+            if status == "released":
+                self.ledger.release(attempt, unsent_proof=f"{attempt}: {outcome} before send")
+            elif status == "unresolved":
+                self.ledger.mark_unresolved(attempt)
+            measured = measure_request(receipt)
+            for field in ("input_tokens", "output_tokens", "currency", "billing", "known_nanos"):
+                event[field] = measured[field]
+            record("process", "attempt", **event, status=status, outcome=outcome, finished_ns=finished)
+
+
+def _remaining(deadline):
+    remaining = deadline - time.monotonic_ns()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining / 1_000_000_000
+
+
+def _abort(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # Already closed.
+
+
+def _reply(handler, data, request, kind, respond, fault=None, done=None, attempt=None):
+    delta, finish = respond(request, kind)
+    if fault == "drop":
+        handler.close_connection = True
+        return None
+    # Preserve all visible definitions and choice on the wire. The controlled
+    # script can only exercise one local discovery call, never delegate work.
+    if calls := delta.get("tool_calls"):
+        function = calls[0]["function"]
+        visible = {tool["function"]["name"] for tool in request["tools"]}
+        if (len(calls) != 1 or function["name"] != "tool_search" or "tool_search" not in visible
+                or json.loads(function["arguments"]) != {"query": "memory"}):
+            raise Refused("unsupported scripted action")
+    inputs, outputs = _tokens(data), _tokens(json.dumps(delta).encode())
+    if outputs > request["max_completion_tokens"]:
+        raise Refused("script exceeds output bound")
+    usage = {"prompt_tokens": inputs, "completion_tokens": outputs, "total_tokens": inputs + outputs,
+             "prompt_tokens_details": {"cached_tokens": 0}}
+    _stream(handler)
+    if attempt:
+        handler.send_header("X-Attempt-ID", attempt)
+    if fault == "missing_usage":
+        usage = None
+    else:
+        handler.send_header("X-Bill-Nanos", str(_charge(inputs, outputs)))
+    handler.end_headers()
+    for frame in memory_fixture().responses_frames(request["model"], delta, finish, usage):
+        handler.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+        if fault == "stall":
+            done.wait(timeout=10)
+            return None
+    return frame["response"].get("usage")

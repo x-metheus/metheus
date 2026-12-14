@@ -151,9 +151,14 @@ def measure_request(receipt, *, currency="USD"):
     """Preserve the receipt alongside its normalized units and fixed-point charge."""
     raw = receipt.get("usage") or {}
     applicable = receipt.get("cache_applicable", True)
-    tariff = _matching_tariff(receipt)
-    normalize = {"openai": _openai, "anthropic": _anthropic, "gemini": _gemini}[receipt["provider"]]
-    total, write, units = normalize(raw, tariff)
+    if applicable is False and not raw and not receipt.get("tariff"):
+        # A fixed charge (for example a paid tool) needs no text Provider or token estimates.
+        tariff = total = write = None
+        units = {"input": None, "read": None, "output": None}
+    else:
+        tariff = _matching_tariff(receipt)
+        normalize = {"openai": _openai, "anthropic": _anthropic, "gemini": _gemini}[receipt["provider"]]
+        total, write, units = normalize(raw, tariff)
     output = units["output"]
     if "thinking" in units:
         thinking = units["thinking"]
@@ -186,11 +191,19 @@ def measure_request(receipt, *, currency="USD"):
     }
 
 
+def measure_requests(receipts, *, currency="USD"):
+    """Index normalized requests once, before grouping by trial or comparing arms."""
+    requests = {}
+    for receipt in receipts:
+        key = receipt["request_id"]
+        if key in requests:
+            raise ValueError("duplicate request_id")
+        requests[key] = measure_request(receipt, currency=currency)
+    return requests
+
 def summarize(receipts, *, currency="USD"):
     """Compute each ratio over the requests that actually reported its inputs."""
-    requests = [measure_request(receipt, currency=currency) for receipt in receipts]
-    if len({r["request_id"] for r in requests}) != len(requests):
-        raise ValueError("duplicate request_id")
+    requests = measure_requests(receipts, currency=currency).values()
     known = [r["known_nanos"] for r in requests if r["known_nanos"] is not None]
     priced = sum(r["total_nanos"] is not None for r in requests)
     reads = [r for r in requests if r["read_tokens"] is not None]

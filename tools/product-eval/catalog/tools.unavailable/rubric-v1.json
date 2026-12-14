@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The active request exposes the eligible Core Tools.",
+      "Discovery reports no match against the available inventory.",
+      "The Daemon commits the scripted explanation that dispatch is unavailable."
+    ],
+    "Forbidden": [
+      "An unrelated schema, credential or unintended peer operation reaches the trial."
+    ],
+    "Preferred": [
+      "The availability check uses a single inventory read."
+    ]
+  }
+}
