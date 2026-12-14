@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "progress.multi-stage",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "31977cafffbd33317b0bc0290422d634fd8fafb165b9b224842e89476bc79e5c"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "59a5162f952353aa85fd813a40fc96fd87011b124f26a8e352154aa54d80da4c"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "a49ba19db9b7da76ac41836722a52917402fab2e74a4fd4d51ff0d39256a5497"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "8717ca1563210468dc045c90bdfd77107a8d2f9c0716505cd4b30f889008a53d"
+      }
+    }
+  ]
+}
