@@ -209,7 +209,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
       {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
       {turnError && !visibleWorkNotice && <ProblemDisplay problem={turnError.problem} busy={connection !== "connected"}
         {...(retryMessage !== undefined && isRetryableInfrastructure(turnError.problem) && { retry: () => void session.retry(retryMessage) })} />}
-      <InputGroup className="overflow-hidden">
+      <InputGroup className="overflow-hidden bg-muted">
         {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
             {attachments.map((attachment, index) => {
@@ -277,7 +277,7 @@ export function ConversationMessage({ message, children, attachmentContext }: {
       {response ? ("actionName" in response.botAuthored
         ? <ActionAnswer answer={response} />
         : <AnsweredQuestions response={response} />)
-        : !fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "outline"}>
+        : !fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "muted"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}

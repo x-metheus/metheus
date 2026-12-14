@@ -170,7 +170,7 @@ const replyComponents: Components = {
     if (!content?.replyImages) return <div {...props}>{children}</div>;
     const { replyImages, attachments } = content;
     return <>
-      {Children.count(children) > 0 && <Bubble variant="outline"><BubbleContent>
+      {Children.count(children) > 0 && <Bubble variant="muted"><BubbleContent>
         <div className="typeset typeset-chat min-w-0">{children}</div>
       </BubbleContent></Bubble>}
       {attachments ? <AgentMessageAttachments {...attachments} remoteImages={replyImages} /> :
