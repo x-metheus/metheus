@@ -14,7 +14,7 @@ test("Pixelbot reproduces a seed, defaults to the reference and accepts a saved 
     variants: { eyes: "spark", mouth: "smile", cheeks: "bars" },
   });
   const chosen = resolveIdentity(pixelbot, { seed: "orbit", palette: "mint", variants: { eyes: "arch" } });
-  expect(chosen).toEqual({ ...generated, palette: "mint", colors: pixelbot.palettes.mint,
+  expect(chosen).toEqual({ ...generated, palette: "mint", colors: source.palettes.mint,
     variants: { ...generated.variants, eyes: "arch" } });
   expect(resolveIdentity(pixelbot, JSON.parse(JSON.stringify(chosen)))).toEqual(chosen);
 });
@@ -29,6 +29,13 @@ test("designed palettes and saved colors keep facial features legible against th
   expect(() => resolveIdentity(pixelbot, { colors: lowContrast })).toThrow(/contrast.*light.*panel/i);
   expect(() => resolveIdentity(pixelbot, { colors: { light: "red" } })).toThrow(/light/);
   expect(resolveIdentity(pixelbot, { colors: { light: "#ffffff" } }).colors.light).toBe("#ffffff");
+});
+
+test("fixed colors survive saved identities without permitting a recolor", () => {
+  const fixed = loadDefinition({ ...source, fixedColors: true, palettes: { mint: source.palettes.mint } });
+  const saved = resolveIdentity(fixed, { seed: "orbit" });
+  expect(resolveIdentity(fixed, { ...saved, colors: { ...saved.colors, light: "#86EFAC" } })).toEqual(saved);
+  expect(() => resolveIdentity(fixed, { colors: { light: "#ffffff" } })).toThrow(/light.*fixed/);
 });
 
 test("adding a cheek choice leaves eyes, mouth and palette alone and conflicts respect explicit locks", () => {

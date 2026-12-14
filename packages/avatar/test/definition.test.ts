@@ -44,7 +44,7 @@ test("split JSON and local SVG artwork assemble into the same definition as inli
   const { parts, ...manifest } = source;
   const [panel, ...face] = parts;
   const split = { ...manifest, parts: [{ ...panel, paths: [{ fill: "panel", svg: "panel.svg" }] }, ...face] };
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${panel.paths[0].d}"/></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${panel!.paths[0]!.d}"/></svg>`;
   expect(loadDefinition(split, { "panel.svg": svg })).toEqual(pixelbot);
   expect(() => loadDefinition(split)).toThrow(/panel.svg/);
   expect(() => loadDefinition(split, { "panel.svg": "<svg><image href='remote'/></svg>" })).toThrow(/panel.svg/);

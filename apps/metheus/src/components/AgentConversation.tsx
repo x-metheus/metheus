@@ -25,6 +25,7 @@ import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
 import type { CachedConversationTimeline } from "../lib/timelineCache.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { AnsweredQuestions, BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
@@ -163,7 +164,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               {[...provisional].map(([turnId, text]) => text &&
                 <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
               {showActivity && <Marker role="status">
-                <MarkerIcon><BotIcon /></MarkerIcon>
+                <MarkerIcon><BotAvatar botId={bot.id} size={16} /></MarkerIcon>
                 <MarkerContent className="shimmer motion-reduce:shimmer-none">
                   {session.activityStatus?.text ?? translate(locale, "conversation.activityStatus.working")}
                 </MarkerContent>
