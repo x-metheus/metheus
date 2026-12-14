@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "run_id": "mock-small-text",
+  "runner_revision": "6ece7d682391a24bae85ecf0eaeb07fcdb571ba8",
+  "level": "L2",
+  "scope": "component",
+  "mode": "diagnostic",
+  "question": "Does the offline runner detect a deliberately impossible wire check?",
+  "goal": "Verify 20 single-commit turns, isolated requests, wire budget and durable history",
+  "primary_measure": "Number of failed mechanical checks per sample",
+  "counterexample": null,
+  "differences": [],
+  "tolerances": {"minimum_improvement": null, "unacceptable_regressions": null},
+  "stopping_rule": "One attempt per wire check",
+  "cases": ["small-text"],
+  "languages": ["en"],
+  "repeats": 2,
+  "controls": {
+    "block": "wire-check", "initial_state": "fresh-home", "user": "scripted",
+    "fault_script": "none", "cache": "unprimed", "clock": "system",
+    "prompt": "product-default", "memory": "small-text", "tools": [],
+    "visibility": "product-default", "seed": 0, "wire_limits": [65536, 1]
+  },
+  "capabilities": [],
+  "recipients": {
+    "loopback": {
+      "endpoint": "http://127.0.0.1", "account": "synthetic",
+      "data": ["synthetic-messages"], "effects": ["test-home-writes"]
+    }
+  },
+  "arms": [{
+    "id": "offline", "product_revision": "1d0f0c891c3107859eaa0f05b90193a8e1317980",
+    "roles": {"main": {
+      "recipient": "loopback", "provider": "scripted", "api": "responses",
+      "model": "scripted-model", "snapshot": null, "temperature": 0,
+      "output_tokens": 4096, "pricing_fixture": null
+    }}
+  }],
+  "needs": {"setup": "fresh private Daemon Home", "tools": "none", "grader": "offline mechanical"},
+  "limits": {
+    "currency": "USD", "spend_nanos": 0, "seconds": null, "requests": null,
+    "tokens": null, "input_tokens": null, "output_tokens": null,
+    "turns": 40, "tool_calls": 0, "retries": 0, "concurrency": 1,
+    "task_seconds": null, "task_turns": 20, "task_tool_calls": 0
+  }
+}

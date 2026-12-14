@@ -24,6 +24,31 @@ python3 -B tools/product-eval/case.py rescore --run "$HOME/chat-run" --rubric 2
 
 The first command intentionally exits 2. Revision 1 requires client display evidence that the Daemon cannot provide. Rubric 2 limits the claim to the observed Daemon behavior. The second command writes `rescore-v2.json` once with the original evidence digest, new assessment, rule changes and verdict change. It requires the same case, fixture and script pins. The original report stays intact.
 
+## Review saved interactions locally
+
+`review.py` works offline with synthetic data. It never runs a Daemon, model or grader. The [rubric](review_rubric.py) follows [the approved scoring decisions](https://github.com/x-metheus/metheus/issues/462#issuecomment-7693509301). **Native calibration is missing in every language.** All ratings are advisory. These examples measure no live behavior.
+
+```sh
+umask 077
+review_dir=$(mktemp -d)
+python3 -B tools/product-eval/review.py prepare "$review_dir/pair" --example research
+python3 -B tools/product-eval/review.py form "$review_dir/pair" > "$review_dir/first.json"
+# Edit the form as described below, then submit it.
+python3 -B tools/product-eval/review.py submit "$review_dir/pair" < "$review_dir/first.json"
+python3 -B tools/product-eval/review.py form "$review_dir/pair" --swap > "$review_dir/second.json"
+# Judge again independently with the same reviewer ID.
+python3 -B tools/product-eval/review.py submit "$review_dir/pair" < "$review_dir/second.json"
+python3 -B tools/product-eval/review.py report "$review_dir/pair"
+```
+
+Keep the private directory outside the checkout. Show reviewers only the form until voting ends. Enter a local `reviewer` ID and an overall `reason`. For each side, give a `reason`, cite event `seq` numbers in `references` and fill every `ratings` field. Each anchor list runs from 0 through 3. Use `"unknown"` for missing evidence and `"inapplicable"` when the dimension does not apply. Assess questions in context, including missed questions, unnecessary questions and work that could proceed independently. For a pair, copy one of `choices` into `preference`. Leave all other fields intact.
+
+- `research` adapts the [Chinese multi-turn prototype](https://github.com/x-metheus/metheus/blob/3c419cbd8aa7f1269601c91831b7585981463100/tools/reply-baseline/research-review.prototype.html). Compare the latest budget with the recommendation and check the account snapshot independently. The two simulated findings cover the corrected budget and trial activation only.
+- `reminders` compares an English scheduling clarification with avoidable blocking. `query` compares respectful disagreement with flattery in mixed Chinese and English. These two examples have no objective assessment.
+- To rate the saved `conversation.feeling` exchange above, run `python3 -B tools/product-eval/review.py prepare "$review_dir/single" --run "$HOME/feeling-run"`. Use `form`, `submit` and `report` on that directory. Leave `preference` null and omit the swap. Text comes from pinned inputs after replay verifies the request and committed reply hashes. Two `--run` arguments accept distinct trials with matching case, fixture and script pins. The current Conversation scripts produce identical replies on repeat.
+
+`review.json` freezes the evidence, rubric and randomized order. One reviewer may submit once per order. For a correction, submit a filled form with `--override ID` and explain the change in `reason`. This appends a linked `record-*.json` and retains the original. Reviewer IDs are self-reported. The report counts current presentations separately from distinct reviewers. It maps preferences and ratings back to the initial anonymous A/B order. `swap_disagreements` lists reviewers whose normalized choices changed. `disagreement` compares non-abstaining preferences. `rating_disagreements` lists dimensions with differing marks, including unknown and inapplicable. No preference or override changes `objective` or the source trial. Preserve these private files together for later replay.
+
 ## Register an independent group
 
 1. Use the existing Core IDs. For each new ID add `catalog/<id>/revisions.json` and four versioned files following [the Conversation example](catalog/conversation.feeling/revisions.json). Hash exact file bytes with SHA-256. Legacy pins in `catalog/manifest.json` still load first. A null `user_memory` means no seed. `conditional_replies` may be empty. Script schema 2 adds `provider_replies` for simple text fixtures. Keep complex branches in reviewed Python.

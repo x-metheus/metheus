@@ -123,7 +123,13 @@ def _validate(profile):
     _labels(profile["languages"])
     _labels(profile["capabilities"], empty=True)
     _labels(profile["differences"], empty=True)
-    controls = profile["controls"]
+    controls = deepcopy(profile["controls"])
+    if isinstance(controls, dict) and "wire_limits" in controls:
+        checks = controls.pop("wire_limits")
+        if (profile["scope"] != "component" or profile["cases"] != ["small-text"]
+                or profile["mode"] != "diagnostic" or not isinstance(checks, list)
+                or len(checks) != profile["repeats"] or any(type(n) is not int or n < 1 for n in checks)):
+            raise ValueError("expected one positive wire check per small-text diagnostic repeat")
     _fields(controls, "block", "initial_state", "user", "fault_script", "cache", "clock", "prompt",
             "memory", "tools", "visibility", "seed")
     _labels(controls["tools"], empty=True)
@@ -250,6 +256,8 @@ def _trials(profile, cases):
         for language in profile["languages"]:
             for repeat in range(1, profile["repeats"] + 1):
                 cell = {"case_id": name, "language": language, "repeat": repeat, "goal": profile["goal"]}
+                if "wire_limits" in profile["controls"]:
+                    cell["wire_limit"] = profile["controls"]["wire_limits"][repeat - 1]
                 key = digest([profile["controls"], fixed, case["pins"], cell])
                 order = len(trials) // len(arms) % len(arms)
                 for arm in arms[order:] + arms[:order]:

@@ -150,13 +150,19 @@ def report(out):
     return _replay(out)[0]
 
 
-def rescore(out, rubric):
-    """Write an exclusive assessment of the same trial under a compatible rubric."""
-    check_output(out)
+def original_assessment(out):
+    """Validate a saved trial before independent rescoring or human review."""
     summary, original, manifest, trials, saved, events = _replay(out)
     if (len(trials) != 1 or len(saved) != 1 or summary.get("assessment_mismatch") or summary.get("plan_mismatch")
             or any(summary[key] for key in ("missing", "unexpected", "duplicates", "wrong_run"))):
         raise ValueError("expected one intact original assessment")
+    return original, manifest, trials[0], saved[0], events
+
+
+def rescore(out, rubric):
+    """Write an exclusive assessment of the same trial under a compatible rubric."""
+    check_output(out)
+    original, manifest, trial, previous, events = original_assessment(out)
     pins = original.pins
     latest = catalog.load_case(pins["id"])
     for revision in range(1, latest.pins["revision"] + 1):
@@ -166,15 +172,13 @@ def rescore(out, rubric):
             break
     else:
         raise ValueError("no distinct compatible rubric")
-    trial, = trials
-    previous, = saved
     score = adjudicate(packet, trial, executor(packet).checks(packet, trial, events))
     before = {c["rule"]: c["category"] for c in previous["checks"]}
     after = {c["rule"]: c["category"] for c in score["checks"]}
     diff = {"removed": sorted(before.keys() - after.keys()), "added": sorted(after.keys() - before.keys()),
             "reclassified": {key: [before[key], after[key]] for key in before.keys() & after.keys()
                              if before[key] != after[key]}, "verdict": [previous["verdict"], score["verdict"]]}
-    summary = summarize(manifest, trials, [score])
+    summary = summarize(manifest, [trial], [score])
     summary.update(rubric=rubric, diff=diff)
     save(out / f"rescore-v{rubric}.json", {"version": 1, "manifest_sha256": digest(manifest),
                                          "original_assessment_sha256": digest(previous), "pins": packet.pins,

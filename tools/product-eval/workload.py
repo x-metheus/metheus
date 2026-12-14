@@ -96,7 +96,7 @@ def memory_fixture():
         sys.path.pop(0)
 
 
-def run(daemon, out, wire_limit=None):
+def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
     """Dispatch one scripted Responses trial through the existing memory workload."""
     out = out.resolve()
     check_output(out)
@@ -106,6 +106,11 @@ def run(daemon, out, wire_limit=None):
     if (fixtures["version"] != 1 or workload["model"] != "scripted-model" or workload.get("tool_steps")
             or workload.get("switch_model")):
         raise ValueError("expected the offline small-text fixture")
+    if study is not None:
+        row, = [r for r in study["planned"] if r["trial_id"] == trial_id]
+        if row["case_id"] != "small-text" or row["unavailable"] or wire_limit is not None:
+            raise ValueError("expected a planned small-text wire check")
+        wire_limit = row["wire_limit"]
     # Keep the advertised model and legacy memory assertions identical across wire checks.
     if wire_limit is None:
         wire_limit = workload["input_budget"]
@@ -114,14 +119,21 @@ def run(daemon, out, wire_limit=None):
     workload["advertised_model_metadata"] = {workload["model"]: LIMITS}
     cfg = SimpleNamespace(mode="offline", daemon=daemon.resolve(strict=True), recall_model=None, prices=None,
                           **dict.fromkeys(evaluate.POLICY))
-    run_id = uuid4().hex
-    plan = {"trial_id": run_id + "-1", "case_id": "small-text", "arm": "offline", "pair_key": "small-text/1",
-            "goal": "Verify 20 single-commit turns, isolated requests, wire budget and durable history"}
+    if study is None:
+        run_id = uuid4().hex
+        plan = {"trial_id": run_id + "-1", "case_id": "small-text", "arm": "offline", "pair_key": "small-text/1",
+                "goal": "Verify 20 single-commit turns, isolated requests, wire budget and durable history"}
+    else:
+        run_id, plan = study["run_id"], row
     inputs = {path.name: file_digest(path) for path in (evaluate.FIXTURES, MEMORY / "evaluate.py",
                                                          HERE / "evidence.py", HERE / "workload.py")}
     inputs["daemon"] = file_digest(cfg.daemon)
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "inputs": inputs, "settings": workload,
                 "wire_limit": wire_limit, "origin": datetime.now(timezone.utc).isoformat()}
+    if study is not None:
+        if any(inputs.get(k) != v for k, v in study["cases"]["small-text"]["pins"].items()):
+            raise ValueError("small-text input drift")
+        manifest["study_sha256"] = digest(study)
     error = None
     result = None
     with capture(out, manifest) as (events, append):
