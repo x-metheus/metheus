@@ -256,14 +256,23 @@ pub(super) fn wait_for(mut condition: impl FnMut() -> bool) {
 
 fn key(pid: i32, key: &str) {
     let env = fs::read_to_string(format!("/proc/{pid}/environ")).unwrap();
+    let mut focus = Command::new("xdotool");
+    focus.args(["getactivewindow", "getwindowpid"]);
     let mut command = Command::new("xdotool");
     for var in ["DISPLAY", "XAUTHORITY"] {
         let value = env
             .split('\0')
             .find_map(|entry| entry.strip_prefix(&format!("{var}=")))
             .unwrap();
+        focus.env(var, value);
         command.env(var, value);
     }
+    // CDP can report a loaded page before Openbox focuses its window.
+    let expected = pid.to_string();
+    wait_for(|| {
+        let active = focus.output().unwrap();
+        active.status.success() && String::from_utf8_lossy(&active.stdout).trim() == expected
+    });
     assert!(command.args(["key", key]).status().unwrap().success());
 }
 

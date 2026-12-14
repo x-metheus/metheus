@@ -3,6 +3,7 @@
 
 from collections import deque
 from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -115,6 +116,30 @@ def strip_cfg_test_blocks(source):
 
 
 class RepoInvariants(unittest.TestCase):
+    def test_downloaded_skills_match_lockfile(self):
+        lock = json.loads((ROOT / "skills-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual(lock["version"], 2, "Review the skills CLI hash format before upgrading")
+        for name, entry in lock["skills"].items():
+            with self.subTest(skill=name):
+                root = ROOT / ".agents/skills" / name
+                self.assertTrue((root / "SKILL.md").is_file())
+                # skills CLI 1.10.1 hashSkillFiles uses sorted UTF-8 paths and byte lengths.
+                digest = hashlib.sha256()
+                excluded = {".git", "__pycache__", "__pypackages__", "metadata.json"}
+                files = (p.relative_to(root) for p in root.rglob("*") if p.is_file())
+                for path in sorted(files, key=Path.as_posix):
+                    if excluded.intersection(path.parts):
+                        continue
+                    data = (root / path).read_bytes()
+                    if b"\0" not in data:
+                        data = data.replace(b"\r\n", b"\n")
+                    digest.update(path.as_posix().encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
+                self.assertEqual(
+                    digest.hexdigest(), entry["computedHash"],
+                    f"{name} differs from skills-lock.json. Put local rules in docs/agents/workflow.md "
+                    "or update via the skills CLI.",
+                )
+
     def test_workspace_members_inherit_workspace_lints(self):
         missing = []
         for manifest in workspace_manifests():

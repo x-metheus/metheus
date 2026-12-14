@@ -2,6 +2,10 @@
 
 Judgment-call invariants not fully enforceable by CI, types, or tests.
 
+## Shared Behavior
+
+- Trace a production call through each new abstraction. The layer claiming to select a target, authorize an operation or resolve state must own that decision. Flag callers that already made it, pass-through layers with no independent contract, and parallel copies of the same mutable state. Protocol translation, cancellation and lifetime management can each justify a boundary.
+
 ## Connection & Lifecycle Boundaries
 
 - Scope every paired daemon interaction (HTTP, SSE, attachment downloads, Device Notifications, MCP OAuth cleanup, `DesktopTools` approvals) to its originating `ConnectionScope` (`expectedOrigin`, `connectionGeneration`); drop stale-generation results and callbacks instead of falling back to the active generation.
