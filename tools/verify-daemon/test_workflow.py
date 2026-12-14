@@ -1,7 +1,7 @@
 """Check offline evaluation wiring in the GitHub Actions workflow."""
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import textwrap
 import tomllib
@@ -11,12 +11,43 @@ import unittest
 class WorkflowTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(__file__).resolve().parents[2]
-        self.workflow = (self.root / ".github/workflows/checks.yml").read_text()
-        self.daemon = self.workflow.split("\n  agent-daemon:\n")[1].split("\n  rig-acl:")[0]
+        self.workflow = (self.root / ".github/workflows/ci-product-eval.yml").read_text()
 
-    @unittest.skipUnless(os.name == "posix", "checks runs on Ubuntu")
+    def test_pr_paths_select_evaluations_even_on_drafts(self):
+        pr = self.workflow.split("\n  pull_request:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
+        self.assertIn("\n  workflow_dispatch:\n", self.workflow)
+        events, paths = pr.split("    paths:\n")
+        for event in ("opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft"):
+            self.assertIn(f"      - {event}\n", events)
+        self.assertNotIn("if:", self.workflow)
+        self.assertNotIn("needs:", self.workflow)
+        # This workflow uses only literal paths and recursive directory globs.
+        patterns = {line.strip().removeprefix("- ").strip("'") for line in paths.splitlines()}
+        for pattern in patterns:
+            self.assertNotRegex(pattern.removesuffix("/**"), r"[!*?\[]")
+
+        def selected(path):
+            return path in patterns or any(f"{parent}/**" in patterns for parent in PurePosixPath(path).parents)
+
+        for path in (
+            "tools/product-eval/catalog/conversation.feeling/rubric-v1.json",
+            "tools/product-eval/cases_conversation.py", "tools/memory-eval/evaluate.py",
+            "tools/verify-daemon/test_workflow.py", "apps/agent-daemon/src/api/events.rs",
+            "crates/agent/src/agent/tool_discovery/search.rs", "apps/metheus/src/lib/generated/daemonApi.ts",
+            "apps/metheus/tests/helpers/conversation-snapshot-wire.ts", "Cargo.toml", "Cargo.lock",
+            "clippy.toml", "rust-toolchain.toml", "mise.toml", ".github/workflows/ci-product-eval.yml",
+            ".github/workflows/ci-rust.yml", ".github/workflows/ci-docs-tools.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(selected(path))
+        for path in ("docs/agents/workflow.md", "apps/metheus/src/App.tsx", "packages/avatar/index.ts"):
+            with self.subTest(path=path):
+                self.assertFalse(selected(path))
+
+    @unittest.skipUnless(os.name == "posix", "the replay job runs on Ubuntu")
     def test_daemon_checks_private_namespaces_before_testing(self):
-        setup = self.daemon.split("Install Bubblewrap", 1)[1].split("run: |\n", 1)[1].split("\n      - ", 1)[0]
+        daemon = self.workflow.split("\n  eval-offline:\n")[1]
+        setup = daemon.split("Install Bubblewrap", 1)[1].split("run: |\n", 1)[1].split("\n      - ", 1)[0]
         # A broken third-party feed must not block the namespace probe.
         install = textwrap.dedent(setup.split("probe_namespaces()", 1)[0])
         apt = "apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-"
@@ -40,22 +71,21 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertEqual(result.stdout.strip(), "profile" if attempts else "")
 
-    def test_planned_jobs_run_lightweight_validation_and_clean_daemon_replay(self):
-        triggers = self.workflow.split("  workflow_dispatch:", 1)[0]
-        self.assertNotIn("paths:", triggers)
-        self.assertNotIn("paths-ignore:", triggers)
-        self.assertIn("tools/ci-plan/plan.py plan", self.workflow)
-        self.assertIn("needs.changes.outputs.agent_daemon == 'true'", self.daemon)
-        # The event base may be many commits behind the checked-out revision.
-        checkout = self.daemon.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("fetch-depth: 0", checkout)
-        self.assertIn("METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}", self.daemon)
-        replay = self.daemon.index("mise run eval-offline -- --require-clean")
-        self.assertLess(self.daemon.index("install -y bubblewrap"), replay)
-        self.assertLess(self.daemon.index("cargo build --locked -p metheus-agent-daemon"), replay)
-        tooling = self.workflow.split("\n  tools-python:\n")[1].split("\n  ci-summary:")[0]
-        self.assertIn("needs.changes.outputs.tools_python == 'true'", tooling)
+    def test_lightweight_validation_and_clean_daemon_replay(self):
+        self.assertIn("permissions:\n  contents: read\n", self.workflow)
+        self.assertNotIn("eval-study", self.workflow)
+        self.assertNotIn("continue-on-error", self.workflow)
+        tooling, daemon = self.workflow.split("\n  eval-check:\n")[1].split("\n  eval-offline:\n")
         tasks = tomllib.loads((self.root / "mise.toml").read_text())["tasks"]
         self.assertIn(tasks["eval-check"]["run"], tooling)
+        self.assertIn("-s tools/verify-daemon -p test_workflow.py", tooling)
         self.assertNotIn("eval-offline", tooling)
-        self.assertNotIn("eval-study", self.workflow)
+        self.assertNotIn("cargo build", tooling)
+        self.assertIn("runs-on: ubuntu-24.04", daemon)
+        # The event base may be many commits behind the checked-out revision.
+        checkout = daemon.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("fetch-depth: 0", checkout)
+        setup, replay = daemon.split("- run: mise run eval-offline -- --require-clean\n")
+        self.assertIn("install -y bubblewrap", setup)
+        self.assertIn("cargo build --locked -p metheus-agent-daemon", setup)
+        self.assertIn("METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}", replay)

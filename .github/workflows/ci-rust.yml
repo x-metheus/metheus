@@ -1,0 +1,116 @@
+name: rust
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - 'apps/agent-daemon/**'
+      - 'apps/bot-screen-executor/**'
+      - 'apps/metheus/src-tauri/**'
+      - 'apps/metheus/src/lib/generated/**'
+      - 'apps/metheus/tests/helpers/conversation-snapshot-wire.ts'
+      - 'crates/**'
+      - 'tools/rig-acl/**'
+      - 'tools/repo-invariants/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'clippy.toml'
+      - 'rust-toolchain.toml'
+      - 'mise.toml'
+      - '.github/workflows/ci-rust.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-rust-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust-daemon:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v3
+      # mise installs the minimal Rust profile without rust-toolchain.toml components.
+      - run: rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-daemon
+      - run: python3 -B tools/repo-invariants/check.py
+      - run: mise run check-rust-headless
+      - run: cargo test --locked -p metheus-protocol -p metheus-daemon-instance -p metheus-egress -p metheus-local-tools -p metheus-private-fs
+      - run: cargo build --locked -p metheus-daemon-core
+      - run: cargo test --locked -p metheus-daemon-core --all-features
+      - run: cargo test --locked -p metheus-daemon-core --no-default-features
+      - run: cargo test --locked -p metheus-agent
+      - run: mise run test-daemon-default
+      - run: mise run test-daemon-recovery
+
+  rust-desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-desktop
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked -p metheus --all-targets -- -D warnings
+      - name: Check desktop rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps -p metheus
+      - run: cargo test --locked -p metheus -p metheus-credential-redaction -p metheus-logging -p metheus-private-fs
+
+  rig-acl:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Keep this toolchain in sync with the rustdoc JSON format in check.py.
+      - run: rustup toolchain install nightly-2026-07-03 --profile minimal
+      - run: python tools/rig-acl/check.py
+
+  windows-native:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-native
+      - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
+      - run: cargo check --locked -p metheus-daemon-core -p metheus-agent-daemon --no-default-features --all-targets
+      # Limit concurrent PowerShell and daemon launches on hosted runners.
+      - run: cargo test --locked -p metheus-daemon-instance -p metheus-local-tools -p metheus-private-fs -- --test-threads=1
+      - name: Exercise Vault storage and native key transfer on Windows
+        env:
+          METHEUS_TEST_NATIVE_VAULT: '1'
+        run: |
+          cargo test --locked -p metheus-daemon-core --no-default-features vault -- --include-ignored
+          cargo test --locked -p metheus-agent-daemon --no-default-features --bins --test conversation vault -- --include-ignored --test-threads=1 --show-output
+
+  macos-native:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-native
+      - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
+      - run: cargo check --locked -p metheus-daemon-core -p metheus-agent-daemon --no-default-features --all-targets
+      - name: Exercise native key transfer with the standalone debug daemon
+        env:
+          METHEUS_TEST_NATIVE_VAULT: '1'
+        run: cargo test --locked -p metheus-agent-daemon --no-default-features --test conversation native_vault_survives_replacement_and_restores_from_export -- --ignored
