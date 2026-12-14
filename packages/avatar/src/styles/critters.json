@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "id": "critters",
+  "name": "Critters",
+  "canvas": 100,
+  "motion": {
+    "states": {
+      "idle": { "eyes": 0.86 },
+      "queued": { "stretch": 0.86 },
+      "thinking": { "lean": 10 },
+      "working": { "lean": 5, "eyes": 1.1, "bob": 1.9 },
+      "replying": { "eyes": 1.18, "bob": 2.4 },
+      "searching": { "lean": -7 },
+      "waiting": { "lean": -10, "eyes": 0.76, "gazeX": -6 },
+      "attention": { "eyes": 1.55, "scale": 1.08 },
+      "blocked": { "stretch": 0.84 },
+      "sleeping": { "eyes": 0.4, "lean": -8 }
+    }
+  },
+  "defaultPalette": "lilac",
+  "palettes": {
+    "lilac": { "body": "#c4b5fd", "shade": "#9d8cdf", "light": "#e2d6ff", "tips": "#fca5a5", "inner": "#ffd4cd", "ink": "#1e293b", "tooth": "#ffffff" },
+    "glacier": { "body": "#a6e4fa", "shade": "#6eb9d9", "light": "#d8f8ff", "tips": "#7689ef", "inner": "#afbbff", "ink": "#182e5f", "tooth": "#fff8ed" },
+    "sherbet": { "body": "#ffc18a", "shade": "#ee9360", "light": "#ffe0a5", "tips": "#eb7995", "inner": "#ffb6b3", "ink": "#48203d", "tooth": "#fffdf3" },
+    "watermelon": { "body": "#fa92a3", "shade": "#da617f", "light": "#ffbdc6", "tips": "#4eb596", "inner": "#94e6b9", "ink": "#41243c", "tooth": "#fff6eb" },
+    "kiwi": { "body": "#b4e481", "shade": "#85bd63", "light": "#e1f9ae", "tips": "#ef9873", "inner": "#ffcd8b", "ink": "#1c4035", "tooth": "#ffffe8" },
+    "sunbeam": { "body": "#ffdc79", "shade": "#e8ae4e", "light": "#fff2b4", "tips": "#a58be2", "inner": "#ceb2ff", "ink": "#3e2d4f", "tooth": "#fffcf0" },
+    "lagoon": { "body": "#65d9cf", "shade": "#34abb3", "light": "#abf2d9", "tips": "#f8b746", "inner": "#ffe693", "ink": "#163452", "tooth": "#ffffff" },
+    "blueberry": { "body": "#92acfc", "shade": "#627ed0", "light": "#c3d6ff", "tips": "#64d4c3", "inner": "#bcf5d3", "ink": "#172647", "tooth": "#f3fcff" }
+  },
+  "contrast": [["ink", "body"], ["tooth", "ink"]],
+  "variants": {
+    "body": { "default": "round", "choices": ["round", "bean", "scalloped"] },
+    "ears": { "default": "antennae", "choices": ["antennae", "floppy", "tufted"] },
+    "mouth": { "default": "buckteeth", "choices": ["buckteeth", "fangs", "grin"] }
+  },
+  "parts": [
+    {
+      "id": "body", "pivot": [50, 88], "motion": { "role": "body", "body": 0.64 },
+      "anchors": { "lobe-left": [37, 38], "lobe-right": [63, 38], "left": [39, 48], "right": [61, 48], "mouth": [50, 63] },
+      "paths": [
+        { "when": { "body": "round" }, "fill": "shade", "d": "M18 88V63C18 42 31 30 50 30S82 42 82 63V88Z" },
+        { "when": { "body": "round" }, "fill": "body", "d": "M18 84V63C18 42 31 30 50 30S78 42 78 63V84Z" },
+        { "when": { "body": "round" }, "fill": "light", "d": "M18 84V63C18 42 31 30 50 30Q64 30 72 40C52 27 21 35 21 63V84Z" },
+        { "when": { "body": "bean" }, "fill": "shade", "d": "M16 62C16 41 29 30 50 30S84 41 84 62C84 79 70 89 50 89S16 79 16 62Z" },
+        { "when": { "body": "bean" }, "fill": "body", "d": "M16 62C16 41 29 30 50 30S80 41 80 59C80 74 68 85 47 85S16 74 16 62Z" },
+        { "when": { "body": "bean" }, "fill": "light", "d": "M23 76C5 45 34 18 69 35C39 29 12 45 23 76Z" },
+        { "when": { "body": "scalloped" }, "fill": "shade", "d": "M17 74L21 47Q23 29 50 29T79 47L83 74C86 89 70 94 62 83Q50 96 38 83C30 94 14 89 17 74Z" },
+        { "when": { "body": "scalloped" }, "fill": "body", "d": "M17 74L21 47Q23 29 50 29T76 47L79 73C81 84 70 90 62 78Q50 91 38 78C29 90 15 86 17 74Z" },
+        { "when": { "body": "scalloped" }, "fill": "light", "d": "M17 74L21 47Q23 29 50 29Q68 29 73 37C51 28 27 34 25 49Z" }
+      ]
+    },
+    {
+      "id": "left-ear", "order": -1, "pivot": [0, 0], "parent": { "part": "body", "anchor": "lobe-left" },
+      "spring": { "frequency": 3.2, "damping": 0.46, "strength": 1.6 },
+      "paths": [
+        { "when": { "ears": "antennae" }, "fill": "tips", "d": "M-3 3V-12A7.5 7.5 0 1 1 3-12V3Z" },
+        { "when": { "ears": "antennae" }, "fill": "inner", "circle": { "cx": -2, "cy": -21, "r": 2.4 } },
+        { "when": { "ears": "floppy" }, "fill": "tips", "d": "M5 3C6-19-19-32-23-14C-27 4-11-12-8 7Z" },
+        { "when": { "ears": "floppy" }, "fill": "inner", "d": "M-2 0Q-6-13-18-11Q-10-22-2 0Z" },
+        { "when": { "ears": "tufted" }, "fill": "tips", "d": "M-11 6Q-19-8-17-23L-9-17L-7-24L8 2Z" },
+        { "when": { "ears": "tufted" }, "fill": "inner", "d": "M-8 6Q-14-3-13-13L3 2Z" }
+      ]
+    },
+    {
+      "id": "right-ear", "order": -1, "pivot": [0, 0], "parent": { "part": "body", "anchor": "lobe-right" },
+      "spring": { "frequency": 2.7, "damping": 0.48, "strength": 1.35 },
+      "paths": [
+        { "when": { "ears": "antennae" }, "fill": "tips", "d": "M-3 3V-12A7.5 7.5 0 1 1 3-12V3Z" },
+        { "when": { "ears": "antennae" }, "fill": "inner", "circle": { "cx": -2, "cy": -21, "r": 2.4 } },
+        { "when": { "ears": "floppy" }, "fill": "tips", "d": "M-5 3C-6-19 19-32 23-14C27 4 11-12 8 7Z" },
+        { "when": { "ears": "floppy" }, "fill": "inner", "d": "M2 0Q6-13 18-11Q10-22 2 0Z" },
+        { "when": { "ears": "tufted" }, "fill": "tips", "d": "M11 6Q19-8 17-23L9-17L7-24L-8 2Z" },
+        { "when": { "ears": "tufted" }, "fill": "inner", "d": "M8 6Q14-3 13-13L-3 2Z" }
+      ]
+    },
+    {
+      "id": "left-eye", "pivot": [0, 0], "parent": { "part": "body", "anchor": "left" }, "motion": { "role": "eye", "gaze": 0.68 },
+      "paths": [{ "fill": "ink", "d": "M-7 1Q0-9 7 1Q8 5 4 3Q0-2-4 3Q-8 5-7 1Z", "compact": "M-8 1Q0-12 8 1Q9 7 3 4Q0-1-3 4Q-9 7-8 1Z", "openEye": "M-5 0C-5-5.4 5-5.4 5 0Q5 3 3 3.5Q0 5-3 3.5Q-5 3-5 0Z" }]
+    },
+    {
+      "id": "right-eye", "pivot": [0, 0], "parent": { "part": "body", "anchor": "right" }, "motion": { "role": "eye", "gaze": 0.68 },
+      "paths": [{ "fill": "ink", "d": "M-7 1Q0-9 7 1Q8 5 4 3Q0-2-4 3Q-8 5-7 1Z", "compact": "M-8 1Q0-12 8 1Q9 7 3 4Q0-1-3 4Q-9 7-8 1Z", "openEye": "M-5 0C-5-5.4 5-5.4 5 0Q5 3 3 3.5Q0 5-3 3.5Q-5 3-5 0Z" }]
+    },
+    {
+      "id": "mouth", "pivot": [0, 0], "parent": { "part": "body", "anchor": "mouth" }, "motion": { "role": "mouth", "gaze": 0.36, "jawScale": 0.72 },
+      "paths": [
+        { "when": { "mouth": "buckteeth" }, "fill": "ink", "d": "M-6-5H6C14-5 13 6 6 6H-6C-13 6-14-5-6-5Z", "frown": "M-6-5H6C13-5 14 9 6 4H-6C-14 9-13-5-6-5Z" },
+        { "when": { "mouth": "buckteeth" }, "fill": "tooth", "d": "M-6-5H-2V0H-6ZM2-5H6V0H2Z", "compact": "M-5-5H5V0H-5Z" },
+        { "when": { "mouth": "fangs" }, "fill": "ink", "d": "M-12-4Q0-6 12-4Q10 7 0 7Q-10 7-12-4Z", "frown": "M-12-2Q0-9 12-2Q12 8 0 3Q-12 8-12-2Z" },
+        { "when": { "mouth": "fangs" }, "fill": "tooth", "d": "M-10-4H-4L-7 2ZM10-4H4L7 2Z" },
+        { "when": { "mouth": "grin" }, "fill": "ink", "d": "M-11-2Q0 3 11-2Q0 13-11-2Z", "frown": "M-11 3Q0-12 11 3Q0-2-11 3Z" }
+      ]
+    }
+  ]
+}
