@@ -25,6 +25,7 @@ const paint = {
   // Opposite ends of a smile morph use the same path commands.
   frown: z.string().min(1).optional(),
   compactFrown: z.string().min(1).optional(),
+  openEye: z.string().min(1).optional(),
 };
 const path = z.union([
   z.strictObject({ ...paint, d: z.string().min(1) }),
@@ -66,6 +67,10 @@ export const definitionSchema = z.strictObject({
     order: z.number().int().optional(),
     anchors: z.record(id, point).optional(),
     parent: parent.optional(),
+    // Frequency in Hz, damping ratio and signed angular response.
+    spring: z.strictObject({
+      frequency: z.number().min(2).max(8), damping: z.number().min(0.4).max(1), strength: z.number(),
+    }).optional(),
     initial: z.strictObject({
       x: z.number().optional(), y: z.number().optional(), rotation: z.number().optional(),
       scaleX: z.number().positive().optional(), scaleY: z.number().positive().optional(),

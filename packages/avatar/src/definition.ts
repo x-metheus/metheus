@@ -98,13 +98,18 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
           const commands = SVGPathData.parse(geometry);
           if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
         }
-        const { fill, stroke, when, compact, frown, compactFrown } = path;
+        const { fill, stroke, when, compact, frown, compactFrown, openEye } = path;
+        if (openEye) {
+          if (part.motion?.role !== "eye" || frown || compactFrown) throw new Error("openEye requires an eye without a mouth morph");
+          morphPaths(d, openEye);
+          if (compact) morphPaths(compact, openEye);
+        }
         if (frown) morphPaths(d, frown);
         if (compactFrown) {
           if (!compact) throw new Error("compactFrown requires a compact path");
           morphPaths(compact, compactFrown);
         }
-        return { fill, stroke, when, compact, frown, compactFrown, d };
+        return { fill, stroke, when, compact, frown, compactFrown, openEye, d };
       } catch (error) {
         throw new DefinitionError([`${part.id} (${file}) invalid SVG path. ${error}`]);
       }

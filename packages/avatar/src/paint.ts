@@ -1,17 +1,16 @@
 import { SVGPathData } from "svg-pathdata";
 import { morphPaths, type AvatarPart } from "./definition";
 import type { MotionMode } from "./frame";
-import type { Pose } from "./motion";
+import type { Sample } from "./secondary";
 import { createLayout } from "./layout";
 
-function expressionPath(path: Element, d: string, frown: string) {
-  const { from, to } = morphPaths(d, frown);
+function expressionPath(path: Element, d: string, end: string) {
+  const { from, to } = morphPaths(d, end);
   const commands = from.map(command => ({ ...command }));
   let previous: number | undefined;
-  return (smile: number) => {
-    if (smile === previous) return;
-    previous = smile;
-    const t = (1 - smile) / 2;
+  return (t: number) => {
+    if (t === previous) return;
+    previous = t;
     for (let i = 0; i < commands.length; i++) {
       // morphPaths validates the command pairs before we copy them.
       const a = from[i]!, b = to[i]!, point = commands[i]!;
@@ -26,7 +25,7 @@ function expressionPath(path: Element, d: string, frown: string) {
         point.y2 = a.y2 + (b.y2 - a.y2) * t;
       }
     }
-    path.setAttribute("d", smile === 1 ? d : SVGPathData.encode(commands));
+    path.setAttribute("d", t === 0 ? d : SVGPathData.encode(commands));
   };
 }
 
@@ -34,18 +33,26 @@ function expressionPath(path: Element, d: string, frown: string) {
 export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: number) {
   const layout = createLayout(parts, canvas);
   const draw = parts.flatMap((part, index) => {
-    if (!part.parent && (part.fixed || !part.motion)) return [];
+    if (part.fixed || (!part.parent && !part.motion && !part.spring)) return [];
     const node = svg.children[index]!;
-    const morphs = part.paths.flatMap(({ d, frown }, i) =>
-      frown ? [expressionPath(node.children[i]!, d, frown)] : []);
-    return [(transforms: (string | undefined)[], pose?: Pose, mode?: MotionMode) => {
+    const morphs = part.paths.flatMap(({ d, frown, openEye }, i) => {
+      const end = openEye ?? frown;
+      if (!end) return [];
+      const morph = expressionPath(node.children[i]!, d, end);
+      return [(pose?: Sample) => {
+        if (!pose) morph(0);
+        else if (openEye) morph(Math.min(1, Math.max(0, (pose.eyes - 0.9) * 2)));
+        else morph((1 - pose.smile * (1 - pose.jaw)) / 2);
+      }];
+    });
+    return [(transforms: (string | undefined)[], pose?: Sample, mode?: MotionMode) => {
       const transform = transforms[index];
       if (transform) node.setAttribute("transform", transform);
       else node.removeAttribute("transform");
-      for (const morph of morphs) morph(pose && mode !== "body-only" ? pose.smile * (1 - pose.jaw) : 1);
+      for (const morph of morphs) morph(mode === "body-only" ? undefined : pose);
     }];
   });
-  return (pose?: Pose, mode?: MotionMode) => {
+  return (pose?: Sample, mode?: MotionMode) => {
     const transforms = layout(pose, mode);
     for (const paint of draw) paint(transforms, pose, mode);
   };

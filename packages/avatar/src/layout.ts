@@ -1,5 +1,6 @@
 import type { AvatarPart } from "./definition";
 import type { MotionMode } from "./frame";
+import type { Sample } from "./secondary";
 import type { Pose } from "./motion";
 
 type Matrix = { a: number; b: number; c: number; d: number; e: number; f: number };
@@ -51,19 +52,21 @@ export function createLayout(parts: AvatarPart[], canvas: number) {
   const parents = parts.map(({ parent }) => {
     if (!parent) return;
     const index = indices.get(parent.part)!;
-    return { index, anchor: parts[index].anchors![parent.anchor], follow: parent.follow };
+    return { index, anchor: parts[index]!.anchors![parent.anchor]!, follow: parent.follow };
   });
-  return (pose?: Pose, mode: MotionMode = "full") => {
+  return (pose?: Sample, mode: MotionMode = "full") => {
     const matrices: Matrix[] = [];
     function resolve(i: number): Matrix {
       if (matrices[i]) return matrices[i];
-      const part = parts[i], parent = parents[i];
+      const part = parts[i]!, parent = parents[i];
       const [px, py] = part.pivot;
       const [ax, ay] = parent?.anchor ?? part.pivot;
       const base = parent ? resolve(parent.index) : identity;
       const basis = inherit(base, parent?.follow);
       const { x, y, rotation, scaleX, scaleY } = local(part, canvas / 100, mode, pose);
-      const cos = Math.cos(rotation * Math.PI / 180), sin = Math.sin(rotation * Math.PI / 180);
+      const lag = mode === "face-only" ? 0 : pose?.secondary?.get(part.id) ?? 0;
+      const radians = (rotation + lag) * Math.PI / 180;
+      const cos = Math.cos(radians), sin = Math.sin(radians);
       const a = (basis.a * cos + basis.c * sin) * scaleX;
       const b = (basis.b * cos + basis.d * sin) * scaleX;
       const c = (basis.c * cos - basis.a * sin) * scaleY;
@@ -73,7 +76,7 @@ export function createLayout(parts: AvatarPart[], canvas: number) {
       return matrices[i] = { a, b, c, d, e, f };
     }
     return parts.map((part, i) => {
-      if (!part.initial && !part.parent && (!pose || part.fixed || !part.motion)) return;
+      if (!part.initial && !part.parent && (!pose || part.fixed || (!part.motion && !part.spring))) return;
       const { a, b, c, d, e, f } = resolve(i);
       return `matrix(${a} ${b} ${c} ${d} ${e} ${f})`;
     });

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Avatar, AvatarClock, workSequence, type MotionMode } from "@metheus/avatar";
-import { Grid2x2, Moon, RotateCcw, Sun } from "lucide-react";
+import { Grid2x2, Moon, RotateCcw, Scan, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { backgrounds, referenceSizes, useControls } from "./controls";
 import { Playback } from "./Playback";
+import { Guides, InspectionControls, type Inspection } from "./Inspection";
 
 const icons = { Light: Sun, Dark: Moon, Checkerboard: Grid2x2 };
 
@@ -27,7 +28,7 @@ function BackgroundControl() {
   );
 }
 
-function SizeControl() {
+function SizeControl({ inspecting, toggle }: { inspecting: boolean; toggle: () => void }) {
   const { controls, update } = useControls();
   return (
     <div className="flex items-center gap-3 border-b bg-background px-4 py-2">
@@ -37,6 +38,10 @@ function SizeControl() {
       <output className="w-14 shrink-0 text-right tabular-nums">{controls.size} px</output>
       <Button variant="ghost" size="icon-sm" aria-label="Reset size" title="Reset size" onClick={() => update({ size: 256 })}>
         <RotateCcw />
+      </Button>
+      <Button size="sm" variant={inspecting ? "secondary" : "outline"} aria-label="Inspect parts"
+        aria-expanded={inspecting} title="Inspect parts" onClick={toggle}>
+        <Scan data-icon="inline-start" /><span className="hidden sm:inline">Inspect parts</span>
       </Button>
     </div>
   );
@@ -66,6 +71,9 @@ export function Preview() {
   const { definition, identity, controls } = useControls();
   const [clock] = useState(() => new AvatarClock(workSequence, 9000));
   const [mode, setMode] = useState<MotionMode>("full");
+  const [inspection, setInspection] = useState<Inspection>();
+  const active = inspection && definition.parts.some(part => part.id === inspection.isolate)
+    ? inspection : inspection && { ...inspection, isolate: "" };
   return (
     <main className="flex min-w-0 flex-col gap-3 bg-muted/40 p-3 md:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -73,11 +81,15 @@ export function Preview() {
         <BackgroundControl />
       </div>
       <div className="flex grow flex-col overflow-hidden rounded-2xl border shadow-xs">
-        <SizeControl />
+        <SizeControl inspecting={!!active} toggle={() => setInspection(active ? undefined : { guides: [], isolate: "" })} />
+        {active && <InspectionControls value={active} change={setInspection} />}
         <section aria-label="Canvas" data-background={controls.background} className="grid min-h-72 grow overflow-auto">
           <div className="m-auto p-4">
-            {controls.visible && <Avatar definition={definition} identity={identity}
-              clock={clock} mode={mode} behaviorSeed="preview" label={`${definition.name} preview`} size={controls.size} />}
+            {controls.visible && <div className="relative">
+              <Avatar definition={definition} identity={identity}
+                clock={clock} mode={mode} behaviorSeed="preview" label={`${definition.name} preview`} size={controls.size} />
+              {active && <Guides clock={clock} value={active} mode={mode} />}
+            </div>}
           </div>
         </section>
         <Playback clock={clock} mode={mode} setMode={setMode} />

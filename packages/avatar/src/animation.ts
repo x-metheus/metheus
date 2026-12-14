@@ -2,6 +2,7 @@ import type { AvatarClock, AvatarEvent } from "./clock";
 import type { AvatarDefinition } from "./definition";
 import type { AvatarFrame } from "./frame";
 import { important, target, type Pose } from "./motion";
+import { secondaryMotion, type Sample } from "./secondary";
 
 // at (ms), lift, lean, stretch, eyelid change. Anticipation, jump, landing, settle.
 const done = [
@@ -51,12 +52,14 @@ export class Animation {
   private action = -Infinity;
   private pending: AvatarEvent | undefined;
   private trajectory: (ms: number) => Pose;
+  private readonly secondary: ReturnType<typeof secondaryMotion>;
 
   constructor(private readonly definition: AvatarDefinition, seed: string, private frame: AvatarFrame, at = 0) {
     this.offset = phase(seed);
     const initial = target(definition, frame);
     this.trajectory = () => ({ ...initial });
     if (this.consume(frame)) this.action = at;
+    this.secondary = secondaryMotion(definition, at, time => this.body(time));
   }
 
   private consume({ cue, pose }: AvatarFrame) {
@@ -87,6 +90,7 @@ export class Animation {
   }
 
   private transition(frame: AvatarFrame, at: number, trigger: boolean) {
+    this.secondary?.(at);
     const next = target(this.definition, frame);
     const timing = this.definition.motion?.transitions;
     const urgent = important(frame.pose);
@@ -118,15 +122,20 @@ export class Animation {
     };
   }
 
-  sample(at: number) {
+  sample(at: number): Sample {
     this.advance(at);
+    const pose = this.body(at);
+    return this.secondary ? { ...pose, secondary: this.secondary(at, pose) } : pose;
+  }
+
+  private body(at: number) {
     const pose = this.trajectory(at);
     gesture(pose, at - this.action);
     return cycles(pose, at + this.offset);
   }
 }
 
-/** Rebuild only on rewinds or edits. Sampling in between events is stateless. */
+/** Rebuild only on rewinds or edits. Forward seeks advance the same springs as playback. */
 export function replay(definition: AvatarDefinition, seed: string, clock: AvatarClock) {
   let events: readonly AvatarEvent[] | undefined;
   let animation: Animation;
