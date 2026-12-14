@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "run_id": "small-text-fail",
+  "planned": [
+    {
+      "trial_id": "small-text-fail-1",
+      "case_id": "small-text",
+      "arm": "offline",
+      "pair_key": "small-text/1",
+      "goal": "Verify 20 single-commit turns, isolated requests, wire budget and durable history"
+    }
+  ],
+  "inputs": {
+    "workloads.json": "b46d56dea0ea7bcc6be1ffdc5b625c2bc8223b302c938e2a2b7006b5a47d6739",
+    "evaluate.py": "e2acdda00c3481aee792cc3086d092c7073b142d8093010ebe4cbd9e7853d873",
+    "evidence.py": "f1e8fa898fdaf27b3217b299d8fac2496ef34d88884f0b3262b51346e59df323",
+    "workload.py": "8d76deb34d5723dcda52094b591707642fe71d09cd6db4481fbe173146995364",
+    "daemon": "2f28c86b9be55247128f15ebc582b47bbae1ae85a34b3ce80eacdc218928bd33"
+  },
+  "settings": {
+    "name": "small-text",
+    "model": "scripted-model",
+    "input_budget": 65536,
+    "filler_turns": 14,
+    "filler_repeats": 190,
+    "observer_delay_ms": 40,
+    "advertised_model_metadata": {
+      "scripted-model": {
+        "context_window": 200000,
+        "max_input_tokens": 158191,
+        "max_output_tokens": 4096
+      }
+    }
+  },
+  "wire_limit": 1,
+  "origin": "2026-12-14T11:51:20.716732+00:00"
+}
