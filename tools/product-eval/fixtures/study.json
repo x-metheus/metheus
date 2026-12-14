@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "run_id": "synthetic-memory-01",
+  "runner_revision": "e2b64c559c64f64afb3feebf64d80ae2c69e375f",
+  "level": "L2",
+  "scope": "product",
+  "mode": "controlled",
+  "question": "Does lower sampling temperature improve adherence to a temporary language override?",
+  "goal": "Preserve a standing preference unless explicitly changed",
+  "primary_measure": "Required checks passed without a Forbidden outcome",
+  "counterexample": "The same sequence explicitly updates the standing preference across Bots",
+  "differences": ["roles.main.temperature"],
+  "tolerances": {"minimum_improvement": null, "unacceptable_regressions": null},
+  "stopping_rule": "Complete the planned rows once or stop at the first exhausted limit",
+  "cases": ["memory.reply-language.temporary-override"],
+  "languages": ["en", "zh", "ja"],
+  "repeats": 3,
+  "controls": {
+    "block": "memory-01", "initial_state": "fresh-home", "user": "scripted",
+    "fault_script": "none", "cache": "unprimed", "clock": "2026-01-01T00:00:00Z",
+    "prompt": "product-default", "memory": "shared-across-bots",
+    "tools": ["memory-write"], "visibility": "product-default", "seed": 17
+  },
+  "capabilities": ["user-memory", "multiple-bots", "multi-turn"],
+  "recipients": {
+    "simulator": {
+      "endpoint": "https://simulator.invalid/v1", "account": "synthetic",
+      "data": ["synthetic-messages", "synthetic-memory"], "effects": ["test-home-writes"]
+    }
+  },
+  "arms": [
+    {
+      "id": "A", "product_revision": "1d0f0c891c3107859eaa0f05b90193a8e1317980",
+      "roles": {
+        "main": {
+          "recipient": "simulator", "provider": "openai", "api": "responses",
+          "model": "synthetic", "snapshot": "synthetic-2026-01-01", "temperature": 1,
+          "output_tokens": 256, "pricing_fixture": "two_calls"
+        }
+      }
+    },
+    {
+      "id": "B", "product_revision": "1d0f0c891c3107859eaa0f05b90193a8e1317980",
+      "roles": {
+        "main": {
+          "recipient": "simulator", "provider": "openai", "api": "responses",
+          "model": "synthetic", "snapshot": "synthetic-2026-01-01", "temperature": 0,
+          "output_tokens": 256, "pricing_fixture": "two_calls"
+        }
+      }
+    }
+  ],
+  "needs": {"setup": "fresh private Daemon Home per trial", "tools": "isolated memory writes", "grader": "offline rubric"},
+  "limits": {
+    "currency": "USD", "spend_nanos": 500000000, "seconds": 900, "requests": 72,
+    "tokens": 400000, "input_tokens": 360000, "output_tokens": 40000,
+    "turns": 72, "tool_calls": 36, "retries": 0, "concurrency": 1,
+    "task_seconds": 120, "task_turns": 4, "task_tool_calls": 2
+  }
+}
