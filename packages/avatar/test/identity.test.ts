@@ -40,6 +40,13 @@ test("designed palettes and saved colors keep facial features legible against th
   expect(resolveIdentity(pixelbot, { colors: { light: "#ffffff" } }).colors.light).toBe("#ffffff");
 });
 
+test("fixed colors survive saved identities without permitting a recolor", () => {
+  const fixed = loadDefinition({ ...source, fixedColors: true, palettes: { mint: source.palettes.mint } });
+  const saved = resolveIdentity(fixed, { seed: "orbit" });
+  expect(resolveIdentity(fixed, { ...saved, colors: { ...saved.colors, light: "#86EFAC" } })).toEqual(saved);
+  expect(() => resolveIdentity(fixed, { colors: { light: "#ffffff" } })).toThrow(/light.*fixed/);
+});
+
 test("adding a cheek choice leaves eyes, mouth and palette alone and conflicts respect explicit locks", () => {
   const expanded = structuredClone(source);
   expanded.variants.cheeks.choices.push("freckles");

@@ -27,8 +27,9 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   clock, behaviorSeed, behavior, interaction, mode = "full" }: AvatarProps) {
   const small = detail === "compact" || (detail === "auto" && size <= 24);
   const { canvas } = definition;
-  const { colors, variants, personality } = identity;
+  const { variants, personality } = identity;
   const instance = useId();
+  const colors = definition.fixedColors ? definition.palettes[identity.palette]! : identity.colors;
   const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
   const parts = definition.parts.map(part => ({
     ...part,
@@ -48,9 +49,10 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       mounted.dispose();
     };
   }, [active, definition, clock]);
+  const turn = !small && size >= (definition.motion?.turnAtSize ?? Infinity);
   useLayoutEffect(() => {
     engine.current?.update(frame, mode, artwork, parts, {
-      seed: behaviorSeed ?? instance, personality: personalities[personality], behavior, interaction,
+      seed: behaviorSeed ?? instance, personality: personalities[personality], behavior, interaction, turn,
     });
   });
   return (
@@ -58,9 +60,10 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}>
       {parts.map(part => (
-        <g key={part.id} data-part={part.id}>
-          {part.paths.map(({ d, fill, stroke }, index) => (
-            <path key={`${artwork}-${index}`} d={d} fill={colors[fill]} stroke={stroke && colors[stroke]} strokeLinejoin="round" />
+        <g key={part.id} data-part={part.id} opacity={part.motion?.temporary ? 0 : undefined}>
+          {part.paths.map(({ d, fill, darkFill, stroke }, index) => (
+            <path key={`${artwork}-${index}`} d={d} stroke={stroke && colors[stroke]} strokeLinejoin="round"
+              fill={darkFill ? `light-dark(${colors[fill]}, ${colors[darkFill]})` : colors[fill]} />
           ))}
         </g>
       ))}

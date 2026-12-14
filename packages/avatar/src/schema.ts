@@ -5,6 +5,7 @@ import { avatarEmotions, avatarPersonalities, avatarStates } from "./frame";
 const expression = z.strictObject({
   smile: z.number().min(-1).max(1).optional(),
   jaw: z.number().min(0).max(1).optional(),
+  mouthOpacity: z.number().min(0).max(1).optional(),
   eyes: z.number().positive().optional(),
 });
 const state = expression.extend({
@@ -18,6 +19,7 @@ const state = expression.extend({
 const id = z.string().regex(/^[a-z][a-z0-9-]*$/);
 const paint = {
   fill: id,
+  darkFill: id.optional(),
   stroke: id.optional(),
   when: z.record(id, id).optional(),
   // A simplified silhouette replaces fine outlines at small sizes.
@@ -39,7 +41,10 @@ export const definitionSchema = z.strictObject({
   canvas: z.number().positive(),
   defaultPalette: id,
   defaultPersonality: z.enum(avatarPersonalities).optional(),
+  fixedColors: z.boolean().optional(),
   motion: z.strictObject({
+    turnAtSize: z.number().positive().optional(),
+    bodyPivot: z.tuple([z.number(), z.number()]).optional(),
     expressions: z.partialRecord(z.enum(avatarEmotions), expression).optional(),
     states: z.partialRecord(z.enum(avatarStates), state).optional(),
     transitions: z.strictObject({ ordinary: z.number().positive(), attention: z.number().positive() }).optional(),
@@ -60,6 +65,9 @@ export const definitionSchema = z.strictObject({
     motion: z.strictObject({
       role: z.enum(["eye", "mouth", "body"]),
       body: z.number().optional(), gaze: z.number().optional(),
+      pulse: z.number().min(0).max(0.5).optional(),
+      temporary: z.boolean().optional(),
+      jawScale: z.number().nonnegative().optional(),
     }).optional(),
     pivot: z.tuple([z.number(), z.number()]),
     paths: z.array(path).min(1),

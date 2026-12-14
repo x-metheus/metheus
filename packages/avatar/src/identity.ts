@@ -65,7 +65,10 @@ export function resolveIdentity(definition: AvatarDefinition, choices: Partial<A
   if (choices.colors) {
     for (const [name, color] of Object.entries(choices.colors)) {
       if (!Object.hasOwn(colors, name) || !hexColor.test(color)) throw new DefinitionError([`Invalid ${name} color ${color}`]);
-      colors[name] = color;
+      if (!definition.fixedColors) colors[name] = color;
+      else if (color.toLowerCase() !== colors[name]?.toLowerCase()) {
+        throw new DefinitionError([`The ${name} color is fixed`]);
+      }
     }
     const errors = contrastErrors(palette, colors, definition.contrast);
     if (errors.length) throw new DefinitionError(errors);

@@ -10,6 +10,7 @@ import { onFrame } from "./scheduler";
 
 interface Settings {
   seed: string;
+  turn: boolean;
   personality: Personality;
   behavior: AvatarBehavior | undefined;
   interaction: AvatarInteraction | undefined;
@@ -47,6 +48,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     stillFrame = undefined;
     const at = clock?.time ?? now - start;
     const pose = cycles(recorded ? recorded() : animation!.sample(at), at, settings.behavior);
+    if (settings.turn) pose.lean += pose.turn;
     pointer?.apply(pose, input.pose, settings.personality.amplitude);
     paint(pose, mode);
   }
@@ -84,8 +86,9 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[], next: Settings) {
       const { personality, seed, interaction, behavior } = next;
       const previous = settings?.interaction;
-      const changed = mode !== nextMode || artwork !== key || previous?.trackPointer !== interaction?.trackPointer ||
-        previous?.hover !== interaction?.hover || previous?.press !== interaction?.press;
+      const changed = mode !== nextMode || artwork !== key || settings?.turn !== next.turn ||
+        previous?.trackPointer !== interaction?.trackPointer || previous?.hover !== interaction?.hover ||
+        previous?.press !== interaction?.press;
       const recalculate = settings?.personality !== personality || settings.seed !== seed;
       const movementChanged = recalculate || settings.behavior?.blink !== behavior?.blink ||
         settings.behavior?.gaze !== behavior?.gaze || settings.behavior?.breathing !== behavior?.breathing;
@@ -93,7 +96,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
       if (clock && settings?.personality !== personality) recorded = replay(definition, personality, clock);
       settings = next;
       if (artwork !== key) {
-        paint = createPainter(svg, parts, definition.canvas);
+        paint = createPainter(svg, parts, definition.canvas, definition.motion?.bodyPivot);
         artwork = key;
       }
       mode = nextMode;

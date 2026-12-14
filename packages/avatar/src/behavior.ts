@@ -60,6 +60,7 @@ export function createBehavior(seed: string, { tempo, amplitude }: Personality) 
       const breath = ms * 0.0023 + 0.42 * Math.sin(ms * 0.00083);
       p.lift += amplitude * p.breath * Math.sin(breath);
       p.stretch += amplitude * p.breath * 0.018 * Math.cos(breath);
+      p.pulse = p.breath * Math.sin(ms * 0.009);
     }
     const beat = ms * 0.011 + 0.55 * Math.sin(ms * 0.003);
     p.lift += amplitude * p.bob * Math.sin(beat);
