@@ -105,7 +105,8 @@ test("emotion, speech and a mid-hop interruption leave the canvas and Initial Fa
         window.show(96, { pose: "waiting" }, undefined, undefined, { ...options, mode: "static" });
         const tilted = document.querySelector('[data-part="right-eye"]')!.getBoundingClientRect().top -
           document.querySelector('[data-part="left-eye"]')!.getBoundingClientRect().top;
-        const clock = new window.AvatarClock(sequence, 9000);
+        // Hold a reply across multiple seeded gaze changes before replaying the work sequence.
+        let clock = new window.AvatarClock([{ at: 0, frame: { pose: "replying" } }], 2000);
         window.show(96, undefined, undefined, undefined, { ...options, clock });
         const svg = document.querySelector("svg")!;
         const part = (id: string) => svg.querySelector<SVGGElement>(`[data-part="${id}"]`)!;
@@ -125,7 +126,9 @@ test("emotion, speech and a mid-hop interruption leave the canvas and Initial Fa
           const mouth = part("mouth").getBoundingClientRect();
           return { x: (eye.left + other.right) / 2, y: eye.y, height: eye.height, jaw: mouth.width };
         }
-        const speaking = Array.from({ length: 60 }, (_, i) => sample(2100 + i * 1000 / 60));
+        const speaking = Array.from({ length: 120 }, (_, i) => sample(i * 1000 / 60));
+        clock = new window.AvatarClock(sequence, 9000);
+        window.show(96, undefined, undefined, undefined, { ...options, clock });
         const range = (key: "x" | "jaw") => {
           const values = speaking.map(point => point[key]);
           return Math.max(...values) - Math.min(...values);
