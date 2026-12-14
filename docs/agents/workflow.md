@@ -23,15 +23,33 @@ Give both reviewers the same immutable base and head, spec and relevant compatib
 - Spec review follows each replacement or consolidation through every production entry point. Identify surviving old paths and check whether the spec requires them.
 - Distinguish reproduced failures, reachable defects with a complete call path, and hypotheses with missing preconditions. For historical data, identify a prior writer that could persist the record. Investigate hypotheses before adding workarounds.
 
-## Before marking a PR ready
+## Before marking a PR ready and before merging
 
-Reconcile both reports against the final diff. Check the [verification report](../../DEVELOPMENT.md#checks) and affected platform jobs against the clean integration HEAD. Reuse completed checks for the same inputs. Report missing or pending coverage explicitly. If the head moves, verify the new revision before claiming a pass.
+Reconcile both reports against the final diff. Check the [verification report](../../DEVELOPMENT.md#checks) and the checks runnable in the current PR state against the clean integration HEAD. Reuse completed checks for the same inputs.
+
+- **Draft PRs** run fast affected checks and defer heavy cross-platform and container jobs until `ready_for_review` (or an explicit `workflow_dispatch`). Before marking a PR ready, complete local verification and fast checks and report any deferred coverage explicitly.
+- **Before merging**, confirm all affected platform, contract, and summary checks pass on the final HEAD. If the head moves, verify the new revision before claiming a pass.
+
+## Choosing PR and CI scope
+
+Run CI proportional to the risk surface actually crossed. [tools/ci-plan/plan.py](../../tools/ci-plan/plan.py) owns the exact CI job selection rules; this table defines human and agent workflow responsibility:
+
+| Task | PR policy | Minimum verification responsibility |
+| :--- | :--- | :--- |
+| Read-only investigation, design review, uncommitted experiment | No PR | Verify claims against the repo |
+| Small visual UI tweak (all criteria below met) | Direct commit to `main` | Frontend typecheck, Bun tests, visual check, single revertible commit |
+| Docs or downloaded skills only | Normal PR (lightweight static CI) | Static invariants (doc links, ADR numbering, skills lockfile) |
+| Frontend behavior, state, or Avatar changes | Normal PR | Affected frontend and Avatar consumer checks |
+| Rust, daemon, or Tauri shell changes | Normal PR | Affected Rust lint/docs, tests, and cross-platform compile/behavior checks |
+| Protocol, generated contracts, persistence, or Vault/Keychain | Normal PR | Bidirectional producer/consumer contract checks and native platform checks |
+| CI, build tooling, container, or release infrastructure | Normal PR | Relevant tool tests and affected execution-path checks |
+| Multi-ticket integration work | Integration branch PR | Focused checks while editing; integrated verification on the clean integration HEAD |
 
 ## Committing a UI-only tweak
 
 A small visual change may go straight to `main` without a PR when all of these hold:
 
-- It changes only `apps/metheus/src/**` and its tests. Changes to `src-tauri`, protocols, the daemon or persisted data take the normal PR path.
+- It changes only `apps/metheus/src/**` and its tests, excluding generated contracts (`apps/metheus/src/lib/generated/**` and `apps/metheus/tests/helpers/conversation-snapshot-wire.ts`). Changes to `src-tauri`, protocols, generated contracts, the daemon or persisted data take the normal PR path.
 - `bun run typecheck` and `bun test` pass in `apps/metheus`.
 - You looked at the result in the app or a screenshot before committing. The commit message names the before and after values.
 - It is one commit, so `git revert` undoes it.

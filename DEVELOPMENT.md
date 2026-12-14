@@ -20,7 +20,7 @@ Metheus is a Tauri desktop app paired with a standalone Rust Agent Daemon that r
 | [crates/credential-redaction](crates/credential-redaction) | Output redaction for credential-bearing tool calls |
 | [crates/private-fs](crates/private-fs) | Private filesystem primitives for approved shell executions |
 | [crates/logging](crates/logging) | Shared log output for the App and Agent Daemon |
-| [tools](tools) | Release scripts, repository invariant checks, Rig boundary checks, and memory evals |
+| [tools](tools) | Release scripts, CI planning, repository invariant checks, Rig boundary checks, and memory evals |
 
 ## Quick start
 
@@ -48,14 +48,15 @@ All verification tasks live in [mise.toml](mise.toml). Run `mise tasks` to list 
 | `mise run test-daemon-fast` | Agent Daemon unit and integration tests, without the local Recall ML engine |
 | `mise run test-execution-targets` | Focused host, device, transfer, discovery, scheduling and recovery tests in one Cargo invocation |
 | `mise run test-linux-graphical` | Executor Clippy, real Chromium and daemon Takeover restart in ephemeral Docker, shared with Linux CI |
+| `mise run check-rust-headless` | Rust formatting, headless workspace Clippy, and headless documentation without WebKitGTK |
 | `mise run check-rust` | Rust formatting, Clippy, and documentation |
-| `mise run check-invariants` | Workspace lint inheritance, Specta pinning, crate boundaries, Debug redaction, and doc links |
+| `mise run check-invariants` | Workspace lint inheritance, Specta pinning, crate boundaries, Debug redaction, and doc links (`--group static\|cargo` available on [check.py](tools/repo-invariants/check.py)) |
 | `mise run test-rig-acl` | Rig and Bevy dependency graphs and the `metheus-agent` public API |
 | `mise run gen-types` | Regenerates the checked-in Tauri and daemon API TypeScript bindings |
 | `mise run verify-daemon` | Daemon feature combinations, isolated recovery, lint, docs, invariants and Rig checks |
 | `mise run verify-pr` | Rig, invariants, Rust checks, workspace tests including binding generation, generated diff, isolated Unix recovery, desktop and release typechecks and tests |
 
-Choose a focused check during development. Run `verify-pr` once on the integrated change. It already runs the binding tests, so a separate `gen-types` pass is only needed to refresh the snapshots independently. Run the Linux graphical task separately for affected changes.
+Choose a focused check during development. Docs-only and downloaded-skills-only PRs only need `python3 tools/repo-invariants/check.py --group static` instead of a full `verify-pr` run. For code changes, run `verify-pr` once on the integrated change; it already runs the binding tests, so a separate `gen-types` pass is only needed to refresh the snapshots independently. Run the Linux graphical task separately for affected changes.
 
 `verify-pr`, `verify-daemon` and `test-execution-targets` print the path to `target/verify-{pr,daemon,targets}/<commit>/<run>/summary.json`. Each report records stage logs, test counts and the initial and final Git revision and dirty state. Only a passing report with both dirty flags false and both revisions matching the current HEAD verifies a commit. A dirty run is useful while editing.
 

@@ -58,6 +58,16 @@ run = [
   "cargo clippy --locked -p metheus-bot-screen-protocol -p metheus-agent -p metheus-agent-daemon -p metheus-daemon-core --all-targets --no-default-features -- -D warnings",
 ]
 
+[tasks.check-rust-headless]
+description = "Check Rust formatting, headless workspace Clippy lints, and headless documentation without WebKitGTK"
+env = { RUSTDOCFLAGS = "-D warnings" }
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --exclude metheus --locked --all-targets -- -D warnings",
+  "mise run check-daemon-clippy",
+  "cargo doc --workspace --exclude metheus --no-deps --locked",
+]
+
 [tasks.check-rust]
 description = "Check Rust formatting, workspace Clippy lints, and workspace documentation"
 env = { RUSTDOCFLAGS = "-D warnings" }
