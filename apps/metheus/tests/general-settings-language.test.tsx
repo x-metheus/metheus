@@ -24,7 +24,7 @@ import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
 import { daemonQueries } from "../src/lib/daemonQueries.ts";
-import { avatarColors } from "./helpers/bot-avatar.ts";
+import { avatarColors, metheusAvatar } from "./helpers/bot-avatar.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { waitForText } from "./helpers/waitForText.ts";
@@ -327,7 +327,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
 
 test("Conversation translates attachment, Activity Status, and card controls while preserving their content", async () => {
   await withDesktop(async (browser, start) => {
-    const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
+    const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true, avatar: metheusAvatar };
     const card: BotCardPart = { kind: "bot_card", id: "date_card", summary: "Schedule proofing", catalogVersion: 1, revision: 1,
       responses: [{ componentId: "confirm", groupId: "schedule", fieldIds: ["when", "deadline"], blocking: true, lifetime: "single_use" }], messages: [
       { version: "1.0", createSurface: { surfaceId: "date_card", catalogId: "https://metheus.app/bot-card/v1" } },
@@ -361,7 +361,7 @@ test("Conversation translates attachment, Activity Status, and card controls whi
     expect(document.querySelector('button[aria-label="draft.txt を表示"]') !== null).toBe(true);
     const status = document.querySelector('[data-slot="marker"][role="status"]')!;
     expect(status.textContent).toBe("処理中…");
-    avatarColors(status.querySelector('[data-slot="marker-icon"]')!, 16);
+    expect(avatarColors(status.querySelector('[data-slot="marker-icon"]')!, 16)).toContain(metheusAvatar.colors.flame);
     expect(document.querySelector('form[aria-label="Bot の質問"]')?.textContent).toContain("Any notes?（任意）");
     expect(document.body.textContent).toContain("Looks good to me.");
     expect(document.querySelector('[aria-label="Schedule proofing"] button')?.textContent).toBe("Confirm proofing");
@@ -827,7 +827,7 @@ test("the Credential Vault formats the last-used date in the Display Language", 
 
 test("the workspace keeps the same Bot Avatar in the sidebar, header and Scheduled Tasks drawer across themes", async () => {
   const { setAppearanceMode, setTasksOpen } = await import("../src/lib/appUiStore.ts");
-  const bot = { id: "planner", name: "Planner", duties: null };
+  const bot = { id: "planner", name: "Planner", duties: null, avatar: metheusAvatar };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
     "/health": daemonHealth,
@@ -843,6 +843,7 @@ test("the workspace keeps the same Bot Avatar in the sidebar, header and Schedul
     await act(async () => setAppearanceMode("light"));
     const header = toggle.closest("header")!;
     const colors = avatarColors(header, 32);
+    expect(colors).toContain(metheusAvatar.colors.flame);
     const selected = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
     expect(avatarColors(selected, 24)).toEqual(colors);
     await act(async () => setTasksOpen(true));

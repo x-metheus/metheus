@@ -7,7 +7,7 @@ import { act } from "react";
 import type { AgentBot, AgentSettings, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
 import type { CredentialRequest } from "../../src/lib/credentialRequests.ts";
 import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
-import { avatarColors } from "./bot-avatar.ts";
+import { avatarColors, metheusAvatar } from "./bot-avatar.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
 const emptySettings: AgentSettings = { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true };
@@ -291,10 +291,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => dialog.textContent.includes("Could not reach the Agent Daemon."), "failed Bot creation");
       assert.deepEqual(avatarColors(dialog, 96), preview);
       assert.ok(creations[0]?.avatar?.seed);
-      assert.deepEqual(creations[0].avatar, {
-        style: "metheus", seed: creations[0].avatar.seed, palette: "brand", personality: "calm",
-        colors: { ink: "#000000", light: "#FFFFFF", flame: "#FF3301" }, variants: {},
-      });
+      assert.deepEqual(creations[0].avatar, { ...metheusAvatar, seed: creations[0].avatar.seed });
       await click("Create Bot");
       await checkCreatedBot();
       assert.deepEqual(creations[1], creations[0]);

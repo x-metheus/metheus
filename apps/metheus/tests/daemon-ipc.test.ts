@@ -4,6 +4,7 @@ import { clearProtocolMismatch, daemonHealthProtocol, daemonSupportsProtocol, ob
 import { commands, events, type BootstrapState, type StreamFrame } from "../src/lib/generated/bindings.ts";
 import { ScreenChannel } from "../src/lib/screenChannel.ts";
 import { initializeConnection, watchConnection } from "../src/lib/pairing.ts";
+import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 
 const baseUrl = "https://native-daemon.example";
@@ -147,10 +148,7 @@ test("a stale avatar draft cannot be posted to an older daemon", async () => {
   const request = spyOn(commands, "daemonJsonRequest").mockRejectedValue(new Error("Unexpected write"));
   try {
     recordDaemonHealthProtocol(peer, 13);
-    await expect(agentDaemon.create("New", peer, {
-      style: "metheus", palette: "brand", colors: { ink: "#000000", light: "#FFFFFF", flame: "#FF3301" },
-      variants: {}, seed: "draft", personality: "calm",
-    })).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
+    await expect(agentDaemon.create("New", peer, metheusAvatar)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
     expect(request).not.toHaveBeenCalled();
     expect(protocolMismatch(peer.expectedOrigin, peer.connectionGeneration)).toBeUndefined();
   } finally {
