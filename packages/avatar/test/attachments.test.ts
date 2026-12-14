@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { avatarStates, loadDefinition, resolveIdentity, workSequence, type AvatarEvent } from "../src";
+import { avatarStates, loadDefinition, resolveIdentity, workSequence } from "../src";
 import { catalog } from "../src/catalog";
-import { withOfflineHost } from "./offline";
+import { interruptedLanding, withOfflineHost } from "./offline";
 
 test("Sprouts keeps the same legible face across palettes, sizes and reduced-motion poses", async () => {
   const definition = catalog.get("sprouts")!;
@@ -90,15 +90,6 @@ test("the tallest Sprouts flowers clear the canvas through the shared completion
 
 test("a springing Sprouts stays joined during landing, rapid interruptions and repeated seeks", async () => {
   const definition = catalog.get("sprouts")!;
-  const sequence: AvatarEvent[] = [
-    { at: 0, frame: { pose: "idle", cue: { kind: "done", id: "land" } } },
-    { at: 1000, frame: { pose: "idle", cue: { kind: "done", id: "jump" } } },
-    { at: 1250, frame: { pose: "working" } },
-    { at: 1330, frame: { pose: "replying" } },
-    { at: 1410, frame: { pose: "attention" } },
-    { at: 1490, frame: { pose: "waiting" } },
-    { at: 1570, frame: { pose: "blocked" } },
-  ];
   await withOfflineHost(async page => {
     const result = await page.evaluate(({ options, sequence }) => {
       const clock = new window.AvatarClock(sequence, 2700);
@@ -126,7 +117,7 @@ test("a springing Sprouts stays joined during landing, rapid interruptions and r
       }
       const replayError = Math.max(...checkpoints.reverse().map(ms => distance(sample(ms), direct.pop()!)));
       return { jump, error, lag, replayError };
-    }, { options: { definition, identity: resolveIdentity(definition) }, sequence });
+    }, { options: { definition, identity: resolveIdentity(definition) }, sequence: interruptedLanding });
     expect(result.error).toBeLessThan(0.001);
     expect(result.jump).toBeLessThan(6);
     expect(result.replayError).toBeLessThan(0.001);

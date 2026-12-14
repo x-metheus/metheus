@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "id": "thumbs",
+  "name": "Thumbs",
+  "canvas": 100,
+  "motion": {
+    "states": {
+      "idle": { "eyes": 0.84 },
+      "queued": { "lean": -7, "stretch": 0.91 },
+      "thinking": { "lean": 9 },
+      "working": { "lean": -8, "eyes": 1.36 },
+      "reading": { "lean": -12 },
+      "writing": { "lean": 7 },
+      "replying": { "lean": 3, "bob": 2.6, "eyes": 1.28 },
+      "searching": { "lean": -9 },
+      "executing": { "lean": 8 },
+      "waiting": { "lean": -15, "gazeX": -5, "eyes": 0.44 },
+      "attention": { "lean": -5, "scale": 1.07, "eyes": 1.58 },
+      "blocked": { "lean": 8, "stretch": 0.87 },
+      "sleeping": { "lean": -13, "eyes": 0.28 },
+      "unknown": { "scale": 0.83 }
+    }
+  },
+  "defaultPalette": "marine",
+  "palettes": {
+    "marine": { "body": "#0a5b83", "cheeks": "#3281a4", "ink": "#ffffff" },
+    "berry": { "body": "#ae3369", "cheeks": "#da6990", "ink": "#fff5ec" },
+    "fir": { "body": "#1b745c", "cheeks": "#419981", "ink": "#f2ffda" },
+    "paprika": { "body": "#bd4c36", "cheeks": "#eb7756", "ink": "#fff9e5" },
+    "iris": { "body": "#6250b6", "cheeks": "#8975df", "ink": "#fff7ff" },
+    "mulberry": { "body": "#81427f", "cheeks": "#ad68a8", "ink": "#fff2f8" },
+    "cobalt": { "body": "#315bb6", "cheeks": "#597ee0", "ink": "#f4ffff" },
+    "cocoa": { "body": "#864c39", "cheeks": "#b06d54", "ink": "#ffedce" }
+  },
+  "contrast": [["ink", "body"]],
+  "variants": {
+    "outline": { "default": "arch", "choices": ["arch", "taper", "mitten"] },
+    "build": { "default": "regular", "choices": ["regular", "wide", "slim"] },
+    "eyes": { "default": "squeeze", "choices": ["squeeze", "dots", "dashes"] }
+  },
+  "parts": [
+    {
+      "id": "body", "pivot": [46, 85], "initial": { "rotation": 6 }, "motion": { "role": "body", "body": 0.73 },
+      "anchors": { "face": [46, 48] },
+      "paths": [
+        { "when": { "outline": "arch", "build": "regular" }, "fill": "body", "d": "M46 17C64 17 78 31 78 48V76Q78 85 69 85H23Q14 85 14 76V48C14 31 28 17 46 17Z" },
+        { "when": { "outline": "arch", "build": "wide" }, "fill": "body", "d": "M46 22C67 22 82 34 82 51V74Q82 85 71 85H21Q10 85 10 74V51C10 34 25 22 46 22Z" },
+        { "when": { "outline": "arch", "build": "slim" }, "fill": "body", "d": "M46 15C62 15 73 27 73 44V77Q73 85 65 85H27Q19 85 19 77V44C19 27 30 15 46 15Z" },
+        { "when": { "outline": "taper", "build": "regular" }, "fill": "body", "d": "M46 17Q70 17 73 42L80 74Q82 85 69 85H23Q10 85 12 74L19 42Q22 17 46 17Z" },
+        { "when": { "outline": "taper", "build": "wide" }, "fill": "body", "d": "M46 22Q72 22 76 44L83 72Q86 85 71 85H21Q6 85 9 72L16 44Q20 22 46 22Z" },
+        { "when": { "outline": "taper", "build": "slim" }, "fill": "body", "d": "M46 15Q69 15 71 39L75 75Q77 85 65 85H27Q15 85 17 75L21 39Q23 15 46 15Z" },
+        { "when": { "outline": "mitten", "build": "regular" }, "fill": "body", "d": "M46 17C77 17 81 45 75 65C68 90 24 94 17 65C11 45 15 17 46 17Z" },
+        { "when": { "outline": "mitten", "build": "wide" }, "fill": "body", "d": "M46 22C79 22 87 46 79 65C70 91 22 92 13 65C5 46 13 22 46 22Z" },
+        { "when": { "outline": "mitten", "build": "slim" }, "fill": "body", "d": "M46 15C71 15 76 43 71 65C66 91 26 93 21 65C16 43 21 15 46 15Z" }
+      ]
+    },
+    {
+      "id": "face", "pivot": [0, 0], "parent": { "part": "body", "anchor": "face" }, "initial": { "rotation": -18 },
+      "spring": { "frequency": 3.4, "damping": 0.58, "strength": 0.94 },
+      "anchors": { "left": [-10, -8], "right": [10, -8], "mouth": [0, 9] },
+      "paths": [{ "fill": "cheeks", "d": "M-19 2a4 2 0 1 0 8 0a4 2 0 1 0-8 0M11 2a4 2 0 1 0 8 0a4 2 0 1 0-8 0" }]
+    },
+    {
+      "id": "left-eye", "pivot": [0, 0], "parent": { "part": "face", "anchor": "left" }, "motion": { "role": "eye", "gaze": 0.65 },
+      "paths": [
+        { "when": { "eyes": "squeeze" }, "fill": "ink", "d": "M-5-4Q-6-8-2-6Q6-2 6 0Q6 2-2 6Q-6 8-5 4L0 0Z", "compact": "M-6-4Q-8-10-2-7Q7-3 7 0Q7 3-2 7Q-8 10-6 4L-2 0Z", "openEye": "M-4-2Q-3-4 0-4Q5-4 5 0Q5 4 0 4Q-3 4-4 2L-5 0Z" },
+        { "when": { "eyes": "dots" }, "fill": "ink", "d": "M-5 0a5 5 0 1 0 10 0a5 5 0 1 0-10 0", "compact": "M-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0" },
+        { "when": { "eyes": "dashes" }, "fill": "ink", "d": "M-4-3Q-7-3-7 0Q-7 3-4 3H4Q7 3 7 0Q7-3 4-3Z", "openEye": "M-1-4Q-5-4-5 0Q-5 4-1 4H1Q5 4 5 0Q5-4 1-4Z" }
+      ]
+    },
+    {
+      "id": "right-eye", "pivot": [0, 0], "parent": { "part": "face", "anchor": "right" }, "motion": { "role": "eye", "gaze": 0.65 },
+      "paths": [
+        { "when": { "eyes": "squeeze" }, "fill": "ink", "d": "M5-4Q6-8 2-6Q-6-2-6 0Q-6 2 2 6Q6 8 5 4L0 0Z", "compact": "M6-4Q8-10 2-7Q-7-3-7 0Q-7 3 2 7Q8 10 6 4L2 0Z", "openEye": "M4-2Q3-4 0-4Q-5-4-5 0Q-5 4 0 4Q3 4 4 2L5 0Z" },
+        { "when": { "eyes": "dots" }, "fill": "ink", "d": "M-5 0a5 5 0 1 0 10 0a5 5 0 1 0-10 0", "compact": "M-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0" },
+        { "when": { "eyes": "dashes" }, "fill": "ink", "d": "M-4-3Q-7-3-7 0Q-7 3-4 3H4Q7 3 7 0Q7-3 4-3Z", "openEye": "M-1-4Q-5-4-5 0Q-5 4-1 4H1Q5 4 5 0Q5-4 1-4Z" }
+      ]
+    },
+    {
+      "id": "mouth", "pivot": [0, 0], "parent": { "part": "face", "anchor": "mouth" }, "motion": { "role": "mouth", "gaze": 0.35, "jawScale": 0.88 },
+      "paths": [{ "fill": "ink", "d": "M-10-1Q0 9 10-1Q11-5 7-3Q0 2-7-3Q-11-5-10-1Z", "frown": "M-10 3Q0-2 10 3Q11-1 7-2Q0-7-7-2Q-11-1-10 3Z", "compact": "M-11 0Q0 12 11 0Q12-6 7-4Q0 1-7-4Q-12-6-11 0Z", "compactFrown": "M-11 4Q0 0 11 4Q12 0 7-3Q0-9-7-3Q-12 0-11 4Z" }]
+    }
+  ]
+}
