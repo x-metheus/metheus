@@ -97,7 +97,7 @@ impl<'a> Entry<'a> {
 
 // Resolve the owner only for discovery and index diagnostics. Candidate
 // selection still compares the entire tool ID, including its name hash.
-fn selector_owner(target: &str) -> Option<uuid::Uuid> {
+pub(super) fn selector_owner(target: &str) -> Option<uuid::Uuid> {
     let owner = match target.split_once(':') {
         Some((connection, tool)) => {
             uuid::Uuid::try_parse(tool).ok()?;
@@ -158,7 +158,7 @@ pub(super) fn search(
     let scope = scopes.for_call(called.call, agent);
     let query = called.args.clone();
     let mode = scope.map(|s| s.mode).unwrap_or_default();
-    let target = query.targeted().then(|| {
+    let target = query.targets_mcp().then(|| {
         let source = owning_bot(agent, &owners).and_then(|bot| {
             scopes.approval_source(called.call, agent, bot, sources.get(called.call).ok())
         });
@@ -266,7 +266,7 @@ pub(super) fn searched(
             }
             let eligible =
                 access.allows(CALL) && state.eligible.iter().any(|d| d.native.name == CALL);
-            if lookup.query.targeted() && !eligible {
+            if lookup.query.targets_mcp() && !eligible {
                 return Outcome::refused("MCP discovery unavailable.");
             }
             let available = Access::recheck(lookup.computer, computer.as_deref(), owning_bot(lookup.agent, &owners));
