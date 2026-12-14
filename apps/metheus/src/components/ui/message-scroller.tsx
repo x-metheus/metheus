@@ -72,10 +72,8 @@ function MessageScrollerItem({
     <MessageScrollerPrimitive.Item
       data-slot="message-scroller-item"
       scrollAnchor={scrollAnchor}
-      className={cn(
-        "min-w-0 shrink-0 [contain-intrinsic-size:auto_10rem] [content-visibility:auto]",
-        className
-      )}
+      // WebKit needs actual row heights for scroll anchoring. Paint containment also clips card rings.
+      className={cn("min-w-0 shrink-0", className)}
       {...props}
     />
   )
