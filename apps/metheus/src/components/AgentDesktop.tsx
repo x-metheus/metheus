@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type DeviceNotification } from "../lib/agentDaemon.ts";
@@ -381,10 +381,10 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <SidebarProvider className="conversation-theme relative h-full min-h-0 overflow-hidden bg-background text-foreground">
-    <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatarFrame={avatarFrame}
+  return <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
-      settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}>
+      settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
+    content={<>
       <div className="flex min-w-0 flex-1 flex-col">
         {pairingProblem}
         {shellProblems}
@@ -414,7 +414,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       </div>
       {bot && drawerOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={() => void bots.refetch()}
         save={async patch => cacheSavedBot(await agentDaemon.updateBot(bot.id, patch, scope))} />}
-    </ConversationLayout>
+    </>}>
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
       action={action} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
@@ -431,7 +431,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       }
       setBotAction(undefined, action);
     }} />}
-  </SidebarProvider>;
+  </ConversationLayout>;
 }
 
 const expandedSidebarAvatarSize = 52;

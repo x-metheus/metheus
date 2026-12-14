@@ -1008,6 +1008,10 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     expect(divider.childElementCount).toBe(0);
     expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
     expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="New Bot"]')).toBeNull();
+    // Happy DOM has no layout. Give the resizable panels a measurable horizontal axis.
+    for (const panel of browser.document.querySelectorAll("[data-panel]")) {
+      Object.defineProperty(panel, "offsetWidth", { value: 512 });
+    }
     await act(async () => { divider.focus(); divider.click(); });
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
     expect(browser.document.activeElement).toBe(divider);
@@ -1018,6 +1022,11 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).toBeNull();
     expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="New Bot"]')).toHaveLength(1);
     expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Toggle Sidebar"]')).toBeNull();
+    await act(async () => {
+      divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(avatarColors(selected, 52)).toEqual(colors);
+    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).not.toBeNull();
     const expectRestored = () => {
       expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
       const restored = browser.document.querySelector<BrowserButton>(trigger)!;
